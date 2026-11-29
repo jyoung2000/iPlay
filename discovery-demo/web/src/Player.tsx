@@ -190,6 +190,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const waitingAfter = useRef<{ key: string; at: number } | null>(null);
   /** Playhead the resume point was last written at, so `timeupdate` does not write four times a second. */
   const savedAt = useRef(0);
+  // BROWSER-MEDIA-POS-001: when the OS session last heard the playhead (throttle for timeupdate, ~4 a second).
+  const lastPosPush = useRef(0);
   /**
    * The pending resume playhead, held outside React state because the deck load effect consumes it
    * exactly once: a re-render must not make the song jump back to it a second time.
@@ -1167,6 +1169,16 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
             if (id !== deck) return;
             meter.current.tick(a.currentTime, !a.paused && !a.seeking);
             setCur(a.currentTime);
+            // BROWSER-MEDIA-POS-001: the OS sessions need the playhead as it moves, not only on play/pause/ended
+            // (the Previous key restarts a song only when the published position is past 3 s). About once a second.
+            const now = Date.now();
+            if (now - lastPosPush.current >= 1000) {
+              lastPosPush.current = now;
+              const positionMs = Math.round((a.currentTime || 0) * 1000);
+              const durationMs = a.duration > 0 ? Math.round(a.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1);
+              if (browserMediaAvailable()) applyBrowserMediaState({ hasTrack: Boolean(playing), playing: !a.paused, positionMs, durationMs });
+              if (mediaNativeAvailable()) pushMediaState({ positionMs, durationMs, playing: !a.paused });
+            }
             noteResume(a.currentTime, a.duration || 0);
             // The blend has to begin before this song ends, so it is driven from the playhead.
             void mixer.current?.tick(mix, playThrough() / 100);
