@@ -289,6 +289,27 @@ describe('stepQueue (shuffle and repeat)', () => {
     expect([...seen].sort()).toEqual(['a', 'b', 'c', 'd']);
   });
 
+  it('a manual Next at an exhausted shuffled round opens a new round, repeat off (owner 2026-11-28)', () => {
+    const heard = new Set(['a', 'b', 'c', 'd']);
+    for (let r = 0; r < 30; r++) {
+      const s = stepQueue(list, 'c', 1, none, { shuffle: true, repeat: 'off', heard, manual: true, rand: () => r / 30 });
+      expect(s?.wrapped).toBe(true);
+      expect(s?.item.track.key).not.toBe('c');
+    }
+  });
+
+  it('an explicit Next wraps a list that ran out with repeat off; automatic advance stops (Android findNext parity)', () => {
+    const o = { shuffle: false, repeat: 'off' as const, heard: none };
+    expect(stepQueue(list, 'd', 1, none, o)).toBeNull();
+    expect(stepQueue(list, 'd', 1, none, { ...o, manual: true })).toMatchObject({ wrapped: true, item: { track: { key: 'a' } } });
+  });
+
+  it('automatic advance still stops at an exhausted shuffled round, repeat off', () => {
+    const heard = new Set(['a', 'b', 'c', 'd']);
+    expect(stepQueue(list, 'c', 1, none, { shuffle: true, repeat: 'off', heard })).toBeNull();
+    expect(stepQueue(list, 'c', 1, none, { shuffle: true, repeat: 'off', heard, manual: false })).toBeNull();
+  });
+
   it('starts a new shuffled round with repeat all, never repeating the song just played', () => {
     const heard = new Set(['a', 'b', 'c', 'd']);
     for (let r = 0; r < 30; r++) {

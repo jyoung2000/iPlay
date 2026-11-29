@@ -29,10 +29,10 @@ vi.mock('./api', async orig => {
   } };
 });
 // Keep the real App queue/round/history decisions; replace only audio and list-view boundaries.
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: () => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
-  <button onClick={p.onNext} disabled={!p.canNext}>Fixture Next</button>
+  <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={p.onPrev}>Fixture Previous</button>
   <button onClick={p.onShuffle}>Fixture Shuffle</button>
 </div> }));
@@ -65,8 +65,16 @@ describe('SHUFFLE-ONCE-001: the queue shuffle plays a song once', () => {
     click('Queue b'); expect(current()).toBe('b');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Fixture Next' }).hasAttribute('disabled')).toBe(false));
     click('Fixture Next'); expect(current()).toBe('d');
-    // Everything has been heard now: no song comes round again.
-    expect(screen.getByRole('button', { name: 'Fixture Next' }).hasAttribute('disabled')).toBe(true);
+    // Everything has been heard now: automatic advance stops here (no song comes round by itself), but an explicit
+    // Next opens a new round (owner 2026-11-28), so the button stays enabled.
+    expect(current()).toBe('d');
+    expect(screen.getByRole('button', { name: 'Fixture Next' }).hasAttribute('disabled')).toBe(false);
+    // Automatic advance does not start a new round by itself.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(current()).toBe('d');
+    // An explicit Next does: playback moves on to a song from a new round.
+    click('Fixture Next');
+    await waitFor(() => expect(current()).not.toBe('d'));
   });
   it('a song started and left mid-way (the app closed) is not shuffled to again after a restart', async () => {
     const first = render(<App />);

@@ -179,6 +179,10 @@ export function stepQueue(
     shuffle: boolean; repeat: RepeatMode; heard: ReadonlySet<string>; rand?: () => number; ready?: (track: Track) => boolean; prefer?: ReadonlyMap<string, number>; mood?: ShuffleMood | null; inOrder?: boolean;
     /** ARTIST-RUN-001: artist credits of the songs played, oldest first (the Discover queue's shuffle only). */
     recentArtists?: readonly string[];
+    /** An explicit Next (button, swipe, car, lock screen), not automatic advance. It may open a new round or wrap, as Android's findNext(manual). */
+    manual?: boolean;
+    /** Availability only (render-time check): compute the step without committing the remembered pick. */
+    peek?: boolean;
   },
 ): QueueStep | null {
   const playable = items.filter((x) => !hidden.has(x.track.key) && canPlayHere(x.playback));
@@ -221,20 +225,20 @@ export function stepQueue(
       shuffleNext = { from: fromKey, key: item.track.key, heard: o.heard, wrapped: false };
       return { item, wrapped: false };
     }
-    if (o.repeat !== 'all') return null;
+    if (o.repeat !== 'all' && !o.manual) return null;
     const others = choosable.filter((x) => x.track.key !== fromKey);
     if (!others.length && !choosable.length) return null;
     const pool = breakRun(others.length ? others : choosable);
     const kept = !o.inOrder && shuffleNext && shuffleNext.from === fromKey && shuffleNext.heard === o.heard && shuffleNext.wrapped ? pool.find(x => x.track.key === shuffleNext!.key) : undefined;
     const item = kept ?? pick(pool);
-    shuffleNext = { from: fromKey, key: item.track.key, heard: o.heard, wrapped: true };
+    if (!o.peek) shuffleNext = { from: fromKey, key: item.track.key, heard: o.heard, wrapped: true };
     return { item, wrapped: true };
   }
   const i = fromKey ? ok.findIndex((x) => x.track.key === fromKey) : -1;
   if (i === -1) return { item: dir === 1 ? ok[0]! : ok[ok.length - 1]!, wrapped: false };
   const n = ok[i + dir];
   if (n) return { item: n, wrapped: false };
-  if (o.repeat === 'all' && choosable.length) return { item: dir === 1 ? choosable[0]! : choosable[choosable.length - 1]!, wrapped: true };
+  if ((o.repeat === 'all' || o.manual) && choosable.length) return { item: dir === 1 ? choosable[0]! : choosable[choosable.length - 1]!, wrapped: true };
   return null;
 }
 

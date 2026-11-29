@@ -827,12 +827,18 @@ export function App() {
   // while another artist's song is there to play.
   const queueOpts = { shuffle, repeat, heard: heardNow(), ready: stepReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
   const nextStep = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
+  // An explicit Next can open a new round when the automatic one stops (owner 2026-11-28). Computed only when the
+  // automatic step is empty, so the shuffle's committed pick is not rewritten on ordinary renders.
+  // `peek`: availability only, so rendering never commits a shuffle pick; goNext makes the real choice.
+  const nextPress = nextStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: true, peek: true });
   const back = shuffle ? historyBack(historyRef.current, playingKey, stepReady ? activeItems.filter(x => stepReady(x.track)) : activeItems, hidden) : null;
   const prevStep = shuffle ? (back ? { item: back.item, wrapped: false } : null) : inQueue ? stepQueue(activeItems, playingKey, -1, hidden, queueOpts) : null;
-  const goNext = () => {
+  // `manual` is true only for an explicit Next. Automatic advance at a song's end calls this with no argument, so it
+  // stops at the end of an exhausted round.
+  const goNext = (manual?: boolean) => {
     // Recheck the shell's current local-file answer at the moment of transition: eviction can
     // happen after Up Next was rendered. A stale pick must never become a spinner or preview.
-    const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
+    const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
     if (live && (!stepReady || stepReady(live.item.track))) play(live.item, { newRound: live.wrapped, keepList: true });
   };
   const goPrev = () => {
@@ -1097,7 +1103,7 @@ export function App() {
   useEffect(() => {
     if (!mediaNativeAvailable()) return;
     setMediaHandlers({
-      next: goNext,
+      next: () => goNext(true),
       prev: goPrev,
       playIndex: (i) => { const it = activeItems[i]; if (it) play(it, { keepList: true }); },
       playId: playById,
@@ -1209,7 +1215,7 @@ export function App() {
       album: playing?.track.album ?? null,
       artwork: playing?.track.artwork ?? null,
       durationMs: playing?.track.duration ? Math.round(playing.track.duration * 1000) : -1,
-      canNext: Boolean(nextStep),
+      canNext: Boolean(nextPress),
       canPrev: Boolean(prevStep),
       shuffle,
       repeat: repeat === 'one' ? 1 : repeat === 'once' ? 3 : repeat === 'twice' ? 4 : 0,
@@ -2058,7 +2064,8 @@ export function App() {
           upNext={upNext}
           docked={docked}
           canPrev={Boolean(prevStep)}
-          canNext={Boolean(nextStep)}
+          canNext={Boolean(nextPress)}
+          canAdvance={Boolean(nextStep)}
           shuffle={shuffle}
           repeat={repeat}
           cacheGb={settings?.cache_gb ?? 1}

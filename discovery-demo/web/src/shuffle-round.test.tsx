@@ -28,10 +28,10 @@ vi.mock('./api', async orig => {
   } };
 });
 // Keep the real App queue/round/history decisions; replace only audio and list-view boundaries.
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: () => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
-  <button onClick={p.onNext} disabled={!p.canNext}>Fixture Next</button>
+  <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={p.onPrev}>Fixture Previous</button>
   <button onClick={p.onShuffle}>Fixture Shuffle</button>
 </div> }));
@@ -105,7 +105,7 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
     for (let i = 0; i < 3; i++) { expect(next().disabled).toBe(false); click('Fixture Next'); seen.push(current()); }
     expect(new Set(seen).size).toBe(4);
     for (let i = 1; i < seen.length; i++) expect(seen[i]).not.toBe(seen[i - 1]);
-    expect(next().disabled, 'every song has played: there is no fifth').toBe(true);
-    click('Fixture Next'); expect(current()).toBe(seen[3]);
+    expect(next().disabled, 'a manual Next at the end of the round opens the next round').toBe(false);
+    click('Fixture Next'); expect(current()).not.toBe(seen[3]);
   });
 });

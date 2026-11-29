@@ -37,10 +37,10 @@ vi.mock('./api', async orig => {
     rerank: vi.fn().mockRejectedValue(new Error('no pool')),
   } };
 });
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: () => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: (manual?: boolean) => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
-  <button onClick={p.onNext} disabled={!p.canNext}>Fixture Next</button>
+  <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={() => p.playing && p.onListen('complete', p.playing.track, 180, { instance: 1, medium: 'preview', coverage: 1, duration: 180 } as unknown as ListenTelemetry)}>Fixture Finished</button>
 </div> }));
 vi.mock('./SavedView', () => ({ SavedView: () => null }));

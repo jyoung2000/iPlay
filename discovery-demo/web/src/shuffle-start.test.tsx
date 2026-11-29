@@ -37,10 +37,10 @@ vi.mock('./api', async orig => {
   } };
 });
 // Keep the real App queue/round/history decisions; replace only audio and list-view boundaries.
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: () => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
-  <button onClick={p.onNext} disabled={!p.canNext}>Fixture Next</button>
+  <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={p.onPrev}>Fixture Previous</button>
   <button onClick={p.onShuffle}>Fixture Shuffle</button>
 </div> }));
@@ -118,7 +118,8 @@ describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song',
     render(<App />); click('Open artist'); click('Artist play all');
     expect(current()).toBe('c');
     click('Fixture Next'); expect(current()).toBe('d');
-    expect(screen.getByRole('button', { name: 'Fixture Next' })).toHaveProperty('disabled', true);
+    // Automatic advance stops at the end of the loaded songs, but an explicit Next opens a new round (owner 2026-11-28).
+    expect(screen.getByRole('button', { name: 'Fixture Next' })).toHaveProperty('disabled', false);
   });
   it('starts the first song at once when nothing in the list is loaded', () => {
     render(<App />); click('Open artist'); click('Artist play all');

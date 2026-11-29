@@ -65,6 +65,8 @@ interface Props {
   docked: boolean;
   canPrev: boolean;
   canNext: boolean;
+  /** Automatic advance at a song's end (and the wait for a new song) may only cross into the next song when true. */
+  canAdvance?: boolean;
   shuffle: boolean;
   repeat: RepeatMode;
   /** Maximum private queue cache, in GB; downloads explicitly kept by the listener are separate. */
@@ -76,7 +78,8 @@ interface Props {
   /** Called only when a requested extra play actually starts. Native sends its own updated mode. */
   onRepeatConsumed?: (remaining: RepeatMode) => void;
   onPrev: () => void;
-  onNext: () => void;
+  /** `true` for an explicit Next (button, swipe, car); called with no argument for automatic advance. */
+  onNext: (manual?: boolean) => void;
   /** Only real, observed listening: a preview played to its end, or skipped by the user after a short listen.
    *  `meta.instance` is one nonce per loaded playback, so a duplicated end-callback cannot double-record;
    *  a second end of the same instance (loop) arrives as 'replay', later loops are not events at all. */
@@ -141,7 +144,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, upNext, docked, canPrev, canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange }: Props) {
+export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -798,7 +801,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, shuffle, rep
       ended.current = false;
       setDeck(blended.deck);
     }
-    if (canNext) onNext();
+    if (canAdvance) onNext();
     else {
       if (blended) mixer.current?.cancel();
       else if (endedKey) waitingAfter.current = { key: endedKey, at: Date.now() };
@@ -816,7 +819,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, shuffle, rep
       const kind = classifyNext(l, meter.current.coverage, duration, medium);
       if (kind) onListen(kind, playing.track, l, { instance: instance.current, medium, duration, coverage: meter.current.coverage });
     }
-    onNext();
+    onNext(true);
   };
   // SHUFFLE-ONCE-001: a song found or made ready after the last one played out starts by itself, unless the listener has
   // picked something meanwhile or it has been more than half an hour.
@@ -824,10 +827,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, shuffle, rep
     const w = waitingAfter.current;
     if (!w) return;
     if (w.key !== key || Date.now() - w.at > WAIT_NEXT_MS) { waitingAfter.current = null; return; }
-    if (!canNext || !ended.current) return;
+    if (!canAdvance || !ended.current) return;
     waitingAfter.current = null;
     onNext();
-  }, [canNext, key]);
+  }, [canAdvance, key]);
   // PLAYER-SWIPE-001: on the phone's player, swipe the song left for the next one, right for the previous.
   const swipe = usePlayerSwipe({ onNext: next, onPrev, canNext, canPrev, enabled: Boolean(docked && playing) });
 
