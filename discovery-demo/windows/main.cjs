@@ -181,7 +181,8 @@ function createWindow() {
     minHeight: 520,
     backgroundColor: '#f7f6f3',
     title: 'jPlay',
-    icon: path.join(__dirname, '..', 'launcher', 'jplay.ico'),
+    // Packaged: the icon ships as an extra resource (electron-builder.config.cjs). Dev: read from the repo.
+    icon: app.isPackaged ? path.join(process.resourcesPath, 'launcher', 'jplay.ico') : path.join(__dirname, '..', 'launcher', 'jplay.ico'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
   });
