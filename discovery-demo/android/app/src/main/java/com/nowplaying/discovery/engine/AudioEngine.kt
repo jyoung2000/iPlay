@@ -160,10 +160,13 @@ class AudioEngine(
     deck.heard = 0
     source.seekTo(startFrame)
     liveShort = true // a new song is buffering until it first sounds
+    rebuffering = false
     endedReported = null
     ending = null
     output.flush()
     playing = play
+    // STUTTER-FREE-001: a song with nothing decoded yet renders no silence; renderQuantum parks the
+    // output on its first empty read and plays it when the song's own audio is there.
     if (play) output.play() else output.pause()
   }
 
@@ -188,7 +191,7 @@ class AudioEngine(
   fun play() = post {
     if (decks.getValue(active).source != null) {
       playing = true
-      output.play()
+      if (!rebuffering) output.play()
       // FULL-END-001: a tail paused mid-way gets its time again, so resuming does not cut it.
       if (ending != null) endingDeadline = clock() + (END_MAX_SECONDS * 1e9).toLong()
     }
@@ -288,6 +291,11 @@ class AudioEngine(
         publish()
         continue
       }
+      if (holdForBuffer()) {
+        publish()
+        synchronized(lock) { if (commands.isEmpty() && !closed) lock.wait(BUFFER_POLL_MS) }
+        continue
+      }
       renderChunk(CHUNK_QUANTA)
     }
   }
@@ -300,6 +308,7 @@ class AudioEngine(
       if (!playing) { publish(); return }
       if (ending != null && !settleEnd()) { publish(); return }
       if (!playing) { publish(); return }
+      if (holdForBuffer()) { publish(); return }
       val n = min(left, CHUNK_QUANTA)
       renderChunk(n)
       left -= n
@@ -312,10 +321,10 @@ class AudioEngine(
     var frames = 0
     for (q in 0 until quanta) {
       if (!playing || ending != null) break
-      renderQuantum(q * QUANTUM)
+      if (!renderQuantum(q * QUANTUM)) break
       frames += QUANTUM
     }
-    if (frames == 0) return
+    if (frames == 0) { publish(); return }
     for (i in 0 until frames) {
       interleaved[2 * i] = out[0][i]
       interleaved[2 * i + 1] = out[1][i]
@@ -324,10 +333,20 @@ class AudioEngine(
     publish()
   }
 
-  private fun renderQuantum(offset: Int) {
+  private fun renderQuantum(offset: Int): Boolean {
     val live = decks.getValue(active)
     val spare = decks.getValue(other)
     val liveRead = fill(live)
+    val src0 = live.source
+    // STUTTER-FREE-001: the live song has no decoded audio and has not ended, so there is nothing to
+    // render. Rendering a quantum of silence here WAS the stutter: the output kept consuming time
+    // while the song stood still, so a slow source came out as a string of dropouts. Hold instead
+    // (the output plays on from what it already holds) and resume when the song has audio again.
+    if (liveRead == 0 && src0 != null && src0.error == null && !src0.ended) {
+      liveShort = true
+      beginRebuffer()
+      return false
+    }
     liveShort = liveRead < QUANTUM && live.source?.ended != true
     live.heard += liveRead
     silence(spare) // HARD INVARIANT: a prepared source is never read alongside the live source.
@@ -339,6 +358,34 @@ class AudioEngine(
     val src = live.source
     if (src != null && src.error == null && src.ended) onLiveEnded(live)
     src?.error?.let { e -> live.key?.let { k -> listener.onError(k, e) }; playing = false; output.pause() }
+    return true
+  }
+
+  /**
+   * STUTTER-FREE-001: pause the output while the live song refills. [AudioOutput.pause] keeps the
+   * frames already written, so when it plays again the song carries on from exactly where the
+   * listener stopped hearing it: a gap, never a skip and never a burst of silence mixed into the
+   * music. The logical state stays "playing"; [publish] reports it as buffering.
+   */
+  private fun beginRebuffer() {
+    if (rebuffering) return
+    rebuffering = true
+    output.pause()
+  }
+
+  /**
+   * True while the live song is still refilling. Resuming waits for the source to call itself ready
+   * ([SourceBuffering] sets that bar), so playback comes back in one piece instead of in scraps.
+   */
+  private fun holdForBuffer(): Boolean {
+    if (!rebuffering) return false
+    val src = decks.getValue(active).source
+    if (src == null || src.error != null || src.ended || src.ready) {
+      rebuffering = false
+      if (playing && ending == null) output.play()
+      return false
+    }
+    return true
   }
 
   /** Read one quantum from a deck's source into its buffers, zero-filling a shortfall. */
@@ -445,6 +492,8 @@ class AudioEngine(
 
   /** The live song's last read came up short: nothing (or not enough) was decoded to play. */
   private var liveShort = true
+  /** STUTTER-FREE-001: the live song ran out of decoded audio; the output waits rather than playing silence. */
+  private var rebuffering = false
   private fun publish() {
     val live = decks.getValue(active)
     val src = live.source
@@ -465,6 +514,8 @@ class AudioEngine(
 
   companion object {
     const val QUANTUM = 128
+    /** How often the engine looks to see whether a refilling song can play again. */
+    const val BUFFER_POLL_MS = 20L
     /** android.os.Process.THREAD_PRIORITY_URGENT_AUDIO. */
     const val AUDIO_THREAD_PRIORITY = -19
     /** Quanta rendered per output write: 1024 frames, about 21 ms. */

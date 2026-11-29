@@ -41,6 +41,30 @@ class AudioEngineTest {
     override fun close() { closed = true }
   }
 
+  /** A song whose decoder can be made to run dry, as a stalled network read does (STUTTER-FREE-001). */
+  private class Interruptible(private val tone: Tone) : PcmSource by tone {
+    var dry = false
+    override val ready: Boolean get() = !dry
+    override fun read(dst: Array<FloatArray>, offset: Int, frames: Int): Int =
+      if (dry) 0 else tone.read(dst, offset, frames)
+  }
+
+  /**
+   * The written audio is the song, unbroken: every frame the source gave was written exactly once
+   * (so nothing was dropped or replayed), and no silence was spliced into the music. The engine's
+   * own gain ramp scales the opening frames, so the check is on frame counts and on silence, not on
+   * absolute levels.
+   */
+  private fun assertContinuous(out: Capture, consumed: Long) {
+    // The engine writes whole quanta, so "as many frames written as the source gave" is exactly the
+    // no-silence rule: a padded or silent quantum would write frames the song never supplied, and a
+    // skip would leave frames unwritten.
+    assertEquals("frames written", consumed, out.left.size.toLong())
+    // And what was written is the music, not a quiet run: the resumed tail carries the tone.
+    val tail = out.left.takeLast(512)
+    assertTrue("the resumed audio is audible", tail.maxOf { abs(it) } > 0.05)
+  }
+
   private class Capture : AudioOutput {
     override val sampleRate = 48000
     val left = ArrayList<Float>()
@@ -436,5 +460,80 @@ class AudioEngineTest {
     dry = false
     e.renderQuanta(4)
     assertFalse(e.snapshot.buffering)
+  }
+
+  /**
+   * STUTTER-FREE-001. A song played from its source over the network (what a song chosen from search
+   * does) runs out of decoded audio when the link stalls. The engine used to render a quantum of
+   * silence for every empty read, so a slow link came out as a string of dropouts with the position
+   * frozen. Nothing may be written while the song is dry, and when it comes back the music must
+   * continue, not restart or skip.
+   */
+  @Test fun aDryLiveSongWritesNoSilenceAndCarriesOnWhereItStopped() {
+    val tone = Tone(440.0, 10.0)
+    val src = Interruptible(tone)
+    val (e, _, out) = engine()
+    e.load("a", src)
+    e.renderQuanta(8)
+    val written = out.left.size
+    val heard = tone.positionFrames
+    assertEquals(8 * 128, written)
+    assertTrue(out.playing)
+
+    src.dry = true
+    e.renderQuanta(40)
+    // Nothing rendered, the output parked, and the song did not move on without the listener.
+    assertEquals(written, out.left.size)
+    assertFalse(out.playing)
+    assertEquals(heard, tone.positionFrames)
+    // The song is still the playing song, reported as buffering.
+    assertTrue(e.snapshot.playing)
+    assertTrue(e.snapshot.buffering)
+
+    src.dry = false
+    e.renderQuanta(8)
+    assertTrue(out.playing)
+    assertEquals(written + 8 * 128, out.left.size)
+    assertFalse(e.snapshot.buffering)
+    // One continuous song: no silence spliced in, nothing dropped and nothing replayed.
+    assertContinuous(out, tone.positionFrames)
+  }
+
+  /** STUTTER-FREE-001: a song whose first audio has not arrived yet makes no sound at all until it has. */
+  @Test fun aSongWithNothingDecodedYetStaysSilentRatherThanStuttering() {
+    val tone = Tone(440.0, 10.0)
+    val src = Interruptible(tone).apply { dry = true }
+    val (e, _, out) = engine()
+    e.load("a", src)
+    e.renderQuanta(40)
+    assertEquals(0, out.left.size)
+    assertFalse(out.playing)
+    assertTrue(e.snapshot.buffering)
+    src.dry = false
+    e.renderQuanta(4)
+    assertEquals(4 * 128, out.left.size)
+    assertTrue(out.playing)
+    assertContinuous(out, tone.positionFrames)
+  }
+
+  /** STUTTER-FREE-001: pressing play while the song is still refilling does not start the output on silence. */
+  @Test fun playWhileRefillingWaitsForTheSongsAudio() {
+    val tone = Tone(440.0, 10.0)
+    val src = Interruptible(tone)
+    val (e, _, out) = engine()
+    e.load("a", src)
+    e.renderQuanta(4)
+    src.dry = true
+    e.renderQuanta(8)
+    assertFalse(out.playing)
+    e.pause()
+    e.play()
+    e.renderQuanta(8)
+    assertFalse(out.playing)
+    assertEquals(4 * 128, out.left.size)
+    src.dry = false
+    e.renderQuanta(4)
+    assertTrue(out.playing)
+    assertContinuous(out, tone.positionFrames)
   }
 }

@@ -21,7 +21,7 @@ import kotlin.math.roundToLong
  * This does the same with MediaCodec and the ported [StreamResampler], so the engine's input
  * matches the app's.
  *
- * Decoding runs on its own thread into a bounded ring ([CAPACITY_FRAMES], ~4 s); [read] never
+ * Decoding runs on its own thread into a bounded ring ([SourceBuffering]); [read] never
  * blocks. A seek clears the ring and bumps a generation number, so nothing decoded for the old
  * position can land after it. Seeks are sample-accurate: the extractor jumps to the sync frame at
  * or before the target, and decoded frames before the target are discarded.
@@ -36,13 +36,24 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
   private val trackFormat: MediaFormat
 
   private val lock = Object()
-  private val ringL = FloatArray(CAPACITY_FRAMES)
-  private val ringR = FloatArray(CAPACITY_FRAMES)
+  /** STUTTER-FREE-001: a network song banks far more audio than a file on the device. */
+  private val plan = SourceBuffering.plan(uri.scheme)
+  private val capacity = plan.capacityFrames
+  /** How much must be banked before this song plays; it rises while the link keeps starving. */
+  private val refill = RefillPolicy(plan)
+  private val ringL = FloatArray(capacity)
+  private val ringR = FloatArray(capacity)
   private var head = 0
   private var count = 0
   private var generation = 0
   private var pendingSeek: Long = 0
   private var decodedToEnd = false
+  /**
+   * STUTTER-FREE-001 (the rule RadioRing has always used for radio): the song is filling up and must
+   * not sound yet. It clears once [SourceBuffering.Plan.startFrames] are decoded, and is set again
+   * whenever the ring runs completely dry, so playback resumes in one piece instead of in scraps.
+   */
+  private var priming = true
 
   @Volatile private var failure: Throwable? = null
   @Volatile private var running = true
@@ -79,23 +90,45 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
   }
 
   override val positionFrames: Long get() = synchronized(lock) { position }
-  override val ready: Boolean get() = synchronized(lock) { failure == null && (count >= READY_FRAMES || decodedToEnd) }
+  override val ready: Boolean get() = synchronized(lock) { failure == null && (decodedToEnd || !priming) }
   override val ended: Boolean get() = synchronized(lock) { decodedToEnd && count == 0 }
   override val error: Throwable? get() = failure
 
   override fun read(dst: Array<FloatArray>, offset: Int, frames: Int): Int = synchronized(lock) {
+    // STUTTER-FREE-001: don't play the opening scraps while the ring is still priming. The same
+    // rule holds after a seek or a dry run; short songs decoded to their end are playable as-is.
+    if (priming && !decodedToEnd) return 0
+    // STUTTER-FREE-001: while there is more song coming, hand over a whole request or nothing. Giving
+    // out the last scraps in the ring made the engine pad the rest of the quantum with silence, which
+    // is the dropout the listener hears; refilling first and playing on is what they want instead.
+    if (count < frames && !decodedToEnd) {
+      ranShort()
+      return 0
+    }
     val n = min(frames, count)
     var tail = head
     for (i in 0 until n) {
       dst[0][offset + i] = ringL[tail]
       dst[1][offset + i] = ringR[tail]
-      tail = (tail + 1) % CAPACITY_FRAMES
+      tail = (tail + 1) % capacity
     }
     head = tail
     count -= n
+    if (count == 0 && !decodedToEnd) ranShort()
     position += n
     if (n > 0) lock.notifyAll()
     n
+  }
+
+  /**
+   * STUTTER-FREE-001: playback wanted audio and the ring could not supply it. One escalation per dry
+   * stretch (the flag is only cleared once the song has banked what [RefillPolicy] asks for), so a
+   * link that keeps starving is asked for more each time rather than on every poll.
+   */
+  private fun ranShort() {
+    if (priming) return
+    priming = true
+    refill.ranDry()
   }
 
   override fun seekTo(frame: Long) = synchronized(lock) {
@@ -104,6 +137,8 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
     pendingSeek = target
     head = 0
     count = 0
+    priming = true
+    refill.reset()
     position = target
     decodedToEnd = false
     lock.notifyAll()
@@ -248,19 +283,21 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
   private fun drainResampler(gen: Int): Boolean {
     val rs = resampler ?: return true
     while (running) {
-      val room = synchronized(lock) { if (gen != generation) return true; CAPACITY_FRAMES - count }
+      val room = synchronized(lock) { if (gen != generation) return true; capacity - count }
       if (room < PULL_FRAMES) return false
       val n = rs.pull(pullPlanar, PULL_FRAMES)
       if (n <= 0) return true
       synchronized(lock) {
         if (gen != generation) return true
-        var tail = (head + count) % CAPACITY_FRAMES
+        var tail = (head + count) % capacity
         for (i in 0 until n) {
           ringL[tail] = pullL[i]
           ringR[tail] = pullR[i]
-          tail = (tail + 1) % CAPACITY_FRAMES
+          tail = (tail + 1) % capacity
         }
         count += n
+        refill.filled(count)
+        if (refill.satisfied(count)) priming = false
         lock.notifyAll()
       }
     }
@@ -272,10 +309,6 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
   }
 
   companion object {
-    /** ~4 s at 48 kHz: plenty for a GC pause or a slow storage read, small enough to seek cheaply. */
-    const val CAPACITY_FRAMES = 4 * 48000
-    /** A song counts as ready once ~250 ms is buffered (or it is shorter than that and fully decoded). */
-    const val READY_FRAMES = 12000
     private const val PULL_FRAMES = 4096
     private const val TIMEOUT_US = 5_000L
     // AudioFormat.ENCODING_PCM_24BIT_PACKED / ENCODING_PCM_32BIT (API 31), by value so minSdk 26 compiles.
