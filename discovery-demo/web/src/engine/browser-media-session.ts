@@ -32,6 +32,8 @@ export interface BrowserMediaHandlers {
   seek?: (ms: number) => void;
   next?: () => void;
   prev?: () => void;
+  /** The live playhead in ms, read when Previous is pressed. The published positionMs can lag by up to a second. */
+  getPositionMs?: () => number | undefined;
 }
 
 /** The Android engine's Previous threshold (EnginePlayer.RESTART_THRESHOLD_MS), kept equal for parity. */
@@ -92,7 +94,8 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
     // BROWSER-MEDIA-PREV-001: as the Android engine does (EnginePlayer RESTART_THRESHOLD_MS), more than 3 s into a
     // song the OS Previous key restarts it; earlier it goes back a song.
     previoustrack: () => {
-      if ((state.positionMs ?? 0) > RESTART_THRESHOLD_MS && handlers.seek) handlers.seek(0);
+      const ms = handlers.getPositionMs?.() ?? state.positionMs ?? 0;
+      if (ms > RESTART_THRESHOLD_MS && handlers.seek) handlers.seek(0);
       else handlers.prev?.();
     },
     nexttrack: () => handlers.next?.(),

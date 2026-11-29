@@ -9,6 +9,7 @@ import { act, createElement } from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
+import { resetBrowserMediaForTests, setBrowserMediaHandlers } from './engine/browser-media-session';
 
 const { held, readyUrls } = vi.hoisted(() => ({
   held: new Set<string>(),
@@ -124,6 +125,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup(); resetEngineForTests(); vi.unstubAllGlobals();
   delete (navigator as unknown as { mediaSession?: unknown }).mediaSession;
+  // The native-session test installs the Android bridge; clear it so later tests see the browser session.
+  delete (window as unknown as { AirwaveNative?: unknown }).AirwaveNative;
 });
 
 it('publishes the playhead to the OS session when the playing deck advances', async () => {
@@ -162,4 +165,37 @@ it('publishes the playhead to the Android native session when its deck advances'
 
   const last = JSON.parse(nativeCalls.at(-1) ?? '{}') as { state?: { positionMs?: number } };
   expect(last.state?.positionMs, 'the native session last heard position').toBeCloseTo(10_000, -2);
+});
+
+it('restarts a song whose playhead is past 3 s, even when the published position still reads under 3 s', async () => {
+  readyUrls.set('one', SRC);
+  held.add(SRC);
+  render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await settle();
+  const deck = document.querySelector('audio') as HTMLAudioElement;
+  expect(deck?.getAttribute('src')).toBe(LOCAL);
+
+  // The first timeupdate at 2.9 s publishes the playhead.
+  deck.currentTime = 2.9;
+  act(() => { deck.dispatchEvent(new Event('timeupdate')); });
+  await settle();
+  // The playhead reaches 3.4 s within the same second. The ~1 s throttle skips this publish.
+  deck.currentTime = 3.4;
+  act(() => { deck.dispatchEvent(new Event('timeupdate')); });
+  await settle();
+  expect(positions.at(-1) ?? -1, 'precondition: published position still reads under 3 s').toBeCloseTo(2.9, 1);
+
+  // The app's own Previous (App.goPrev) is the one that would go back a song; spy on it.
+  const prev = vi.fn();
+  const seek = vi.fn();
+  setBrowserMediaHandlers({ prev, seek });
+  // The OS Previous key, pressed with the live playhead at 3.4 s, must restart the song, not go back a song.
+  const session = navigator.mediaSession as unknown as { handlers: Record<string, () => void> };
+  session.handlers.previoustrack?.();
+  await settle();
+
+  expect(prev, 'Previous at 3.4 s went back a song instead of restarting').not.toHaveBeenCalled();
+  expect(seek, 'the restart goes through the seek handler to 0').toHaveBeenCalledWith(0);
+  resetBrowserMediaForTests();
 });

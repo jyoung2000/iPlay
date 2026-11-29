@@ -1065,6 +1065,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       play: () => { if (!isPlayingNow()) toggle(); },
       pause: () => { if (isPlayingNow()) toggle(); },
       seek: (ms) => seek(Math.max(0, ms) / 1000),
+      // The live playhead, read at key-press time (the published positionMs can lag up to a second).
+      getPositionMs: () => (native || mode === 'full' || !audio.current ? undefined : audio.current.currentTime * 1000),
     });
   });
   /**

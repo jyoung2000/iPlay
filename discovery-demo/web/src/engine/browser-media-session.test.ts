@@ -56,6 +56,54 @@ describe('OS Previous key (BROWSER-MEDIA-PREV-001)', () => {
     expect(seek).not.toHaveBeenCalled();
   });
 
+  it('reads the live playhead from the getter, not the throttled published position', () => {
+    const { prev, seek } = wire();
+    setBrowserMediaHandlers({ getPositionMs: () => 3_400 });
+    applyBrowserMediaState({ hasTrack: true, playing: true, title: 'A', positionMs: 2_900, durationMs: 240_000 });
+    session.handlers.previoustrack?.();
+    expect(seek).toHaveBeenCalledWith(0);
+    expect(prev).not.toHaveBeenCalled();
+  });
+
+  it('goes back a song when the live playhead is under 3 s, even if the published one is over', () => {
+    const { prev, seek } = wire();
+    setBrowserMediaHandlers({ getPositionMs: () => 1_000 });
+    applyBrowserMediaState({ hasTrack: true, playing: true, title: 'A', positionMs: 66_000, durationMs: 240_000 });
+    session.handlers.previoustrack?.();
+    expect(prev).toHaveBeenCalledTimes(1);
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('goes back a song at exactly 3000 ms live (strict threshold)', () => {
+    const { prev, seek } = wire();
+    setBrowserMediaHandlers({ getPositionMs: () => 3_000 });
+    applyBrowserMediaState({ hasTrack: true, playing: true, title: 'A', positionMs: 66_000, durationMs: 240_000 });
+    session.handlers.previoustrack?.();
+    expect(prev).toHaveBeenCalledTimes(1);
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('a getter that reports nothing falls back to the published position', () => {
+    const { prev, seek } = wire();
+    setBrowserMediaHandlers({ getPositionMs: () => undefined });
+    applyBrowserMediaState({ hasTrack: true, playing: true, title: 'A', positionMs: 66_000, durationMs: 240_000 });
+    session.handlers.previoustrack?.();
+    expect(seek).toHaveBeenCalledWith(0);
+    expect(prev).not.toHaveBeenCalled();
+  });
+
+  it('a later merge (next/prev) keeps the registered getter', () => {
+    const { seek } = wire();
+    setBrowserMediaHandlers({ getPositionMs: () => 5_000 });
+    const next = vi.fn();
+    const prevLater = vi.fn();
+    setBrowserMediaHandlers({ next, prev: prevLater });
+    applyBrowserMediaState({ hasTrack: true, playing: true, title: 'A', positionMs: 0, durationMs: 240_000 });
+    session.handlers.previoustrack?.();
+    expect(seek).toHaveBeenCalledWith(0);
+    expect(prevLater).not.toHaveBeenCalled();
+  });
+
   it('goes back a song when no seek handler is wired', () => {
     const prev = vi.fn();
     setBrowserMediaHandlers({ prev });
