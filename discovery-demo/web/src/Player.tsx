@@ -26,6 +26,7 @@ import { pickStream } from './engine/stream-pick';
 import { startHls } from './engine/hls';
 import { downloadsAvailable, playbackActive } from './engine/downloads';
 import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineRev, engineSend, engineSong, engineState, markEngineEvent, subscribeEngineState, type EngineState } from './engine/native-engine';
 import { queueAudio } from './engine/queue-audio';
 import { songSources } from './engine/song-sources';
@@ -1004,6 +1005,16 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
       });
     }
+    // BROWSER-MEDIA-001: the OS controls' play state and position, on Windows and other browsers.
+    if (browserMediaAvailable()) {
+      const el = active ?? deckA.current ?? deckB.current;
+      applyBrowserMediaState({
+        hasTrack: Boolean(playing),
+        playing: playingNow,
+        positionMs: Math.round(((el?.currentTime ?? cur) || 0) * 1000),
+        durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
+      });
+    }
   });
   useEffect(() => () => playbackActive(false), []);
   useEffect(() => {
@@ -1042,6 +1053,16 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       pause: () => { if (isPlayingNow()) toggle(); },
       seek: (ms) => seek(Math.max(0, ms) / 1000),
       volume: (v) => volumeStore.set(v),
+    });
+  });
+  // BROWSER-MEDIA-001: play/pause/seek from the OS controls, on Windows and other browsers.
+  useEffect(() => {
+    if (!browserMediaAvailable()) return;
+    const isPlayingNow = () => native ? !paused : mode === 'full' ? yt.current?.getPlayerState() === 1 : Boolean(audio.current && !audio.current.paused);
+    setBrowserMediaHandlers({
+      play: () => { if (!isPlayingNow()) toggle(); },
+      pause: () => { if (isPlayingNow()) toggle(); },
+      seek: (ms) => seek(Math.max(0, ms) / 1000),
     });
   });
   /**

@@ -36,6 +36,7 @@ import { MAX_ARTIST_RUN } from './engine/artist-variety';
 import { phoneWait } from './engine/native-http';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineSend, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
@@ -1227,6 +1228,22 @@ export function App() {
       once: discoverShuffle,
     });
   }, [playing, activeItems, playingKey, Boolean(nextStep), Boolean(prevStep), shuffle, repeat, readySignature, playingLiked, playingDisliked, discoverShuffle, heardOnRecord]);
+  // BROWSER-MEDIA-001: Windows and other browsers get the track on the OS media controls (inert on Android).
+  useEffect(() => {
+    if (!browserMediaAvailable()) return;
+    applyBrowserMediaState({
+      hasTrack: Boolean(playing),
+      title: playing?.track.title ?? 'jPlay',
+      artist: playing ? artistOf(playing.track) : '',
+      album: playing?.track.album ?? null,
+      artwork: playing?.track.artwork ?? null,
+      durationMs: playing?.track.duration ? Math.round(playing.track.duration * 1000) : -1,
+    });
+  }, [playing]);
+  useEffect(() => {
+    if (!browserMediaAvailable()) return;
+    setBrowserMediaHandlers({ next: () => goNext(true), prev: goPrev });
+  });
   useEffect(() => {
     if (!mediaNativeAvailable()) return;
     pushMediaLibrary(
