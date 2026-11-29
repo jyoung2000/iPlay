@@ -329,8 +329,25 @@ class AudioEngine(
       interleaved[2 * i] = out[0][i]
       interleaved[2 * i + 1] = out[1][i]
     }
-    output.write(interleaved, frames)
+    writeAll(frames)
     publish()
+  }
+
+  /**
+   * STUTTER-FREE-002: the output accepts only what fits (AudioTrack.write returns the frames it took,
+   * and a near-full buffer takes fewer than offered). The count was ignored, so the rest of the chunk
+   * was dropped and the listener heard a skip. Offer the remainder again, front-aligning what is left.
+   * pause/flush/seek all arrive as commands drained on this thread, so none can cut in here; a write
+   * that accepts nothing can make no progress, so stop and let the next loop re-check the state.
+   */
+  private fun writeAll(frames: Int) {
+    var remaining = frames
+    while (remaining > 0) {
+      val n = output.write(interleaved, remaining)
+      if (n <= 0 || n > remaining) break
+      remaining -= n
+      if (remaining > 0) System.arraycopy(interleaved, n * 2, interleaved, 0, remaining * 2)
+    }
   }
 
   private fun renderQuantum(offset: Int): Boolean {

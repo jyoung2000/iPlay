@@ -65,14 +65,18 @@ class AudioEngineTest {
     assertTrue("the resumed audio is audible", tail.maxOf { abs(it) } > 0.05)
   }
 
-  private class Capture : AudioOutput {
+  private class Capture(private val cap: Int = Int.MAX_VALUE) : AudioOutput {
     override val sampleRate = 48000
     val left = ArrayList<Float>()
     var playing = false
     var flushes = 0
+    var writes = 0
+    /** Accepts at most [cap] frames per call, as a real output does when its buffer is nearly full. */
     override fun write(interleaved: FloatArray, frames: Int): Int {
-      for (i in 0 until frames) left += interleaved[2 * i]
-      return frames
+      val n = min(cap, frames)
+      writes++
+      for (i in 0 until n) left += interleaved[2 * i]
+      return n
     }
     override fun play() { playing = true }
     override fun pause() { playing = false; pausedWithPending += pending }
@@ -185,6 +189,28 @@ class AudioEngineTest {
     eng.load("two", Tone(660.0, 1.0))
     eng.renderQuanta(1)
     assertEquals("the next song's load had nothing of the last one to throw away", 0L, out.lostToFlush)
+  }
+
+  /**
+   * STUTTER-FREE-002: an output takes only what fits, so a chunk can be accepted in pieces. The engine
+   * ignored the accepted count and moved on, dropping the rest of the chunk: an audible skip roughly
+   * every chunk, and the song ended early because frames it had rendered were never heard.
+   */
+  @Test fun aChunkTheOutputTakesInPiecesIsWrittenWholeNotDropped() {
+    val out = Capture(cap = 200) // under one 1024-frame chunk, so every chunk needs several writes
+    val (eng, ev, _) = engine(out = out)
+    eng.load("one", Tone(440.0, 2.0))
+    eng.renderQuanta(quantaFor(3.0))
+    // Every rendered frame reached the output. Note the engine's own accounting cannot see this: it
+    // reports the song fully heard either way, which is why the drop was inaudible to the tests.
+    assertEquals("no frames dropped", 96000L, out.left.size.toLong())
+    assertTrue("the chunk was taken in pieces, so the retry is what carried it", out.writes > 96000 / 200)
+    // And what arrived is continuous music: a missing piece of every chunk would still look loud in
+    // RMS, so check the 440 Hz line survives from start to end.
+    assertTrue("continuous tone at the start", toneLevel(out, 440.0, 0.1, 0.6) > 0.25)
+    assertTrue("continuous tone at the end", toneLevel(out, 440.0, 1.4, 1.9) > 0.25)
+    assertEquals(listOf("ended:one"), ev.log)
+    assertEquals("the whole song was heard", listOf(AudioEngine.Heard("one", 96000, 96000)), ev.heard)
   }
 
   @Test fun anOutputThatNeverEmptiesCannotHoldTheEndForEver() {
