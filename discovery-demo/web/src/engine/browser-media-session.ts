@@ -34,6 +34,9 @@ export interface BrowserMediaHandlers {
   prev?: () => void;
 }
 
+/** The Android engine's Previous threshold (EnginePlayer.RESTART_THRESHOLD_MS), kept equal for parity. */
+const RESTART_THRESHOLD_MS = 3000;
+
 let state: BrowserMediaState = {};
 let handlers: BrowserMediaHandlers = {};
 
@@ -86,7 +89,12 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
   const on: Record<Action, (details?: { seekTime?: number }) => void> = {
     play: () => handlers.play?.(),
     pause: () => handlers.pause?.(),
-    previoustrack: () => handlers.prev?.(),
+    // BROWSER-MEDIA-PREV-001: as the Android engine does (EnginePlayer RESTART_THRESHOLD_MS), more than 3 s into a
+    // song the OS Previous key restarts it; earlier it goes back a song.
+    previoustrack: () => {
+      if ((state.positionMs ?? 0) > RESTART_THRESHOLD_MS && handlers.seek) handlers.seek(0);
+      else handlers.prev?.();
+    },
     nexttrack: () => handlers.next?.(),
     seekto: (details) => {
       const t = details?.seekTime;
