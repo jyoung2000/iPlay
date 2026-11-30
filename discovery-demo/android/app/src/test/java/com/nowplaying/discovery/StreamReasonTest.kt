@@ -80,6 +80,8 @@ class StreamReasonTest {
     val ageLine = "ERROR: [youtube] KavaUJxnNVU: Sign in to confirm your age. This video may be inappropriate for some users."
     assertTrue(isYouTubeAgeFailure(url, ageLine))
     assertTrue(isYouTubeAgeFailure("https://youtu.be/KavaUJxnNVU", ageLine))
+    assertTrue(isYouTubeAgeFailure("https://m.youtube.com/watch?v=KavaUJxnNVU", ageLine))
+    assertTrue(isYouTubeAgeFailure("https://www.youtube.com/watch?v=KavaUJxnNVU", ageLine))
     assertFalse(isYouTubeAgeFailure("https://soundcloud.com/artist/track", "ERROR: [soundcloud] 1: Sign in to confirm your age"))
     assertFalse(isYouTubeAgeFailure(url, "WARNING: [youtube] x: Sign in to confirm your age\nERROR: [youtube] x: HTTP Error 403: Forbidden"))
     assertFalse(isYouTubeAgeFailure(url, "WARNING: [youtube] x: Sign in to confirm your age"))

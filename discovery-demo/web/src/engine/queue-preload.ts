@@ -73,7 +73,16 @@ const CAPACITY_INTERVAL = 30_000;
 const MIN_HEADROOM = 16 * 1024 * 1024;
 // First retry is immediate; persistent failures back off briefly, never for minutes.
 const RETRY_DELAYS = [0, 2500, 5000, 15_000, 30_000];
-const rejectedLink = (error: string | null) => /requested format.*not available|video unavailable|video has been removed|private video|not available in your country/i.test(error ?? '');
+/**
+ * A link the source will refuse however many times it is asked, so the loader stops asking and goes
+ * looking for another upload of the song (SOURCE-SWAP-001).
+ *
+ * AGE-FALLBACK-001: "Sign in to confirm your age" belongs here. YouTube refuses an age-gated song to
+ * every signed-out player client, so retrying is certain to fail and the listener would simply never
+ * hear the song. Treated as a rejection, the gated link is dropped at once and the chain reaches a
+ * public upload of the same recording instead, with nothing to sign into and nothing to configure.
+ */
+const rejectedLink = (error: string | null) => /requested format.*not available|video unavailable|video has been removed|private video|not available in your country|confirm your age|inappropriate for some users/i.test(error ?? '');
 /**
  * Failed attempts on one link before the loader asks for a different source (SOURCE-SWAP-001).
  * Two, so a single flaky download does not throw away a good source, but a dead one is not retried

@@ -47,6 +47,13 @@ export function parseTags(list: string | null | undefined): string[] {
   return out;
 }
 
+/** Drop a trailing "(@handle)" from a SoundCloud display name, keeping the name itself. */
+export function stripHandle(name: string): string {
+  const raw = String(name ?? '').trim();
+  const cut = raw.replace(/\s*[([]\s*@[^)\]]*[)\]]\s*$/, '').trim();
+  return cut || raw;
+}
+
 export class SoundCloud {
   readonly name = 'soundcloud';
   readonly label = 'SoundCloud';
@@ -132,7 +139,11 @@ export class SoundCloud {
   }
 
   toTrack(e: Json): Track {
-    const userName: string = e.user?.username ?? '';
+    // SC-HANDLE-001: a SoundCloud display name often carries the uploader's own handle, as in
+    // "Tooly?(@walkinghardt)". Folded whole, that handle is part of the artist name, so identity
+    // matching finds no shared artist with the same recording on another service and a playable
+    // upload is rejected. The handle is dropped only when a name remains without it.
+    const userName: string = stripHandle(e.user?.username ?? '');
     const publisher: string = e.publisher_metadata?.artist ?? '';
     let artist = publisher || userName;
     let title: string = e.title ?? '';

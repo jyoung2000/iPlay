@@ -564,6 +564,22 @@ it('asks for a different source after one link keeps failing', async () => {
   r.loader.dispose();
 });
 
+/**
+ * AGE-FALLBACK-001 — an age-gated YouTube link is refused to every signed-out player client, so the
+ * loader must go looking for another upload at once rather than spending its retries on a link that
+ * can never work. Measured on a real gated recording: yt-dlp's default, visionos, tv_embedded,
+ * web_embedded, android_vr, mweb, tv and ios clients were all refused with this message.
+ */
+it('asks for a different source on the first age-verification failure', async () => {
+  const r = rig();
+  r.loader.update(tracks(1)); await tick();
+  r.fail('url:t0', 'ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.');
+  await vi.advanceTimersByTimeAsync(8000);
+  const exclusions = r.resolve.mock.calls.map(c => c[2]).filter((x): x is readonly string[] => !!x);
+  expect(exclusions.at(-1)).toContain('url:t0'); // one failure is enough: the gate will not open
+  r.loader.dispose();
+});
+
 it('keeps using a link that works and never asks for an alternative', async () => {
   const r = rig();
   r.loader.update(tracks(1)); await tick();

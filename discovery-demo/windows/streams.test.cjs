@@ -193,6 +193,8 @@ test("isYouTubeAgeFailure: only YouTube's own terminal age error counts", () => 
   const ageLine = 'ERROR: [youtube] KavaUJxnNVU: Sign in to confirm your age. This video may be inappropriate for some users.';
   assert.equal(isYouTubeAgeFailure(YT, ageLine), true);
   assert.equal(isYouTubeAgeFailure('https://youtu.be/KavaUJxnNVU', ageLine), true);
+  assert.equal(isYouTubeAgeFailure('https://m.youtube.com/watch?v=KavaUJxnNVU', ageLine), true);
+  assert.equal(isYouTubeAgeFailure('https://www.youtube.com/watch?v=KavaUJxnNVU', ageLine), true);
   assert.equal(isYouTubeAgeFailure('https://soundcloud.com/artist/track', 'ERROR: [soundcloud] 1: Sign in to confirm your age'), false);
   assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age\nERROR: [youtube] x: HTTP Error 403: Forbidden'), false);
   assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age'), false);
