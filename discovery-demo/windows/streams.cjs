@@ -40,6 +40,26 @@ function isAgeRestricted(text) {
   return /confirm your age|inappropriate for some users/i.test(t) && !/not a bot/i.test(t);
 }
 
+/** True for a YouTube or youtu.be link: the only source whose age message means this reason. */
+function isYouTubeUrl(raw) {
+  let host;
+  try { host = new URL(String(raw)).hostname.toLowerCase(); } catch { return false; }
+  return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com');
+}
+
+/** The line yt-dlp ended on: its last ERROR line, else its last line that is not a WARNING. */
+function terminalLine(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const errors = lines.filter((l) => /^ERROR:/.test(l));
+  return (errors.length ? errors[errors.length - 1] : lines.filter((l) => !/^WARNING:/.test(l)).pop()) || '';
+}
+
+/** True only when YouTube itself ended the attempt with an age-verification message. */
+function isYouTubeAgeFailure(url, stderr) {
+  const last = terminalLine(stderr);
+  return isYouTubeUrl(url) && isAgeRestricted(last);
+}
+
 /** yt-dlp's arguments: name the best progressive audio file, print it as JSON, download nothing. */
 function streamArgs(url) {
   return ['--ignore-config', '--no-colors', '--no-cache-dir', '--no-playlist', '--no-warnings', '-f', 'bestaudio[protocol=https]/bestaudio[protocol=http]/best[protocol=https]/best[protocol=http]', '--print', '%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j', '--', url];
@@ -125,7 +145,7 @@ function createStreams(cfg) {
         clearTimeout(timer);
         if (code !== 0) {
           const failure = new Error(String(err).split(/\r?\n/).reverse().find((l) => /error/i.test(l))?.slice(0, 300) || `yt-dlp stopped (${code}).`);
-          if (isAgeRestricted(String(err))) failure.reason = 'age-verification';
+          if (isYouTubeAgeFailure(url, String(err))) failure.reason = 'age-verification';
           return reject(failure);
         }
         try { resolve(parseStream(out)); } catch (e) { reject(e); }
@@ -181,4 +201,4 @@ function createStreams(cfg) {
   return { resolve, serve, streamable };
 }
 
-module.exports = { createStreams, streamArgs, parseStream, streamable, isAgeRestricted };
+module.exports = { createStreams, streamArgs, parseStream, streamable, isAgeRestricted, isYouTubeAgeFailure };

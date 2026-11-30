@@ -64,11 +64,25 @@ class StreamCache(
   /** Remember that a run for this link is in flight, so nothing starts a second one. */
   @Synchronized
   fun claim(url: String, at: Long) {
-    if (entries[url]?.stream != null) return
+    val held = entries[url]
+    if (held?.stream != null) return
+    if (held != null && ageHeld(held, at)) return
     entries.remove(url)
     entries[url] = Entry(at, null, null)
     while (entries.size > max) entries.remove(entries.keys.first())
   }
+
+  /** Check and claim in one step, so a failure stored meanwhile cannot be erased by this claim. */
+  @Synchronized
+  fun tryClaim(url: String, at: Long): Boolean {
+    if (!shouldWarm(url, at)) return false
+    claim(url, at)
+    return true
+  }
+
+  /** An age-verification failure still inside its window. */
+  private fun ageHeld(entry: Entry, at: Long): Boolean =
+    entry.failed && entry.reason == FailReason.AGE_VERIFICATION && at - entry.at < failureTtlMs
 
   /** True when this link is worth a yt-dlp run right now: no good answer and none in flight. */
   @Synchronized

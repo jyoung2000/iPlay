@@ -31,6 +31,19 @@ private val BOT_SIGNAL = Regex("not a bot", RegexOption.IGNORE_CASE)
 fun isAgeRestricted(text: String?): Boolean =
   text != null && AGE_SIGNAL.containsMatchIn(text) && !BOT_SIGNAL.containsMatchIn(text)
 
+/** The line yt-dlp ended on: its last ERROR line, else its last line that is not a WARNING. */
+fun terminalLine(text: String?): String {
+  val lines = text.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+  return lines.lastOrNull { it.startsWith("ERROR:") } ?: lines.lastOrNull { !it.startsWith("WARNING:") }.orEmpty()
+}
+
+/** True only when a YouTube link ended with YouTube's own age-verification error. */
+fun isYouTubeAgeFailure(url: String, text: String?): Boolean {
+  val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
+  val youtube = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+  return youtube && isAgeRestricted(terminalLine(text))
+}
+
 /**
  * The attempts' verdict: a success wins even after an age failure; otherwise the failure is an age
  * failure when any attempt reported one.
@@ -144,6 +157,8 @@ object Streams {
 
   private fun resolveNow(url: String): Stream? {
     cache.get(url, System.currentTimeMillis())?.let { return it }
+    // A recent age-verification failure is answered without starting another yt-dlp run.
+    if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
     val outcomes = mutableListOf<AttemptOutcome>()
     for (clients in YtdlpClients.attempts(url)) {
       val t0 = System.nanoTime()
@@ -153,7 +168,7 @@ object Streams {
         for ((k, v) in options(clients)) if (v == null) r.addOption(k) else r.addOption(k, v)
         parse(YoutubeDL.getInstance().execute(r).out)
       }.onFailure {
-        age = isAgeRestricted(it.message)
+        age = isYouTubeAgeFailure(url, it.message)
         Log.w(TAG, "no stream (${clients ?: "defaults"}): ${it.message?.take(200)}")
       }.getOrNull()
       Log.i(TAG, "resolve ${if (found != null) "ok" else "failed"} in ${(System.nanoTime() - t0) / 1_000_000} ms (${clients ?: "defaults"})")
@@ -186,8 +201,7 @@ object Streams {
     val link = url ?: return
     if (!streamable(link)) return
     val at = System.currentTimeMillis()
-    if (!cache.shouldWarm(link, at)) return
-    cache.claim(link, at)
+    if (!cache.tryClaim(link, at)) return
     runCatching {
       warmers.execute {
         // The claim was taken before queueing, so this is the run it stands for; a tap meanwhile

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createStreams, streamArgs, parseStream, streamable, isAgeRestricted } = require('./streams.cjs');
+const { createStreams, streamArgs, parseStream, streamable, isAgeRestricted, isYouTubeAgeFailure } = require('./streams.cjs');
 
 const YT = 'https://music.youtube.com/watch?v=KavaUJxnNVU';
 // The shape yt-dlp printed for that song on 2026-11-10 (link shortened).
@@ -187,6 +187,27 @@ test('serves the source\u2019s bytes at the app origin, passing the range and yt
   // A malformed range is not forwarded.
   await s.serve(req('bytes=0-3, 9-'), YT);
   assert.equal(seen[1].init.headers.Range, undefined);
+});
+
+test("isYouTubeAgeFailure: only YouTube's own terminal age error counts", () => {
+  const ageLine = 'ERROR: [youtube] KavaUJxnNVU: Sign in to confirm your age. This video may be inappropriate for some users.';
+  assert.equal(isYouTubeAgeFailure(YT, ageLine), true);
+  assert.equal(isYouTubeAgeFailure('https://youtu.be/KavaUJxnNVU', ageLine), true);
+  assert.equal(isYouTubeAgeFailure('https://soundcloud.com/artist/track', 'ERROR: [soundcloud] 1: Sign in to confirm your age'), false);
+  assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age\nERROR: [youtube] x: HTTP Error 403: Forbidden'), false);
+  assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age'), false);
+  assert.equal(isYouTubeAgeFailure(YT, null), false);
+});
+
+test('a SoundCloud age message never sets the reason; a YouTube warning then a final 403 does not either', async () => {
+  const sc = await createStreams({ toolsDir: 'C:/tools', spawnImpl: failingSpawn('ERROR: [soundcloud] 1: Sign in to confirm your age\\n'), log: () => {} }).serve(req(), 'https://soundcloud.com/artist/track');
+  assert.equal(sc.status, 404);
+  assert.equal(sc.headers.get('x-stream-error'), null);
+  assert.match(await sc.text(), /confirm your age/);
+  const w = await createStreams({ toolsDir: 'C:/tools', spawnImpl: failingSpawn('WARNING: [youtube] KavaUJxnNVU: Sign in to confirm your age\\nERROR: [youtube] KavaUJxnNVU: HTTP Error 403: Forbidden\\n'), log: () => {} }).serve(req(), YT);
+  assert.equal(w.status, 404);
+  assert.equal(w.headers.get('x-stream-error'), null);
+  assert.match(await w.text(), /403/);
 });
 
 test('an expired link is asked for afresh; a refused link is a 404 the page falls back from', async () => {

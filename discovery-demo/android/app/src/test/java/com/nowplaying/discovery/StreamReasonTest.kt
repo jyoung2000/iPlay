@@ -76,6 +76,32 @@ class StreamReasonTest {
     assertEquals(StreamResult.Failed(FailReason.AGE_VERIFICATION), decide(listOf(AttemptOutcome.Other, AttemptOutcome.Age)))
   }
 
+  @Test fun onlyYouTubesOwnTerminalAgeErrorIsAge() {
+    val ageLine = "ERROR: [youtube] KavaUJxnNVU: Sign in to confirm your age. This video may be inappropriate for some users."
+    assertTrue(isYouTubeAgeFailure(url, ageLine))
+    assertTrue(isYouTubeAgeFailure("https://youtu.be/KavaUJxnNVU", ageLine))
+    assertFalse(isYouTubeAgeFailure("https://soundcloud.com/artist/track", "ERROR: [soundcloud] 1: Sign in to confirm your age"))
+    assertFalse(isYouTubeAgeFailure(url, "WARNING: [youtube] x: Sign in to confirm your age\nERROR: [youtube] x: HTTP Error 403: Forbidden"))
+    assertFalse(isYouTubeAgeFailure(url, "WARNING: [youtube] x: Sign in to confirm your age"))
+    assertFalse(isYouTubeAgeFailure(url, null))
+  }
+
+  @Test fun aClaimCannotEraseAnAgeReasonInsideItsWindow() {
+    val cache = StreamCache(failureTtlMs = 1_000)
+    cache.putFailure(url, at = 0, reason = FailReason.AGE_VERIFICATION)
+    cache.claim(url, at = 10)
+    assertEquals(FailReason.AGE_VERIFICATION, cache.failureReason(url, at = 20))
+  }
+
+  @Test fun aWarmRacingAnAgeFailureLeavesTheAgeReasonInPlace() {
+    val cache = StreamCache(failureTtlMs = 1_000)
+    assertTrue(cache.tryClaim(url, at = 0))
+    cache.putFailure(url, at = 5, reason = FailReason.AGE_VERIFICATION)
+    assertFalse(cache.tryClaim(url, at = 6))
+    cache.putFailure(url, at = 7, reason = FailReason.OTHER)
+    assertEquals(FailReason.AGE_VERIFICATION, cache.failureReason(url, at = 8))
+  }
+
   @Test fun everyAttemptFailingWithoutAgeIsOther() {
     assertEquals(StreamResult.Failed(FailReason.OTHER), decide(listOf(AttemptOutcome.Other, AttemptOutcome.Other)))
     assertEquals(StreamResult.Failed(FailReason.OTHER), decide(emptyList()))
