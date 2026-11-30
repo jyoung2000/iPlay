@@ -34,6 +34,12 @@ function streamable(raw) {
   return urlAllowedFor('yt-dlp', raw);
 }
 
+/** True for YouTube's explicit age-verification failure; the generic "not a bot" challenge is not one. */
+function isAgeRestricted(text) {
+  const t = String(text || '');
+  return /confirm your age|inappropriate for some users/i.test(t) && !/not a bot/i.test(t);
+}
+
 /** yt-dlp's arguments: name the best progressive audio file, print it as JSON, download nothing. */
 function streamArgs(url) {
   return ['--ignore-config', '--no-colors', '--no-cache-dir', '--no-playlist', '--no-warnings', '-f', 'bestaudio[protocol=https]/bestaudio[protocol=http]/best[protocol=https]/best[protocol=http]', '--print', '%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j', '--', url];
@@ -117,7 +123,11 @@ function createStreams(cfg) {
       child.on('error', (e) => { clearTimeout(timer); reject(e); });
       child.on('close', (code) => {
         clearTimeout(timer);
-        if (code !== 0) return reject(new Error(String(err).split(/\r?\n/).reverse().find((l) => /error/i.test(l))?.slice(0, 300) || `yt-dlp stopped (${code}).`));
+        if (code !== 0) {
+          const failure = new Error(String(err).split(/\r?\n/).reverse().find((l) => /error/i.test(l))?.slice(0, 300) || `yt-dlp stopped (${code}).`);
+          if (isAgeRestricted(String(err))) failure.reason = 'age-verification';
+          return reject(failure);
+        }
         try { resolve(parseStream(out)); } catch (e) { reject(e); }
       });
     });
@@ -145,7 +155,9 @@ function createStreams(cfg) {
     try {
       s = await resolve(sourceUrl);
     } catch (e) {
-      return new Response(String(e && e.message || e), { status: 404, headers: { 'content-type': 'text/plain' } });
+      const headers = { 'content-type': 'text/plain' };
+      if (e && e.reason === 'age-verification') headers['x-stream-error'] = 'age-verification';
+      return new Response(String(e && e.message || e), { status: 404, headers });
     }
     const range = req.headers.get('range');
     const headers = { ...s.headers, ...(range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {}) };
@@ -169,4 +181,4 @@ function createStreams(cfg) {
   return { resolve, serve, streamable };
 }
 
-module.exports = { createStreams, streamArgs, parseStream, streamable };
+module.exports = { createStreams, streamArgs, parseStream, streamable, isAgeRestricted };

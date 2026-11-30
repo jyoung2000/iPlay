@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createStreams, streamArgs, parseStream, streamable } = require('./streams.cjs');
+const { createStreams, streamArgs, parseStream, streamable, isAgeRestricted } = require('./streams.cjs');
 
 const YT = 'https://music.youtube.com/watch?v=KavaUJxnNVU';
 // The shape yt-dlp printed for that song on 2026-11-10 (link shortened).
@@ -25,6 +25,16 @@ function fakeSpawn(stdout, code = 0, calls = []) {
       else child.stderr.emit('data', 'ERROR: [youtube] KavaUJxnNVU: Video unavailable\n');
       child.emit('close', code);
     });
+    return child;
+  };
+}
+function failingSpawn(stderr) {
+  return () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => { child.stderr.emit('data', stderr); child.emit('close', 1); });
     return child;
   };
 }
@@ -126,6 +136,33 @@ test('a failed lookup is not remembered, and its reason is kept and logged', asy
   assert.equal(calls.length, 3);
   await assert.rejects(s.resolve('https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl'), /Not a link this app streams/);
   assert.equal(calls.length, 3);
+});
+
+test('isAgeRestricted: explicit age verification only, never the bot challenge', () => {
+  assert.equal(isAgeRestricted('ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.'), true);
+  assert.equal(isAgeRestricted('This video may be inappropriate for some users'), true);
+  assert.equal(isAgeRestricted('ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot'), false);
+  assert.equal(isAgeRestricted("Sign in to confirm you're not a bot. confirm your age"), false);
+  assert.equal(isAgeRestricted('ERROR: Video unavailable'), false);
+  assert.equal(isAgeRestricted(''), false);
+  assert.equal(isAgeRestricted(null), false);
+});
+
+test('an age-verification failure is a 404 carrying x-stream-error; no other failure carries it', async () => {
+  const age = 'ERROR: [youtube] KavaUJxnNVU: Sign in to confirm your age. This video may be inappropriate for some users.\n';
+  const bot = "ERROR: [youtube] KavaUJxnNVU: Sign in to confirm you're not a bot. Use --cookies-from-browser\n";
+  const a = await createStreams({ toolsDir: 'C:/tools', spawnImpl: failingSpawn(age), log: () => {} }).serve(req(), YT);
+  assert.equal(a.status, 404);
+  assert.equal(a.headers.get('x-stream-error'), 'age-verification');
+  assert.equal(a.headers.get('content-type'), 'text/plain');
+  assert.match(await a.text(), /confirm your age/);
+  const b = await createStreams({ toolsDir: 'C:/tools', spawnImpl: failingSpawn(bot), log: () => {} }).serve(req(), YT);
+  assert.equal(b.status, 404);
+  assert.equal(b.headers.get('x-stream-error'), null);
+  const c = await createStreams({ toolsDir: 'C:/tools', spawnImpl: fakeSpawn('', 1), log: () => {} }).serve(req(), YT);
+  assert.equal(c.status, 404);
+  assert.equal(c.headers.get('x-stream-error'), null);
+  assert.match(await c.text(), /Video unavailable/);
 });
 
 test('serves the source\u2019s bytes at the app origin, passing the range and yt-dlp\u2019s headers through', async () => {

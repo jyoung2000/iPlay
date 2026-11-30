@@ -9,6 +9,37 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
+/** Why a source gave no audio file. Only an explicit YouTube age-verification failure is told apart. */
+enum class FailReason { AGE_VERIFICATION, OTHER }
+
+sealed class StreamResult {
+  data class Ok(val stream: Streams.Stream) : StreamResult()
+  data class Failed(val reason: FailReason) : StreamResult()
+}
+
+/** What one yt-dlp attempt came to. */
+sealed class AttemptOutcome {
+  data class Success(val stream: Streams.Stream) : AttemptOutcome()
+  object Age : AttemptOutcome()
+  object Other : AttemptOutcome()
+}
+
+private val AGE_SIGNAL = Regex("confirm your age|inappropriate for some users", RegexOption.IGNORE_CASE)
+private val BOT_SIGNAL = Regex("not a bot", RegexOption.IGNORE_CASE)
+
+/** True for YouTube's explicit age-verification failure; the generic "not a bot" challenge is not one. */
+fun isAgeRestricted(text: String?): Boolean =
+  text != null && AGE_SIGNAL.containsMatchIn(text) && !BOT_SIGNAL.containsMatchIn(text)
+
+/**
+ * The attempts' verdict: a success wins even after an age failure; otherwise the failure is an age
+ * failure when any attempt reported one.
+ */
+fun decide(outcomes: List<AttemptOutcome>): StreamResult {
+  outcomes.firstOrNull { it is AttemptOutcome.Success }?.let { return StreamResult.Ok((it as AttemptOutcome.Success).stream) }
+  return StreamResult.Failed(if (outcomes.any { it is AttemptOutcome.Age }) FailReason.AGE_VERIFICATION else FailReason.OTHER)
+}
+
 /**
  * STREAM-DL-001. Owner: "can we listen to a song while downloading it from source platforms".
  *
@@ -48,6 +79,7 @@ object Streams {
   )
 
   data class Stream(val url: String, val headers: Map<String, String>)
+
 
   fun streamable(raw: String?): Boolean = raw != null && Downloads.urlAllowed(raw)
 
@@ -97,23 +129,52 @@ object Streams {
 
   private val runs = StreamRuns { url -> resolveNow(url) }
 
+  /**
+   * Like [resolve], but says why when there is no file. A recent age-verification failure is
+   * answered from the cache without starting another yt-dlp run.
+   */
+  fun resolveResult(url: String): StreamResult {
+    if (!streamable(url)) return StreamResult.Failed(FailReason.OTHER)
+    if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) {
+      return StreamResult.Failed(FailReason.AGE_VERIFICATION)
+    }
+    resolve(url)?.let { return StreamResult.Ok(it) }
+    return StreamResult.Failed(cache.failureReason(url, System.currentTimeMillis()) ?: FailReason.OTHER)
+  }
+
   private fun resolveNow(url: String): Stream? {
     cache.get(url, System.currentTimeMillis())?.let { return it }
+    val outcomes = mutableListOf<AttemptOutcome>()
     for (clients in YtdlpClients.attempts(url)) {
       val t0 = System.nanoTime()
+      var age = false
       val found = runCatching {
         val r = YoutubeDLRequest(url)
         for ((k, v) in options(clients)) if (v == null) r.addOption(k) else r.addOption(k, v)
         parse(YoutubeDL.getInstance().execute(r).out)
-      }.onFailure { Log.w(TAG, "no stream (${clients ?: "defaults"}): ${it.message?.take(200)}") }.getOrNull()
+      }.onFailure {
+        age = isAgeRestricted(it.message)
+        Log.w(TAG, "no stream (${clients ?: "defaults"}): ${it.message?.take(200)}")
+      }.getOrNull()
       Log.i(TAG, "resolve ${if (found != null) "ok" else "failed"} in ${(System.nanoTime() - t0) / 1_000_000} ms (${clients ?: "defaults"})")
-      if (found != null) {
-        cache.put(url, found, System.currentTimeMillis())
-        return found
+      // An earlier age failure never stops the loop; only a found file does.
+      outcomes += when {
+        found != null -> AttemptOutcome.Success(found)
+        age -> AttemptOutcome.Age
+        else -> AttemptOutcome.Other
+      }
+      if (found != null) break
+    }
+    return when (val result = decide(outcomes)) {
+      is StreamResult.Ok -> {
+        cache.put(url, result.stream, System.currentTimeMillis())
+        result.stream
+      }
+      is StreamResult.Failed -> {
+        cache.putFailure(url, System.currentTimeMillis(), result.reason)
+        null
       }
     }
-    cache.putFailure(url, System.currentTimeMillis())
-    return null
   }
 
   /**

@@ -25,7 +25,7 @@ class StreamCache(
   /** How long a source that gave nothing is left alone by warming. */
   private val failureTtlMs: Long = 5 * 60_000,
 ) {
-  private class Entry(val at: Long, val stream: Streams.Stream?, val expiresAt: Long?, val failed: Boolean = false)
+  private class Entry(val at: Long, val stream: Streams.Stream?, val expiresAt: Long?, val failed: Boolean = false, val reason: FailReason? = null)
 
   private val entries = LinkedHashMap<String, Entry>()
 
@@ -81,6 +81,14 @@ class StreamCache(
     return expiresAt != null && expiresAt - at <= 60_000
   }
 
+  /** Why this link last failed, while that failure is still within [failureTtlMs]; null otherwise. */
+  @Synchronized
+  fun failureReason(url: String, at: Long): FailReason? {
+    val entry = entries[url] ?: return null
+    if (!entry.failed || at - entry.at >= failureTtlMs) return null
+    return entry.reason ?: FailReason.OTHER
+  }
+
   @Synchronized
   fun forget(url: String) {
     entries.remove(url)
@@ -91,9 +99,14 @@ class StreamCache(
    * not spend another yt-dlp run on it; a tap still tries, because that is the listener asking.
    */
   @Synchronized
-  fun putFailure(url: String, at: Long) {
+  fun putFailure(url: String, at: Long, reason: FailReason = FailReason.OTHER) {
+    // The strongest reason wins: an age-verification failure still in its window is not weakened
+    // by a later failure of any other kind.
+    val held = entries[url]
+    if (reason != FailReason.AGE_VERIFICATION && held?.failed == true &&
+      held.reason == FailReason.AGE_VERIFICATION && at - held.at < failureTtlMs) return
     entries.remove(url)
-    entries[url] = Entry(at, null, null, failed = true)
+    entries[url] = Entry(at, null, null, failed = true, reason = reason)
     while (entries.size > max) entries.remove(entries.keys.first())
   }
 }
