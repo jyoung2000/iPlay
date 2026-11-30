@@ -49,7 +49,7 @@ function isYouTubeUrl(raw) {
 
 /** The last ERROR line yt-dlp printed, or '' when it printed none: warnings and plain text never count. */
 function terminalLine(text) {
-  const errors = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^ERROR:/.test(l));
+  const errors = String(text || '').split(/\r\n|\r|\n/).filter((l) => l.startsWith('ERROR:'));
   return errors[errors.length - 1] || '';
 }
 

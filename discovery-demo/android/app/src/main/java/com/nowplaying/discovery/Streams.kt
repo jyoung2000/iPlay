@@ -33,7 +33,7 @@ fun isAgeRestricted(text: String?): Boolean =
 
 /** The last ERROR line yt-dlp printed, or "" when it printed none: warnings and plain text never count. */
 fun terminalLine(text: String?): String =
-  text.orEmpty().lines().map { it.trim() }.lastOrNull { it.startsWith("ERROR:") }.orEmpty()
+  text.orEmpty().lines().lastOrNull { it.startsWith("ERROR:") }.orEmpty()
 
 /** True only when a YouTube link ended with YouTube's own age-verification error. */
 fun isYouTubeAgeFailure(url: String, text: String?): Boolean {
@@ -160,6 +160,8 @@ object Streams {
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
     val outcomes = mutableListOf<AttemptOutcome>()
     for (clients in YtdlpClients.attempts(url)) {
+      // Re-consulted before every attempt: an age failure another resolver stores mid-loop stops this one.
+      if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
       val t0 = System.nanoTime()
       var age = false
       val found = runCatching {

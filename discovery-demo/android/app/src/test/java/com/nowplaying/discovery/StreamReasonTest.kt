@@ -85,6 +85,8 @@ class StreamReasonTest {
     assertFalse(isYouTubeAgeFailure(url, "WARNING: [youtube] x: Sign in to confirm your age"))
     assertFalse(isYouTubeAgeFailure(url, null))
     assertFalse(isYouTubeAgeFailure(url, "Sign in to confirm your age"))
+    assertFalse(isYouTubeAgeFailure(url, "ERROR: [youtube] x: Sign in to confirm your age\rERROR: [youtube] x: HTTP Error 403: Forbidden"))
+    assertFalse(isYouTubeAgeFailure(url, "  ERROR: [youtube] x: Sign in to confirm your age"))
     assertTrue(isYouTubeAgeFailure(url, "ERROR: [soundcloud] 1: Sign in\nERROR: [youtube] x: Sign in to confirm your age"))
   }
 
