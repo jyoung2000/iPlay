@@ -56,7 +56,7 @@ function terminalLine(text) {
 /** True only when YouTube itself ended the attempt with an age-verification message. */
 function isYouTubeAgeFailure(url, stderr) {
   const last = terminalLine(stderr);
-  return isYouTubeUrl(url) && /^ERROR: \[youtube/i.test(last) && isAgeRestricted(last);
+  return isYouTubeUrl(url) && /^ERROR: \[youtube/.test(last) && isAgeRestricted(last);
 }
 
 /** yt-dlp's arguments: name the best progressive audio file, print it as JSON, download nothing. */
