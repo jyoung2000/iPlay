@@ -31,17 +31,16 @@ private val BOT_SIGNAL = Regex("not a bot", RegexOption.IGNORE_CASE)
 fun isAgeRestricted(text: String?): Boolean =
   text != null && AGE_SIGNAL.containsMatchIn(text) && !BOT_SIGNAL.containsMatchIn(text)
 
-/** The line yt-dlp ended on: its last ERROR line, else its last line that is not a WARNING. */
-fun terminalLine(text: String?): String {
-  val lines = text.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
-  return lines.lastOrNull { it.startsWith("ERROR:") } ?: lines.lastOrNull { !it.startsWith("WARNING:") }.orEmpty()
-}
+/** The last ERROR line yt-dlp printed, or "" when it printed none: warnings and plain text never count. */
+fun terminalLine(text: String?): String =
+  text.orEmpty().lines().map { it.trim() }.lastOrNull { it.startsWith("ERROR:") }.orEmpty()
 
 /** True only when a YouTube link ended with YouTube's own age-verification error. */
 fun isYouTubeAgeFailure(url: String, text: String?): Boolean {
   val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
   val youtube = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
-  return youtube && isAgeRestricted(terminalLine(text))
+  val line = terminalLine(text)
+  return youtube && line.startsWith("ERROR: [youtube") && isAgeRestricted(line)
 }
 
 /**

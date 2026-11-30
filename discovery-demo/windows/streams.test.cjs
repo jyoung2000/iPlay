@@ -197,6 +197,8 @@ test("isYouTubeAgeFailure: only YouTube's own terminal age error counts", () => 
   assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age\nERROR: [youtube] x: HTTP Error 403: Forbidden'), false);
   assert.equal(isYouTubeAgeFailure(YT, 'WARNING: [youtube] x: Sign in to confirm your age'), false);
   assert.equal(isYouTubeAgeFailure(YT, null), false);
+  assert.equal(isYouTubeAgeFailure(YT, 'Sign in to confirm your age'), false);
+  assert.equal(isYouTubeAgeFailure(YT, 'ERROR: [soundcloud] 1: Sign in to confirm your age\nERROR: [youtube] x: Sign in to confirm your age'), true);
 });
 
 test('a SoundCloud age message never sets the reason; a YouTube warning then a final 403 does not either', async () => {

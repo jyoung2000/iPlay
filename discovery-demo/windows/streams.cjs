@@ -47,17 +47,16 @@ function isYouTubeUrl(raw) {
   return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com');
 }
 
-/** The line yt-dlp ended on: its last ERROR line, else its last line that is not a WARNING. */
+/** The last ERROR line yt-dlp printed, or '' when it printed none: warnings and plain text never count. */
 function terminalLine(text) {
-  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const errors = lines.filter((l) => /^ERROR:/.test(l));
-  return (errors.length ? errors[errors.length - 1] : lines.filter((l) => !/^WARNING:/.test(l)).pop()) || '';
+  const errors = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^ERROR:/.test(l));
+  return errors[errors.length - 1] || '';
 }
 
 /** True only when YouTube itself ended the attempt with an age-verification message. */
 function isYouTubeAgeFailure(url, stderr) {
   const last = terminalLine(stderr);
-  return isYouTubeUrl(url) && isAgeRestricted(last);
+  return isYouTubeUrl(url) && /^ERROR: \[youtube/i.test(last) && isAgeRestricted(last);
 }
 
 /** yt-dlp's arguments: name the best progressive audio file, print it as JSON, download nothing. */
