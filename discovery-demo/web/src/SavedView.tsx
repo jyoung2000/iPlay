@@ -4,7 +4,7 @@ import type { RadioStation } from './engine/radio';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 
-import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistMix, type PlaylistSummary, type SavedItem, type Track } from './api';
+import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistSummary, type SavedItem, type Track } from './api';
 import { Art } from './Art';
 import { ListDownloadBar } from './ListDownloadBar';
 import { ListSaveButton } from './ListSaveButton';
@@ -14,17 +14,18 @@ import { SongStar, inPlaylist } from './SongStar';
 import { SimilarGlyph } from './icons';
 import { ALBUM_KIND } from './AlbumShelf';
 import { SongCredits } from './SongCredits';
-import { SoundCard } from './SoundCard';
-import { listMixNote } from './list-mix-note';
 import { PLAYLIST_NAME_MAX } from './engine/playlists';
 import type { CardCache } from './engine/queue-controls';
 import { classNames } from './util';
+
+/** PLAYLIST-HEAD-001: the phone layout is Android only; Windows keeps the boxed header. */
+const isPhone = (): boolean => typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 import { GenreBubbleView } from './Results';
 import { TagStrip } from './TagStrip';
 import { ListPlayButton, RowDownloadButton, RowPlayButton, playOnDoubleClick } from './RowPlay';
 import { Marquee } from './Marquee';
 import { ROW_COVER } from './row-cover';
-import { listStrip, listTaste } from './list-strip';
+import { listStrip } from './list-strip';
 import './save-menu.css';
 import './saved-lists.css';
 import './list-strip.css';
@@ -91,24 +92,6 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
   const ownLists = lists.filter((l) => !l.album);
   const albums = lists.filter((l) => l.album);
   const albumOf = current?.album ?? null;
-  // PLAYLIST-MIX-001: the open list's own sound, read again when its songs change.
-  const [mix, setMix] = useState<PlaylistMix | null>(null);
-  // IMPORT-GENRES-001: and again as the background lookup gives its songs genres.
-  const tagged = current ? current.items.filter((i) => Array.isArray(i.track?.tags) && i.track!.tags!.length).length : 0;
-  const mixSig = current ? `${current.id}:${current.items.map((i) => i.key).join(',')}:${tagged}` : '';
-  useEffect(() => {
-    if (!current || !current.count) return;
-    let live = true;
-    api.playlistMix(current.id).then((m) => live && setMix(m), () => undefined);
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mixSig]);
-  const shown = current && mix?.id === current.id ? mix : null;
-  // LIST-STRIP-001: what the list's own song tags say, so the strip draws as soon as any song has a
-  // stated genre, even before the engine's mix answer comes back.
-  const ownTaste = current ? listTaste(current.items.map((i) => i.track)) : null;
   const pendingOf = (l: PlaylistSummary) => Number((l as PlaylistSummary & { genre_pending?: number }).genre_pending ?? 0);
   const looking = current ? pendingOf(current) : 0;
   // IMPORT-GENRES-001: while the engine is still looking up imported songs, read the lists again now
@@ -332,7 +315,7 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
       )}
 
       {current && !albumOf && (
-        <div className="lists__bar">
+        <div className={classNames('lists__bar', !renaming && isPhone() && 'lists__bar--head')}>
           {renaming ? (
             <>
               <label className="vh" htmlFor={renameId}>
@@ -375,19 +358,30 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
                 queueListId === current.id ? (
                   <span className="lists__inqueue">In your now playing queue</span>
                 ) : (
-                  <button className="push push--default" type="button" title="Replace your now playing queue with this list. Every song in it becomes a starting song, and new music is found from them. You can bring your queue back." onClick={() => onUseAsQueue(current.id)}>
-                    <Glyph name="play" size={12} /> Play as my queue
-                  </button>
+                  isPhone() ? (
+                    /* PLAYLIST-HEAD-001: on the phone, Play is an icon inline with Download; its words stay for screen readers. */
+                    <button className="iconbtn lists__play" type="button" title="Play as my queue: replace your now playing queue with this list. Every song in it becomes a starting song, and new music is found from them." onClick={() => onUseAsQueue(current.id)}>
+                      <Glyph name="play" size={14} /><span className="vh">Play as my queue</span>
+                    </button>
+                  ) : (
+                    <button className="push push--default" type="button" title="Replace your now playing queue with this list. Every song in it becomes a starting song, and new music is found from them. You can bring your queue back." onClick={() => onUseAsQueue(current.id)}>
+                      <Glyph name="play" size={12} /> Play as my queue
+                    </button>
+                  )
                 )
               )}
               {/* LIST-SAVE-FOLDER-001: the whole list, downloaded into a folder of its own. */}
-              {current.count > 0 && <ListSaveButton tracks={rows.map((r) => r.track)} kind="list" name={current.name} label={`“${current.name}”`} />}
-              <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
-                Rename
-              </button>
-              <button className="linkbtn linkbtn--bad" type="button" disabled={busy} onClick={() => void remove()}>
-                Delete list
-              </button>
+              {current.count > 0 && <ListSaveButton icon={isPhone()} tracks={rows.map((r) => r.track)} kind="list" name={current.name} label={`“${current.name}”`} />}
+              {!isPhone() && (
+                <>
+                  <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
+                    Rename
+                  </button>
+                  <button className="linkbtn linkbtn--bad" type="button" disabled={busy} onClick={() => void remove()}>
+                    Delete list
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -395,6 +389,17 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
 
       {current && current.count > 0 && (
         <ListStripBar tracks={current.items.map((i) => i.track)} header pending={looking} />
+      )}
+
+      {current && !albumOf && !renaming && isPhone() && (
+        <div className="lists__manage">
+          <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
+            Rename
+          </button>
+          <button className="linkbtn linkbtn--bad" type="button" disabled={busy} onClick={() => void remove()}>
+            Delete list
+          </button>
+        </div>
       )}
 
       {/*
@@ -489,20 +494,6 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
         </ul>
         {/* PLAYLIST-ROOM-001: the list's context, under its songs. What is downloaded first, then its sound. */}
         <ListDownloadBar tracks={rows.map((r) => r.track)} label={current ? current.name : 'All saved'} />
-        {current && current.count > 0 && (
-          <SoundCard
-            key={current.id}
-            taste={shown?.taste ?? ownTaste?.taste ?? null}
-            listening={false}
-            title={`Sound of “${current.name}”`}
-            label="This list's mix"
-            historyKey={`airwave.sound.list.${current.id}`}
-            idleText={shown ? listMixNote(shown) : 'Reading the list…'}
-            emptyText={looking
-              ? `Looking up the genres of ${looking} ${looking === 1 ? 'song' : 'songs'} in this list. The mix fills in as they arrive.`
-              : shown ? `No genre known yet for the ${shown.songs} songs in this list. Play it as your queue and discovery looks them up.` : 'Reading the list…'}
-          />
-        )}
         </>
       )}
     </section>

@@ -83,15 +83,43 @@ it('says when the open list is already the now playing queue, instead of offerin
   expect([...document.querySelectorAll('button')].some((x) => x.textContent?.includes('Play as my queue'))).toBe(false);
 });
 
-it('shows the list\u2019s own sound, read from its songs', { timeout: 20000 }, async () => {
+it('shows no sound card for a saved list', { timeout: 20000 }, async () => {
   mixFor.mockResolvedValue({ id: 'L1', name: 'Late night', taste, songs: 2, placed: 2 });
   await mount({});
-  expect(mixFor).toHaveBeenCalledWith('L1');
-  const card = document.querySelector('section.sound[aria-label="Sound of “Late night”"]');
-  expect(card).toBeTruthy();
-  expect(card!.textContent).toContain("This list's mix");
+  expect(mixFor).not.toHaveBeenCalled();
+  expect(document.querySelector('section.sound')).toBeNull();
 });
 
 it('gives the banner’s Bring back button a 44px target', () => {
   expect(listsCss).toMatch(/\.banner--list > \.push \{[^}]*min-height: 44px;/);
+});
+
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36';
+
+it('PLAYLIST-HEAD-001: on Android the open list has no grey box: Play and Download are inline icons, Rename and Delete sit below', { timeout: 20000 }, async () => {
+  const ua = navigator.userAgent;
+  Object.defineProperty(navigator, 'userAgent', { value: ANDROID_UA, configurable: true });
+  try {
+    mixFor.mockResolvedValue({ id: 'L1', name: 'Late night', taste, songs: 2, placed: 2 });
+    await mount({ onUseAsQueue: () => undefined, queueListId: null });
+    const bar = document.querySelector('.lists__bar');
+    expect(bar?.classList.contains('lists__bar--head')).toBe(true);
+    expect(bar!.querySelector('.lists__play')).toBeTruthy();
+    expect(bar!.querySelector('.linkbtn')).toBeNull();
+    const manage = document.querySelector('.lists__manage');
+    expect(manage?.textContent).toContain('Rename');
+    expect(manage?.textContent).toContain('Delete list');
+  } finally {
+    Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+  }
+});
+
+it('PLAYLIST-HEAD-001: off Android the open list keeps its boxed header and the text Play button', { timeout: 20000 }, async () => {
+  mixFor.mockResolvedValue({ id: 'L1', name: 'Late night', taste, songs: 2, placed: 2 });
+  await mount({ onUseAsQueue: () => undefined, queueListId: null });
+  const bar = document.querySelector('.lists__bar');
+  expect(bar?.classList.contains('lists__bar--head')).toBe(false);
+  expect(document.querySelector('.lists__manage')).toBeNull();
+  expect(bar!.textContent).toContain('Rename');
+  expect(bar!.textContent).toContain('Play as my queue');
 });

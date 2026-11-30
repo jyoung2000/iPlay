@@ -46,6 +46,7 @@ import { SettingsView } from './Settings';
 import { markSavedSettingsApplied, setEqConfig, setLocalMix, setMixSlider, setPlayThrough } from './audio-engine';
 import { PLAY_THROUGH_DEFAULT } from './engine/crossfade';
 import { dl, downloadsAvailable } from './engine/downloads';
+import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
 import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
@@ -672,6 +673,8 @@ export function App() {
     playingListRef.current = null;
     setAlbumPlaying(Boolean(o?.album));
     setSearchList(list.length ? list : [t]);
+    // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
+    if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     enterPlayingContext(SEARCH_CONTEXT);
     heardRef.current.add(t.key);
     historyRef.current = [...historyRef.current.slice(-199), t.key];
@@ -938,6 +941,8 @@ export function App() {
     });
     api.queueAdd(row, after).then((r) => setResult((prev) => prev ?? r), (e: Error) => flash(`Could not add that: ${e.message}`));
     flash(`Added \u201c${t.title}\u201d to your now playing queue.`);
+    // SEARCH-DL-001: a searched song added to the queue is fetched too, or it can never play from there.
+    if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     // QUEUE-SEED-001: a song put in the queue by hand is a starting song too, so one added song is
     // enough to discover from — the listener should not have to find a second control for that.
     if (!seeds.some((x) => x.key === t.key)) {
@@ -1293,7 +1298,7 @@ export function App() {
         setTaste(r.taste);
         setResult((prev) => {
           if (!prev || prev.sample) return prev;
-          const merged = keepMood(mergeRerank(prev.items, r.items, playedRef.current));
+          const merged = keepMood(mergeRerank(prev.items, r.items, playedRef.current, { keepPositions: true }));
           setFocusKey((f) => keepFocus(prev.items.map((x) => x.track.key), f, merged.map((x) => x.track.key)));
           return { ...prev, items: merged, count: merged.length };
         });
@@ -1473,7 +1478,7 @@ export function App() {
           if (!prev || prev.sample) return prev;
           const protectedKeys = new Set(playedRef.current);
           if (playing) protectedKeys.add(playing.track.key);
-          const merged = keepMood(mergeRerank(prev.items, r.items, protectedKeys));
+          const merged = keepMood(mergeRerank(prev.items, r.items, protectedKeys, { keepPositions: true }));
           setFocusKey(f => keepFocus(prev.items.map(x => x.track.key), f, merged.map(x => x.track.key)));
           return { ...prev, items: merged, count: merged.length };
         });

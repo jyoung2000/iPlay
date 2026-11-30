@@ -85,21 +85,16 @@ it('puts an open list\u2019s songs above its context cards, so the songs get the
   mixFor.mockResolvedValue({ id: 'L1', name: 'Late night', taste, songs: 2, placed: 2 });
   await openList();
   const songs = orderOf('ul.tracks--saved');
-  const sound = orderOf('section.sound');
   const availability = orderOf('.list-availability, .list-download');
   expect(songs, 'the song list should be in the Saved section').toBeGreaterThan(-1);
-  expect(sound, 'the list\u2019s Sound card should still be rendered').toBeGreaterThan(-1);
-  expect(songs, 'songs must come before the Sound card').toBeLessThan(sound);
   if (availability > -1) expect(songs, 'songs must come before the availability card').toBeLessThan(availability);
 });
 
-it('still shows the open list\u2019s own sound and its song count', { timeout: 20000 }, async () => {
+it('shows no sound card under an open list', { timeout: 20000 }, async () => {
   mixFor.mockResolvedValue({ id: 'L1', name: 'Late night', taste, songs: 2, placed: 2 });
   await openList();
-  expect(mixFor).toHaveBeenCalledWith('L1');
-  const card = document.querySelector('section.sound[aria-label="Sound of \u201cLate night\u201d"]');
-  expect(card).toBeTruthy();
-  expect(card!.textContent).toContain("This list's mix");
+  expect(mixFor).not.toHaveBeenCalled();
+  expect(document.querySelector('section.sound')).toBeNull();
 });
 
 it('shows every song\u2019s played state in a list, as the Discover queue does', { timeout: 20000 }, async () => {

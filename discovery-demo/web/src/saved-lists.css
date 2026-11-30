@@ -315,3 +315,40 @@
 .lists__album.is-on .lists__album-artist {
   color: var(--accent);
 }
+
+/* PLAYLIST-HEAD-001 (owner, 2026-11-30): an open playlist has no grey box. Play and Download are inline
+   icon buttons; the colour taste bar sits beneath them; Rename and Delete sit below the bar. Scoped to the
+   open playlist's header (not albums, not the rename box). */
+.lists__bar--head {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0 0 4px;
+  align-items: center;
+}
+.lists__bar--head .lists__state { flex: 1 1 160px; }
+.lists__bar--head .lists__play,
+.lists__bar--head .list-save__go,
+.lists__bar--head .list-save__folder {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.lists__play {
+  background: var(--flat-accent, #0071e3);
+  border-color: transparent;
+  color: #fff;
+}
+.lists__manage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 6px 0 10px;
+}

@@ -530,8 +530,19 @@ export function describeTaste(t?: TasteSummary | null): string {
  * and rows the re-rank did not return keep their index; the re-ranked rows fill the remaining slots in the new order.
  * Returned rows that are not in `prev` are ignored (membership changes only by an explicit add/remove or a discovery batch).
  */
-export function mergeRerank(prev: RecItem[], next: RecItem[], played: ReadonlySet<string>): RecItem[] {
+export function mergeRerank(prev: RecItem[], next: RecItem[], played: ReadonlySet<string>, opts: { keepPositions?: boolean } = {}): RecItem[] {
   const fixed = (x: RecItem) => played.has(x.track.key) || isPinned(x);
+  if (opts.keepPositions) {
+    // SHUFFLE-STABLE-001: the queue's order belongs to shuffle. A rerank only refreshes the scores and reasons of the
+    // songs still to come, each in the slot it already holds.
+    const fresh = new Map(next.map((x) => [x.track.key, x] as const));
+    return prev
+      .map((x) => {
+        const r = fixed(x) ? undefined : fresh.get(x.track.key);
+        return r ? { ...x, ...r, ...(x.found ? { found: x.found } : {}) } : x;
+      })
+      .map((x, i) => (x.rank === i + 1 ? x : { ...x, rank: i + 1 }));
+  }
   const movable = new Map(prev.filter((x) => !fixed(x)).map((x) => [x.track.key, x] as const));
   const ranked: RecItem[] = [];
   const seen = new Set<string>();

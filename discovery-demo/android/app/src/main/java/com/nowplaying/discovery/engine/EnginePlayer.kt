@@ -305,6 +305,9 @@ class EnginePlayer(
   fun pageRepeat(mode: Int) = applyRepeat(mode, fromPage = true)
   fun pageShuffle(on: Boolean) { queue.shuffle = on }
 
+  /** SHUFFLE-STABLE-001: whether the queue is shuffled right now. */
+  fun shuffleOn(): Boolean = queue.shuffle
+
   /** RADIO-GO-LIVE-001: the listener asked for the live edge of the station playing. */
   fun radioToLive() {
     if (!radioLive) return
@@ -1123,16 +1126,40 @@ class EnginePlayer(
    * song when it lands: the page that would otherwise say so may be asleep (app in the background,
    * a system dialog in front), and the listener asked for this song.
    */
+  /** When the current chosen song started waiting for its file (SystemClock ms). */
+  private var waitedSince = 0L
+
+  /** A chosen song that never got a file or a playable source: stop waiting and say so, so the queue moves on. */
+  private fun giveUpWaiting(song: MediaHub.Song) {
+    waitingFor = null
+    error = PlaybackException("“${song.title}” could not be fetched to this phone", null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+    invalidateState()
+    emit(null)
+  }
   private val fileWatch = object : Runnable {
     override fun run() {
       val id = waitingFor ?: return
-      val entry = queue.current?.takeIf { it.song.id == id && it.song.source != null } ?: return
+      // SEARCH-DL-001: a chosen song with no file yet keeps being watched; the page's download fills in its source.
+      // After FILE_WAIT_GIVE_UP_MS with no source it stops waiting and says so, instead of waiting forever.
+      val current = queue.current?.takeIf { it.song.id == id } ?: return
+      val waitedTooLong = android.os.SystemClock.elapsedRealtime() - waitedSince >= FILE_WAIT_GIVE_UP_MS
+      if (current.song.source == null) {
+        if (!waitedTooLong) { main.postDelayed(this, FILE_WATCH_MS); return }
+        giveUpWaiting(current.song)
+        return
+      }
+      val entry = current
       val gen = loadGeneration
       opener.execute {
         val landed = runCatching { resolve(entry.song) }.getOrNull() != null
         main.post {
           if (gen != loadGeneration || waitingFor != id) return@post
-          if (landed) loadCurrent(pendingStartMs, chosen = true) else main.postDelayed(this, FILE_WATCH_MS)
+          when {
+            landed -> loadCurrent(pendingStartMs, chosen = true)
+            // A linked song that never resolves (e.g. age-restricted) must not hold the queue forever.
+            waitedTooLong -> giveUpWaiting(entry.song)
+            else -> main.postDelayed(this, FILE_WATCH_MS)
+          }
         }
       }
     }
@@ -1152,6 +1179,7 @@ class EnginePlayer(
   }
 
   private fun watchForFile() {
+    waitedSince = android.os.SystemClock.elapsedRealtime()
     main.removeCallbacks(fileWatch)
     main.postDelayed(fileWatch, FILE_WATCH_MS)
   }
@@ -1309,6 +1337,7 @@ class EnginePlayer(
     private const val RESTART_THRESHOLD_MS = 3000L
     private const val TICK_MS = 250L
     private const val FILE_WATCH_MS = 1000L
+    private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L

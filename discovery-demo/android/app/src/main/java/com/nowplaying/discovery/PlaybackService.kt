@@ -60,7 +60,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
       val ended = lastSongId
       lastSongId = mediaItem?.mediaId
-      if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && ended != null && ended != mediaItem?.mediaId) moodNudge(ended, "complete")
+      // SHUFFLE-STABLE-001 (owner, 2026-11-30): with shuffle on the queue is re-dealt only when shuffle is switched.
+      // A song playing to its end must not re-arrange the songs to come, so the automatic nudge waits for shuffle off.
+      if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && ended != null && ended != mediaItem?.mediaId && !player.shuffleOn()) moodNudge(ended, "complete")
     }
     override fun onEvents(player: Player, events: Player.Events) {
       if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshCarButtons()
