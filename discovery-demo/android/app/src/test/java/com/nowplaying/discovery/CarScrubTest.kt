@@ -125,6 +125,56 @@ class CarScrubTest {
     assertTrue(skips.isEmpty())
   }
 
+  @Test fun aRapidNewPressSurvivesALostReleaseAndTheOldReleaseArrivingLate() {
+    scrub.key(CarScrub.Key.NEXT, down = true, pressId = 10)
+    advance(100)
+    scrub.key(CarScrub.Key.NEXT, down = true, pressId = 20)
+    scrub.key(CarScrub.Key.NEXT, down = false, pressId = 10)
+    advance(100)
+    scrub.key(CarScrub.Key.NEXT, down = false, pressId = 20)
+    assertEquals(listOf(true), skips)
+    assertTrue(seeks.isEmpty())
+  }
+
+  @Test fun theSamePhysicalHoldDoesNotRestartAfterAQuietGap() {
+    scrub.key(CarScrub.Key.NEXT, down = true, pressId = 10)
+    advance(2000)
+    scrub.key(CarScrub.Key.NEXT, down = true, pressId = 10)
+    assertTrue(scrub.isScrubbing)
+    advance(1000)
+    assertEquals(64_800L, pos)
+    scrub.key(CarScrub.Key.NEXT, down = false, pressId = 10)
+    assertTrue(skips.isEmpty())
+  }
+
+  @Test fun duplicateReleaseDoesNotSkipTwice() {
+    scrub.key(CarScrub.Key.NEXT, down = true)
+    scrub.key(CarScrub.Key.NEXT, down = false)
+    scrub.key(CarScrub.Key.NEXT, down = false)
+    assertEquals(listOf(true), skips)
+  }
+
+  @Test fun anOldKeysReleaseDoesNotCancelTheNewKeysHold() {
+    scrub.key(CarScrub.Key.NEXT, down = true)
+    scrub.key(CarScrub.Key.PREVIOUS, down = true)
+    scrub.key(CarScrub.Key.NEXT, down = false)
+    advance(CarScrub.HOLD_MS + 1000)
+    assertTrue(scrub.isScrubbing)
+    assertTrue(pos < 60_000)
+    scrub.key(CarScrub.Key.PREVIOUS, down = false)
+    assertTrue(skips.isEmpty())
+  }
+
+  @Test fun switchingDirectionWhileScrubbingStartsANewScrub() {
+    scrub.key(CarScrub.Key.NEXT, down = true, repeat = 1)
+    advance(1000)
+    scrub.key(CarScrub.Key.PREVIOUS, down = true, repeat = 1)
+    advance(1000)
+    assertEquals(60_000L, pos)
+    scrub.key(CarScrub.Key.PREVIOUS, down = false)
+    assertTrue(skips.isEmpty())
+  }
+
   @Test fun aForwardScrubStopsJustBeforeTheEnd() {
     pos = 198_000
     scrub.key(CarScrub.Key.FAST_FORWARD, down = true)

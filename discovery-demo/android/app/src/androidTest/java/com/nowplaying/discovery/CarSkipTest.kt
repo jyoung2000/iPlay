@@ -201,12 +201,12 @@ class CarSkipTest {
     return last
   }
 
-  /** SHUFFLE-STAY-001 on the actual Android Auto transport path: each queue song once, then stop. */
+  /** Each queue song once; an explicit Next at exhaustion opens a fresh round (2026-11-28 owner rule). */
   @Test fun shuffledCarQueueDoesNotReplaySongsAlreadyPlayedInThatQueue() {
     carTaps("q1")
     instr.runOnMainSync { controller!!.pause(); controller!!.shuffleModeEnabled = true }
     // Every fixture song's audio is on the phone (storeTone), so one press moves exactly one song:
-    // no song may come back, all three must be reached, and a used-up round must not restart.
+    // no song may come back until all three are reached; only an explicit Next then opens a new round.
     val seen = mutableListOf(settled())
     repeat(2) {
       val before = seen.last()
@@ -219,7 +219,9 @@ class CarSkipTest {
     assertEquals("each queue song plays once per round", setOf("q1", "q2", "q3"), seen.toSet())
     val exhausted = settled()
     instr.runOnMainSync { controller!!.seekToNextMediaItem() }
-    assertEquals("with repeat off, an exhausted shuffled queue does not restart", exhausted, settled())
+    val restarted = settled(changedFrom = exhausted)
+    assertTrue("an explicit Next at round end opens a new round, not a dead control", restarted != exhausted)
+    assertTrue("the next round stays in this queue", restarted in seen)
   }
 
   @Test fun aPlaylistTapKeepsThatPlaylistAsTheQueue() {

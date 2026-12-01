@@ -113,3 +113,42 @@ it('never hides the played marker on a narrow phone', () => {
 it('gives the banner\u2019s Bring back button a 44px target', () => {
   expect(listsCss).toMatch(/\.banner--list > \.push \{[^}]*min-height: 44px;/);
 });
+
+/**
+ * PLAYLIST-TALL-001 (owner, 2026-11-30): the open playlist's songs must fill the screen the way the
+ * Discover now playing queue does.
+ *
+ * Measured in the built app, real Chromium, 412 x 839 Android phone viewport:
+ *   before — ul.tracks--saved: max-height 420px, overflow-y auto, 418px box holding 3474px of songs,
+ *            2 whole rows inside it, document scrollHeight 855 (one screen), last row unreachable
+ *            by the page scroll;
+ *   queue  — ol.recs: max-height none, no inner scroll, 2999px tall, all 18 rows inside it, the page
+ *            scrolls (scrollHeight 3766).
+ * The cap comes from the shared `.tracks` rule in styles.css (search results share it), so the
+ * override is scoped to the saved list at phone widths. happy-dom has no layout, so the contract
+ * asserted here is the CSS itself; the pixels are re-measured in the browser.
+ */
+/** The phone block (max-width: 899px) of saved-lists.css — the same breakpoint the list pills use. */
+const phoneBlock = (() => {
+  const at = listsCss.indexOf('@media (max-width: 899px)', listsCss.indexOf('PLAYLIST-TALL-001'));
+  if (at < 0) return '';
+  let depth = 0;
+  for (let i = listsCss.indexOf('{', at); i < listsCss.length; i++) {
+    if (listsCss[i] === '{') depth++;
+    else if (listsCss[i] === '}' && --depth === 0) return listsCss.slice(at, i + 1);
+  }
+  return '';
+})();
+
+it('lets an open playlist\u2019s songs be as tall as the list on a phone, as the queue is', () => {
+  const rule = /ul\.tracks--saved\s*\{([^}]*)\}/.exec(phoneBlock);
+  expect(rule, 'saved-lists.css needs a phone rule for ul.tracks--saved (PLAYLIST-TALL-001)').not.toBeNull();
+  expect(rule![1], 'the 420px cap from the shared .tracks rule must be lifted').toMatch(/max-height:\s*none/);
+});
+
+it('leaves an open playlist with no scrollbar of its own on a phone', () => {
+  // A nested scroller is what trapped the songs: the page scroll could not reach them.
+  const rule = /ul\.tracks--saved\s*\{([^}]*)\}/.exec(phoneBlock);
+  expect(rule![1], 'the songs must not sit in their own scroll box').toMatch(/overflow:\s*(hidden|clip|visible)/);
+  expect(rule![1]).not.toMatch(/overflow(-y)?:\s*(auto|scroll)/);
+});

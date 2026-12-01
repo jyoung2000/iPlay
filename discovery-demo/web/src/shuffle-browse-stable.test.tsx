@@ -37,7 +37,8 @@ vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upN
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
   <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
 </div> }));
-vi.mock('./SavedView', () => ({ SavedView: () => null }));
+vi.mock('./SavedView', () => ({ SavedView: (p: { onPreview: (t: Track, listId: string) => void }) =>
+  <button onClick={() => p.onPreview(tracks[3]!, 'fixture-list')}>Play saved row</button> }));
 vi.mock('./Search', async orig => ({ ...await orig<typeof import('./Search')>(), Search: () => null }));
 vi.mock('./Results', async orig => ({ ...await orig<typeof import('./Results')>(), Results: (p: { onPlay: (r: RecItem) => void; onFeedback: (r: RecItem, kind: FeedbackKind) => Promise<void>; items?: RecItem[] }) => {
   const shown = p.items?.length ? p.items : rows;
@@ -61,6 +62,43 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('browsing the queue does not re-deal the songs to come', () => {
+  it('playing from Saved and returning does not turn off or redeal the shuffled queue', async () => {
+    render(<App />);
+    await screen.findByRole('button', { name: 'Queue a' });
+    click('Queue a');
+    const before = shown();
+    const deal = localStorage.getItem('airwave.shuffle-order');
+    expect(JSON.parse(deal!).order.length).toBeGreaterThan(4);
+    click('Saved');
+    click('Play saved row');
+    expect(screen.getByTestId('current').textContent).toBe('d');
+    click('Discover');
+    expect(localStorage.getItem('airwave.shuffle-order')).toBe(deal);
+    expect(shown()).toEqual(before);
+    const pick = before[4]!;
+    click(`Queue ${pick}`);
+    expect(tailOf(shown(), pick)).toEqual(tailOf(before, 'a').filter(k => k !== pick));
+  });
+
+  it('resumes a cached song immediately when its paused native row is selected again', async () => {
+    const native = await import('./engine/native-engine');
+    native.resetEngineForTests();
+    const sent: { op: string }[] = [];
+    (window as unknown as { AirwaveNative?: unknown }).AirwaveNative = { engine: (json: string) => sent.push(JSON.parse(json)) };
+    try {
+      render(<App />);
+      await screen.findByRole('button', { name: 'Queue a' });
+      click('Queue a');
+      (window as unknown as { __awEngine: (json: string) => void }).__awEngine(JSON.stringify({ rev: 0, id: 'a', mediaId: 'a', playing: false, playWhenReady: false, waiting: false, positionMs: 1000, durationMs: 180000 }));
+      sent.length = 0;
+      click('Queue a');
+      expect(sent.some(x => x.op === 'play'), 'reselecting the same paused row is a play request, not passive state restoration').toBe(true);
+    } finally {
+      delete (window as unknown as { AirwaveNative?: unknown }).AirwaveNative;
+      native.resetEngineForTests();
+    }
+  });
+
   it('playing a row in the middle keeps the rest of the tail in the order shown', async () => {
     render(<App />);
     await waitFor(() => expect(api.feedbackState).toHaveBeenCalled());

@@ -352,3 +352,20 @@
   gap: 14px;
   margin: 6px 0 10px;
 }
+
+/* PLAYLIST-TALL-001 (owner, 2026-11-30): a saved playlist's songs get the screen, like the Discover now
+   playing queue. The songs share styles.css's `.tracks` rule with the search results, which caps them at
+   max-height 420px with overflow: auto. Measured in the built app in Chromium at 412 x 839 with an Android
+   UA: the open list's songs sat in a 418px box holding 3474px of rows — TWO whole rows — and because the
+   box took the scrolling, the page itself was only 855px tall, so the page scroll could not reach the end
+   of the list at all. The queue (ol.recs) has no cap: it is as tall as its songs and the page scrolls.
+   Lifted here for the saved list only (`.album .tracks` already does the same for an album), and only at
+   the phone widths the rest of this sheet is written for, so a desktop window keeps its boxed list.
+   overflow: hidden, not visible: it is what the queue uses, and it keeps the rounded corners clipping the
+   first and last row's background. With no height cap there is nothing to scroll, so nothing is hidden. */
+@media (max-width: 899px) {
+  ul.tracks--saved {
+    max-height: none;
+    overflow: hidden;
+  }
+}

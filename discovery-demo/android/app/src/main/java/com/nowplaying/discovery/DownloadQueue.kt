@@ -12,6 +12,9 @@ internal const val FOREGROUND_SLOTS = 2
 /** Enough threads for every lane at once; a fixed pool smaller than the lanes queues a tap behind them. */
 internal const val DOWNLOAD_THREADS = PARALLEL_MAX + FOREGROUND_SLOTS
 
+/** Fragment workers within ONE download, separate from the user-selected background job count. */
+internal fun downloadFragmentParallelism(background: Boolean): Int = if (background) 1 else 4
+
 /**
  * The cache-config `parallel` field: absent keeps the limit in force, anything that is not a whole
  * number in range is refused with a message instead of being quietly clamped to the nearest value.
@@ -51,7 +54,16 @@ internal class DownloadQueue(private val dispatch: (() -> Unit) -> Unit) {
 
   @Synchronized fun submit(key: String, background: Boolean, action: () -> Unit): Task {
     tasks[key]?.let {
-      if (!background) it.background = false
+      if (!background) {
+        it.background = false
+        // A promotion/retap is a NEW listening request, even if this URL was prefetched long ago.
+        // Foreground candidates are read newest-first; retain identity/action but refresh its order.
+        // Running work keeps its original occupied lane until it really finishes.
+        if (!it.dispatched) {
+          tasks.remove(key)
+          tasks[key] = it
+        }
+      }
       pump()
       return it
     }

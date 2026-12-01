@@ -37,7 +37,7 @@ import { phoneWait } from './engine/native-http';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
-import { engineAvailable, engineSend, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
+import { engineAvailable, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
 import { similarDetail, SimilarNotice, type SimilarNote } from './SimilarNotice';
@@ -50,7 +50,7 @@ import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
 import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
-import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type RepeatMode } from './util';
+import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { CarCatalog } from './engine/car-catalog';
 import { BrandLogo } from './BrandLogo';
@@ -636,9 +636,16 @@ export function App() {
       writeFlag(REPEAT_KEY, 'off'); setRepeat('off');
     }
   };
+  // A row tap is an explicit play request even when native restore already selected the same paused song.
+  // Passive restore/adoption does not call this helper and must remain paused.
+  const resumeChosenNative = (key: string) => {
+    const st = engineAvailable() ? engineState() : null;
+    if (st?.id === key && !st.playWhenReady) engineSend({ op: 'play' });
+  };
   const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; keepList?: boolean }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
+    resumeChosenNative(it.track.key);
     startTokenRef.current++;
     cancelFiniteFor(it.track.key);
     // Playing from the queue leaves any saved list behind, so the queue's own rule applies again.
@@ -660,6 +667,7 @@ export function App() {
   const previewTrack = (t: Track) => {
     if (t.provider === 'radio' && t.radio_station) { tune(t.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => previewTrack(t)); return; }
+    resumeChosenNative(t.key);
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key); setPlaying({ track: t, playback: playbackOfTrack(t) });
   };
@@ -834,7 +842,24 @@ export function App() {
   // An explicit Next can open a new round when the automatic one stops (owner 2026-11-28). Computed only when the
   // automatic step is empty, so the shuffle's committed pick is not rewritten on ordinary renders.
   // `peek`: availability only, so rendering never commits a shuffle pick; goNext makes the real choice.
-  const nextPress = nextStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: true, peek: true });
+  const nextPressReady = nextStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: true, peek: true });
+  /**
+   * AA-NEXT-DRY-001 (Android parity): the step a press can be answered with when NO song the app already holds is
+   * left. The Android engine answers such a press by streaming an unheard song whose file is still downloading
+   * (PlayQueue.advanceFetchable from EnginePlayer.queueSkip), and the car keeps one window ahead so the control stays
+   * live (roundTimeline keepNext). Readiness is dropped, `canPlayHere` is not, so this only ever offers a song this
+   * shell can actually stream. Automatic advance never uses it: it still waits for a held song (SHUFFLE-STAY-001).
+   */
+  const nextFetchable = (peek: boolean) => stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, ready: undefined, manual: true, peek });
+  const moves = (s: QueueStep | null) => (s && s.item.track.key !== playingKey ? s : null);
+  const pressStep = (held: QueueStep | null, peek: boolean): QueueStep | null => {
+    if (moves(held) && !held!.wrapped) return held;
+    const fetched = moves(nextFetchable(peek));
+    // Exhausting the HELD files is not exhausting the queue: unheard fetchable songs precede any replay.
+    if (fetched && !fetched.wrapped) return fetched;
+    return moves(held) ?? fetched ?? held;
+  };
+  const nextPress = pressStep(nextPressReady, true);
   const back = shuffle ? historyBack(historyRef.current, playingKey, stepReady ? activeItems.filter(x => stepReady(x.track)) : activeItems, hidden) : null;
   const prevStep = shuffle ? (back ? { item: back.item, wrapped: false } : null) : inQueue ? stepQueue(activeItems, playingKey, -1, hidden, queueOpts) : null;
   // `manual` is true only for an explicit Next. Automatic advance at a song's end calls this with no argument, so it
@@ -843,7 +868,9 @@ export function App() {
     // Recheck the shell's current local-file answer at the moment of transition: eviction can
     // happen after Up Next was rendered. A stale pick must never become a spinner or preview.
     const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
-    if (live && (!stepReady || stepReady(live.item.track))) play(live.item, { newRound: live.wrapped, keepList: true });
+    const held = live && (!stepReady || stepReady(live.item.track)) ? live : null;
+    const chosen = manual === true ? pressStep(held, false) : held;
+    if (chosen) play(chosen.item, { newRound: chosen.wrapped, keepList: true });
   };
   const goPrev = () => {
     if (!prevStep || (stepReady && !stepReady(prevStep.item.track))) return;
@@ -884,7 +911,12 @@ export function App() {
   // the list back in its own order.
   useEffect(() => {
     if (!result || result.sample) return;
-    if (!discoverShuffle) {
+    // SHUFFLE-CONTEXT-001 (owner, 2026-11-30): only the shuffle button being OFF puts the queue back in its own order.
+    // Playing a song from a saved list, an album or a search leaves `discoverShuffle` false while shuffle is still on,
+    // and treating that as shuffle-off re-ordered the whole Discover queue and dropped the kept deal, so coming back to
+    // Discover dealt a new order. While shuffle is on and the listener plays elsewhere the queue is frozen: no restore,
+    // no re-deal, nothing forgotten.
+    if (!shuffle) {
       if (unshuffledRef.current) {
         const back = restoreOrder(result.items, unshuffledRef.current);
         unshuffledRef.current = null; shuffleOrderRef.current = []; shuffleEpochDone.current = -1; shuffleDealtFitRef.current = null;
@@ -894,6 +926,7 @@ export function App() {
       }
       return;
     }
+    if (!discoverShuffle) return;
     if (!unshuffledRef.current) unshuffledRef.current = result.items.map((x) => x.track.key);
     let reshuffle = shuffleEpochDone.current !== shuffleEpoch;
     // WP5 (plan step 4): a restart takes up the order kept on this device for this round again, while at least 60% of
@@ -917,7 +950,7 @@ export function App() {
     if (activeNow(fit)) activeSignalRef.current = null;
     if (r.items !== result.items) setResult((prev) => (prev && prev.items === result.items ? { ...prev, items: r.items } : prev));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [discoverShuffle, result?.items, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
+  }, [shuffle, discoverShuffle, result?.items, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
   /**
    * QUEUE-ADD-001: the search row's add button puts a song into what the listener is listening to: the
    * saved list being played from, the saved list in the queue (whose songs are starting songs, so the
@@ -1232,7 +1265,10 @@ export function App() {
       // SHUFFLE-ONCE-001: the phone's engine, playing on alone (the car, the screen off), keeps the rule too.
       once: discoverShuffle,
     });
-  }, [playing, activeItems, playingKey, Boolean(nextStep), Boolean(prevStep), shuffle, repeat, readySignature, playingLiked, playingDisliked, discoverShuffle, heardOnRecord]);
+    // AA-NEXT-DRY-001: `nextPress` is what the controls can answer, so the car and lock screen must be republished
+    // when IT changes. Watching `nextStep` (automatic advance only) left the car showing a dead Next at a round whose
+    // held songs had all played, while the app's own button worked.
+  }, [playing, activeItems, playingKey, Boolean(nextPress), Boolean(nextStep), Boolean(prevStep), shuffle, repeat, readySignature, playingLiked, playingDisliked, discoverShuffle, heardOnRecord]);
   // BROWSER-MEDIA-001: Windows and other browsers get the track on the OS media controls (inert on Android).
   useEffect(() => {
     if (!browserMediaAvailable()) return;

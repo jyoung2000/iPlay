@@ -21,6 +21,7 @@ class CarScrub(
   enum class Key { NEXT, PREVIOUS, FAST_FORWARD, REWIND }
 
   private var held: Key? = null
+  private var heldPressId: Long? = null
   private var holdTimer: Any? = null
   private var tickTimer: Any? = null
   private var scrubbing = false
@@ -35,9 +36,13 @@ class CarScrub(
   val isScrubbing: Boolean get() = scrubbing
 
   /** One key event. [repeat] is the key's repeat count; [longPress] its long-press flag. True when handled here. */
-  fun key(key: Key, down: Boolean, repeat: Int = 0, longPress: Boolean = false): Boolean {
+  fun key(key: Key, down: Boolean, repeat: Int = 0, longPress: Boolean = false, pressId: Long? = null): Boolean {
     val forward = key == Key.NEXT || key == Key.FAST_FORWARD
     if (down) {
+      // A different key owns a different gesture, including repeat-only long presses.
+      val samePress = held == key && (pressId == null || pressId == heldPressId)
+      if (!samePress) { if (scrubbing) stop(); clearHold(); scrubbed = false }
+      heldPressId = pressId
       if (key == Key.FAST_FORWARD || key == Key.REWIND) { held = key; if (!scrubbing) start(forward); return true }
       if (repeat > 0 || longPress) {
         held = key
@@ -49,7 +54,7 @@ class CarScrub(
       // A fresh down soon after the last one is the same press (some cars resend it). One long after means the car
       // never sent the last key-up: before AA-NEXT-DRY-001 that press was swallowed (and a scrub left running), so
       // Next seemed to stop working. It starts a new press instead.
-      if (held == key && (holdTimer != null || scrubbing || scrubbed) && now() - lastDownAt < STALE_DOWN_MS) { lastDownAt = now(); return true }
+      if (samePress && (holdTimer != null || scrubbing || scrubbed) && (pressId != null || now() - lastDownAt < STALE_DOWN_MS)) { lastDownAt = now(); return true }
       if (scrubbing) stop()
       held = key
       lastDownAt = now()
@@ -58,19 +63,21 @@ class CarScrub(
       holdTimer = later(HOLD_MS) { holdTimer = null; if (held == key && !scrubbing) start(forward) }
       return true
     }
-    // Let go.
+    // Only the matching down owns a release. Duplicate/late ups must not skip or end another hold.
+    if (held != key || (pressId != null && pressId != heldPressId)) return true
     val was = held
     held = null
+    heldPressId = null
     clearHold()
     if (scrubbing) { stop(); scrubbed = false; return true }
     if (scrubbed) { scrubbed = false; return true }
     if (key == Key.FAST_FORWARD || key == Key.REWIND) return true
-    if (was == key || was == null) skip(forward)
+    if (was == key) skip(forward)
     return true
   }
 
   /** Stops any scrub (the song changed, playback stopped). */
-  fun reset() { held = null; scrubbed = false; clearHold(); if (scrubbing) stop() }
+  fun reset() { held = null; heldPressId = null; scrubbed = false; clearHold(); if (scrubbing) stop() }
 
   private fun start(forward: Boolean) {
     scrubbing = true

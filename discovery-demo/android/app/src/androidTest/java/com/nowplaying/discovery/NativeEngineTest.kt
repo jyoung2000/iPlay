@@ -337,6 +337,190 @@ class NativeEngineTest {
     assertEquals("one listener while alive, none after release", 0, listeners.size)
   }
 
+  /** A real local WAV, with the resolver deliberately held across duplicate page loads and a seek. */
+  @Test fun cachedLoadStartsPcmOnceAndKeepsASeekMadeWhileOpening() {
+    val uri = wav("cached-start-${java.util.UUID.randomUUID()}.wav", 997.0, 12.0)
+    val song = MediaHub.Song("cached-start", "Cached", "Fixture", null, null, 12000, ready = true, source = "x:cached-start")
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val opens = java.util.concurrent.atomic.AtomicInteger()
+    val out = PacedOutput()
+    lateinit var p: EnginePlayer
+    val created = AtomicReference<EnginePlayer>()
+    try {
+      instr.runOnMainSync {
+        p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = {
+          opens.incrementAndGet(); entered.countDown()
+          check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+          uri
+        }, stream = { error("a held local file must not stream") }, output = out, manageFocus = false)
+        created.set(p)
+        p.pageLoad(song, song.id, 0, true, 0)
+      }
+      assertTrue("local open started", entered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+      var generation = 0
+      val gen = EnginePlayer::class.java.getDeclaredField("loadGeneration").apply { isAccessible = true }
+      instr.runOnMainSync {
+        generation = gen.getInt(p)
+        p.pageSeek(3500)
+        repeat(8) { p.pageLoad(song, song.id, 0, true, 0) }
+        assertEquals("duplicate loads keep the decoder generation", generation, gen.getInt(p))
+      }
+      val start = android.os.SystemClock.elapsedRealtime()
+      release.countDown()
+      var firstPcmMs = -1L
+      val deadline = start + 3000
+      while (android.os.SystemClock.elapsedRealtime() < deadline) {
+        if (synchronized(out.left) { out.left.any { abs(it) > 0.01f } }) {
+          firstPcmMs = android.os.SystemClock.elapsedRealtime() - start; break
+        }
+        Thread.sleep(5)
+      }
+      android.util.Log.i("NativeEngineTest", "cached local file release-to-first-PCM=${firstPcmMs}ms")
+      assertTrue("actual decoded PCM within 750ms, got $firstPcmMs", firstPcmMs in 0..749)
+      instr.runOnMainSync {
+        assertEquals(1, opens.get())
+        assertEquals(generation, gen.getInt(p))
+        assertTrue("opening did not reset the pending seek: ${p.currentPosition}", p.currentPosition >= 3500)
+      }
+    } finally {
+      release.countDown()
+      instr.runOnMainSync { created.get()?.release() }
+      File(uri.path!!).delete()
+    }
+  }
+
+  @Test fun waitingSongMetadataDoesNotRestartItsStreamOrLoseItsPendingSeek() {
+    val uri = wav("waiting-echo-${java.util.UUID.randomUUID()}.wav", 440.0, 12.0)
+    val song = MediaHub.Song("waiting-echo", "Waiting", "Fixture", null, null, 12000, ready = false,
+      source = "https://music.youtube.com/watch?v=latency0001")
+    val held = java.util.concurrent.atomic.AtomicBoolean(false)
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    val streamEntered = java.util.concurrent.CountDownLatch(1)
+    val releaseStream = java.util.concurrent.CountDownLatch(1)
+    val listeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    val created = AtomicReference<EnginePlayer>()
+    val out = PacedOutput()
+    try {
+      instr.runOnMainSync {
+        val p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = { if (held.get()) uri else null },
+          stream = { calls.incrementAndGet(); streamEntered.countDown(); releaseStream.await(5, java.util.concurrent.TimeUnit.SECONDS); null },
+          landed = { l -> listeners.add(l); { listeners.remove(l) } }, output = out, manageFocus = false)
+        created.set(p); p.pageLoad(song, song.id, 0, true, 0)
+      }
+      assertTrue("initial stream lookup started", streamEntered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+      val gen = EnginePlayer::class.java.getDeclaredField("loadGeneration").apply { isAccessible = true }
+      instr.runOnMainSync {
+        val p = created.get()
+        val before = gen.getInt(p)
+        p.pageSeek(4000)
+        repeat(8) { p.pageLoad(song, song.id, 0, true, 0) }
+        assertEquals("waiting metadata keeps the stream's generation", before, gen.getInt(p))
+      }
+      held.set(true); listeners.forEach { it(song.source!!) }
+      val start = android.os.SystemClock.elapsedRealtime()
+      var ready = false
+      while (android.os.SystemClock.elapsedRealtime() - start < 3000) {
+        instr.runOnMainSync { ready = created.get().playbackState == Player.STATE_READY && created.get().currentPosition >= 4000 }
+        if (ready) break
+        Thread.sleep(5)
+      }
+      assertTrue("file landing preserved the latest pending seek", ready)
+      assertEquals("metadata did not launch another source lookup", 1, calls.get())
+      assertTrue("real file PCM was rendered", synchronized(out.left) { out.left.any { abs(it) > 0.01f } })
+    } finally {
+      releaseStream.countDown()
+      instr.runOnMainSync { created.get()?.release() }
+      File(uri.path!!).delete()
+    }
+  }
+
+  @Test fun rapidCarPressesSurviveSameSongEchoesAndRejectLatePageLoads() {
+    val uri = wav("rapid-car-${java.util.UUID.randomUUID()}.wav", 440.0, 12.0)
+    val songs = (1..3).map { i -> MediaHub.Song("rapid-$i", "Song $i", "Fixture", null, null, 12000, ready = true, source = "x:$i") }
+    val commands = mutableListOf<String>()
+    val created = AtomicReference<EnginePlayer>()
+    try {
+      instr.runOnMainSync {
+        val p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = { uri },
+          lookup = { id -> songs.find { it.id == id } }, output = PacedOutput(), manageFocus = false)
+        created.set(p)
+        p.setMediaItems(songs.map { MediaItem.Builder().setMediaId(it.id).build() }, 0, 0)
+        p.page = object : EnginePlayer.Page {
+          override val live = true
+          override fun command(cmd: org.json.JSONObject) { commands.add(cmd.optString("type")) }
+          override fun state(json: org.json.JSONObject) {}
+        }
+        p.seekToNextMediaItem(); p.seekToNextMediaItem()
+        // This is not an answer, and used to cancel the last fallback via pageLoads/queue.version.
+        p.pageLoad(songs[0], songs[0].id, 0, false, p.rev)
+      }
+      val start = android.os.SystemClock.elapsedRealtime()
+      var reached = false
+      while (android.os.SystemClock.elapsedRealtime() - start < 4000) {
+        instr.runOnMainSync { reached = created.get().currentMediaItem?.mediaId == songs[2].id }
+        if (reached) break
+        Thread.sleep(10)
+      }
+      instr.runOnMainSync {
+        val p = created.get()
+        assertTrue("both rapid presses moved one song each", reached)
+        assertEquals(listOf("next", "next"), commands)
+        assertEquals("native advances are recorded exactly once per press", 2, p.pending().length())
+        p.pageLoad(songs[1], songs[1].id, 0, true, 0)
+        assertEquals("late response cannot undo the native fallback", songs[2].id, p.currentMediaItem?.mediaId)
+        p.pageLoad(songs[2], songs[2].id, 0, true, 0)
+        assertTrue("a stale same-song echo cannot resume paused playback", !p.playWhenReady)
+      }
+    } finally {
+      instr.runOnMainSync { created.get()?.release() }
+      File(uri.path!!).delete()
+    }
+  }
+
+  /** A blocked speculative open cannot sit ahead of a chosen, already-held local song. */
+  @Test fun aBlockedNextPreparationCannotDelayATappedCachedFile() {
+    val uri = wav("cached-priority-${java.util.UUID.randomUUID()}.wav", 660.0, 12.0)
+    val a = MediaHub.Song("priority-a", "Current", "Fixture", null, null, 12000, ready = true, source = "x:a")
+    val b = a.copy(id = "priority-b", source = "x:b")
+    val c = a.copy(id = "priority-c", source = "x:c")
+    val nextEntered = java.util.concurrent.CountDownLatch(1)
+    val unblock = java.util.concurrent.CountDownLatch(1)
+    val out = PacedOutput()
+    lateinit var p: EnginePlayer
+    val created = AtomicReference<EnginePlayer>()
+    try {
+      instr.runOnMainSync {
+        p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = {
+          if (it.id == b.id) {
+            nextEntered.countDown(); check(unblock.await(5, java.util.concurrent.TimeUnit.SECONDS))
+          }
+          uri
+        }, lookup = { id -> listOf(a, b, c).find { it.id == id } }, output = out, manageFocus = false)
+        created.set(p)
+        p.pageLoad(a, a.id, 0, true, 0)
+        p.pageCue(b)
+      }
+      assertTrue("speculative next open reached", nextEntered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+      val start = android.os.SystemClock.elapsedRealtime()
+      instr.runOnMainSync { p.pageLoad(c, c.id, 0, true, 0) }
+      var openedMs = -1L
+      while (android.os.SystemClock.elapsedRealtime() - start < 2500) {
+        var ready = false
+        instr.runOnMainSync { ready = p.currentMediaItem?.mediaId == c.id && p.playbackState == Player.STATE_READY && p.currentPosition > 0 }
+        if (ready) { openedMs = android.os.SystemClock.elapsedRealtime() - start; break }
+        Thread.sleep(5)
+      }
+      android.util.Log.i("NativeEngineTest", "cached tap despite blocked prepare=${openedMs}ms")
+      assertTrue("cached tap did not wait for the blocked preparation: $openedMs", openedMs in 0..749)
+      assertEquals("preparation still blocked at the assertion", 1L, unblock.count)
+    } finally {
+      unblock.countDown()
+      instr.runOnMainSync { created.get()?.release() }
+      File(uri.path!!).delete()
+    }
+  }
+
   @Test fun servicePlayerWaitsForDecoderEndThenFadesNextFromZeroDespiteLegacyCues() = assertServiceCompletionHandoff(60)
 
   @Test fun servicePlayerPreparesNextSilentlyAndHandsOverAtEndWithMixerOff() = assertServiceCompletionHandoff(0)

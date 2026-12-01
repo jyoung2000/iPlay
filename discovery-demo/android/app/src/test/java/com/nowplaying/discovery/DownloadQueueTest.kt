@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DownloadQueueTest {
+  @Test fun explicitDownloadsFetchFourFragmentsButBackgroundJobsStaySerial() {
+    assertEquals(4, downloadFragmentParallelism(false))
+    assertEquals(1, downloadFragmentParallelism(true))
+  }
+
   // The phone default is one background download; these lane tests ask for two explicitly.
   @Test fun separateLanesPromoteQueuedUrlAndDeduplicateRunningUrl() {
     val work = mutableListOf<() -> Unit>()
@@ -42,6 +47,78 @@ class DownloadQueueTest {
     assertEquals(listOf("left", "newest"), ran)
     work[1](); work[3]()
     assertEquals(listOf("left", "newest", "tapped", "older"), ran)
+  }
+
+  @Test fun retappingAQueuedForegroundSongMakesItTheNewestTapWithoutDuplicatingIt() {
+    val work = mutableListOf<() -> Unit>()
+    val ran = mutableListOf<String>()
+    val queue = DownloadQueue { work.add(it) }
+    queue.submit("running-a", false) {}
+    queue.submit("running-b", false) {}
+    val selected = queue.submit("selected-again", false) { ran.add("selected-again") }
+    queue.submit("previous-tap", false) { ran.add("previous-tap") }
+
+    assertSame(selected, queue.submit("selected-again", false) { fail("duplicate selected song") })
+    assertEquals("a retap must not raise concurrency", FOREGROUND_SLOTS, work.size)
+    work[0]()
+    work[2]()
+    assertEquals("the listener's latest request gets the next slot", listOf("selected-again"), ran)
+    work[1](); work[3]()
+    assertEquals(listOf("selected-again", "previous-tap"), ran)
+  }
+
+  @Test fun promotingAnOldBackgroundSongDoesNotLeaveItBehindAnEarlierTap() {
+    // A deterministic virtual timeline: two foreground songs finish at 1 s and 6 s.
+    // The selected song must start at 1 s, not wait the extra 5 s behind an obsolete tap.
+    var now = 0L
+    var selectedStarted: Long? = null
+    val work = mutableListOf<() -> Unit>()
+    val queue = DownloadQueue { work.add(it) }
+    queue.submit("background-running", true) {}
+    val selected = queue.submit("selected", true) { selectedStarted = now }
+    queue.submit("foreground-a", false) {}
+    queue.submit("foreground-b", false) {}
+    queue.submit("previous-tap", false) {}
+
+    assertSame(selected, queue.submit("selected", false) { fail("duplicate promoted song") })
+    assertEquals("one background plus the existing foreground limit", 1 + FOREGROUND_SLOTS, work.size)
+    now = 1_000L
+    work[1]() // foreground-a finishes
+    work[3]() // the newly dispatched download starts
+    assertEquals("promotion follows tap time, not original prefetch time", 1_000L, selectedStarted)
+    now = 6_000L
+    work[2](); work[0](); work[4]()
+  }
+
+  @Test fun retappingRunningWorkDoesNotDuplicateItOrStealABackgroundSlot() {
+    val work = mutableListOf<() -> Unit>()
+    val queue = DownloadQueue { work.add(it) }
+    val running = queue.submit("running", true) {}
+    queue.submit("waiting-background", true) {}
+    repeat(3) { assertSame(running, queue.submit("running", false) { fail("duplicate running song") }) }
+    assertEquals("running promotions retain their occupied lane", 1, work.size)
+    queue.submit("foreground-a", false) {}
+    queue.submit("foreground-b", false) {}
+    assertEquals(1 + FOREGROUND_SLOTS, work.size)
+    work[0]()
+    assertEquals("background capacity is released only on actual completion", 2 + FOREGROUND_SLOTS, work.size)
+    work[1](); work[2](); work[3]()
+  }
+
+  @Test fun cancellingARetappedQueuedSongKeepsTheOtherBackgroundWorkInOrder() {
+    val work = mutableListOf<() -> Unit>()
+    val ran = mutableListOf<String>()
+    val queue = DownloadQueue { work.add(it) }
+    queue.submit("background-running", true) {}
+    queue.submit("foreground-a", false) {}
+    queue.submit("foreground-b", false) {}
+    val selected = queue.submit("selected", true) { fail("cancelled promotion ran") }
+    queue.submit("background-first", true) { ran.add("first") }
+    queue.submit("background-second", true) { ran.add("second") }
+    queue.submit("selected", false) { fail("duplicate promotion") }
+    queue.cancel(selected)
+    work[0](); work[3](); work[4](); work[1](); work[2]()
+    assertEquals(listOf("first", "second"), ran)
   }
 
   @Test fun theWorkerPoolHoldsEveryLaneAtOnceSoATapNeverWaitsForAThread() {

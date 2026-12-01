@@ -103,8 +103,15 @@ class EnginePlayer(
 
   private val main = Handler(looper)
   private val opener = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveOpen").apply { isDaemon = true } }
+  // Speculation must never hold a tapped cached file behind the next song's open.
+  private val preparer = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwavePrepare").apply { isDaemon = true } }
   /** Asks yt-dlp for a stream; seconds per song, so it never holds up opening a file. */
-  private val streamer = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveStream").apply { isDaemon = true } }
+  private val streamer = java.util.concurrent.ThreadPoolExecutor(
+    2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+    java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+    java.util.concurrent.ThreadFactory { r -> Thread(r, "AirwaveStream").apply { isDaemon = true } },
+    java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
+  )
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
   private var streamingKey: String? = null
   private var radioLive = false
@@ -170,10 +177,14 @@ class EnginePlayer(
   private var ended = false
   private var error: PlaybackException? = null
   /** Bumped whenever the current song changes, so a slow open for an old song is dropped. */
-  private var loadGeneration = 0
+  @Volatile private var loadGeneration = 0
   private var loadedKey: String? = null
   /** A chosen song whose file is not on the phone yet; it starts when the file is reported. */
-  private var waitingFor: String? = null
+  @Volatile private var waitingFor: String? = null
+  private var waitingSource: String? = null
+  private var fileProbeBusy = false
+
+  private fun checkWaitingFile() { main.removeCallbacks(fileWatch); main.post(fileWatch) }
   private var preparedNextKey: String? = null
   private var mix = 0
   private var pendingStartMs = 0L
@@ -249,22 +260,25 @@ class EnginePlayer(
    */
   fun pageLoad(song: MediaHub.Song, mediaId: String?, positionMs: Long, play: Boolean, pageRev: Int) {
     leaveRadio()
-    // CAR-SKIP-003: the page answered (a forwarded press, or a choice of its own); the queue's fallback stands down.
-    pageLoads++
     val id = mediaId ?: song.id
     val current = queue.current
     Log.i(TAG, "page load ${song.id.take(60)} link=${song.source != null} play=$play rev=$pageRev/$rev")
-    if (current != null && current.song.id == song.id) {
-      // Same song: keep it playing where it is; only pick up a file that arrived for it.
-      if (waitingFor == song.id && song.source != null) { replaceCurrent(Entry(song, id)); loadCurrent(positionMs, chosen = true) }
-      changePlayWhenReady(play)
-      return
-    }
     if (pageRev < rev) {
       Log.i(TAG, "ignoring a stale page load of ${song.id} (page rev $pageRev < $rev)")
       emit(null)
       return
     }
+    if (current != null && current.song.id == song.id) {
+      // Same song: keep it playing where it is; only pick up a file that arrived for it.
+      if (loadedKey != song.id) replaceCurrent(Entry(song, id))
+      if (waitingFor == song.id && song.source != null) {
+        if (waitingSource != song.source) loadCurrent(pendingStartMs, chosen = true)
+        else checkWaitingFile() // metadata/ready echoes do not cancel the stream or reset a seek
+      }
+      changePlayWhenReady(play)
+      return
+    }
+    pageTransport.answered()
     // The list itself follows the page's pushes (libraryChanged); the chosen song is placed in it now.
     val items = queue.items
     val at = items.indexOfFirst { it.song.id == song.id }
@@ -296,7 +310,9 @@ class EnginePlayer(
   fun pagePlay(play: Boolean) = changePlayWhenReady(play)
   fun pageSeek(positionMs: Long) {
     if (queue.current == null) return
-    if (restored) { pendingStartMs = positionMs.coerceAtLeast(0); invalidateState(); emit(null); return }
+    if (restored || loadedKey != queue.current?.song?.id) {
+      pendingStartMs = positionMs.coerceAtLeast(0); invalidateState(); emit(null); return
+    }
     engine.seekTo(positionMs.coerceAtLeast(0) * SAMPLE_RATE / 1000)
     ended = false
     invalidateState()
@@ -356,8 +372,9 @@ class EnginePlayer(
     val waiting = waitingFor ?: return
     val fresh = lookup(waiting) ?: return
     if (fresh.source == null) return
+    val changedSource = waitingSource != fresh.source
     queue.current?.let { replaceCurrent(Entry(fresh, it.mediaId)) }
-    loadCurrent(pendingStartMs, chosen = true)
+    if (changedSource) loadCurrent(pendingStartMs, chosen = true) else checkWaitingFile()
   }
 
   /** Wire modes: 0 off, 1 infinite, 3 one extra, 4 two extra. 2 was repeat-list (retired). */
@@ -516,7 +533,9 @@ class EnginePlayer(
       val elapsed = (ring - start).coerceAtLeast(0)
       return radioLengthMs?.let { elapsed.coerceAtMost(it) } ?: elapsed
     }
-    return if (snap.key == current.song.id) snap.positionFrames * 1000 / SAMPLE_RATE else pendingStartMs
+    val position = if (snap.key == current.song.id) snap.positionFrames * 1000 / SAMPLE_RATE else pendingStartMs
+    previousPress.observe(current.song.id, position)
+    return position
   }
 
   private fun durationUs(song: MediaHub.Song, snap: AudioEngine.Snapshot): Long = when {
@@ -674,6 +693,7 @@ class EnginePlayer(
   }
 
   override fun handleStop(): ListenableFuture<*> {
+    pageTransport.clear()
     changePlayWhenReady(false)
     return Futures.immediateVoidFuture()
   }
@@ -712,8 +732,9 @@ class EnginePlayer(
       Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> skip(forward = true)
       Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
         // As every player does: a few seconds in, Previous restarts the song.
-        val at = engine.snapshot.positionFrames * 1000 / SAMPLE_RATE
-        if (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS && at > RESTART_THRESHOLD_MS) pageSeek(0) else skip(forward = false)
+        val at = positionMs(engine.snapshot)
+        if (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS && previousPress.restart(queue.current?.song?.id, at)) pageSeek(0)
+        else skip(forward = false)
       }
       Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
         // CAR-SKIP-002: the controller names a row of the order this session published, which under
@@ -759,7 +780,9 @@ class EnginePlayer(
     holdWake(false)
     abandonFocus()
     engine.close()
+    pageTransport.clear()
     opener.shutdownNow()
+    preparer.shutdownNow()
     streamer.shutdownNow()
     analyst.shutdownNow()
     return Futures.immediateVoidFuture()
@@ -786,34 +809,16 @@ class EnginePlayer(
     emit(null)
   }
 
-  /** Next/Previous from a controller: the page's call while it is awake, the queue's otherwise. */
-  private fun skip(forward: Boolean) {
-    if (pageLive) {
-      // CAR-SKIP-003 (owner, 2026-11-28): "ensure the skip button always works on android auto". Forwarding the press
-      // to the page is a hand-off with no answer owed: a page whose own round is all heard, whose top-up is stuck, or
-      // whose script is wedged simply drops it, and the car's Next looks broken. So the press is remembered, and if
-      // the page has neither loaded a song nor changed the queue by [PAGE_PRESS_MS], the queue answers it instead —
-      // including the mood top-up when the queue has nothing left either.
-      val turn = ++pagePress
-      val from = queue.current?.song?.id
-      val version = queue.version
-      val loads = pageLoads
-      page?.command(JSONObject().put("type", if (forward) "next" else "prev"))
-      main.postDelayed({
-        if (turn != pagePress) return@postDelayed // a newer press owns the answer
-        if (pageLoads != loads || queue.version != version || queue.current?.song?.id != from) return@postDelayed
-        Log.i(TAG, "${if (forward) "next" else "prev"}: the page did not answer ${from?.take(60)} in ${PAGE_PRESS_MS}ms; the queue answers it")
-        queueSkip(forward)
-      }, PAGE_PRESS_MS)
-      return
-    }
-    queueSkip(forward)
-  }
+  private val previousPress = PreviousPress()
+  private val pageTransport = PageTransport(
+    later = { delay, run -> main.postDelayed(Runnable(run), delay); Unit },
+    pageLive = { pageLive },
+    send = { forward -> page?.command(JSONObject().put("type", if (forward) "next" else "prev")) },
+    fallback = { forward -> queueSkip(forward) },
+  )
 
-  /** CAR-SKIP-003: how long a press forwarded to the page may go unanswered before the queue answers it. */
-  private var pagePress = 0
-  /** CAR-SKIP-003: counts the songs the page asked for, so an answered press can be told from a dropped one. */
-  private var pageLoads = 0
+  /** Serialize page choices; every unanswered press, not only the last one, gets its own fallback. */
+  private fun skip(forward: Boolean) = pageTransport.press(forward)
 
   /** The queue's own answer to a Next/Previous press. */
   private fun queueSkip(forward: Boolean) {
@@ -937,6 +942,8 @@ class EnginePlayer(
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
     val gen = ++loadGeneration
+    previousPress.clear()
+    waitingSource = song.source
     restored = false
     loadedKey = null
     waitingFor = null
@@ -949,7 +956,10 @@ class EnginePlayer(
     engine.setNext(null, null)
     invalidateState()
     emit(null)
+    val requestedAt = SystemClock.elapsedRealtime()
     opener.execute {
+      if (gen != loadGeneration) return@execute
+      val openingAt = SystemClock.elapsedRealtime()
       val source = runCatching { resolve(song)?.let { DecodedSource(context, it) } }
         .onFailure { Log.w(TAG, "could not open ${song.id}", it) }
         .getOrNull()
@@ -961,7 +971,9 @@ class EnginePlayer(
             waitingFor = song.id
             Log.i(TAG, "waiting for the file of ${song.id.take(60)} (link=${song.source != null})")
             watchForFile()
-            playFromSource(song, gen)
+            val latest = queue.current?.song?.takeIf { it.id == song.id } ?: song
+            waitingSource = latest.source
+            playFromSource(latest, gen)
             invalidateState()
             emit(null)
             return@post
@@ -978,8 +990,9 @@ class EnginePlayer(
           }
           return@post
         }
-        Log.i(TAG, "opened ${song.id.take(60)} at ${startMs} ms")
-        engine.load(song.id, source, startMs * SAMPLE_RATE / 1000, play = playWhenReady)
+        val seekMs = pendingStartMs
+        Log.i(TAG, "opened ${song.id} at $seekMs ms; queueMs=${openingAt - requestedAt} openMs=${SystemClock.elapsedRealtime() - openingAt} totalMs=${SystemClock.elapsedRealtime() - requestedAt}")
+        engine.load(song.id, source, seekMs * SAMPLE_RATE / 1000, play = playWhenReady)
         loadedKey = song.id
         invalidateState()
         prepareNext()
@@ -1045,7 +1058,8 @@ class EnginePlayer(
     if (next.id == preparedNextKey) return
     preparedNextKey = next.id
     val gen = loadGeneration
-    opener.execute {
+    preparer.execute {
+      if (gen != loadGeneration) return@execute
       val source = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
       main.post {
         if (gen != loadGeneration || preparedNextKey != next.id) { source?.close(); return@post }
@@ -1138,7 +1152,9 @@ class EnginePlayer(
   }
   private val fileWatch = object : Runnable {
     override fun run() {
+      main.removeCallbacks(this)
       val id = waitingFor ?: return
+      if (fileProbeBusy) { main.postDelayed(this, FILE_WATCH_MS); return }
       // SEARCH-DL-001: a chosen song with no file yet keeps being watched; the page's download fills in its source.
       // After FILE_WAIT_GIVE_UP_MS with no source it stops waiting and says so, instead of waiting forever.
       val current = queue.current?.takeIf { it.song.id == id } ?: return
@@ -1150,9 +1166,11 @@ class EnginePlayer(
       }
       val entry = current
       val gen = loadGeneration
+      fileProbeBusy = true
       opener.execute {
-        val landed = runCatching { resolve(entry.song) }.getOrNull() != null
+        val landed = gen == loadGeneration && runCatching { resolve(entry.song) }.getOrNull() != null
         main.post {
+          fileProbeBusy = false
           if (gen != loadGeneration || waitingFor != id) return@post
           when {
             landed -> loadCurrent(pendingStartMs, chosen = true)
@@ -1334,19 +1352,12 @@ class EnginePlayer(
     /** CAR-CONTROLS-001: request-metadata flag on the item the car's playlist picker answers with: keep it as it is. */
     const val KEEP_PLAYING = "com.nowplaying.discovery.KEEP_PLAYING"
     private const val SAMPLE_RATE = 48000L
-    private const val RESTART_THRESHOLD_MS = 3000L
     private const val TICK_MS = 250L
     private const val FILE_WATCH_MS = 1000L
     private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
-    /**
-     * CAR-SKIP-003: how long a Next/Previous press forwarded to the page may go unanswered before the queue answers
-     * it. Long enough that a page choosing and opening a song is never overruled (its own load lands first), short
-     * enough that the car's button never feels dead.
-     */
-    private const val PAGE_PRESS_MS = 1200L
     private val COMMANDS = Player.Commands.Builder()
       .addAll(
         Player.COMMAND_PLAY_PAUSE,

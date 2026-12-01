@@ -535,9 +535,16 @@ class CarPlayerControlsTest {
     assertTrue("the song player's buttons: ${names(c)}", "Dislike" in names(c))
   }
 
+  private val heldKeyTimes = mutableMapOf<Int, Long>()
   private fun key(c: PlatformController, code: Int, action: Int, repeat: Int = 0) {
     val t = SystemClock.uptimeMillis()
-    main { c.dispatchMediaButtonEvent(android.view.KeyEvent(t, t, action, code, repeat)) }
+    // A physical gesture keeps downTime through all repeat DOWNs and its UP; eventTime advances.
+    // Giving every repeat a fresh downTime instead describes 20 DIFFERENT presses, not a held key.
+    val downTime = if (action == android.view.KeyEvent.ACTION_DOWN && repeat == 0) {
+      heldKeyTimes[code] = t; t
+    } else heldKeyTimes[code] ?: t
+    main { c.dispatchMediaButtonEvent(android.view.KeyEvent(downTime, t, action, code, repeat)) }
+    if (action == android.view.KeyEvent.ACTION_UP) heldKeyTimes.remove(code)
   }
 
   /**

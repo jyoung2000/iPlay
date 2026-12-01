@@ -1044,7 +1044,7 @@ class PlaybackService : MediaLibraryService() {
       }
       if (e.action != android.view.KeyEvent.ACTION_DOWN && e.action != android.view.KeyEvent.ACTION_UP) return false
       return scrub.key(key, down = e.action == android.view.KeyEvent.ACTION_DOWN, repeat = e.repeatCount,
-        longPress = (e.flags and android.view.KeyEvent.FLAG_LONG_PRESS) != 0)
+        longPress = (e.flags and android.view.KeyEvent.FLAG_LONG_PRESS) != 0, pressId = e.downTime)
     }
 
     override fun onCustomCommand(

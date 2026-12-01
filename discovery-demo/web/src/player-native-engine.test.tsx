@@ -15,9 +15,11 @@ import type * as DownloadsModule from './engine/downloads';
 
 type Downloads = typeof DownloadsModule;
 
-const { held, readyUrls } = vi.hoisted(() => ({
+const { held, readyUrls, sourceHints, diskCheck } = vi.hoisted(() => ({
   held: new Set<string>(),
+  diskCheck: { blocked: false },
   readyUrls: new Map<string, string>(),
+  sourceHints: new Map<string, string>(),
 }));
 
 vi.mock('./engine/downloads', async (importOriginal) => {
@@ -29,7 +31,7 @@ vi.mock('./engine/downloads', async (importOriginal) => {
     dl: {
       ...mod.dl,
       cacheConfig: vi.fn(async () => ({ bytes: 0, limitBytes: 1024 ** 3 })),
-      local: (url: string) => Promise.resolve({ file: held.has(url) ? { name: 'song.opus', bytes: 1 } : null, running: false }),
+      local: (url: string) => diskCheck.blocked ? new Promise(() => {}) : Promise.resolve({ file: held.has(url) ? { name: 'song.opus', bytes: 1 } : null, running: false }),
       start: () => Promise.resolve({ job: { id: 'j' } }),
     },
   };
@@ -37,7 +39,7 @@ vi.mock('./engine/downloads', async (importOriginal) => {
 vi.mock('./engine/queue-audio', () => ({
   queueAudio: {
     readyUrl: (t: { key: string }) => readyUrls.get(t.key) ?? null,
-    sourceHint: (t: { key: string }) => readyUrls.get(t.key) ?? null,
+    sourceHint: (t: { key: string }) => sourceHints.get(t.key) ?? readyUrls.get(t.key) ?? null,
     protect: async () => undefined,
     subscribe: () => () => {},
   },
@@ -79,7 +81,8 @@ const settle = async () => { await act(async () => { for (let i = 0; i < 8; i++)
 
 beforeEach(() => {
   sent = [];
-  held.clear(); readyUrls.clear();
+  diskCheck.blocked = false;
+  held.clear(); readyUrls.clear(); sourceHints.clear();
   (window as unknown as { AirwaveNative: unknown }).AirwaveNative = { engine: (json: string) => void sent.push(JSON.parse(json) as Cmd) };
   const g = globalThis as unknown as Record<string, unknown>;
   g['fetch'] = vi.fn(async () => ({ ok: true, blob: async () => new Blob([new Uint8Array(4)]) }) as unknown as Response);
@@ -99,6 +102,46 @@ afterEach(() => {
   resetAudio();
   resetNative();
   vi.unstubAllGlobals();
+});
+
+it('keeps Pause and Play responsive while a native full song is still loading', async () => {
+  // No held file: this is a real load in progress, not a reason to disable transport.
+  readyUrls.set('waiting-controls', 'https://music.youtube.com/watch?v=controlwait');
+  render(createElement(Player, { ...props, playing: song('waiting-controls') }));
+  await settle();
+  await report({ id: 'waiting-controls', playing: false, playWhenReady: true, waiting: true, buffering: true });
+  const pause = screen.getByRole('button', { name: 'Pause' });
+  expect((pause as HTMLButtonElement).disabled, 'a listener must be able to stop pending playback').toBe(false);
+  fireEvent.click(pause);
+  expect(ops('pause')).toHaveLength(1);
+  const play = screen.getByRole('button', { name: 'Play' });
+  fireEvent.click(play);
+  expect(ops('play')).toHaveLength(1);
+});
+
+it('opens a verified cached song without waiting for a second native file check', async () => {
+  const source = 'https://music.youtube.com/watch?v=cachedfast1';
+  readyUrls.set('cached-fast', source);
+  diskCheck.blocked = true;
+  render(createElement(Player, { ...props, playing: song('cached-fast') }));
+  await settle();
+  expect(ops('load')[0]?.['song'], 'the queue already verified this file before the tap').toMatchObject({ id: 'cached-fast', ready: true, source });
+});
+
+it('a Pause tap stops the song still sounding while the next song opens', async () => {
+  readyUrls.set('one', SRC_ONE);
+  held.add(SRC_ONE);
+  sourceHints.set('two', SRC_TWO);
+  const view = render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ sounding: 'one', soundingPlaying: true });
+  view.rerender(createElement(Player, { ...props, playing: song('two') }));
+  await settle();
+  await report({ id: 'two', sounding: 'one', soundingPlaying: true, soundingMs: 5000, soundingDurMs: 180000, waiting: true, playing: false, playWhenReady: true });
+  const before = ops('pause').length;
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+  expect(ops('pause').length, 'the action must agree with the visible Pause control').toBe(before + 1);
+  expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
 });
 
 it('hands the engine the exact local file and never plays the song in the page as well', async () => {
@@ -283,7 +326,7 @@ it('an engine that loops the song itself (Android) is not counted a second time 
 it('a song chosen before its file is here waits in the engine and gets its file when it lands', async () => {
   // Its own link: the local library is shared by the whole file, and other tests made theirs ready.
   const SRC_LATE = 'https://music.youtube.com/watch?v=ccccccccccc';
-  readyUrls.set('one', SRC_LATE);
+  sourceHints.set('one', SRC_LATE);
   render(createElement(Player, { ...props, playing: song('one') }));
   await settle();
   // The link goes with it at once: the service watches for that file itself, page asleep or not.

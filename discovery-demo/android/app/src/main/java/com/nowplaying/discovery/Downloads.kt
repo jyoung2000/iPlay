@@ -343,12 +343,14 @@ object Downloads {
     if (ready || !starting.compareAndSet(false, true)) return
     val app = context.applicationContext
     setup.execute {
+      val began = android.os.SystemClock.elapsedRealtime()
       try {
         YoutubeDL.getInstance().init(app)
         FFmpeg.getInstance().init(app)
         version = YoutubeDL.getInstance().version(app)
         failure = null
         ready = true
+        Log.i(TAG, "setup ready in ${android.os.SystemClock.elapsedRealtime() - began} ms (update not awaited)")
         // YouTube changes often and old yt-dlp builds stop working, so fetch the newest release in the
         // background. If the phone is offline or the update fails, the bundled build keeps working.
         try {
@@ -459,6 +461,8 @@ object Downloads {
 
   private fun run(context: Context, job: Job) {
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
+    val dequeued = android.os.SystemClock.elapsedRealtime()
+    val tag = job.id.take(8)
     // DL-COLD-READY-001: the car can start a download with the phone app never opened, before (or
     // while) yt-dlp unpacks. Start setup if nobody has, and wait for it, bounded, rather than fail.
     if (!ready) {
@@ -472,8 +476,8 @@ object Downloads {
       job.stage = "fetching"
     }
     val began = android.os.SystemClock.elapsedRealtime()
-    val tag = job.id.take(8)
     Log.i(TAG, "$tag start ${if (job.queueTask?.background == true) "background" else "foreground"} waited ${began - job.created} ms")
+    Log.i(TAG, "$tag wait breakdown: queue ${dequeued - job.created} ms, setup ${began - dequeued} ms")
     val attempts = YtdlpClients.attempts(job.url)
     var problem: String? = null
     for ((i, clients) in attempts.withIndex()) {
@@ -484,6 +488,7 @@ object Downloads {
         Log.i(TAG, "$tag ${clients ?: "default clients"} after: $problem")
       }
       // The library throws on a non-zero exit rather than returning it, so a failed attempt is a catch.
+      val attemptBegan = android.os.SystemClock.elapsedRealtime()
       val exit = try {
         YoutubeDL.getInstance().execute(request(context, job, clients), job.id) { progress, _, line ->
           if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
@@ -500,6 +505,7 @@ object Downloads {
       }
       if (job.cancelled) return
       problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
+      Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
       if (problem == null) break
     }
     if (problem != null) return fail(job, problem)
@@ -542,6 +548,9 @@ object Downloads {
     r.addOption("--no-mtime")
     r.addOption("--no-cache-dir")
     r.addOption("--no-playlist")
+    // DL-MOBILE-FRAGMENTS-001: measured uncached HLS 9-10s -> 5-6s on the LTE-shaped AVD.
+    // Bound concurrency within explicit downloads; keep background jobs and full-quality formats unchanged.
+    r.addOption("--concurrent-fragments", downloadFragmentParallelism(job.queueTask?.background == true).toString())
     if (job.cache) r.addOption("--max-filesize", cacheLimit(context).toString())
     r.addOption("--paths", job.dir.absolutePath)
     r.addOption("--output", "%(title).180B.%(ext)s")

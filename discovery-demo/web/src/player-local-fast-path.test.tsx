@@ -13,8 +13,10 @@ import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
 
-const { lookedUp, held, readyUrls, sourceHints } = vi.hoisted(() => ({
+const { lookedUp, held, readyUrls, sourceHints, answers } = vi.hoisted(() => ({
   lookedUp: [] as string[],
+  /** What the catalogue answers for a song key: an id, or 'hang' for a lookup that never returns. */
+  answers: new Map<string, { id: string } | 'hang'>(),
   /** Links the fake shell holds a finished download for. */
   held: new Set<string>(),
   /** What the preloader already knows: song key -> verified local link. */
@@ -50,7 +52,9 @@ vi.mock('./api', () => ({
     previewUrl: (route: string) => Promise.resolve({ url: `https://cdn.test/${route}.mp3` }),
     fullSong: (t: { key: string }) => {
       lookedUp.push(t.key);
-      return Promise.resolve({ id: null, confident: false });
+      const answer = answers.get(t.key);
+      if (answer === 'hang') return new Promise(() => {});
+      return Promise.resolve({ id: answer?.id ?? null, confident: Boolean(answer) });
     },
     embedLocal: () => Promise.resolve({ embedded: true, already: false, source: 'local', segments: 1, seconds: 1 }),
   },
@@ -111,7 +115,7 @@ const song = (key: string): Playing => ({
 const settle = async () => { await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); }); };
 
 beforeEach(() => {
-  lookedUp.length = 0; held.clear(); readyUrls.clear(); sourceHints.clear();
+  lookedUp.length = 0; held.clear(); readyUrls.clear(); sourceHints.clear(); answers.clear();
   stubMedia();
   const g = globalThis as unknown as Record<string, unknown>;
   g['fetch'] = vi.fn(async () => ({ ok: true, blob: async () => new Blob([new Uint8Array(4)]) }) as unknown as Response);
@@ -144,6 +148,31 @@ it('uses a previously verified link after cold start before the background poll 
   await settle();
   expect(lookedUp, 'a known local link must not trigger another catalog search').toEqual([]);
   expect(document.querySelector('audio')?.getAttribute('src')).toBe(LOCAL);
+});
+
+it('starts a held song from its own link without waiting for the catalogue lookup', async () => {
+  const original = 'https://soundcloud.com/qa-artist/held-song';
+  held.add(original);
+  answers.set('cold-direct', 'hang');
+  const playing = song('cold-direct');
+  playing.track = { ...playing.track, provider: 'soundcloud', url: original };
+  render(createElement(Player, { ...props, playing }));
+  await settle(); await settle(); await settle();
+  expect(document.querySelector('audio')?.getAttribute('src'), 'a file in the cache waited on a lookup that never answered').toBe(LOCAL);
+});
+
+it('falls back to the catalogue when the song own link holds no file', async () => {
+  // The link may be dead, private or simply never downloaded. A guess from the track must never
+  // outrank the resolved recording, or the song is stranded on a URL nothing can play.
+  const dead = 'https://soundcloud.com/qa-artist/removed-song';
+  answers.set('cold-fallback', { id: 'dQw4w9WgXcQ' });
+  held.add(SRC);
+  const playing = song('cold-fallback');
+  playing.track = { ...playing.track, provider: 'soundcloud', url: dead };
+  render(createElement(Player, { ...props, playing }));
+  await settle(); await settle(); await settle();
+  expect(lookedUp, 'an unheld link must still be resolved').toContain('cold-fallback');
+  expect(document.querySelector('audio')?.getAttribute('src'), 'the player stayed on a link with no file').toBe(LOCAL);
 });
 
 it('still resolves a song the queue has no file for', async () => {

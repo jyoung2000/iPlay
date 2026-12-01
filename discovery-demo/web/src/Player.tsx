@@ -271,7 +271,17 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // A previously verified link is worth a direct native disk check on cold start. It is NOT
   // considered ready for shuffle until that check succeeds; don't repeat a catalog search first.
   const hintedSource = playing && downloadsAvailable() && !importedSource && !readySource ? knownLocalUrl(playing.track) : null;
-  const needsLookup = Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && (!scEmbed || downloadsAvailable())) && !stayPreview;
+  // FAST-PLAY-003: the song's own downloadable link is worth asking the shell about on a cold page —
+  // the file is often already there and a catalogue lookup in front of it costs seconds. It stays a
+  // GUESS: it never cancels the lookup and only outranks the resolved recording once the shell has
+  // answered "held", so a dead or private link cannot strand a song the catalogue could resolve.
+  const directGuess = playing && downloadsAvailable() && !importedSource && !readySource && !hintedSource
+    ? rescueSource({ links: playing.track.url ? [{ url: playing.track.url }] : [], shell: true })
+    : null;
+  const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
+  const heldGuess = guessStatus === 'ready' ? directGuess : null;
+  const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
+  const needsLookup = Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
   const lookingUp = needsLookup && !lookedUp;
   const candidate = stayPreview ? null : knownId ?? (lookedUp ? found.id : null);
@@ -305,14 +315,14 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         shell: canLocal,
       })
     : null;
-  const localSource = importedSource ?? promotedSource ?? readySource ?? hintedSource ?? wantSource ?? foundSource ?? rescue;
+  const localSource = importedSource ?? promotedSource ?? readySource ?? hintedSource ?? heldGuess ?? wantSource ?? foundSource ?? askingGuess ?? rescue;
   const nextTrackForCache = upNext[0]?.track;
   const upcomingSource = nextTrackForCache?.provider === 'ytmusic' ? sourceUrlFor(nextTrackForCache.platform_id) : null;
   const localStatus = localSource ? localLibrary.status(localSource) : 'missing';
   // In the Android app the engine reads the file itself, so the page only needs to know it is held;
   // fetching it into a Blob as the <audio> deck needs would read every song twice.
   const localSrc = localSource && !latched
-    ? native ? (localLibrary.status(localSource) === 'ready' ? localSource : null) : localLibrary.src(localSource)
+    ? native ? (readySource || localLibrary.status(localSource) === 'ready' ? localSource : null) : localLibrary.src(localSource)
     : null;
 
   // Once the whole song is on disk, let the model hear it (FULL-SONG-EMBED-001). The listener is
@@ -702,14 +712,20 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   }, [mix, onDeck, nextKey, nextPreview, nextTrack, nextKnownId, repeatingThis, canLocal, libraryTick]);
 
   const toggle = () => {
-    if (canLocal && localSource && localStatus === 'missing') {
-      void localLibrary.retry(localSource, `${playing?.track.title ?? 'Song'} — ${playing?.track.artist ?? ''}`);
-      return;
-    }
+    // NATIVE-TAP-001: Pause must stop playback intent even while a file is opening/downloading.
+    // A failed download may be retried on Play, never in place of a Pause command.
     if (native) {
       if (!playing) return;
-      engineSend({ op: paused ? 'play' : 'pause' });
-      setPaused(!paused);
+      if (shownPaused && canLocal && localSource && localStatus === 'missing') {
+        void localLibrary.retry(localSource, `${playing.track.title} — ${playing.track.artist ?? ''}`);
+      }
+      engineSend({ op: shownPaused ? 'play' : 'pause' });
+      setPaused(!shownPaused);
+      setHeld((h) => h ? { ...h, paused: !shownPaused } : h);
+      return;
+    }
+    if (canLocal && localSource && localStatus === 'missing') {
+      void localLibrary.retry(localSource, `${playing?.track.title ?? 'Song'} — ${playing?.track.artist ?? ''}`);
       return;
     }
     if (mode === 'full') {
@@ -870,8 +886,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       className="tbtn tbtn--main"
       type="button"
       onClick={toggle}
-      disabled={heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
-      aria-label={!heldShown && canLocal && localSource && localStatus === 'missing' ? 'Retry full-song download' : shownPaused ? 'Play' : 'Pause'}
+      disabled={native ? !playing : heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
+      aria-label={!native && !heldShown && canLocal && localSource && localStatus === 'missing' ? 'Retry full-song download' : shownPaused ? 'Play' : 'Pause'}
       title={hasSound ? undefined : localError ?? (lookingUp ? 'Finding the full song…' : 'Waiting for a local full song')}
     >
       <Glyph name={shownPaused ? 'play' : 'pause'} size={18} />

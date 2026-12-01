@@ -191,8 +191,9 @@ class Car300SongSkipTest {
     )
     val last = seen.last()
     carPressesNext()
-    // With no network on the test device the top-up finds nothing, so the song stays: what is proven here is that the
-    // press REACHED the app (the queue logs "next: nothing to follow" and starts the top-up) instead of being dropped.
-    assertEquals("the press must not have left the queue somewhere unexpected", last, settled(waitMs = 2500))
+    // Explicit Next opens a new shuffled round; automatic advance still stops (PlayQueueSessionPlayedTest).
+    val nextRound = settled(changedFrom = last, waitMs = 2500)
+    assertTrue("the end-round Next must change the song", nextRound != last)
+    assertTrue("the new round stays in the same 300-song queue", nextRound in seen)
   }
 }
