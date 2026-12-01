@@ -35,6 +35,20 @@ describe('copy and defaults', () => {
     expect(customSummary(normaliseCriteria({ count: 40 }))).toBe('Any genre \u00B7 Your taste \u00B7 40 songs');
     expect(customSummary(normaliseCriteria({ genres: ['sub:trap', 'sub:rage'], artists: [{ name: 'A' }], count: 1 }))).toBe('2 genre tags \u00B7 1 artist \u00B7 1 song');
   });
+  it('does not save placeholder defaults before Settings arrive, and preserves explicit choices', () => {
+    const { container, rerender } = render(createElement(CustomDiscovery, props({ open: false, defaults: { count: 30, adventurous: 1 } })));
+    expect(localStorage.getItem(CUSTOM_KEY)).toBeNull();
+    rerender(createElement(CustomDiscovery, props({ defaults: { count: 11, adventurous: 0.24 } })));
+    expect(byLabel(container, 'Number of songs').value).toBe('11');
+    expect(byLabel(container, 'Familiar or adventurous').value).toBe('24');
+    fireEvent.change(byLabel(container, 'Familiar or adventurous'), { target: { value: '58' } });
+    rerender(createElement(CustomDiscovery, props({ defaults: { count: 22, adventurous: 0.36 } })));
+    expect(byLabel(container, 'Familiar or adventurous').value).toBe('58');
+    fireEvent.click(q(container, '.cdisc__reset'));
+    expect(byLabel(container, 'Number of songs').value).toBe('22');
+    expect(byLabel(container, 'Familiar or adventurous').value).toBe('36');
+    expect(localStorage.getItem(CUSTOM_KEY)).toBeNull();
+  });
   it('opens with Settings\u2019 song count and Discover\u2019s Familiar/Adventurous, three sections, one primary action', () => {
     const { container } = render(createElement(CustomDiscovery, props()));
     expect(q(container, '[role="dialog"]').getAttribute('aria-modal')).toBe('true');
@@ -113,12 +127,14 @@ describe('artist search that could not run', () => {
 });
 
 describe('sliders and running', () => {
-  it('era snaps to Any era near the centre; while running the choices freeze and the action is Stop', () => {
+  it('era moves one step at a time and can be reset to Any era; while running the choices freeze and the action is Stop', () => {
     const onStop = vi.fn();
     const { container, rerender } = render(createElement(CustomDiscovery, props({ onStop })));
     fireEvent.change(byLabel(container, 'Release era'), { target: { value: '70' } });
     expect(container.textContent).toContain('Newer bias: 70%');
     fireEvent.change(byLabel(container, 'Release era'), { target: { value: '3' } });
+    expect(byLabel(container, 'Release era').getAttribute('aria-valuetext')).toBe('Newer bias: 3%');
+    fireEvent.click([...container.querySelectorAll('button')].find(b => b.textContent === 'Any era')!);
     expect(byLabel(container, 'Release era').getAttribute('aria-valuetext')).toBe('Any era');
     fireEvent.change(byLabel(container, 'Number of songs'), { target: { value: '100' } });
     expect(q(container, '.cdisc__go').textContent).toBe('Find 100 songs');

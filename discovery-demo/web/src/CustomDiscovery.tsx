@@ -27,6 +27,7 @@ interface Props {
   /** First-time defaults: Settings' queue size and Discover's Familiar/Adventurous. */
   defaults: { count: number; adventurous: number };
   status: CustomStatus;
+  blocked?: boolean;
   onRun: (c: CustomCriteria) => void;
   onStop: () => void;
 }
@@ -60,8 +61,9 @@ const famKey = (slug: string) => `family:${slug}`;
 const subKey = (key: string) => `sub:${key}`;
 const subsOf = (slug: string) => SUBS.filter((s) => s.family === slug);
 
-export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop }: Props) {
-  const [crit, setCrit] = useState<CustomCriteria>(() => readCustom(defaults));
+export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRun, onStop }: Props) {
+  const [draft, setCrit] = useState<CustomCriteria | null>(null);
+  const crit = draft ?? readCustom(defaults);
   const [gq, setGq] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [aq, setAq] = useState('');
@@ -74,7 +76,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop
   const heading = useId();
 
   // Saved as it changes, across restarts.
-  useEffect(() => { try { window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(crit)); } catch { /* private mode */ } }, [crit]);
+  useEffect(() => { if (draft) try { window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(draft)); } catch { /* private mode */ } }, [draft]);
 
   // CUSTOM-INPUTS-001: the latest search text and close action, read by the key handler without re-running the
   // focus effect (re-running it on every letter took focus out of the field and closed the phone keyboard).
@@ -105,7 +107,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop
   // Artist search: two letters, 300 ms after typing stops.
   useEffect(() => {
     const q = aq.trim();
-    if (q.length < 2) { setFound({ state: 'idle', list: [] }); return; }
+    if (!open || q.length < 2) { setFound({ state: 'idle', list: [] }); return; }
     const ctl = new AbortController();
     const t = window.setTimeout(() => {
       setFound((f) => ({ state: 'loading', list: f.list }));
@@ -115,10 +117,10 @@ export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop
       );
     }, 300);
     return () => { window.clearTimeout(t); ctl.abort(); };
-  }, [aq, retry]);
+  }, [open, aq, retry]);
 
   const genres = useMemo(() => new Set(crit.genres), [crit.genres]);
-  const set = (patch: Partial<CustomCriteria>) => setCrit((c) => normaliseCriteria({ ...c, ...patch }));
+  const set = (patch: Partial<CustomCriteria>) => setCrit((c) => normaliseCriteria({ ...(c ?? readCustom(defaults)), ...patch }));
   const toggleGenre = (k: string) => set({ genres: genres.has(k) ? crit.genres.filter((g) => g !== k) : [...crit.genres, k] });
   const toggleFamily = (slug: string) => {
     const k = famKey(slug);
@@ -323,11 +325,11 @@ export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop
                 <div className="cdisc__track"><span>Older</span>
                   {/* CDISC-FILL-002 (owner): the full blue bar behind the thumb, filled from the left like the others. */}
                   <input className="cdisc__era" type="range" min={-100} max={100} step={1} value={eraPct} aria-label="Release era" aria-valuetext={eraLabel(crit.era)}
-                    style={{ ['--pct' as string]: `${(eraPct + 100) / 2}%` }} onChange={(e) => { const v = Number(e.target.value); set({ era: Math.abs(v) <= 4 ? 0 : v / 100 }); }} />
+                    style={{ ['--pct' as string]: `${(eraPct + 100) / 2}%` }} onChange={(e) => set({ era: Number(e.target.value) / 100 })} />
                   <span>Newer</span></div>
                 <p className="cdisc__help">A release-date preference, not a strict year filter.</p>
               </div>
-              <button type="button" className="push cdisc__reset" onClick={() => setCrit(normaliseCriteria({ count: Math.min(CUSTOM_MAX_SONGS, defaults.count), adventurous: defaults.adventurous, era: 0 }))}>Reset custom choices</button>
+              <button type="button" className="push cdisc__reset" onClick={() => { try { window.localStorage.removeItem(CUSTOM_KEY); } catch { /* private mode */ } setCrit(null); }}>Reset custom choices</button>
             </section>
           </fieldset>
         </div>
@@ -336,7 +338,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, onRun, onStop
           {running ? (
             <button type="button" className="push push--big cdisc__go" onClick={onStop}>Stop</button>
           ) : (
-            <button type="button" className="push push--default push--big cdisc__go" onClick={() => onRun(crit)}>Find {crit.count} {crit.count === 1 ? 'song' : 'songs'}</button>
+            <button type="button" className="push push--default push--big cdisc__go" disabled={blocked} onClick={() => onRun(crit)}>Find {crit.count} {crit.count === 1 ? 'song' : 'songs'}</button>
           )}
         </footer>
       </div>

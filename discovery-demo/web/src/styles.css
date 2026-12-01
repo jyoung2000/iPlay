@@ -1759,8 +1759,9 @@ a.push {
 @media (hover: none), (pointer: coarse) {
   .np .prog__bar {
     box-sizing: content-box;
-    padding: 12px 0;
+    padding: 20px 0;
     background-clip: content-box;
+    touch-action: pan-y;
   }
   .np .prog__bar::-webkit-slider-thumb {
     width: 18px;

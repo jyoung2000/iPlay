@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { SettingsView } from './Settings';
-import type { Settings } from './api';
+import { api, type Settings } from './api';
 
 vi.mock('./api', () => ({
   api: {
     health: () => new Promise(() => {}),
     status: () => new Promise(() => {}),
+    exportData: vi.fn(),
   },
 }));
 vi.mock('./MicSettings', () => ({ MicSettings: () => null }));
@@ -148,4 +149,20 @@ describe('Settings discovery controls', () => {
     expect(source).toContain("import './discovery-settings.css'");
     expect(source).not.toMatch(/onPointerUp|onMouseUp|onTouchEnd/);
   });
+});
+
+
+it('waits for settings pending in the App before exporting the database', async () => {
+ const save=vi.spyOn(await import('./engine/save-json'),'saveJsonFile').mockResolvedValue(true);
+ const exportApi=vi.spyOn(api,'exportData').mockResolvedValue({format:'airwave-discovery-export/1'});
+ let release!:()=>void;
+ const beforeExport=vi.fn(()=>new Promise<void>(resolve=>{release=resolve;}));
+ render(<SettingsView settings={saved} onSettings={vi.fn()} onReset={vi.fn()} onResetTaste={vi.fn()} beforeExport={beforeExport}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Export my data'}));
+ expect(exportApi).not.toHaveBeenCalled();
+ release();
+ await screen.findByText('Exported jPlay data.');
+ expect(exportApi).toHaveBeenCalledTimes(1);
+ expect(save).toHaveBeenCalledWith('jplay-data.json',JSON.stringify({format:'airwave-discovery-export/1'},null,2));
+ save.mockRestore();exportApi.mockRestore();
 });

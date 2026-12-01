@@ -433,6 +433,7 @@ export class Store {
       exported: new Date(this.now() * 1000).toISOString().replace(/\.\d+Z$/, 'Z'),
       seeds: this.seeds(),
       settings: this.get('settings', {}),
+      user_data: Object.fromEntries([...this.kv].filter(([key]) => !['last_pool', 'last_result', 'settings'].includes(key)).map(([key, value]) => [key, structuredClone(value)])),
       feedback: this.feedback(),
     };
   }

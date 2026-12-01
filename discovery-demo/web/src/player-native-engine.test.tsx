@@ -341,3 +341,42 @@ it('a song chosen before its file is here waits in the engine and gets its file 
   const last = ops('load').at(-1)!;
   expect(last['song']).toMatchObject({ id: 'one', ready: true, source: SRC_LATE });
 });
+
+
+it('scrubs locally until release, commits one seek, and ignores a stale native position reply', async () => {
+  readyUrls.set('one', SRC_ONE); held.add(SRC_ONE);
+  render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ id: 'one', sounding: 'one', positionMs: 15000, durationMs: 180000 });
+  const bar = screen.getByRole('slider', { name: 'Position in the song' }) as HTMLInputElement;
+  sent.length = 0;
+  fireEvent.pointerDown(bar, { pointerId: 1, button: 0 });
+  fireEvent.change(bar, { target: { value: '90' } });
+  await report({ id: 'one', sounding: 'one', positionMs: 16000, durationMs: 180000 });
+  expect(bar.value).toBe('90');
+  expect(ops('seek')).toHaveLength(0);
+  fireEvent.pointerUp(bar, { pointerId: 1, button: 0 });
+  expect(ops('seek')).toEqual([{ op: 'seek', positionMs: 90000 }]);
+  await report({ id: 'one', sounding: 'one', positionMs: 16000, durationMs: 180000 });
+  expect(bar.value).toBe('90');
+  await report({ id: 'one', sounding: 'one', positionMs: 90000, durationMs: 180000 });
+  expect(bar.value).toBe('90');
+  fireEvent.change(bar, { target: { value: '92' } });
+  expect(ops('seek').at(-1)).toEqual({ op: 'seek', positionMs: 92000 });
+});
+
+it('cancelling a scrub does not seek or get stuck in drag mode', async () => {
+  readyUrls.set('one', SRC_ONE); held.add(SRC_ONE);
+  render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ id: 'one', sounding: 'one', positionMs: 10000, durationMs: 180000 });
+  const bar = screen.getByRole('slider', { name: 'Position in the song' }) as HTMLInputElement;
+  sent.length = 0;
+  fireEvent.pointerDown(bar, { pointerId: 1, button: 0 });
+  fireEvent.change(bar, { target: { value: '100' } });
+  fireEvent.pointerCancel(bar, { pointerId: 1 });
+  expect(ops('seek')).toHaveLength(0);
+  expect(bar.value).toBe('10');
+  fireEvent.change(bar, { target: { value: '20' } });
+  expect(ops('seek')).toEqual([{ op: 'seek', positionMs: 20000 }]);
+});

@@ -24,8 +24,10 @@ async function bytes(url: string): Promise<Uint8Array> {
 /** The audio model ships next to the app (Android assets: web/models). Null when it is not there. */
 async function makeEncoder(): Promise<Analyser | null> {
   try {
-    const head = await fetch('/models/model_epoch_36.onnx', { method: 'HEAD' });
-    if (!head.ok) return null;
+    for (const name of ['model_epoch_36.onnx', 'model_epoch_36.onnx.data']) {
+      const head = await fetch(`/models/${name}`, { method: 'HEAD' });
+      if (!head.ok) return null;
+    }
   } catch {
     return null;
   }
@@ -64,7 +66,7 @@ export function startLocal(): Promise<LocalApi> {
       freeFloor: 50_000_000,
     });
     void navigator.storage?.persist?.();
-    return new LocalApi({ store, port: defaultHttpPort(), encoder: await makeEncoder(), spotifySearch: spotifySearchFor });
+    return new LocalApi({ store, port: defaultHttpPort(), encoder: await makeEncoder(), loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
   })();
   return started;
 }

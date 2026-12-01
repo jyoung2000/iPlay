@@ -42,6 +42,11 @@ export const volumeStore = {
     if (!state.muted && state.value > 0) put({ value: state.value, muted: true });
     else put({ value: state.value > 0 ? state.value : last > 0 ? last : 0.5, muted: false });
   },
+  reset(): void {
+    last = 0.8;
+    put({ value: 0.8, muted: false });
+    try { localStorage.removeItem(KEY); } catch { /* private mode */ }
+  },
   /** How high the playing source can go (1, or 2 where it can boost), and why it cannot be changed ('' when it can). */
   max: (): number => top,
   blocked: (): string => why,

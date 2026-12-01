@@ -47,7 +47,6 @@ const loadFormat = (): DlFormat => {
 
 const active = (j: DlJob): boolean => j.state === 'queued' || j.state === 'running';
 
-/** Owns the download list. Polls once a second while something is running, and once on demand otherwise. */
 /** RING-CLOSE-001: how long the shell's answer to a Download press stands in for a job its list has not shown. */
 export const FRESH_MAX_MS = 5000;
 
@@ -65,24 +64,45 @@ export function useDownloads(flash: (m: string) => void) {
   const [saved, setSaved] = useState<Record<string, true>>({});
   const [format, setFormatState] = useState<DlFormat>(loadFormat);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastJobs = useRef<DlJob[]>([]);
+  const polling = useRef(false);
+  const pollAgain = useRef(false);
+  const mounted = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!on) return [] as DlJob[];
     try {
       const r = await dl.jobs();
-      setJobs(r.jobs);
+      // A downloader can omit or restart its counter during the same job (e.g. on a source retry).
+      // Keep its last confirmed high-water mark rather than clearing the ring. A new job gets a new ID.
+      const last = new Map(lastJobs.current.map((j) => [j.id, j]));
+      const next = r.jobs.map((j) => {
+        const prev = last.get(j.id);
+        const p = typeof j.percent === 'number' && Number.isFinite(j.percent) ? Math.max(0, Math.min(100, j.percent)) : null;
+        const held = prev && active(prev) && active(j) ? prev.percent : null;
+        return { ...j, percent: held === null ? p : Math.max(held, p ?? held) };
+      });
+      lastJobs.current = next;
+      setJobs(next);
       // The shell's answer to a press stands in until its job shows in the list (or, if it never does, for a few seconds).
       const now = Date.now();
       setFresh((m) => { const keep = Object.entries(m).filter(([, f]) => !r.jobs.some((j) => j.id === f.job.id) && now - f.at < FRESH_MAX_MS); return keep.length === Object.keys(m).length ? m : Object.fromEntries(keep); });
-      return r.jobs;
+      return next;
     } catch {
-      return [] as DlJob[];
+      // Keep polling active jobs after a missed bridge reply instead of freezing their progress.
+      return lastJobs.current;
     }
   }, [on]);
 
   const poll = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
+    if (polling.current) { pollAgain.current = true; return; }
+    polling.current = true;
     void refresh().then((list) => {
+      polling.current = false;
+      if (!mounted.current) return;
+      // A start/refresh that happened during this read may not be in its snapshot.
+      if (pollAgain.current) { pollAgain.current = false; poll(); return; }
       // PLAY-RING-004: often enough that a Play button's ring follows the real percent of a short download.
       // A press the shell has answered, whose job the list has not shown yet, is looked for again too.
       if (list.some(active) || Object.keys(freshRef.current).length) timer.current = setTimeout(poll, 300);
@@ -90,8 +110,10 @@ export function useDownloads(flash: (m: string) => void) {
   }, [refresh]);
 
   useEffect(() => {
+    mounted.current = true;
     poll();
     return () => {
+      mounted.current = false;
       if (timer.current) clearTimeout(timer.current);
     };
   }, [poll]);
@@ -232,23 +254,10 @@ export function useDownloads(flash: (m: string) => void) {
     [start, flash],
   );
 
-  /** What the song's own download button shows: the state of the job that button started. */
-  const trackState = useCallback(
-    (key: string | null | undefined): 'idle' | 'working' | 'done' | 'error' => {
-      const id = key ? trackJobs[key] : undefined;
-      const job = id ? jobs.find((j) => j.id === id) : undefined;
-      if (!job) return 'idle';
-      if (active(job)) return 'working';
-      if (job.state === 'done') return 'done';
-      if (job.state === 'failed') return 'error';
-      return 'idle';
-    },
-    [jobs, trackJobs],
-  );
-
   /** PLAY-LIVE-001: the job a song's Download button started, as the rows read it (state and real percent). */
   const jobOf = useCallback(
     (key: string): { state: string; percent: number | null } | null => {
+      if (starting[key]) return { state: 'queued', percent: null };
       const id = trackJobs[key];
       const job = id ? jobs.find((j) => j.id === id) : undefined;
       if (job) return { state: job.state, percent: job.percent ?? null };
@@ -256,10 +265,18 @@ export function useDownloads(flash: (m: string) => void) {
       // Not in the list yet (or never listed): the shell's own answer to the press.
       const first = fresh[key];
       if (first && first.job.id === id) return { state: first.job.state, percent: first.job.percent ?? null };
-      return starting[key] ? { state: 'queued', percent: null } : null;
+      return null;
     },
     [jobs, trackJobs, starting, fresh, saved],
   );
+
+  const trackState = useCallback((key: string | null | undefined): 'idle' | 'working' | 'done' | 'error' => {
+    const state = key ? jobOf(key)?.state : null;
+    if (state === 'queued' || state === 'running') return 'working';
+    if (state === 'done') return 'done';
+    if (state === 'failed') return 'error';
+    return 'idle';
+  }, [jobOf]);
 
   return { on, jobs, refresh: poll, format, setFormat, start, downloadTrack, trackState, jobOf, activeCount: jobs.filter(active).length };
 }

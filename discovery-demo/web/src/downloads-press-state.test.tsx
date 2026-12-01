@@ -8,19 +8,19 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from './api';
 
-const shell = vi.hoisted(() => ({ jobs: [] as Record<string, unknown>[], startState: 'queued', held: false, listLag: false, release: null as null | (() => void) }));
+const shell = vi.hoisted(() => ({ jobs: [] as Record<string, unknown>[], startState: 'queued', held: false, listLag: false, missReply: false, nextId: 'job-1', release: null as null | (() => void) }));
 vi.mock('./engine/downloads', async (orig) => ({
   ...(await orig<typeof import('./engine/downloads')>()),
   downloadsAvailable: () => true,
   dl: {
-    jobs: vi.fn(async () => ({ jobs: shell.jobs })),
+    jobs: vi.fn(async () => { if (shell.missReply) throw Error('bridge timed out'); return { jobs: shell.jobs }; }),
     health: vi.fn(async () => ({ runs_spotdl: false })),
     keep: vi.fn(async () => null),
     local: vi.fn(async () => ({ file: shell.held ? { name: 'a.opus', bytes: 1 } : null, kept: shell.held, cached: false, running: false })),
     start: vi.fn(async (url: string, tool: string, format: string, label: string) => {
       // The shell answers after a moment, as a real one does.
       await new Promise<void>((r) => { shell.release = r; });
-      const job = { id: 'job-1', url, tool, format, label, state: shell.startState, stage: 'queued', percent: null, message: null, error: null, files: [], saved_to: null };
+      const job = { id: shell.nextId, url, tool, format, label, state: shell.startState, stage: 'queued', percent: null, message: null, error: null, files: [], saved_to: null };
       // The shell lists the job from the moment it answers; `listLag` holds the list back, as a slow bridge would.
       if (!shell.listLag) shell.jobs = [job];
       return { job };
@@ -37,7 +37,7 @@ const seen: (string | null)[] = [];
 function Probe() { api = useDownloads(() => undefined); seen.push(api.jobOf(song.key)?.state ?? null); return null; }
 let root: Root, host: HTMLDivElement;
 beforeEach(async () => {
-  vi.useFakeTimers(); seen.length = 0; shell.jobs = []; shell.startState = 'queued'; shell.held = false; shell.listLag = false; shell.release = null;
+  vi.useFakeTimers(); seen.length = 0; shell.jobs = []; shell.startState = 'queued'; shell.held = false; shell.listLag = false; shell.missReply = false; shell.nextId = 'job-1'; shell.release = null;
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<Probe />));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -46,6 +46,50 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
 describe('a Download press reads as one unbroken download', () => {
+  it('keeps the last measured progress through missing or lower samples of the same job', async () => {
+    let done: Promise<unknown>;
+    await act(async () => { done = api.downloadTrack(song); });
+    await settle();
+    await act(async () => { shell.release!(); await done; });
+    const record = shell.jobs[0]!;
+    const sample = async (state: string, percent: number | null) => {
+      shell.jobs = [{ ...record, state, percent }];
+      await act(async () => { await vi.advanceTimersByTimeAsync(310); });
+    };
+    await sample('running', 42);
+    expect(api.jobOf(song.key)?.percent).toBe(42);
+    await sample('running', null);
+    expect(api.jobOf(song.key)?.percent).toBe(42);
+    await sample('running', 8);
+    expect(api.jobOf(song.key)?.percent).toBe(42);
+    shell.missReply = true;
+    await sample('running', 73);
+    expect(api.jobOf(song.key)?.percent).toBe(42);
+    shell.missReply = false;
+    await sample('running', 73);
+    expect(api.jobOf(song.key)?.percent).toBe(73);
+    await sample('failed', 73);
+    expect(api.trackState(song.key)).toBe('error');
+
+    shell.nextId = 'job-2';
+    await act(async () => { done = api.downloadTrack(song); });
+    await settle();
+    expect(api.jobOf(song.key)).toMatchObject({ state: 'queued', percent: null });
+    await act(async () => { shell.release!(); await done; });
+    shell.jobs = [{ ...shell.jobs[0], state: 'running', percent: 9 }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(310); });
+    expect(api.jobOf(song.key)?.percent).toBe(9);
+  });
+
+  it('reports an active player download before its job reaches the shell list', async () => {
+    shell.listLag = true;
+    let done: Promise<unknown>;
+    await act(async () => { done = api.downloadTrack(song); });
+    await settle();
+    await act(async () => { shell.release!(); await done; });
+    expect(api.trackState(song.key)).toBe('working');
+  });
+
   it('never falls back to "not started" between the press and the job showing in the list', async () => {
     expect(api.jobOf(song.key)).toBeNull();
     seen.length = 0;

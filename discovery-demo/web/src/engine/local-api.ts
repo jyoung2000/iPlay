@@ -96,6 +96,7 @@ export interface LocalDeps {
   port: HttpPort;
   /** Null when the audio model is not available; the engine then ranks on metadata alone. */
   encoder: Embedder | null;
+  loadEncoder?: () => Promise<Embedder | null>;
   now?: () => number;
   /** Spotify search, only where a shell can run spotDL (Windows). Absent on Android, where Spotify search is unavailable. */
   /** Builds the Spotify search on this api's own Http client. Absent only in tests. */
@@ -302,8 +303,11 @@ export class LocalApi {
   readonly shazam: Shazam;
   private readonly spotifySearch: ((q: string, limit: number) => Promise<Dict[]>) | null;
   readonly pipeline: Pipeline;
-  private readonly encoder: Embedder | null;
+  private encoder: Embedder | null;
+  private readonly loadEncoder?: () => Promise<Embedder | null>;
+  private installingModel: Promise<LocalResponse> | null = null;
   private jobs = new Map<string, Job>();
+  private settingsWrite = Promise.resolve();
   private currentJob: string | null = null;
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
@@ -316,6 +320,7 @@ export class LocalApi {
   constructor(deps: LocalDeps) {
     this.store = deps.store;
     this.encoder = deps.encoder;
+    this.loadEncoder = deps.loadEncoder;
     this.http = new Http(deps.port);
     // ALLOWANCE-ARCH-001: one budget for every lane; the shell says whether the connection is metered.
     this.budget = new Budget(this.store, () => Number(this.settings()['daily_mb']) * 1e6);
@@ -447,8 +452,25 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/resolve') return await this.resolve(String(body?.['url'] ?? ''));
       if (m === 'POST' && path === '/api/complete-spotify') return ok(await this.completeSpotify(String(body?.['title'] ?? ''), String(body?.['artist'] ?? '')));
       if (path === '/api/seeds') return m === 'PUT' ? await this.putSeeds(body ?? {}) : ok(this.seedsView());
-      if (path === '/api/fav-artists') return m === 'POST' ? await this.editFavArtists(body ?? {}) : ok(this.favArtistsView());
-      if (path === '/api/settings') return m === 'PUT' ? await this.putSettings(body ?? {}) : ok(this.settings());
+      if (path === '/api/fav-artists') {
+        if (m === 'POST') {
+          const change = this.settingsWrite.then(() => this.editFavArtists(body ?? {}));
+          this.settingsWrite = change.then(() => undefined, () => undefined);
+          return await change;
+        }
+        await this.settingsWrite;
+        return ok(this.favArtistsView());
+      }
+      if (path === '/api/settings') {
+        if (m === 'PUT') {
+          // Read, merge and write as one operation: concurrent slider/toggle writes must not replace each other.
+          const saved = this.settingsWrite.then(() => this.putSettings(body ?? {}));
+          this.settingsWrite = saved.then(() => undefined, () => undefined);
+          return await saved;
+        }
+        await this.settingsWrite;
+        return ok(this.settings());
+      }
       if (m === 'POST' && path === '/api/recommend') {
         // ALLOWANCE-ARCH-001: a top-up decides on the connection as it is now (the phone may have joined Wi-Fi since).
         if (body?.['trigger'] === 'listening') await this.syncNetwork();
@@ -458,6 +480,10 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/discover/custom') return this.discoverCustom(body ?? {});
       const job = /^\/api\/jobs\/([A-Za-z0-9]+)$/.exec(path);
       if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!);
+      if (m === 'GET' && path === '/api/export') {
+        await this.settingsWrite;
+        return ok(this.store.export());
+      }
       if (m === 'POST' && path === '/api/feedback') return await this.feedback(body ?? {});
       if (m === 'POST' && path === '/api/import/history') return await this.importHistory(body ?? {});
       if (m === 'POST' && path === '/api/import/local') return await this.importLocal(body ?? {});
@@ -471,7 +497,11 @@ export class LocalApi {
       if (m === 'GET' && path === '/api/playlists') return ok(this.playlists(parseHeld(q.get('have'))));
       if (m === 'POST' && path === '/api/playlists') return await this.playlistAction(body ?? {});
       if (m === 'GET' && path === '/api/status') return ok(await this.status());
-      if (m === 'POST' && path === '/api/reset') return this.reset(Boolean(body?.['clear_cache']));
+      if (m === 'POST' && path === '/api/reset') {
+        const reset = this.settingsWrite.then(() => this.reset(Boolean(body?.['clear_cache'])));
+        this.settingsWrite = reset.then(() => undefined, () => undefined);
+        return await reset;
+      }
       if (m === 'POST' && path === '/api/reset/taste') return this.resetTaste();
       if (m === 'POST' && path === '/api/queue/clear') return await this.clearQueue();
       if (m === 'POST' && path === '/api/queue/playlist') return await this.queueFromPlaylist(String(body?.['id'] ?? ''));
@@ -479,7 +509,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/queue/add') return await this.queueAdd(body ?? {});
       if (m === 'POST' && path === '/api/queue/genres') return await this.queueGenres(body ?? {});
       if (m === 'GET' && path === '/api/playlists/mix') return this.playlistMixRoute(q.get('id') ?? '');
-      if (m === 'POST' && path === '/api/model/install') return ok({ installed: this.encoder !== null, downloaded: 0 });
+      if (m === 'POST' && path === '/api/model/install') return await this.installModel();
       if (m === 'POST' && path === '/api/model/selftest') return await this.selftest();
       if (m === 'POST' && path === '/api/rerank') return await this.rerank(body ?? {});
       if (m === 'POST' && path === '/api/mood') return this.mood(body ?? {});
@@ -566,7 +596,7 @@ export class LocalApi {
 
   private audioState(): Dict {
     return {
-      model: A.MODEL_ID, preprocess: A.PREPROCESS_ID, dim: A.DIM, installed: this.encoder !== null, download_bytes: 0,
+      model: A.MODEL_ID, preprocess: A.PREPROCESS_ID, dim: A.DIM, installed: this.encoder !== null, download_bytes: 0, install_mode: this.loadEncoder ? 'bundled' : 'unavailable',
       source: 'Full songs from the queue cache, else Deezer 30-second previews', license: 'AGPL-3.0 (AudioMuse-AI-DCLAP)', check: this.audioCheck, vectors: this.store.vectorCount(),
     };
   }
@@ -1542,15 +1572,18 @@ export class LocalApi {
     try { Object.assign(cur, applyAlgorithmPatch(cur, body)); }
     catch (e) { return fail(400, (e as Error).message); }
     if ('fresh' in body) cur['fresh'] = Boolean(body['fresh']);
-    if ('adventurous' in body) cur['adventurous'] = Math.min(1, Math.max(0, Number(body['adventurous'])));
+    for (const [key, min, max] of [['adventurous', 0, 1], ['daily_mb', 5, 2000], ['request_mb', 2, 200]] as const) {
+      if (!(key in body)) continue;
+      const value = body[key];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return fail(400, `${key} must be a finite number`);
+      cur[key] = Math.min(max, Math.max(min, value));
+    }
     for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue']) if (k in body) cur[k] = Boolean(body[k]);
     // WP6: the mood plan's rollback switch ('v1' = the old order).
     if ('mood_plan' in body) cur['mood_plan'] = body['mood_plan'] === 'v1' ? 'v1' : 'v2';
     // 0.20.19: mood lead (on by default) and the same-genre run limit from row 13 on (0 = off; 3, 5 or 8).
     if ('mood_lead' in body) cur['mood_lead'] = Boolean(body['mood_lead']);
     if ('genre_run_limit' in body) { const n = Number(body['genre_run_limit']); cur['genre_run_limit'] = [0, 3, 5, 8].includes(n) ? n : 8; }
-    if ('daily_mb' in body) cur['daily_mb'] = Math.min(2000, Math.max(5, Number(body['daily_mb'])));
-    if ('request_mb' in body) cur['request_mb'] = Math.min(200, Math.max(2, Number(body['request_mb'])));
     if ('similar_percent' in body) {
       if (!isSimilarityPercent(body['similar_percent'])) return fail(400, 'similar_percent must be a whole number between 40 and 95');
       cur['similar_percent'] = body['similar_percent'];
@@ -3637,6 +3670,21 @@ export class LocalApi {
     this.store.drop(QUEUE_PLAYLIST_KEY);
     this.store.drop(QUEUE_SAVED_KEY);
     return ok({ ok: true });
+  }
+
+  private async installModel(): Promise<LocalResponse> {
+    if (this.encoder) return ok({ installed: true, downloaded: 0 });
+    if (!this.loadEncoder) return fail(503, 'This engine has no audio model installer. Install the complete jPlay build, which includes the model.');
+    this.installingModel ??= (async () => {
+      const encoder = await this.loadEncoder!();
+      if (!encoder) return fail(503, 'The bundled audio model is missing. Reinstall the complete jPlay APK or Windows build; no settings or saved music need to be deleted.');
+      this.encoder = encoder;
+      this.pipeline.setEncoder(encoder);
+      this.healthAt = 0;
+      this.health = {};
+      return ok({ installed: true, downloaded: 0 });
+    })().finally(() => { this.installingModel = null; });
+    return await this.installingModel;
   }
 
   private async selftest(): Promise<LocalResponse> {

@@ -4,6 +4,7 @@ import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
 import { api, type Health, type Settings as S, type Status } from './api';
 import { parseHistoryFile, type ImportSummary } from './engine/import';
+import { saveJsonFile } from './engine/save-json';
 import { MicSettings } from './MicSettings';
 import { QueueDownloadSettings } from './QueueDownloadSettings';
 import { DownloadsSettings } from './DownloadsSettings';
@@ -41,6 +42,7 @@ interface Props {
   onReset: () => void;
   onResetTaste: () => void;
   onFormulaSaved?: (next: S) => void;
+  beforeExport?: () => Promise<void>;
   /**
    * SRC-WARN-001: per-source outcome of the last discovery run. It used to sit above the song list,
    * where a slow provider read as a problem with the music; it belongs with the runtime checks.
@@ -59,7 +61,7 @@ function resumeMinutes(at: number | null): number {
 }
 
 /** Settings and a discreet status panel. Every badge here comes from a runtime check, never a constant. */
-export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFormulaSaved, sources, downloads }: Props) {
+export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
    * provider, drop the query, and cap the list: the useful fact is WHICH provider went quiet, not
@@ -78,6 +80,18 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
   const [status, setStatus] = useState<Status | null>(null);
   const [checking, setChecking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportMessage, setExportMessage] = useState('');
+  const exportData = async () => {
+    setExportBusy(true); setExportMessage('');
+    try {
+      await beforeExport?.();
+      const data = await api.exportData();
+      const saved = await saveJsonFile('jplay-data.json', JSON.stringify(data, null, 2));
+      setExportMessage(saved ? 'Exported jPlay data.' : 'Export cancelled.');
+    } catch (e) { setExportMessage(`Export failed: ${(e as Error).message}`); }
+    finally { setExportBusy(false); }
+  };
   const [confirm, setConfirm] = useState(false);
   const [confirmTaste, setConfirmTaste] = useState(false);
   const [modelBusy, setModelBusy] = useState<'install' | 'test' | null>(null);
@@ -451,9 +465,10 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         </div>
         <MicSettings />
         <div className="panefoot">
-          <a className="push" href="/api/export" download>
-            Export my data
-          </a>
+          <button type="button" className="push" disabled={exportBusy} onClick={() => void exportData()}>
+            {exportBusy ? 'Exporting…' : 'Export my data'}
+          </button>
+          {exportMessage && <span className="note" role="status">{exportMessage}</span>}
           {confirmTaste ? (
             <>
               <span className="note">
@@ -591,6 +606,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             {health.audio.vectors} songs analysed and kept. License: {health.audio.license}.
           </p>
         )}
+        {health?.audio.install_mode && !health.audio.installed && <p className="note">The installed apps include the audio model. If it is missing, reinstall the complete build; retry does not download or alter your music.</p>}
         {health && (
           <div className="panefoot">
             {health.audio.installed ? (
@@ -606,12 +622,12 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               <button
                 className="push"
                 type="button"
-                disabled={modelBusy !== null}
+                disabled={modelBusy !== null || health.audio.install_mode === 'unavailable'}
                 onClick={() => modelAction('install')}
               >
-                {modelBusy === 'install'
-                  ? 'Downloading…'
-                  : `Install audio model (${fmtBytes(health.audio.download_bytes)} download)`}
+                {health.audio.install_mode === 'unavailable' ? 'Audio model unavailable in this engine' : modelBusy === 'install'
+                  ? (health.audio.install_mode === 'bundled' ? 'Loading…' : 'Downloading…')
+                  : health.audio.install_mode === 'bundled' ? 'Retry bundled audio model' : `Install audio model (${fmtBytes(health.audio.download_bytes)} download)`}
               </button>
             )}
           </div>

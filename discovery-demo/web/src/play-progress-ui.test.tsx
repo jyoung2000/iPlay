@@ -54,7 +54,7 @@ describe('a song’s Play button shows its download (PLAY-LIVE-001)', () => {
   // until the circle is complete ... ensure the play button in side the blue play button is white".
   it('starts with the row icons\u2019 own 1px outline, and a black ring grows from right to left with the download', () => {
     const css = readFileSync(`${process.cwd()}/src/play-state.css`, 'utf8');
-    const thin = /\.iconbtn\.playbtn\.playbtn\[data-progress='true'\],\s*\.iconbtn\.rowdl\.rowdl\[data-progress='true'\],\s*button\.listplay\.listplay:not\(\[data-ready='true'\]\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const thin = /\.iconbtn\.playbtn\.playbtn\[data-progress='true'\],\s*\.iconbtn\.rowdl\.rowdl\[data-progress='true'\],\s*\.quiet-control\[data-download-state='working'\],\s*button\.listplay\.listplay:not\(\[data-ready='true'\]\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(thin).toMatch(/box-shadow:\s*inset 0 0 0 1px var\(--hair\)/);
     const ring = /\[data-progress='true'\]::before\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     // PLAY-RING-003 (owner, 2026-11-22): "a bit thinner and starts in the middle at the top": a 2px arc from 12 o'clock,
@@ -62,14 +62,13 @@ describe('a song’s Play button shows its download (PLAY-LIVE-001)', () => {
     expect(ring).toMatch(/padding:\s*2px/);
     expect(ring).toMatch(/background:\s*conic-gradient\(from 0deg, var\(--ink\) calc\(var\(--dl, 0\) \* 1%\), transparent 0\)/);
     expect(ring).not.toMatch(/clip-path/);
-    // Nothing ever turns (PLAY-RING-002). PLAY-RING-004: the arc glides between the real percents, and a download
-    // that has started but reports no percent yet breathes its thin outline instead of looking stuck.
+    // Waiting is static. Only a new percentage can animate the ring.
     const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
     expect(bare).not.toMatch(/rotate|spin/);
     expect(bare).toMatch(/@property --dl \{\s*syntax: '<number>';\s*inherits: true;\s*initial-value: 0;\s*\}/);
-    expect(ring).toMatch(/transition:\s*--dl 450ms linear/);
-    expect(bare).toMatch(/\[data-moving='true'\][^{]*\{\s*animation: dl-wait/);
-    expect(/@keyframes dl-wait \{([\s\S]*?)\}\s*\}/.exec(bare)?.[1]).toMatch(/box-shadow/);
+    expect(ring).toMatch(/transition:\s*--dl 180ms linear/);
+    expect(bare).not.toMatch(/@keyframes|animation:/);
+    expect(bare).toMatch(/prefers-reduced-motion: reduce[\s\S]*transition: none/);
   });
   // PLAYER-MAIN-WHITE-001 (owner, 2026-11-22): "the play and pause button on the radio, saved, and discover [tabs] need to
   // be white filled whenever blue". The player's and the radio player's main button share .tbtn--main.

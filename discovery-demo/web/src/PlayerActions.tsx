@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { FeedbackKind, PlaylistSummary } from './api';
@@ -6,6 +6,7 @@ import type { FeedbackFlags } from './Results';
 import { SongStar, inPlaylist } from './SongStar';
 import { SimilarGlyph } from './icons';
 import { SaveMenu } from './SaveMenu';
+import './play-state.css';
 
 export type PlayerDownloadState = 'idle' | 'working' | 'done' | 'error';
 export interface TrackActionProps {
@@ -17,6 +18,7 @@ export interface TrackActionProps {
   onLists?: (lists: PlaylistSummary[]) => void;
   flags: FeedbackFlags;
   downloadState: PlayerDownloadState;
+  downloadPercent?: number | null;
   downloadAvailable: boolean;
   onFeedback: (kind: FeedbackKind) => Promise<void>;
   onDownload: () => Promise<boolean>;
@@ -33,7 +35,7 @@ export interface TrackActionProps {
 }
 
 /** These controls stay with the current song, not whichever row happens to be focused. */
-export function PlayerActions({ flags, songKey, songTitle, lists, onLists, downloadState, downloadAvailable, onFeedback, onDownload, onDownloads, onSimilar, similarBusy, only, noDislike, held }: TrackActionProps) {
+export function PlayerActions({ flags, songKey, songTitle, lists, onLists, downloadState, downloadPercent, downloadAvailable, onFeedback, onDownload, onDownloads, onSimilar, similarBusy, only, noDislike, held }: TrackActionProps) {
   const has = (b: 'star' | 'dislike' | 'download' | 'similar') => (b !== 'dislike' || !noDislike) && (!only || only.includes(b));
   const saved = inPlaylist(songKey, lists);
   const [feedbackBusy, setFeedbackBusy] = useState(false);
@@ -55,6 +57,8 @@ export function PlayerActions({ flags, songKey, songTitle, lists, onLists, downl
     setMenu(true);
   };
   const busy = starting || downloadState === 'working';
+  const percent = downloadState === 'working' && typeof downloadPercent === 'number' && Number.isFinite(downloadPercent)
+    ? Math.min(100, Math.max(0, Math.round(downloadPercent))) : null;
   const feedback = async (kind: FeedbackKind) => {
     if (pending.current) return;
     pending.current = true;
@@ -80,9 +84,12 @@ export function PlayerActions({ flags, songKey, songTitle, lists, onLists, downl
   return <div className={held ? 'np__track-actions np__actions-held' : 'np__track-actions'} role="group" aria-label="This song" ref={group} aria-disabled={held || undefined}>
     {has('star') && <button className="quiet-control" type="button" aria-label={starLabel} title={saved ? 'Saved to a playlist' : flags.like ? 'Liked — choose lists' : 'Like and choose lists'} aria-pressed={Boolean(flags.like)} aria-expanded={menuOn ? menu : undefined} disabled={feedbackBusy} onClick={star}><SongStar saved={saved} size={17} /></button>}
     {has('dislike') && <button className="quiet-control" type="button" aria-label={flags.dislike ? 'Undo dislike for this song' : 'Dislike this song'} aria-pressed={Boolean(flags.dislike)} disabled={feedbackBusy} title={flags.dislike ? 'Disliked' : 'Not for me'} onClick={() => void feedback(flags.dislike ? 'undislike' : 'dislike')}><Glyph name="close" size={17} /></button>}
-    {has('download') && <button className="quiet-control" type="button" aria-label={busy ? 'Downloading: view progress' : downloadState === 'done' ? 'Downloaded: view file' : downloadState === 'error' ? 'Retry song download' : 'Download this song'} data-download-state={busy ? 'working' : downloadState} disabled={starting} onClick={() => void download()}>
+    {has('download') && <button className="quiet-control" type="button" aria-label={busy ? 'Downloading: view progress' : downloadState === 'done' ? 'Downloaded: view file' : downloadState === 'error' ? 'Retry song download' : 'Download this song'} data-download-state={busy ? 'working' : downloadState}
+      aria-busy={busy || undefined} data-progress={busy || undefined} data-moving={(busy && !percent) || undefined}
+      title={busy ? (percent === null ? 'Downloading' : `Downloading, ${percent}%`) : undefined}
+      style={busy ? ({ '--dl': String(percent ?? 0) } as CSSProperties) : undefined}
+      disabled={starting} onClick={() => void download()}>
       <Glyph name={downloadState === 'done' ? 'check' : 'download'} size={17} />
-      {busy && <span className="action-progress" aria-hidden="true" />}
     </button>}
     {/* PLAYER-SIMILAR-001 (owner, 2026-11-19): inline with the other controls, the same icon as a song row and the car. */}
     {onSimilar && has('similar') && <button className="quiet-control" type="button" aria-label={similarBusy ? 'Finding similar songs…' : 'Find similar songs to this one'} title={similarBusy ? 'Finding similar songs…' : 'Find similar songs'} aria-busy={similarBusy || undefined} disabled={similarBusy} onClick={onSimilar}>

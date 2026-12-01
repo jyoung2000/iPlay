@@ -64,6 +64,10 @@ class MainActivity : Activity() {
   private var pendingMic: PermissionRequest? = null
   private var pendingFile: ValueCallback<Array<Uri>>? = null
   private var pendingFolderId: Int? = null
+  private data class JsonExport(val id: Int, val fileName: String)
+  private var pendingJsonExport: JsonExport? = null
+  private var jsonExportPreparing = false
+  private val jsonExports by lazy { JsonExportStore(cacheDir) }
   @Volatile private var webAudioPlaying = false
   /**
    * ANDROID-BG-DOWNLOAD-001: the native player wants to play a song whose file is not on the phone
@@ -130,6 +134,9 @@ class MainActivity : Activity() {
     root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#f7f6f3")) }
     setContentView(root)
     edgeToEdge()
+    savedInstanceState?.getString("jsonExportFile")?.let { name ->
+      if (jsonExports.restore(name) != null) pendingJsonExport = JsonExport(savedInstanceState.getInt("jsonExportId"), name)
+    }
     Downloads.warmUp(this) // unpacks yt-dlp, Python and ffmpeg in the background
     // SERVICE-API-001: this Activity starts the service (startNativeSession), whose engine page opens the
     // original database; the page loaded here is its client unless that engine never opens it (EngineOwner).
@@ -139,6 +146,14 @@ class MainActivity : Activity() {
     mainHandler.post(openAfterCreate)
     startNativeSession()
     playFromSearch(intent)
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    pendingJsonExport?.let { pending ->
+      outState.putString("jsonExportFile", pending.fileName)
+      outState.putInt("jsonExportId", pending.id)
+    }
+    super.onSaveInstanceState(outState)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -447,6 +462,43 @@ class MainActivity : Activity() {
         view.post { replyDownload(view, id, JSONObject().put("error", "Invalid download request.")) }
         return
       }
+      if (req.optString("op") == "export-json") {
+        val name = req.optString("name").takeIf { it.length in 6..120 && it.endsWith(".json") && it.none { ch -> ch == '/' || ch == '\\' || ch.isISOControl() } }
+        val text = req.optString("text")
+        view.post {
+          if (web !== view) return@post
+          if (name == null || text.length !in 1..32_000_000 || pendingJsonExport != null || jsonExportPreparing) {
+            replyDownload(view, id, JSONObject().put("error", "Invalid, oversized or already open JSON export."))
+            return@post
+          }
+          jsonExportPreparing = true
+          // The picker can outlive this Activity. Stage on disk before opening it, then keep only the file's
+          // name/request ID in instance state; no WebView or large JSON string needs to survive recreation.
+          pool.execute {
+            val staged = runCatching { jsonExports.stage(text) }
+            view.post {
+              jsonExportPreparing = false
+              val file = staged.getOrNull()
+              if (web !== view) { file?.delete(); return@post }
+              if (file == null) {
+                replyDownload(view, id, JSONObject().put("error", staged.exceptionOrNull()?.message ?: "Cannot prepare export."))
+                return@post
+              }
+              pendingJsonExport = JsonExport(id, file.name)
+              try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                  .setType("application/json").putExtra(Intent.EXTRA_TITLE, name), REQ_EXPORT)
+              } catch (e: Exception) {
+                pendingJsonExport = null
+                file.delete()
+                replyDownload(view, id, JSONObject().put("error", e.message ?: "No document picker available."))
+              }
+            }
+          }
+        }
+        return
+      }
       if (req.optString("op") == "choose-folder") {
         view.post {
           if (pendingFolderId != null) {
@@ -551,7 +603,7 @@ class MainActivity : Activity() {
   }
 
   private fun replyDownload(view: WebView, id: Int, result: JSONObject) {
-    if (web === view) view.evaluateJavascript("window.__awDl($id, ${JSONObject.quote(result.toString())})", null)
+    if (web === view) view.evaluateJavascript("window.__awDl && window.__awDl($id, ${JSONObject.quote(result.toString())})", null)
   }
 
   override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -565,6 +617,27 @@ class MainActivity : Activity() {
   @Deprecated("Deprecated in Java")
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == REQ_EXPORT) {
+      val pending = pendingJsonExport ?: return
+      pendingJsonExport = null
+      val uri = if (resultCode == RESULT_OK) data?.data else null
+      if (uri == null) {
+        jsonExports.discard(pending.fileName)
+        web?.let { replyDownload(it, pending.id, JSONObject().put("saved", false)) }
+      } else pool.execute {
+        val out = try {
+          require(uri.scheme == "content") { "Not a document destination." }
+          val stream = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open the selected document.")
+          stream.use { jsonExports.writeTo(pending.fileName, it) }
+          JSONObject().put("saved", true)
+        } catch (e: Exception) {
+          JSONObject().put("error", e.message ?: "Could not write the selected document.")
+        }
+        jsonExports.discard(pending.fileName)
+        web?.let { view -> view.post { replyDownload(view, pending.id, out) } }
+      }
+      return
+    }
     if (requestCode == REQ_FOLDER) {
       val id = pendingFolderId ?: return
       pendingFolderId = null
@@ -630,5 +703,6 @@ class MainActivity : Activity() {
     const val REQ_FILE = 42
     const val REQ_FOLDER = 43
     const val REQ_NOTIFY = 44
+    const val REQ_EXPORT = 45
   }
 }

@@ -44,7 +44,7 @@ export function withJob(card: CardCache | null, job: SongJob | null | undefined)
 /** The ring on one song's Play button: null when the song is ready (a full blue disc, no ring). */
 export function songRing(card: CardCache | null | undefined, local = false): { progress: number; moving: boolean } | null {
   if (local || card?.state === 'ready') return null;
-  // RING-CLOSE-001: started with nothing to draw yet (no percent, or 0%) breathes; an arc, once there is one, does not.
+  // No percent yet (or 0%): use the steady waiting outline instead of drawing an arc.
   if (card?.state === 'downloading') { const progress = clamp(card.progress); return { progress, moving: card.indeterminate || progress === 0 }; }
   return { progress: 0, moving: false };
 }
@@ -59,7 +59,7 @@ export function listPlayState(keys: readonly string[], cacheOf: ((key: string) =
     if (isLocal(k) || c?.state === 'ready') { done++; sum += 100; } else if (c?.state === 'downloading') { sum += clamp(c.progress); moving = true; }
   }
   const total = unique.length;
-  // PLAY-RING-004: `moving` says a song of the list is downloading right now, so the button can show it is working.
+  // `moving` says a song of the list is downloading right now; the ring still follows the measured share.
   return { ready: total > 0 && done === total, done, total, progress: total ? clamp(sum / total) : 0, moving: moving && done < total };
 }
 

@@ -1,0 +1,78 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+vi.mock('./api', async original => {
+ const real=await original<typeof import('./api')>();
+ return { ...real, api: { ...real.api, seeds:vi.fn(),settings:vi.fn(),putSettings:vi.fn(),feedbackState:vi.fn(),last:vi.fn(),
+ playlists:vi.fn(async()=>({lists:[]})),saved:vi.fn(async()=>({items:[]})),impressions:vi.fn(async()=>({recorded:0})),
+ favArtists:vi.fn(async()=>({artists:[]})),recommend:vi.fn(),job:vi.fn(),cancelJob:vi.fn(async()=>({ok:true})),
+ discoverCustom:vi.fn(),health:vi.fn(()=>new Promise(()=>{})),status:vi.fn(()=>new Promise(()=>{})) } };
+});
+vi.mock('./Search',()=>({Search:()=>null}));
+vi.mock('./Player',()=>({Player:()=>null}));
+import { api } from './api';
+import { App } from './App';
+import { CUSTOM_KEY } from './CustomDiscovery';
+const settings={fresh:false,adventurous:.4,audio:false,daily_mb:135,request_mb:21,queue_size:11,sample_mode:false,cache_gb:1,rank_v2:true};
+const empty={items:[],count:0,asked:11,phase:'final',sources:{},audio:{},timings:{},transfer:{}};
+const realFetch=globalThis.fetch;
+beforeEach(()=>{
+ localStorage.clear();vi.clearAllMocks();
+ globalThis.fetch=((x:any,...rest:any[])=>String(x).startsWith('/radio-native')?Promise.resolve(new Response('{"native":false}')):(realFetch as any)(x,...rest)) as typeof fetch;
+ vi.mocked(api.settings).mockResolvedValue(settings as never);vi.mocked(api.seeds).mockResolvedValue({seeds:[]});vi.mocked(api.last).mockResolvedValue(empty as never);
+ vi.mocked(api.feedbackState).mockResolvedValue({state:{},events:0,taste:null});
+ vi.mocked(api.putSettings).mockImplementation(async patch=>({...settings,...patch}) as never);
+ vi.mocked(api.recommend).mockResolvedValue({job:null,reason:'Choose an artist first.'});
+ vi.mocked(api.job).mockResolvedValue({done:true,error:'cancelled'} as never);
+});
+afterEach(()=>{cleanup();globalThis.fetch=realFetch;});
+async function mount(){render(<App/>);await waitFor(()=>expect(api.feedbackState).toHaveBeenCalled());await waitFor(()=>expect((screen.getByRole('slider',{name:'Familiar to adventurous'}) as HTMLInputElement).value).toBe('0.4'));}
+
+describe('settings and discovery actions use one current state',()=>{
+ it('saves input without pointer-up and keeps a newer optimistic value while an earlier response arrives',async()=>{
+ await mount();let finish!:(value:any)=>void;
+ vi.mocked(api.putSettings).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+ const slider=screen.getByRole('slider',{name:'Familiar to adventurous'}) as HTMLInputElement;
+ fireEvent.change(slider,{target:{value:'0.2'}});await waitFor(()=>expect(api.putSettings).toHaveBeenCalledTimes(1));
+ fireEvent.change(slider,{target:{value:'0.7'}});expect(slider.value).toBe('0.7');
+ await act(async()=>{finish({...settings,adventurous:.2});});
+ expect(slider.value).toBe('0.7');await waitFor(()=>expect(api.putSettings).toHaveBeenCalledTimes(2));expect(slider.value).toBe('0.7');
+ });
+ it('waits for a setting write before discovering, and rejects duplicate presses before a job ID exists',async()=>{
+ await mount();let finish!:(value:any)=>void;vi.mocked(api.putSettings).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+ fireEvent.change(screen.getByRole('slider',{name:'Familiar to adventurous'}),{target:{value:'0.2'}});
+ const button=screen.getByRole('button',{name:'Find my next favorite'});fireEvent.click(button);fireEvent.click(button);
+ expect(api.recommend).not.toHaveBeenCalled();await waitFor(()=>expect(api.putSettings).toHaveBeenCalledTimes(1));await act(async()=>{finish({...settings,adventurous:.2});});
+ await waitFor(()=>expect(api.recommend).toHaveBeenCalledTimes(1));await screen.findByText('Choose an artist first.');expect((screen.getByRole('button',{name:'Find my next favorite'}) as HTMLButtonElement).disabled).toBe(false);
+ });
+ it('honors Stop during Customize startup and does not leave Find my next favorite disabled',async()=>{
+ localStorage.setItem(CUSTOM_KEY,JSON.stringify({artists:[],genres:['trap'],count:11,adventurous:.4,era:0,artistSources:{}}));await mount();
+ let finish!:(value:any)=>void;vi.mocked(api.discoverCustom).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+ fireEvent.click(screen.getByRole('button',{name:'Customize discovery'}));fireEvent.click(screen.getByRole('button',{name:'Find 11 songs'}));
+ await waitFor(()=>expect(api.discoverCustom).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'Stop'}));
+ await act(async()=>{finish({job:'late-id'});});await waitFor(()=>expect(api.cancelJob).toHaveBeenCalledWith('late-id'));
+ await screen.findByText('Stopped. Nothing was added.');fireEvent.click(screen.getByRole('button',{name:'Close custom discovery'}));expect((screen.getByRole('button',{name:'Find my next favorite'}) as HTMLButtonElement).disabled).toBe(false);
+ });
+});
+
+
+it('reset clears the volume/microphone/custom choices and reloads starred artists without restarting',async()=>{
+ const {volumeStore}=await import('./volume-store');
+ const {favArtistsStore}=await import('./fav-artists-store');
+ vi.mocked(api.favArtists).mockResolvedValue({artists:[{name:'Sade',deezerId:null,fans:null,picture:null,pageId:null,addedAt:1}]});
+ await favArtistsStore.reload();
+ volumeStore.set(.23);localStorage.setItem('airwave.mic','external-mic');
+ localStorage.setItem(CUSTOM_KEY,JSON.stringify({artists:[],genres:['trap'],count:11,adventurous:.4,era:0,artistSources:{}}));
+ const reset=vi.spyOn(api,'reset').mockImplementation(async()=>{vi.mocked(api.favArtists).mockResolvedValue({artists:[]});return {ok:true} as never;});
+ await mount();fireEvent.click(screen.getByRole('button',{name:'Settings'}));
+ await screen.findByRole('button',{name:'Remove Sade from your artists'});
+ fireEvent.click(screen.getByRole('button',{name:'Reset the app to defaults'}));
+ fireEvent.click(screen.getByRole('button',{name:'Reset everything'}));
+ await waitFor(()=>expect(reset).toHaveBeenCalledTimes(1));
+ await waitFor(()=>expect(volumeStore.level()).toBe(.8));
+ await waitFor(()=>expect(localStorage.getItem('airwave.mic')).toBeNull());
+ expect(localStorage.getItem(CUSTOM_KEY)).toBeNull();
+ await waitFor(()=>expect(favArtistsStore.get()).toEqual([]));
+ expect(screen.queryByRole('button',{name:'Remove Sade from your artists'})).toBeNull();
+ reset.mockRestore();
+});

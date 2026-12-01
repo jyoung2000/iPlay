@@ -22,6 +22,20 @@ const actions = (over: Partial<Parameters<typeof PlayerActions>[0]> = {}) => (
 );
 afterEach(cleanup);
 
+it('shows the current download percentage on the player instead of spinning', () => {
+  const { rerender } = render(actions({ downloadState: 'working' }));
+  const button = screen.getByRole('button', { name: 'Downloading: view progress' });
+  expect(button.getAttribute('aria-busy')).toBe('true');
+  expect(button.querySelector('.action-progress')).toBeNull();
+  expect(button.style.getPropertyValue('--dl')).toBe('0');
+  rerender(actions({ downloadState: 'working', downloadPercent: 47 }));
+  expect(button.style.getPropertyValue('--dl')).toBe('47');
+  expect(button.title).toBe('Downloading, 47%');
+  rerender(actions({ downloadState: 'done', downloadPercent: 100 }));
+  expect(button.dataset['progress']).toBeUndefined();
+  expect(button.getAttribute('aria-label')).toBe('Downloaded: view file');
+});
+
 describe('the player controls', () => {
   it('have Find similar songs inline with Star, Dislike and Download, in the same group and order as a song row', () => {
     render(actions({ onSimilar: vi.fn() }));

@@ -68,11 +68,11 @@ describe('one song\u2019s Download icon', () => {
     render(<RowDownloadButton track={t('keeping')} cache={cards['keeping']} onDownload={() => {}} />);
     expect(dl('keeping')!.style.getPropertyValue('--dl')).toBe('30');
   });
-  it('breathes too while its download reports 0%: nothing to draw yet is still started', () => {
+  it('shows that the download has started even at 0%', () => {
     render(<RowDownloadButton track={t('zero')} cache={card('downloading', 0, false, { saving: { progress: 0, indeterminate: false } })} onDownload={() => {}} />);
     expect(dl('zero')!.dataset['moving']).toBe('true');
   });
-  it('breathes while a download has started and reports no percent yet', () => {
+  it('shows no percentage while the download is waiting for its first measurement', () => {
     render(<RowDownloadButton track={t('wait')} cache={cards['wait']} onDownload={() => {}} />);
     expect(dl('wait')!.dataset['moving']).toBe('true');
     expect(dl('wait')!.style.getPropertyValue('--dl')).toBe('0');
@@ -111,6 +111,5 @@ describe('every song list uses it', () => {
   it('draws the ring with the Play button\u2019s own rule', () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'play-state.css'), 'utf8').replace(/\r\n/g, '\n');
     expect(css).toMatch(/\.iconbtn\.playbtn\[data-progress='true'\]::before,\n\.iconbtn\.rowdl\[data-progress='true'\]::before,/);
-    expect(css).toMatch(/\.iconbtn\.rowdl\.rowdl\[data-moving='true'\],\nbutton\.listplay\.listplay\[data-moving='true'\] \{\n  animation: dl-wait/);
   });
 });

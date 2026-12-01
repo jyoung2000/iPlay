@@ -1,3 +1,4 @@
+import { saveJsonFile } from './engine/save-json';
 /**
  * ALGO-MANAGER-001 / ALGO-FORM-001. THE algorithm form. The Profile tab and Settings' "Discovery
  * algorithm" both render this one component over the same settings and the same unsaved draft
@@ -144,19 +145,13 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
     });
   };
 
-  const doExport = () => {
+  const doExport = async () => {
     setFailure('');
     const file = `${slug(active.name)}.airwave-algorithm.json`;
     try {
       const text = serializeAlgorithm(active, favArtistsStore.get());
-      const a = document.createElement('a');
-      const blobUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(new Blob([text], { type: 'application/json' })) : null;
-      a.href = blobUrl ?? `data:application/json;charset=utf-8,${encodeURIComponent(text)}`;
-      a.download = file;
-      a.rel = 'noopener';
-      document.body.appendChild(a); a.click(); a.remove();
-      if (blobUrl) window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-      setMessage(`Exported “${active.name}” as ${file}.`);
+      const saved = await saveJsonFile(file, text);
+      setMessage(saved ? `Exported “${active.name}” as ${file}.` : 'Export cancelled.');
     } catch (e) { setFailure(`Export failed: ${(e as Error).message}`); }
   };
 

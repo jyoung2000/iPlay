@@ -104,8 +104,10 @@ export class Pipeline {
     private readonly sc: SoundCloud,
     private readonly apple: AppleMusic,
     private readonly spotifySearch: ((q: string, limit: number) => Promise<Dict[]>) | null,
-    private readonly encoder: Embedder | null,
+    private encoder: Embedder | null,
   ) {}
+
+  setEncoder(encoder: Embedder): void { this.encoder = encoder; }
 
   installed(): boolean {
     return this.encoder !== null;

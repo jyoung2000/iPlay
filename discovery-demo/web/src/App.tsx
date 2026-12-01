@@ -1,3 +1,4 @@
+import { volumeStore } from './volume-store';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { Radio } from './Radio';
@@ -7,7 +8,7 @@ import type { RadioStation } from './engine/radio';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
 import { Art } from './Art';
-import { CustomDiscovery, readCustom, type CustomStatus } from './CustomDiscovery';
+import { CustomDiscovery, CUSTOM_KEY, readCustom, type CustomStatus } from './CustomDiscovery';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { TasteSpinner } from './TasteSpinner';
 import { Player, type ListenTelemetry, type Playing } from './Player';
@@ -135,7 +136,15 @@ export function App() {
   };
   const [seeds, setSeeds] = useState<Track[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsEpoch, setSettingsEpoch] = useState(0);
+  const [settings, paintSettings] = useState<Settings | null>(null);
+  const savedSettings = useRef<Settings | null>(null);
+  const settingWrites = useRef<Promise<void>>(Promise.resolve());
+  const pendingSettings = useRef(new Set<Partial<Settings>>());
+  const setSettings = (st: Settings) => {
+    savedSettings.current = st;
+    paintSettings(Object.assign({}, st, ...pendingSettings.current));
+  };
   const [notice, setNotice] = useState<string | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);
   const [similarBusy, setSimilarBusy] = useState(false);
@@ -172,6 +181,10 @@ export function App() {
   const [customOpen, setCustomOpen] = useState(false);
   const [customStatus, setCustomStatus] = useState<CustomStatus>({ running: false, text: '' });
   const customJob = useRef<string | null>(null);
+  const customActive = useRef(false);
+  const customStopRequested = useRef(false);
+  const discoveryStarting = useRef(false);
+  const [startingDiscovery, setStartingDiscovery] = useState(false);
   const [result, setResult] = useState<RecResult | null>(null);
   const [runErr, setRunErr] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -360,11 +373,19 @@ export function App() {
   };
 
   const patchSettings = (p: Partial<Settings>) => {
-    setSettings((s) => (s ? { ...s, ...p } : s));
-    api
-      .putSettings(p)
-      .then(setSettings)
-      .catch((e: Error) => flash(e.message));
+    pendingSettings.current.add(p);
+    paintSettings((s) => (s ? { ...s, ...p } : s));
+    const write = settingWrites.current.then(async () => {
+      const saved = await api.putSettings(p);
+      pendingSettings.current.delete(p);
+      setSettings(saved);
+    });
+    settingWrites.current = write.catch((e: Error) => {
+      pendingSettings.current.delete(p);
+      if (savedSettings.current) setSettings(savedSettings.current);
+      flash(`Could not save settings: ${e.message}`);
+    });
+    return write;
   };
 
   // The audio engine is a page-level singleton, not React state, because a browser allows one
@@ -424,12 +445,22 @@ export function App() {
     // their listening and their taste map, so a press is never refused here; the engine answers when it truly
     // has nothing to go on.
     void force;
+    if (discoveryStarting.current || customActive.current || similarRef.current) return;
+    discoveryStarting.current = true;
+    setStartingDiscovery(true);
+    setCustomStatus({ running: false, text: '' });
     setRunErr(null);
     if (jobRef.current) void api.cancelJob(jobRef.current).catch(() => undefined);
     try {
-      const { job: id } = await api.recommend();
+      await settingWrites.current;
+      const { job: id, reason } = await api.recommend();
+      discoveryStarting.current = false;
+      setStartingDiscovery(false);
       if (id) await follow(id);
+      else { setJob(null); if (reason) setRunErr(reason); }
     } catch (e) {
+      discoveryStarting.current = false;
+      setStartingDiscovery(false);
       setRunErr((e as Error).message);
       setJob(null);
     }
@@ -440,14 +471,21 @@ export function App() {
    * already listed or removed are never added again.
    */
   const runCustom = async (criteria: CustomCriteria) => {
-    if (customJob.current) return;
+    if (customActive.current || discoveryStarting.current || similarRef.current) return;
+    customActive.current = true;
+    customStopRequested.current = false;
     if (jobRef.current && !job?.done) void api.cancelJob(jobRef.current).catch(() => undefined);
     jobRef.current = null;
+    setJob(null);
+    setRunErr(null);
     setCustomStatus({ running: true, text: 'Starting\u2026' });
     try {
       const exclude = [...(result?.items ?? []).map((x) => x.track.key), ...hidden];
+      await settingWrites.current;
+      if (customStopRequested.current) { setCustomStatus({ running: false, text: 'Stopped. Nothing was added.' }); return; }
       const { job: id } = await api.discoverCustom(criteria, exclude);
       customJob.current = id;
+      if (customStopRequested.current) await api.cancelJob(id);
       for (;;) {
         const status = await api.job(id);
         if (customJob.current !== id) return;
@@ -469,10 +507,12 @@ export function App() {
       setCustomStatus({ running: false, text: `Could not finish: ${(e as Error).message}` });
     } finally {
       customJob.current = null;
+      customActive.current = false;
       nudgeMood();
     }
   };
   const stopCustom = () => {
+    customStopRequested.current = true;
     const id = customJob.current;
     if (id) void api.cancelJob(id).catch(() => undefined);
   };
@@ -481,7 +521,7 @@ export function App() {
    * from discovery's progressive job: only the final, audio-verified additions update the queue. */
   /** Returns what it found (or why not), for a caller that is not showing the queue's status line. */
   const findSimilar = async (track: Track): Promise<string | null> => {
-    if (similarRef.current) return null;
+    if (similarRef.current || customActive.current || discoveryStarting.current) return 'Another discovery is running.';
     activeSignalRef.current = { fit: moodFitState?.fit ?? null };
     let said = '';
     const setSimilarStatus = (m: string) => { said = m; setSimilarStatusState(m); };
@@ -1343,7 +1383,7 @@ export function App() {
         // Listening is the other way to discover. The engine decides whether the list is actually
         // running low and answers job:null otherwise, so a finished song usually costs nothing.
         // QUEUE-KEEP-DISCOVER-001: a skipped song counts too, so skipping through the queue still keeps it growing.
-        if (sample || !result || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
+        if (sample || !result || customActive.current || discoveryStarting.current || similarRef.current || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
         return api
           // When the song was started from a saved list, the engine applies that list's stricter
           // rule instead of the queue's: nothing new until everything in the list has been played.
@@ -1419,8 +1459,7 @@ export function App() {
     if (!mediaNativeAvailable()) return;
     setMediaHandlers({
       carSettings: (change) => {
-        setSettings((s) => (s ? { ...s, ...change } : s));
-        void applyCarSettings(change, { save: (p) => api.putSettings(p).then(setSettings), send: engineSend }).catch((e: Error) => flash(e.message));
+        void applyCarSettings(change, { save: patchSettings, send: engineSend }).catch(() => undefined);
       },
     });
   });
@@ -1780,9 +1819,8 @@ export function App() {
                     aria-label="Familiar to adventurous"
                     aria-valuetext={`${adventureLabel(adventurous)} (${Math.round(adventurous * 100)}%)`}
                     style={{ ['--pct' as string]: `${adventurous * 100}%` }}
-                    onChange={(e) => setSettings((s) => (s ? { ...s, adventurous: Number(e.target.value) } : s))}
-                    onPointerUp={(e) => patchSettings({ adventurous: Number((e.target as HTMLInputElement).value) })}
-                    onKeyUp={(e) => patchSettings({ adventurous: Number((e.target as HTMLInputElement).value) })}
+                    disabled={!settings}
+                    onChange={(e) => { void patchSettings({ adventurous: e.currentTarget.valueAsNumber }); }}
                   />
                   <span className="dial__end">Adventurous</span>
                 </label>
@@ -1802,8 +1840,8 @@ export function App() {
               <div className="go__row">
                 {/* DISCOVER-TIDY-001 (owner): one row, Find my next favorite 75% and Customize discovery 25% as an icon. */}
                 <div className="go__pair">
-                  <button className="push push--default push--big" type="button" disabled={running || !loaded} aria-describedby="go-why" onClick={findNext}>
-                    {running ? 'Finding…' : 'Find my next favorite'}
+                  <button className="push push--default push--big" type="button" disabled={running || startingDiscovery || customStatus.running || similarBusy || !loaded} aria-describedby="go-why" onClick={findNext}>
+                    {running || startingDiscovery || customStatus.running ? 'Finding…' : 'Find my next favorite'}
                   </button>
                   <button className="push push--big go__custom" type="button" disabled={!loaded} aria-haspopup="dialog" aria-expanded={customOpen}
                     aria-label="Customize discovery" title="Customize discovery" onClick={() => setCustomOpen(true)}>
@@ -1828,6 +1866,7 @@ export function App() {
                   defaults={customDefaults}
                   status={customStatus}
                   onRun={(c) => void runCustom(c)}
+                  blocked={startingDiscovery || similarBusy}
                   onStop={stopCustom}
                 />
                 {settings?.sample_mode && (
@@ -2068,6 +2107,8 @@ export function App() {
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>
           <SettingsView
+            key={settingsEpoch}
+            beforeExport={() => settingWrites.current}
             settings={settings}
             sources={Object.fromEntries(srcEntries)}
             downloads={dls}
@@ -2089,22 +2130,38 @@ export function App() {
               // app is as it shipped. `clear_cache` empties the engine's own store; the shell's
               // audio cache is a separate place and has to be told as well. Songs kept in the
               // Music folder are the owner's and are never removed.
-              api.reset(true).then(async () => {
+              settingWrites.current.then(() => api.reset(true)).then(async () => {
                 setSeeds([]);
                 setFlags({});
                 setHidden(new Set());
                 setResult(null);
+                startTokenRef.current++;
+                engineSend({ op: 'pause' });
+                setPlaying(null);
+                playingListRef.current = null;
+                setPlayingContext(null);
+                jobRef.current = null;
+                setJob(null);
+                setRunErr(null);
+                volumeStore.reset();
+                const { saveMicId } = await import('./engine/listen/capture');
+                saveMicId('');
+                try { localStorage.removeItem(CUSTOM_KEY); } catch { /* private mode */ }
+                dls.setFormat('original');
+                await favArtistsStore.reload();
+                setSettingsEpoch(n => n + 1);
+                void refreshTaste();
                 let songs = 0;
                 try {
                   if (downloadsAvailable()) songs = (await dl.cacheClear()).removed;
                 } catch {
                   // A shell that cannot clear its cache must not strand the rest of the reset.
                 }
-                api.settings().then(setSettings, () => undefined);
+                setSettings(await api.settings());
                 flash(songs > 0
                   ? `Reset to defaults. Now playing queue, starting songs, feedback, settings and ${songs} downloaded songs cleared. Songs kept in your Music folder stay.`
                   : 'Reset to defaults. Your now playing queue, starting songs, feedback and settings are cleared.');
-              })
+              }).catch((e: Error) => flash(`Reset failed: ${e.message}`))
             }
           />
           </div>
@@ -2136,6 +2193,7 @@ export function App() {
             lists,
             flags: (playing && flags[playing.track.key]) || {},
             downloadState: dls.trackState(playing?.track.key),
+            downloadPercent: playing ? dls.jobOf(playing.track.key)?.percent : null,
             downloadAvailable: dls.on,
             onFeedback: async (kind) => {
               if (!playing) return;

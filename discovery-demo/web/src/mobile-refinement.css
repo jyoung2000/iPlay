@@ -60,7 +60,7 @@
   border-color: var(--accent-hair);
 }
 
-/* The download button's own states: working spins a thin ring, done goes quiet green. */
+/* The download ring follows the reported percentage (play-state.css); done goes quiet green. */
 .quiet-control[data-download-state='done'] {
   color: var(--ok-ink);
 }

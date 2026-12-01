@@ -170,6 +170,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const [paused, setPaused] = useState(true);
   useEffect(() => { onPausedChange?.(paused); }, [paused]);
   const [cur, setCur] = useState(0);
+  const [scrub, setScrub] = useState<{ key: string | null; value: number } | null>(null);
+  const drag = useRef<{ pointer: number; key: string | null; changed: boolean } | null>(null);
+  const seekPending = useRef<{ key: string | null; at: number; until: number } | null>(null);
+  const clearScrub = () => { drag.current = null; setScrub(null); };
   // PLAYER-TRUTH-001: the song still sounding while a chosen one opens (Android engine), and the last
   // song the engine confirmed it was sounding for this page.
   const [held, setHeld] = useState<{ track: Track; cur: number; dur: number; paused: boolean } | null>(null);
@@ -488,6 +492,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     ended.current = false;
     instance.current = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     endsThisInstance.current = 0;
+    clearScrub();
+    seekPending.current = null;
     setCur(0);
     setDur(0);
     setErr(null);
@@ -747,7 +753,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const seek = (s: number) => {
     // Keep the next source preloaded, but reset any entrance automation on the current song.
     mixer.current?.seeked();
-    if (native) engineSend({ op: 'seek', positionMs: Math.round(Math.max(0, s) * 1000) });
+    if (native) {
+      seekPending.current = { key, at: s, until: performance.now() + 750 };
+      engineSend({ op: 'seek', positionMs: Math.round(Math.max(0, s) * 1000) });
+    }
     else if (mode === 'full') yt.current?.seekTo(s, true);
     else if (audio.current) audio.current.currentTime = s;
     meter.current.seeked(s);
@@ -922,7 +931,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   );
 
   const total = heldShown ? heldShown.dur : dur || playing?.track.duration || (mode === 'preview' ? 30 : 0);
-  const shownCur = heldShown ? heldShown.cur : cur;
+  const shownCur = heldShown ? heldShown.cur : scrub?.key === key && scrub ? scrub.value : cur;
+  const seekDisabled = Boolean(heldShown) || !hasSound || total <= 0 || (mode === 'full' && !ytReady);
   /*
    * NP-ALWAYS-001: the bar belongs to the song, not to whether this app can play it. A strip with
    * no bar read as broken; a bar at 0:00 that cannot be dragged, with the reason in words under
@@ -938,11 +948,33 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         max={total || 1}
         step={0.1}
         value={Math.min(shownCur, total || 1)}
-        disabled={Boolean(heldShown) || !hasSound || (mode === 'full' && !ytReady)}
+        disabled={seekDisabled}
         aria-label={mode === 'preview' ? 'Position in the preview' : 'Position in the song'}
         aria-valuetext={`${fmtDuration(shownCur) || '0:00'} of ${fmtDuration(total) || '0:00'}`}
         style={{ ['--pct' as string]: `${total ? Math.min(100, Math.max(0, (shownCur / total) * 100)) : 0}%` }}
-        onChange={(e) => seek(Number(e.target.value))}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || drag.current) return;
+          drag.current = { pointer: e.pointerId, key, changed: false };
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          setScrub({ key, value: Number(e.currentTarget.value) });
+        }}
+        onChange={(e) => {
+          const value = Number(e.currentTarget.value);
+          if (drag.current?.key === key && drag.current) {
+            drag.current.changed = true;
+            setScrub({ key, value });
+          } else seek(value); // keyboard and assistive input do not send pointer events
+        }}
+        onPointerUp={(e) => {
+          if (drag.current?.pointer !== e.pointerId || !drag.current) return;
+          const commit = drag.current.changed && drag.current.key === key && !seekDisabled;
+          const value = Number(e.currentTarget.value);
+          clearScrub();
+          if (commit) seek(value);
+        }}
+        onPointerCancel={clearScrub}
+        onLostPointerCapture={clearScrub}
+        onBlur={clearScrub}
       />
       <span className="prog__t">{fmtDuration(total || null)}</span>
     </div>
@@ -1149,8 +1181,12 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       setPaused(!st.playWhenReady || st.ended);
       setLoading(st.buffering);
       setErr(st.error);
-      setCur(c);
       if (d > 0) setDur(d);
+      // Reports already in the bridge can still describe the pre-seek position.
+      const pendingSeek = seekPending.current;
+      if (pendingSeek?.key === key && performance.now() < pendingSeek.until && Math.abs(c - pendingSeek.at) > 1) return;
+      seekPending.current = null;
+      setCur(c);
       meter.current.tick(c, st.playing);
       if (st.playing) noteResume(c, d);
       setEngineBlend(st.blending ?? null);

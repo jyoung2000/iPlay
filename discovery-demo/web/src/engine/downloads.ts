@@ -170,6 +170,7 @@ export const dl = {
   /** REMOVE-FOREVER-001: drop one song's cached copy (a copy kept in the Music folder stays). */
   evict: (url: string) => call<{ removed: boolean }>({ op: 'evict', url }),
   cacheConfig: (limitGb: number, protectedUrls: string[], wanted?: string[], parallel?: number) => call<{ bytes: number; limitBytes: number }>({ op: 'cache-config', limitGb, protected: protectedUrls, ...(wanted ? { wanted } : {}), ...(parallel ? { parallel } : {}) }),
+  exportJson: (name: string, text: string) => call<{ saved: boolean }>({ op: 'export-json', name, text }, 120_000),
   chooseFolder: () => call<{ saves_to: string }>({ op: 'choose-folder' }, 120_000),
   jobs: () => call<{ jobs: DlJob[] }>({ op: 'jobs' }),
   cancel: (id: string) => call<{ ok: boolean }>({ op: 'cancel', id }),

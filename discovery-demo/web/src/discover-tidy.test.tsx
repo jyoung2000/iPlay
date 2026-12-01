@@ -46,7 +46,7 @@ describe('Discover: one row of discovery buttons, a quiet loaded count', () => {
     const btn = find.slice(0, find.indexOf('</button>'));
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): "should work without a starting song and with no songs in queue" —
     // only a run in progress, or an engine that has not loaded, stops the press.
-    expect(btn).toMatch(/disabled=\{running \|\| !loaded\}/);
+    expect(btn).toMatch(/disabled=\{running \|\| startingDiscovery \|\| customStatus\.running \|\| similarBusy \|\| !loaded\}/);
     expect(btn).toMatch(/onClick=\{findNext\}/);
     // with no starting songs, Find runs the saved custom discovery choices
     expect(app).toMatch(/const findNext = \(\) => \{ if \(!seeds\.length && customSet\) void runCustom\(readCustom\(customDefaults\)\); else void run\(\); \};/);
