@@ -229,6 +229,12 @@ export interface PickOpts {
   known: ReadonlySet<string>;
   taste: TasteProfile | null;
   year: number;
+  /**
+   * CUSTOM-SIZE-001: how much of its score a song keeps for its artist's size against the listener's own scene
+   * (artist-size.ts `sizeFit`, 0.05-1), or null for an artist whose size nobody knows. Absent changes nothing.
+   * Customize discovery had no size rule at all, so "underground rage" came back with the genre's biggest acts.
+   */
+  sizeFit?: ((t: CandidateTrack) => number | null) | undefined;
 }
 
 const lead = (t: CandidateTrack) => fold(t.artists?.[0] ?? t.artist ?? '');
@@ -268,7 +274,10 @@ export function pickCustom(pool: readonly CustomCandidate[], crit: CustomCriteri
     const novel = 0.7 * (known ? 0 : 1) + 0.3 * (1 - fit);
     const tasteScore = (1 - crit.adventurous) * familiar + crit.adventurous * novel;
     const e = Math.abs(crit.era);
-    const score = tasteScore * (1 - 0.5 * e) + eraFit(yearOf(t), crit.era, o.year) * 0.5 * e + (hit === 'tag' ? 0.02 : 0);
+    const base = tasteScore * (1 - 0.5 * e) + eraFit(yearOf(t), crit.era, o.year) * 0.5 * e + (hit === 'tag' ? 0.02 : 0);
+    // CUSTOM-SIZE-001: the size only ever weighs a song down, and never removes it — a thin genre still fills.
+    const sized = o.sizeFit ? o.sizeFit(t) : null;
+    const score = base * (typeof sized === 'number' && Number.isFinite(sized) ? Math.min(1, Math.max(0, sized)) : 1);
     const genreHit = crit.genres.find((k) => matchesGenres(t, [k], c.genre)) ?? null;
     scored.push({ ...c, score, reason: reasonFor(c, genreHit), id, lead: lead(t) });
   }

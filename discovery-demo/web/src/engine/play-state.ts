@@ -62,3 +62,24 @@ export function listPlayState(keys: readonly string[], cacheOf: ((key: string) =
   // PLAY-RING-004: `moving` says a song of the list is downloading right now, so the button can show it is working.
   return { ready: total > 0 && done === total, done, total, progress: total ? clamp(sum / total) : 0, moving: moving && done < total };
 }
+
+/**
+ * LISTEN-NEXT-NATIVE-001: what the listener really heard of the song a Next press ends. On Android the engine plays
+ * the song and this page can be asleep for most of it, so the page's meter is a FLOOR, not the truth: the engine's
+ * own position (what it has sounded of this song) is what the listener heard. Capped by the song's length, so a seek
+ * to the end is never a full listen, and a state for no song (position 0) changes nothing.
+ */
+export function heardForNext(
+  meter: { listened: number; coverage: number },
+  engine: { positionMs?: number | null; soundingMs?: number | null } | null | undefined,
+  duration: number | null,
+): { listened: number; coverage: number } {
+  const ms = Math.max(Number(engine?.soundingMs ?? 0) || 0, Number(engine?.positionMs ?? 0) || 0);
+  const heard = ms > 0 ? ms / 1000 : 0;
+  if (!(heard > 0)) return { listened: meter.listened, coverage: meter.coverage };
+  const cap = duration !== null && Number.isFinite(duration) && duration > 0 ? duration : heard;
+  return {
+    listened: Math.max(meter.listened, Math.min(heard, cap)),
+    coverage: Math.max(meter.coverage, Math.min(heard, cap)),
+  };
+}

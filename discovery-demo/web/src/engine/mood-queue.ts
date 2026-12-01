@@ -21,7 +21,7 @@ import { calibrateAudio } from './engine';
 import { familyIdentity, genreIdentity, subIdentity, type GenreIdentity } from './genre-identity';
 import { MOOD_FIT_UNKNOWN } from './mood-shuffle';
 
-export type MoodKind = 'complete' | 'replay' | 'like' | 'similar' | 'dislike' | 'skip' | 'current';
+export type MoodKind = 'complete' | 'replay' | 'like' | 'similar' | 'dislike' | 'skip' | 'current' | 'partial';
 
 /** One thing the listener did, with what the song is. */
 export interface MoodSignal {
@@ -91,7 +91,9 @@ export const MOOD = {
 
 // MOOD-NOW-001 (owner, 2026-11-19): the song playing now is what the listener is in the mood for, so it
 // counts like a replay: on its own it is enough for the queue to start following it.
-const WEIGHT: Record<MoodKind, number> = { complete: 2, replay: 3, like: 5, similar: 6, dislike: -6, skip: -1.5, current: 3 };
+// MOOD-RADIO-001: a song heard most of the way through but not finished (a Next press late in it) leans the mood
+// about half as much as a song played out — weaker evidence than a full listen, far from a skip.
+const WEIGHT: Record<MoodKind, number> = { complete: 2, replay: 3, like: 5, similar: 6, dislike: -6, skip: -1.5, current: 3, partial: 1 };
 
 /** An early skip (before 30 s AND before a quarter of the song) says "not this"; a late one says nothing. */
 export function signalWeight(s: Pick<MoodSignal, 'kind' | 'listened' | 'duration'>): number {

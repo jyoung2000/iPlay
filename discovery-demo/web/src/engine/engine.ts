@@ -7,6 +7,7 @@ import { applyRankingFormula, rankingInputs } from './ranking-formula';
 import * as G from './genres';
 import { AFFINITY_FACTORS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
 import { splitArtists } from './identity';
+import { releaseYear, trackEraFit, type EraBand } from './era';
 import { TASTE_WEIGHT, tasteFit, type TasteProfile } from './taste';
 import { tasteFit2, type TasteBlend } from './taste2';
 import { SEED_GUESS_SOURCE, SOUND_GUESS_SOURCE } from './infer';
@@ -503,6 +504,12 @@ export interface Context {
    */
   artistFit?: ((c: Track) => number | null) | undefined;
   /**
+   * ERA-FIT-001: the time period the listener's own music sits in (era.ts). Plain data, not a function, so a pool
+   * restored from storage still carries it. Absent changes nothing, and a song with no readable release year is never
+   * a mismatch. TS-only, like taste2: the Python parity engine has no era band.
+   */
+  eraBand?: EraBand | null | undefined;
+  /**
    * ARTIST-VARIETY-001: songs by each artist (primaryArtist) already in the queue still to play, or just heard. They
    * count against maxPerArtist, so batch after batch cannot pile one artist up. Absent changes nothing.
    */
@@ -701,10 +708,14 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   // Unknown size is not a match: it leaves the multiplier neutral and writes no size factor.
   const fit = ctx.artistFit ? ctx.artistFit(c) : null;
   const sizeFit = typeof fit === 'number' && Number.isFinite(fit) ? Math.min(1, Math.max(0, fit)) : null;
-  const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeFit ?? 1);
+  // ERA-FIT-001: the same for the time period. An unknown year leaves the multiplier neutral and writes no factor.
+  const eraRaw = ctx.eraBand ? trackEraFit(c, ctx.eraBand) : null;
+  const eraFit = typeof eraRaw === 'number' && Number.isFinite(eraRaw) ? Math.min(1, Math.max(0, eraRaw)) : null;
+  const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeFit ?? 1) * (eraFit ?? 1);
   const factors: Record<string, number | null> = bestKey ? { ...perSeedFactors[bestKey] } : {};
   Object.assign(factors, g);
   if (sizeFit !== null) factors['size'] = sizeFit;
+  if (eraFit !== null) factors['era'] = eraFit;
   // DISCOVER-BREADTH-002: the best sound and genre match across every starting song. Read by the breadth gate only.
   let bestSonic: number | null = null;
   let bestGenre: number | null = null;
@@ -818,6 +829,9 @@ export const BREADTH_SIZE_CLOSE = 0.6;
 export const BREADTH_GENRE_CLOSE = 0.4;
 export const BREADTH_SONIC_CLOSE = 0.5;
 export const BREADTH_SONIC_FLOOR = 0.2;
+/** ERA-FIT-001: a reserved slot needs a period that is not a known miss, and counts a close one as a signal. */
+export const BREADTH_ERA_CLOSE = 0.8;
+export const BREADTH_ERA_FLOOR = 0.5;
 /** GENRE-WORD-001: what an exploration-only pick must show to enter the queue ahead of the held-back ones. */
 export const MOOD_GATE_TASTE = 0.45;
 export const MOOD_GATE_SONIC = 0.45;
@@ -886,18 +900,22 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
   const onMood = (s: Scored): boolean => {
     if (!br) return false;
     const f = s.factors;
-    const t = f['taste'], size = f['size'], genre = f['genreFit'], sonic = f['sonicFit'];
+    const t = f['taste'], size = f['size'], genre = f['genreFit'], sonic = f['sonicFit'], era = f['era'];
     if (typeof t === 'number' && Number.isFinite(t) && t < br.minTaste) return false;
     if (typeof sonic === 'number' && sonic < BREADTH_SONIC_FLOOR) return false;
+    // ERA-FIT-001: a reserved slot is for a new artist who FITS. A known period mismatch is as much a miss as an
+    // off-mood sound, so it cannot take one; it can still be chosen on score like any other song.
+    if (typeof era === 'number' && era < BREADTH_ERA_FLOOR) return false;
     return (typeof size === 'number' && size >= BREADTH_SIZE_CLOSE)
       || (typeof genre === 'number' && genre >= BREADTH_GENRE_CLOSE)
-      || (typeof sonic === 'number' && sonic >= BREADTH_SONIC_CLOSE);
+      || (typeof sonic === 'number' && sonic >= BREADTH_SONIC_CLOSE)
+      || (typeof era === 'number' && era >= BREADTH_ERA_CLOSE);
   };
   /** Small graded preference among qualified reserved picks; unknown signals add nothing. */
   const breadthBonus = (s: Scored): number => {
     const f = s.factors;
     const n = (x: number | null | undefined) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
-    return 0.05 * n(f['size']) + 0.05 * n(f['genreFit']) + 0.05 * n(f['sonicFit']);
+    return 0.05 * n(f['size']) + 0.05 * n(f['genreFit']) + 0.05 * n(f['sonicFit']) + 0.05 * n(f['era']);
   };
   const breadthPick = (): [string, Scored] | null => {
     if (!br) return null;
@@ -1092,6 +1110,15 @@ export function explain(s: Scored, ctx: Context): [Reason[], string[]] {
     reasons.push({ factor: 'feedback', text: txt, weight: contrib.feedback ?? 0 });
   }
   const rel = t.release;
+  // ERA-FIT-001: the period is a multiplier, not a weighted factor, so its line carries no weight — like size's.
+  if (f['era'] !== null && f['era'] !== undefined && ctx.eraBand) {
+    const y = releaseYear(rel);
+    const band = ctx.eraBand;
+    const period = `${Math.round(band.from)}-${Math.round(band.to)}`;
+    reasons.push(f['era'] >= 1
+      ? { factor: 'era', text: `From the years you play: ${y} (your songs sit around ${period}).`, weight: 0.001 }
+      : { factor: 'era', text: `From ${y}, outside the years you play (around ${period}), so it ranks lower.`, weight: 0 });
+  }
   if (s.newRelease) reasons.push({ factor: 'freshness', text: `New release: ${rel!.date} (${rel!.source}).`, weight: contrib.freshness ?? 0 });
   if (f.novelty === 1.0 && ctx.settings.adventurous > 0.5) {
     reasons.push({ factor: 'novelty', text: 'An artist that is new to your starting songs.', weight: contrib.novelty ?? 0 });

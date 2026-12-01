@@ -14,7 +14,7 @@ import { listenFromEvent, type EngineEvent } from './native-engine';
 
 export interface ListeningDeps<S extends { id: string } = { id: string; [k: string]: unknown }> {
   findTrack(key: string): Promise<Track | null> | Track | null;
-  feedback(kind: 'complete' | 'skip' | 'partial', track: Track, extra: { event_id: string; listened: number; duration?: number; coverage: number; medium: string; origin: string }): Promise<unknown>;
+  feedback(kind: 'complete' | 'skip' | 'partial', track: Track, extra: { event_id: string; listened: number; duration?: number; coverage: number; medium: string; origin: string; at?: number }): Promise<unknown>;
   recommend(o: { event_id: string; exclude: string[] }): Promise<{ job: string | null; reason?: string }>;
   job(id: string): Promise<{ done: boolean; error?: string | null }>;
   last(): Promise<{ items: { track: Track }[] } | null>;
@@ -83,6 +83,9 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
       coverage: Math.round(listen.coverage * 10) / 10,
       medium: 'full',
       origin: 'queue',
+      // LISTEN-TIME-001: the engine reports when the song finished; the store would otherwise stamp the moment the
+      // app woke up, collapsing an evening of car listening into one day.
+      ...(typeof ev.at === 'number' && Number.isFinite(ev.at) && ev.at > 0 ? { at: Math.round(ev.at / 1000) } : {}),
     });
     if (this.topping) return;
     this.topping = true;

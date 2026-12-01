@@ -28,6 +28,7 @@ import { downloadsAvailable, playbackActive } from './engine/downloads';
 import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineRev, engineSend, engineSong, engineState, markEngineEvent, subscribeEngineState, type EngineState } from './engine/native-engine';
+import { heardForNext } from './engine/play-state';
 import { queueAudio } from './engine/queue-audio';
 import { songSources } from './engine/song-sources';
 import { clearResume, writeResume } from './engine/resume';
@@ -830,13 +831,17 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const next = () => {
     // The listener chose to move on: whatever was cued or blending is no longer what comes next.
     mixer.current?.cancel();
-    const l = meter.current.listened;
     // WP3 (A3): every way a Next press ends a song is recorded (skip / partial / complete), not only 2..12 s.
     if (playing && hasSound && !ended.current) {
       const medium = mode === 'full' || mode === 'local' ? 'full' : 'preview';
       const duration = dur > 0 ? Math.round(dur) : playing.track.duration ?? null;
-      const kind = classifyNext(l, meter.current.coverage, duration, medium);
-      if (kind) onListen(kind, playing.track, l, { instance: instance.current, medium, duration, coverage: meter.current.coverage });
+      // LISTEN-NEXT-NATIVE-001: on Android the engine, not this page, played the song; its position is what the
+      // listener heard. Without this a Next near the end of a song heard in full was recorded as a skip, and three
+      // skips of one song rest it for thirty days.
+      const engineNow = native && engineState()?.id === playing.track.key ? engineState() : null;
+      const heard = heardForNext({ listened: meter.current.listened, coverage: meter.current.coverage }, engineNow, duration);
+      const kind = classifyNext(heard.listened, heard.coverage, duration, medium);
+      if (kind) onListen(kind, playing.track, heard.listened, { instance: instance.current, medium, duration, coverage: heard.coverage });
     }
     onNext(true);
   };

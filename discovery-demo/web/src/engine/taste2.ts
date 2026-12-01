@@ -70,6 +70,30 @@ export function collapseRows(rows: TasteRow2[]): TasteRow2[] {
   return out;
 }
 
+/** TASTE-SESSION-001: how recent the newest judgement must be for its session to count as "right now" (90 min). */
+export const SESSION_LIVE_MAX_AGE = 90 * 60;
+
+/**
+ * The session the listener is in NOW: the one the newest judgement carries, as long as that judgement is recent.
+ * The PAGE stamps the session id on every event it saves, so this is the only id that can match stored rows — an id
+ * minted by the API itself never does, which is what left this horizon silent. Rows are appended in order, so a tie
+ * on the timestamp is resolved toward the later row.
+ */
+export function liveSession(
+  rows: readonly { ts: number; session?: string | null }[],
+  nowTs: number,
+  maxAge = SESSION_LIVE_MAX_AGE,
+): string | null {
+  let best: { ts: number; session: string } | null = null;
+  for (const r of rows) {
+    const s = typeof r.session === 'string' ? r.session.trim() : '';
+    if (!s) continue;
+    if (!best || r.ts >= best.ts) best = { ts: r.ts, session: s };
+  }
+  if (!best) return null;
+  return nowTs - best.ts <= maxAge ? best.session : null;
+}
+
 export function buildTasteBlend(rows: TasteRow2[], nowTs: number, sessionId: string | null): TasteBlend {
   const collapsed = collapseRows(rows);
   const scaled = collapsed.map((r) => {
@@ -82,7 +106,8 @@ export function buildTasteBlend(rows: TasteRow2[], nowTs: number, sessionId: str
   const recent = buildTasteWithHalfLife(scaled, nowTs, RECENT_HALF_LIFE_DAYS);
   const sessionRows = sessionId ? scaled.filter((r) => r.session === sessionId) : [];
   const session = buildTaste(sessionRows, nowTs); // decay inside one session is negligible
-  const evidence = (p: TasteProfile) => 1 - Math.exp(-p.events / EVIDENCE_SCALE);
+  // TASTE-EVIDENCE-001: confidence comes from judgements that taught a genre or a tempo, never from the row count.
+  const evidence = (p: TasteProfile) => 1 - Math.exp(-p.informative / EVIDENCE_SCALE);
   const w = TASTE2_MAX_WEIGHT * Math.max(evidence(long), evidence(recent));
   return { long, recent, session, weight: Math.round(w * 1000) / 1000, events: long.events };
 }
@@ -109,7 +134,7 @@ export function tasteFit2(t: { tags?: Tag[] | null; bpm?: number | null }, blend
     session: blend.session.events ? tasteFit(t, blend.session) : null,
   };
   let num = 0, den = 0;
-  const ev = (p: TasteProfile) => 1 - Math.exp(-p.events / EVIDENCE_SCALE);
+  const ev = (p: TasteProfile) => 1 - Math.exp(-p.informative / EVIDENCE_SCALE);
   if (f.long) { const w = HORIZON_SHARES.long * ev(blend.long); num += w * f.long.value; den += w; }
   if (f.recent) { const w = HORIZON_SHARES.recent * ev(blend.recent); num += w * f.recent.value; den += w; }
   if (f.session) { const w = HORIZON_SHARES.session * ev(blend.session); num += w * f.session.value; den += w; }

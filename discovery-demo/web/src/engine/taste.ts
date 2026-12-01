@@ -60,6 +60,11 @@ export interface TasteProfile {
   positives: number;
   negatives: number;
   events: number;
+  /**
+   * TASTE-EVIDENCE-001: judgements that actually taught something — a genre tag or a tempo. An imported history
+   * carries neither, so `events` alone must never be read as confidence in the profile.
+   */
+  informative: number;
 }
 
 function decay(ts: number, nowTs: number): number {
@@ -79,7 +84,7 @@ function bpmOf(t: Record<string, unknown> | null | undefined): number | null {
 
 export function buildTaste(rows: TasteRow[], nowTs: number): TasteProfile {
   const genres: Record<string, GenreTaste> = {};
-  let bpmSum = 0, bpmW = 0, skipSum = 0, skipW = 0, pos = 0, neg = 0, events = 0;
+  let bpmSum = 0, bpmW = 0, skipSum = 0, skipW = 0, pos = 0, neg = 0, events = 0, informative = 0;
   for (const r of rows) {
     const base = TASTE_EVENT_WEIGHTS[r.kind];
     if (base === undefined) continue;
@@ -99,6 +104,7 @@ export function buildTaste(rows: TasteRow[], nowTs: number): TasteProfile {
       else e.skips++;
     }
     const b = bpmOf(r.track);
+    if (uniq.length || b !== null) informative++;
     if (b !== null) {
       if (base > 0) {
         bpmSum += b * w;
@@ -117,6 +123,7 @@ export function buildTaste(rows: TasteRow[], nowTs: number): TasteProfile {
     positives: pos,
     negatives: neg,
     events,
+    informative,
   };
 }
 

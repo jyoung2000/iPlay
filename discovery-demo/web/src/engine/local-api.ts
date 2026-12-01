@@ -36,7 +36,7 @@ import { Deezer, NeedsChoice, ProviderError, cached, type Ctx } from './deezer';
 import * as E from './engine';
 import { buildTaste, tasteSummary, tasteFit, type TasteProfile } from './taste';
 import { type Colour } from './taste-gather';
-import { buildTasteBlend, type TasteBlend } from './taste2';
+import { buildTasteBlend, liveSession, type TasteBlend } from './taste2';
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { fold, matchRecordings } from './identity';
 import { findFullSong, type FullSongResult } from './full-song-chain';
@@ -67,6 +67,7 @@ import { localAudioUrl } from './local-audio';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
 import { FAV_ARTISTS_KEY, FAV_PER_RUN, addFav, favMap, favSeed, normaliseFav, normaliseFavs, removeFav, type FavArtist } from './fav-artists';
 import { referenceSize, sizeFit, smallScene } from './artist-size';
+import { listeningEraBand, type EraBand } from './era';
 import { coldReason, coldStarters, type ColdStarter } from './cold-start';
 import { artistLoad, selectNeverDry, withRecentListens } from './artist-variety';
 import { FLOW_KEY, discoveryHeardTest, dryReason, flowPick, flowState } from './queue-data-flow';
@@ -1631,6 +1632,28 @@ export class LocalApi {
     return referenceSize(fans);
   }
 
+  /**
+   * SIZE-RESTART-001 / SIZE-FIRST-001: the size fit from follower counts the store ALREADY holds (Deezer keeps them
+   * cached for a week), with no provider call at all. This is what sizes the provisional first queue — shown while
+   * the services are still answering — and a pool restored after the app was closed, both of which used to rank with
+   * the size rule silently switched off. An artist the cache has never seen stays unknown, as always.
+   */
+  private cachedSizeFit(reference: number | null): ((t: E.Track) => number | null) | null {
+    if (reference === null) return null;
+    const fansOf = (t: E.Track): number | null => {
+      const d = t as unknown as Dict;
+      const dz = (d['artist_ids'] as Dict | undefined)?.['deezer'];
+      const name = String(t.artists?.[0] ?? d['artist'] ?? '');
+      const hit = (typeof dz === 'string' && dz ? this.store.cacheGet(`dz:artfans:${dz}`, true) : null)
+        ?? (fold(name) ? this.store.cacheGet(`dz:artfans:n:${fold(name)}`, true) : null);
+      return typeof hit?.value === 'number' && hit.value > 0 ? hit.value : null;
+    };
+    return (t) => {
+      const n = fansOf(t);
+      return n === null ? null : sizeFit(n, reference);
+    };
+  }
+
   /** The size fit of each leading song's main artist; null when no artist could be sized. */
   private async sizeFitFor(job: Job, reference: number, tracks: readonly Dict[]): Promise<((t: E.Track) => number | null) | null> {
     const c = { meter: job.meter ?? undefined, token: job.token };
@@ -1647,10 +1670,14 @@ export class LocalApi {
     const fans = new Map<string, number>();
     list.forEach(([k], i) => { const n = sizes[i]; if (typeof n === 'number') fans.set(k, n); });
     job.timings['sized_artists'] = fans.size;
-    if (!fans.size) return null;
+    const cached = this.cachedSizeFit(reference);
+    if (!fans.size) return cached;
+    // A candidate outside this run's sample (the leading 120 rows, 80 distinct artists) is sized from the cache when
+    // an earlier run asked about that artist: an unsampled row used to count as a PERFECT size fit and could
+    // out-rank the rows the rule had just pushed down.
     return (t) => {
       const n = fans.get(fold(String(t.artists?.[0] ?? '')));
-      return n === undefined ? null : sizeFit(n, reference);
+      return n === undefined ? (cached ? cached(t) : null) : sizeFit(n, reference);
     };
   }
 
@@ -1782,7 +1809,22 @@ export class LocalApi {
       };
       const tasteGenres = taste.events ? this.colourList(taste).slice(0, 4).map((g) => genreIdentity(g.label || g.name)?.key).filter((k): k is string => Boolean(k)) : [];
       const turn = Number(this.store.get<number>('custom_turn') ?? 0) || 0;
-      const res = await runCustomDiscovery(crit, ports, { exclude, excludeSongs, known, taste, year: new Date().getFullYear(), tasteGenres, turn });
+      // CUSTOM-SIZE-001: the listener's own scene sizes a custom run too — the stars' and their listening's typical
+      // Deezer following, read from the cache so a custom run costs no extra provider calls. Unknown sizes change
+      // nothing, and the size only ever weighs a song down.
+      const customRef = referenceSize([
+        ...this.favArtists().map((a) => a.fans),
+        ...[...known].slice(0, 12).map((n) => {
+          const hit = this.store.cacheGet(`dz:artfans:n:${n}`, true);
+          return typeof hit?.value === 'number' ? hit.value : null;
+        }),
+      ]);
+      const customSize = this.cachedSizeFit(customRef);
+      job.timings['size_ref'] = customRef ?? 0;
+      const res = await runCustomDiscovery(crit, ports, {
+        exclude, excludeSongs, known, taste, year: new Date().getFullYear(), tasteGenres, turn,
+        ...(customSize ? { sizeFit: (t: CandidateTrack) => customSize(t as unknown as E.Track) } : {}),
+      });
       await this.store.put('custom_turn', turn + 1);
       job.token.check();
       const current = this.store.get<Dict>('last_result') ?? lastAtStart ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
@@ -2238,6 +2280,10 @@ export class LocalApi {
       const fb = settings['rank_v2'] !== false ? E.withSavedAlbums(E.buildFeedback2(this.store.feedback() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.store.feedback() as never, unixNow(), cfg);
       // DISCOVER-BREADTH-001: a share of every batch is kept for new artists who fit the mood.
       const breadth = breadthFor(seedViews as never, fb, es.adventurous);
+      // ERA-FIT-001: the time period to aim at, from the starting songs and the songs the listening says they like.
+      // It is plain data, so every wave of this run — and a re-rank after a restart — can carry it.
+      const eraBand = listeningEraBand(seedViews as never, this.store.feedback() as never);
+      job.timings['era_center'] = eraBand?.center ?? 0;
       const imps = this.store.impressions(unixNow() - cfg.exposureWindowDays * 86400);
       const v2 = settings['rank_v2'] !== false;
       const taste = this.taste();
@@ -2251,7 +2297,10 @@ export class LocalApi {
           const relMapQ = new Map([...relPartial].filter(([, v]) => v.size));
           const ctxQ: E.Context = {
             seeds: seedViews as never, vectors: new Map(), relatedArtists: relMapQ, feedback: fb, impressions: imps,
-            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true,
+            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand,
+            // SIZE-FIRST-001: the first queue the listener sees is sized from cached follower counts, so an
+            // underground list does not lead with mainstream rows that then stay (the batch appends).
+            artistFit: this.cachedSizeFit(sizeRef) ?? undefined,
           };
           const quickChosen = choose(E.scoreAll(newDiscoveryTracks(quick, held).filter(unheard) as never, ctxQ), ctxQ);
           if (quickChosen.length) {
@@ -2312,7 +2361,7 @@ export class LocalApi {
         if (v) vectors.set(sv['key'], Float64Array.from(v));
       }
       const relMap = new Map([...related].filter(([, v]) => v.size));
-      const ctx: E.Context = { seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true };
+      const ctx: E.Context = { seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand };
       let scored = E.scoreAll(cands as never, ctx);
       let chosen = choose(scored, ctx);
       // ARTIST-SIZE-001: the leading songs' artists are sized and the list is ranked again with their fit.
@@ -2454,6 +2503,11 @@ export class LocalApi {
       this.pool = { cands: poolCands, ctx: { ...ctx, seeds: poolSeeds as never, relatedArtists: poolRelated }, job };
       await this.store.put('last_pool', {
         cands: poolCands, bench: carried.bench, seeds: poolSeeds, related: [...poolRelated].map(([k, v]) => [k, [...v]]), settings: es, weights: settings['weights'] ?? null,
+        // ERA-FIT-001: the run's period, so a re-rank after an app restart still matches it.
+        era_band: eraBand ?? null,
+        // SIZE-RESTART-001: the size the list aimed at. The fit itself is a function and cannot be stored, but the
+        // reference plus the cached follower counts rebuild it with no provider call.
+        size_ref: sizeRef ?? null,
       });
       await this.store.put('last_result', { ...job.result, saved_at: unixNow() });
       await settleFlow(Number(((job.result as Dict | null)?.['discovery'] as Dict | undefined)?.['added'] ?? 0));
@@ -2548,7 +2602,12 @@ export class LocalApi {
    */
   private moodSignals(now: number, tagsOf: (t: Dict, c?: Dict | null) => ReturnType<typeof moodTags>): MoodSignal[] {
     const signals: MoodSignal[] = [];
-    const kinds: Record<string, MoodKind> = { complete: 'complete', replay: 'replay', like: 'like', dislike: 'dislike', hide: 'dislike', skip: 'skip', save: 'like' };
+    // MOOD-RADIO-001: radio stores a finished listen it cannot verify as `qualified` (RADIO-TASTE-001) and a late
+    // Next press stores `partial`. Both are listening, so the mood reads them; neither used to exist for it at all.
+    const kinds: Record<string, MoodKind> = {
+      complete: 'complete', replay: 'replay', like: 'like', dislike: 'dislike', hide: 'dislike', skip: 'skip', save: 'like',
+      qualified: 'complete', partial: 'partial',
+    };
     const saved: { key: string; kind: MoodKind; ts: number }[] = [];
     for (const r of this.store.feedback()) {
       const kind = kinds[r.kind];
@@ -2672,9 +2731,17 @@ export class LocalApi {
     }
     const related = new Map<string, Set<string>>(((saved['related'] as [string, string[]][]) ?? []).map(([k, v]) => [k, new Set(v)]));
     const es = E.normaliseSettings((saved['settings'] as Dict) ?? {});
+    const saveBand = saved['era_band'] as EraBand | null | undefined;
     const ctx: E.Context = {
       seeds: seeds as never, vectors, relatedArtists: related, feedback: E.buildFeedback([], unixNow(), cfg), impressions: {}, settings: es, now: new Date(), cfg,
+      // ERA-FIT-001: a restored pool keeps the period of the run that built it; a pool saved before this existed has
+      // none, and the next run writes one.
+      eraBand: saveBand && typeof saveBand.from === 'number' && typeof saveBand.to === 'number' ? saveBand : null,
     };
+    // SIZE-RESTART-001: size the restored pool from the cached follower counts of the run that built it.
+    const savedRef = Number(saved['size_ref'] ?? 0);
+    const restoredFit = this.cachedSizeFit(Number.isFinite(savedRef) && savedRef > 0 ? Math.round(savedRef) : null);
+    if (restoredFit) ctx.artistFit = restoredFit;
     const job = new Job('restored');
     const last = this.store.get<Dict>('last_result');
     if (last) {
@@ -2725,6 +2792,11 @@ export class LocalApi {
     // replaces the thirty-second note; a later report of the same full listen with more heard
     // replaces the earlier one. The listen keeps the time it happened.
     let heardAt: number | undefined;
+    // LISTEN-TIME-001: a listen that happened while the app was closed (the car, the screen off) is reported when the
+    // app wakes. The engine says when it really happened, and the day it happened is what v2's per-day collapse and
+    // the decay read, so the event keeps its own time. A time in the future or older than a year is not a listen.
+    const at = num(body['at'], unixNow() - 365 * 86400, unixNow() + 300);
+    if (at !== null) heardAt = Math.round(at);
     if (onRadio && kind === 'complete') {
       const same = { key: String(key), medium: 'radio' };
       const replaces = typeof body['supersedes'] === 'string' ? body['supersedes'].slice(0, 80) : '';
@@ -2826,16 +2898,14 @@ export class LocalApi {
     return buildTaste(this.historyRows().map((r) => ({ key: r.key, kind: r.kind, ts: r.ts, track: r.track })), unixNow());
   }
 
-  /** One id per LocalApi lifetime: "current session" for the session taste horizon. */
-  private readonly sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-
   /** v2 three-horizon taste (long / recent / this session), confidence-aware. */
   taste2(): TasteBlend {
     const rows = this.historyRows().map((r) => ({
       key: r.key, kind: r.kind, ts: r.ts, track: r.track,
       event_id: r.event_id, medium: r.medium ?? null, confidence: r.confidence ?? null, session: r.session ?? null,
     }));
-    return buildTasteBlend(rows, unixNow(), this.sessionId);
+    // TASTE-SESSION-001: the live session is the one the page stamped on the newest recent judgement.
+    return buildTasteBlend(rows, unixNow(), liveSession(rows, unixNow()));
   }
 
   /** Everything the recommender tracks and how it uses it, for the "Your profile" screen. */
