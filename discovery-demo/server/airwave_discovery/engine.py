@@ -38,7 +38,7 @@ from datetime import date
 import numpy as np
 
 from . import genres as G
-from .config import AFFINITY_FACTORS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, EngineConfig, Weights
+from .config import AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, EngineConfig, Weights
 from .identity import split_artists
 
 SEED_FACTORS = ("audio", "genre", "artist", "provider", "tempo")
@@ -211,20 +211,26 @@ def build_feedback2(events: list[dict], now_ts: float, cfg: EngineConfig = DEFAU
     latest: dict[str, tuple[float, str]] = {}
     hidden: set[str] = set()
     per_day: dict[str, int] = {}
-    skip_streak: dict[str, tuple[int, float]] = {}  # consecutive skips with no positive in between
+    skip_streak: dict[str, tuple[int, float, int]] = {}  # (days, last ts, last day) with no positive in between
     for e in sorted(events, key=lambda x: (x["ts"], x["event_id"])):
         if e["event_id"] in seen or e["kind"] not in FEEDBACK_WEIGHTS or e["kind"] == "seed":
             continue
         seen.add(e["event_id"])
         if e["kind"] == "skip":
+            # FEEDBACK-HONEST-001: at most one skip per song per UTC day counts toward the streak, the way
+            # positives already collapse per song-day. Three skips still rest a song — on three different days.
+            day = int(e["ts"] // 86400)
             s = skip_streak.get(e["key"])
-            skip_streak[e["key"]] = ((s[0] if s else 0) + 1, e["ts"])
-        elif e["kind"] in ("complete", "replay", "qualified", "like", "save"):
-            skip_streak.pop(e["key"], None)  # any renewed interest ends the streak
+            if s is None or s[2] != day:
+                skip_streak[e["key"]] = ((s[0] if s else 0) + 1, e["ts"], day)
+            else:
+                skip_streak[e["key"]] = (s[0], e["ts"], day)
+        elif e["kind"] in ("complete", "replay", "qualified", "partial", "like", "save"):
+            skip_streak.pop(e["key"], None)  # any renewed interest ends the streak — most of a song included
         base = float(FEEDBACK_WEIGHTS[e["kind"]])
         conf = e.get("confidence")
         conf = 1.0 if conf is None else min(1.0, max(0.0, float(conf)))
-        if e["kind"] in ("complete", "replay", "qualified"):
+        if e["kind"] in ("complete", "replay", "qualified", "partial"):
             slot = f"{e['key']}|{int(e['ts'] // 86400)}"
             had = per_day.get(slot, 0)
             per_day[slot] = had + 1
@@ -237,10 +243,16 @@ def build_feedback2(events: list[dict], now_ts: float, cfg: EngineConfig = DEFAU
             dur, lis = e.get("duration"), e.get("coverage")
             if lis is None:
                 lis = e.get("listened")
-            if e["kind"] == "complete" and dur and lis is not None and float(dur) > 0 and float(lis) >= 0:
+            if dur and lis is not None and float(dur) > 0 and float(lis) >= 0:
                 ratio = min(1.0, float(lis) / float(dur))
+                # FEEDBACK-HONEST-001: what was really heard scales ANY behavioural row reporting it, and a
+                # `partial` by the whole ratio. An unknown duration is still left alone.
                 if ratio < 0.9:
-                    base *= max(0.5, ratio)  # partial hear counts partially; unknown duration is left alone
+                    base *= max(0.1, ratio) if e["kind"] == "partial" else max(0.5, ratio)
+            # FEEDBACK-HONEST-001: a song the listener chose themselves is better evidence than one autoplay
+            # handed them. Positives only, and never imported history.
+            if str(e.get("origin") or "") in CHOSEN_ORIGINS:
+                base *= CHOSEN_BOOST
         w = base * conf * decay(e["ts"], now_ts, cfg.feedback_half_life_days)
         track[e["key"]] = track.get(e["key"], 0.0) + w
         a = e.get("artist") or ""
@@ -266,8 +278,8 @@ def build_feedback2(events: list[dict], now_ts: float, cfg: EngineConfig = DEFAU
         if len(keys) >= cfg.artist_skip_threshold:
             artist[a] = artist.get(a, 0.0) - 0.5 * len(keys)
     excluded = {k for k, (_, kind) in latest.items() if kind == "dislike"}
-    # Three consecutive skips with no renewed interest rest the song for 30 days.
-    for k, (n, ts) in skip_streak.items():
+    # Three skip days with no renewed interest rest the song for 30 days.
+    for k, (n, ts, _day) in skip_streak.items():
         if n >= 3 and now_ts - ts < 30 * 86400:
             excluded.add(k)
     liked = {a for a, v in artist.items() if v > 1.0}

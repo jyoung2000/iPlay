@@ -196,6 +196,9 @@ export function useDownloads(flash: (m: string) => void) {
       setStarting((m) => ({ ...m, [t.key]: true }));
       const remember = (job: DlJob | null) => {
         if (job) {
+          // KEEP-SIGNAL-001: spending bytes on a song is a deliberate statement about it. One event per song
+          // (the id is the song's own key), so pressing Download again is the same statement, and it is not a star.
+          api.feedback('keep', t, { event_id: `keep:download:${t.key}`, origin: 'download' }).catch(() => undefined);
           // ROW-DL-KEPT-001: the link this song is saved under, so the app still knows it is saved when reopened.
           songSources.keep(t.key, job.url);
           setTrackJobs((m) => ({ ...m, [t.key]: job.id }));

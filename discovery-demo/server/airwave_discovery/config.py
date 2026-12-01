@@ -113,13 +113,25 @@ FEEDBACK_WEIGHTS = {
     "seed": 6.0,  # session only — never written as history
     "like": 6.0,
     "save": 5.0,
+    # KEEP-SIGNAL-001: put in one of the listener's own playlists, or downloaded. Stronger than one play,
+    # below a star, and never shown as a star.
+    "keep": 3.5,
     "replay": 4.0,
     "complete": 3.0,
     "qualified": 1.5,  # imported play: submitted listen is not proof of completion
+    # FEEDBACK-HONEST-001: a song heard a good part of before Next — the most common honest outcome of
+    # listening, which used to carry no weight at all. Weaker than an imported play, scaled by what was heard.
+    "partial": 1.0,
     "dislike": -6.0,
     "hide": -3.0,
     "skip": -1.0,
 }
+
+
+# FEEDBACK-HONEST-001: the ways a listener reaches a song by their own decision rather than being handed it by
+# autoplay. "import:*" is deliberately absent: an imported play is somebody else's history.
+CHOSEN_ORIGINS = frozenset({"explicit", "search", "playlist"})
+CHOSEN_BOOST = 1.25
 
 
 def validate_weights(w: Weights) -> Weights:

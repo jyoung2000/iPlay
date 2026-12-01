@@ -63,11 +63,15 @@ describe('Store (port of test_store_net.py)', () => {
     const s = await mk();
     await s.setSeeds([{ key: 'b', title: 'B', emphasis: 2 }, { key: 'a', title: 'A' }]);
     expect(s.seeds().map((x) => [x.key, x.emphasis])).toEqual([['b', 2], ['a', 1]]);
+    // IMPRESSION-HYGIENE-001: an impression is a SHOWING. The same row twice in one draw, or again a moment
+    // later, is one showing; a genuine later showing counts again.
     await s.addImpressions(['x', 'x', 'y'], 100);
     await s.addImpressions(['x'], 200);
+    expect(s.impressions(150)).toEqual({});
+    expect(s.impressions(0)).toEqual({ x: 1, y: 1 });
+    await s.addImpressions(['x'], 100 + 3600);
     expect(s.impressions(150)).toEqual({ x: 1 });
-    expect(s.impressions(0)).toEqual({ x: 3, y: 1 });
-    expect(s.expireImpressions(150)).toBe(3);
+    expect(s.expireImpressions(150)).toBe(2);
     expect(s.export().format).toBe('airwave-discovery-export/1');
   });
 

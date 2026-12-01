@@ -4,7 +4,7 @@
 // OsamaSon 21,296; Nettspend 13,505; Summrs 10,708; Autumn! 10,194; LAZER DIM 700 6,950; Kankan 5,386; SLAYR 4,176;
 // 1oneam 3,746; Yhapojj 1,466.
 import { describe, expect, it } from 'vitest';
-import { BIGGER_OK, referenceSize, sizeFit, smallScene } from './artist-size';
+import { BIGGER_OK, SMALL_SCENE, referenceSize, sizeFit, smallScene } from './artist-size';
 
 describe('artists of a similar size (ARTIST-SIZE-001)', () => {
   it('the reference is the typical size of the artists the listener started from, ignoring unknowns', () => {
@@ -35,5 +35,28 @@ describe('artists of a similar size (ARTIST-SIZE-001)', () => {
     expect(smallScene(21296)).toBe(true);
     expect(smallScene(400_000)).toBe(false);
     expect(smallScene(null)).toBe(false);
+  });
+});
+/**
+ * SIZE-OUTLIER-001 (audit follow-up, 2026-11-30): the scene reference is a geometric mean, and the audit asked
+ * whether one mainstream favourite among a listener's starting songs could drag it out of their scene and switch
+ * the small-scene behaviour off. Pinned here with real follower counts: it cannot, because the mean is taken in log
+ * space. If this ever has to become a median, this test is the one that says why.
+ */
+describe('one mainstream favourite does not move the scene (SIZE-OUTLIER-001)', () => {
+  const underground = [21_296, 10_708, 18_400, 7_900, 31_000, 12_500, 9_800, 26_700, 14_200, 8_300, 19_500];
+  it('stays a small scene with a 1.1M-follower act among eleven underground ones', () => {
+    const ref = referenceSize([...underground, 1_132_480]);
+    expect(ref).not.toBeNull();
+    expect(ref!).toBeLessThan(SMALL_SCENE);
+    expect(smallScene(ref)).toBe(true);
+    // ...and that mainstream act is still weighed down against the listener's own scene.
+    expect(sizeFit(1_132_480, ref)).toBeLessThan(0.5);
+  });
+
+  it('a listener whose scene really is mainstream is not held back', () => {
+    const ref = referenceSize([1_132_480, 2_400_000, 980_000]);
+    expect(smallScene(ref)).toBe(false);
+    expect(sizeFit(1_132_480, ref)).toBe(1);
   });
 });

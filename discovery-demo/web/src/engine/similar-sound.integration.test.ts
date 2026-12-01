@@ -100,3 +100,50 @@ describe('find and add by measured sound', () => {
     expect(store.get<Record<string, unknown>>('last_result')?.count).toBe(4);
   });
 });
+/**
+ * SIMILAR-REMOVED-001 (audit follow-up, 2026-11-30): Find similar sound deliberately goes deep on one sound, so it
+ * is allowed to ignore the per-artist cap — but it read NO listening history at all, so a song the listener had
+ * removed or disliked came straight back, and songs they had already heard were offered as new ones. A removal
+ * lasts until the listener likes the song again (REMOVE-FOREVER-001); an already-heard song is only used when
+ * nothing else can reach the floor of three.
+ */
+describe('find similar sound respects what the listener has already said', () => {
+  it('never offers back a song the listener removed or disliked', async () => {
+    const { seed, hits, handle, done } = await setup();
+    const banned = hits[0]!, hidden = hits[1]!;
+    expect((await handle('POST', '/api/feedback', { kind: 'dislike', event_id: 'd1', track: banned })).status).toBe(200);
+    expect((await handle('POST', '/api/feedback', { kind: 'hide', event_id: 'h1', track: hidden })).status).toBe(200);
+    const result = await done(seed);
+    const titles = result.queue.items.map((i: { track: { title: string } }) => i.track.title);
+    expect(titles).not.toContain(banned.title);
+    expect(titles).not.toContain(hidden.title);
+    expect(result.added).toBe(5);
+  });
+
+  it('prefers songs the listener has not heard yet', async () => {
+    const { seed, hits, handle, done } = await setup();
+    const heard = hits.slice(0, 5);
+    for (const [i, t] of heard.entries()) {
+      expect((await handle('POST', '/api/feedback', {
+        kind: 'complete', event_id: `c${i}`, medium: 'full', origin: 'queue', listened: 210, duration: 210, coverage: 210, track: t,
+      })).status).toBe(200);
+    }
+    const result = await done(seed);
+    const titles: string[] = result.queue.items.map((i: { track: { title: string } }) => i.track.title);
+    for (const t of hits.slice(5)) expect(titles, 'every unheard song is offered').toContain(t.title);
+    // Only two songs were new, and SIMILAR-MIN-001 asks for three, so exactly one heard song is borrowed back.
+    expect(result.added).toBe(3);
+    expect(heard.filter((t) => titles.includes(t.title)).length).toBe(1);
+  });
+
+  it('still reaches three when the only songs left are ones already heard (SIMILAR-MIN-001)', async () => {
+    const { seed, hits, handle, done } = await setup();
+    for (const [i, t] of hits.entries()) {
+      expect((await handle('POST', '/api/feedback', {
+        kind: 'complete', event_id: `a${i}`, medium: 'full', origin: 'queue', listened: 210, duration: 210, coverage: 210, track: t,
+      })).status).toBe(200);
+    }
+    const result = await done(seed);
+    expect(result.added).toBeGreaterThanOrEqual(3);
+  });
+});

@@ -32,7 +32,7 @@ export interface ColdRow {
 }
 
 /** How much each kind of event says the listener likes that artist. Everything else says nothing. */
-const WEIGHT: Record<string, number> = { like: 6, save: 6, replay: 4, complete: 2, qualified: 1 };
+const WEIGHT: Record<string, number> = { like: 6, save: 6, keep: 5, replay: 4, complete: 2, qualified: 1 };
 /** A judgement from the last fortnight counts double; older ones fade to a third over a year. */
 const HALF_LIFE_DAYS = 45;
 

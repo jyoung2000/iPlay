@@ -24,6 +24,9 @@ export const TASTE_EVENT_WEIGHTS: Record<string, number> = {
   replay: 1.2,
   like: 1.5,
   save: 1.2,
+  keep: 1.2, // KEEP-SIGNAL-001: kept on purpose (a playlist, a download) says as much as starring it
+  // FEEDBACK-HONEST-001: a song heard a good part of before Next says something about taste, weakly.
+  partial: 0.4,
   skip: -1.0,
   dislike: -1.5,
   // REMOVE-FOREVER-001: removing a song says as much as disliking it, and (below) it does not fade.

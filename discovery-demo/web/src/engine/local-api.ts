@@ -67,7 +67,7 @@ import { localAudioUrl } from './local-audio';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
 import { FAV_ARTISTS_KEY, FAV_PER_RUN, addFav, favMap, favSeed, normaliseFav, normaliseFavs, removeFav, type FavArtist } from './fav-artists';
 import { referenceSize, sizeFit, smallScene } from './artist-size';
-import { listeningEraBand, type EraBand } from './era';
+import { listeningEraBand, releaseYear, type EraBand } from './era';
 import { coldReason, coldStarters, type ColdStarter } from './cold-start';
 import { artistLoad, selectNeverDry, withRecentListens } from './artist-variety';
 import { FLOW_KEY, discoveryHeardTest, dryReason, flowPick, flowState } from './queue-data-flow';
@@ -161,9 +161,13 @@ const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 60;
-const FEEDBACK_KINDS = new Set(['qualified', 'like', 'dislike', 'hide', 'save', 'replay', 'complete', 'skip', 'partial', 'unlike', 'unsave', 'undislike', 'unhide']);
+const FEEDBACK_KINDS = new Set(['qualified', 'like', 'dislike', 'hide', 'save', 'keep', 'replay', 'complete', 'skip', 'partial', 'unlike', 'unsave', 'undislike', 'unhide']);
 /** PLAYLIST-QUEUE-001 store keys: the list now in the queue, the queue it replaced, the seed window. */
 const QUEUE_PLAYLIST_KEY = 'queue_playlist';
+/** IMPORT-GENRES-002: what the background lookup learned about imported PLAYS, by key (they are in no list). */
+const IMPORT_META_KEY = 'import_meta';
+/** How many imported plays' answers are kept at once. */
+const IMPORT_META_MAX = 2000;
 /** Songs saved lists were made with (ALBUM-OPEN-001), by key, so a list made from an album shows every song. */
 const LIST_TRACKS_KEY = 'list_tracks';
 /** QUEUE-DATA-FLOW-001: how many of the listener's artists the listening top-ups walk through, a few per run. */
@@ -969,6 +973,8 @@ export class LocalApi {
   /** Every track the engine holds a copy of, by key: feedback rows, the list, starting songs. */
   private knownTracks(): Map<string, Dict> {
     const byKey = new Map<string, Dict>();
+    // IMPORT-GENRES-002: what the background lookup found out about imported plays, lowest priority of all.
+    for (const [k, t] of Object.entries(this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {})) byKey.set(k, t);
     // Songs a list was made with (an album saved as a list); any fresher copy below replaces them.
     const held = this.store.get<Record<string, Dict>>(LIST_TRACKS_KEY) ?? {};
     for (const [k, t] of Object.entries(held)) byKey.set(k, t);
@@ -1192,9 +1198,24 @@ export class LocalApi {
   private importedWanting(): Dict[] {
     const held = this.store.get<Record<string, Dict>>(LIST_TRACKS_KEY) ?? {};
     const inLists = new Set(this.storedPlaylists().flatMap((l) => l.entries.map((e) => e.key)));
-    return Object.entries(held)
+    const want = Object.entries(held)
       .filter(([k, t]) => inLists.has(k) && t?.['provider'] === 'imported' && !t['catalogue_match'] && !statedTags(t).length && canMatch(t) && !this.store.cacheGet(`importtry:${k}`)?.value)
       .map(([, t]) => t);
+    // IMPORT-GENRES-002: imported PLAYS (Spotify, ListenBrainz) are history, not files — they sit in no list, so
+    // the list-only rule left a whole listening past blank for ever. Each such song is asked about once, however
+    // many times it was played, and the answer is kept where every reader of the history can see it.
+    const meta = this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {};
+    const seen = new Set(want.map((t) => String(t['key'])));
+    for (const r of this.store.feedback()) {
+      const key = r.key;
+      if (seen.has(key) || meta[key] || !String(r.origin ?? '').startsWith('import:')) continue;
+      const t = (r.track as Dict | null) ?? null;
+      if (!t || statedTags(t).length || !canMatch(t) || this.store.cacheGet(`importtry:${key}`)?.value) continue;
+      seen.add(key);
+      want.push({ ...t, key });
+      if (want.length >= IMPORT_META_MAX) break;
+    }
+    return want;
   }
 
   /** Start, once, the background lookup of every imported song still without a genre. No route awaits it. */
@@ -1231,6 +1252,14 @@ export class LocalApi {
         if (held[key]) {
           held[key] = found;
           await this.store.put(LIST_TRACKS_KEY, held);
+        } else {
+          // IMPORT-GENRES-002: an imported play belongs to no list, so its answer is kept in its own map, which
+          // `knownTracks` reads. Bounded, and the oldest answers go first when it is full.
+          const meta = { ...(this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {}) };
+          meta[key] = found;
+          const keys = Object.keys(meta);
+          if (keys.length > IMPORT_META_MAX) for (const k of keys.slice(0, keys.length - IMPORT_META_MAX)) delete meta[k];
+          await this.store.put(IMPORT_META_KEY, meta);
         }
       }
       if (this.importedGenresGapMs > 0) await new Promise((r) => setTimeout(r, this.importedGenresGapMs));
@@ -1833,8 +1862,14 @@ export class LocalApi {
       const fresh = res.picked.filter((pk) => !have.has(pk.track.key));
       const items = fresh.map((pk, i) => {
         const track = pk.track as unknown as Dict;
+        // CUSTOM-EVIDENCE-001: these rows used to claim full coverage and "moderate" evidence whatever was known
+        // about the song. Coverage is what the custom score could actually read: its genres, its date, and whether
+        // there was a taste to compare it to. Same words and thresholds as a discovery run's rows.
+        const known = [statedTags(track).length > 0, Boolean(releaseYear(track as never)), taste !== null];
+        const coverage = round(known.filter(Boolean).length / known.length, 3);
         return {
-          rank: before.length + i + 1, track: cleanTrack(track), score: round(pk.score, 3), coverage: 1, tier: 'related', evidence: 'moderate',
+          rank: before.length + i + 1, track: cleanTrack(track), score: round(pk.score, 3), coverage,
+          tier: 'related', evidence: coverage >= 0.6 ? 'strong' : coverage >= 0.35 ? 'moderate' : 'thin',
           reasons: [{ factor: 'custom', weight: round(pk.score, 3), text: pk.reason }],
           uncertainty: [], new_release: false, factors: { custom: round(pk.score, 3) }, weights: { custom: 1 },
           sources: [String(track['provider'])], playback: playbackFor(track), characteristics: characteristicsOf(track, taste), found: 'custom', custom: true,
@@ -1881,10 +1916,25 @@ export class LocalApi {
     const current = this.store.get<Dict>('last_result') ?? lastAtStart ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
     const previous = (current['items'] as Dict[] | undefined) ?? [];
     const existing = previous.map((it) => it['track'] as SoundTrack);
-    const matches: (SoundHit<SoundTrack> & { unmeasured?: boolean })[] = selectSimilar(sv as SoundTrack, existing, hits, threshold);
+    // SIMILAR-REMOVED-001: this route read no listening history at all, so a song the listener had REMOVED or
+    // disliked came straight back, and songs they had already heard were offered as new ones. A removal lasts
+    // until they like the song again (REMOVE-FOREVER-001), so those are dropped outright; an already-heard song is
+    // held back and only used if nothing else can reach the floor of three (SIMILAR-MIN-001 still wins).
+    const fb = E.buildFeedback2(this.store.feedback() as never, unixNow());
+    const refused = new Set([...fb.excluded, ...fb.hidden]);
+    const heard = this.heardKeys();
+    const allowed = hits.filter((h) => !refused.has(h.track.key));
+    const unheard = allowed.filter((h) => !heard.has(h.track.key));
+    const matches: (SoundHit<SoundTrack> & { unmeasured?: boolean })[] = selectSimilar(sv as SoundTrack, existing, unheard, threshold);
     if (matches.length < SIMILAR_FLOOR) {
       const taken = [sv as SoundTrack, ...existing, ...matches.map((m) => m.track)];
-      for (const t of candidates as SoundTrack[]) {
+      const fill = [
+        // Unheard related songs first, then measured songs already heard, then anything else not refused.
+        ...(candidates as SoundTrack[]).filter((t) => !refused.has(String(t['key'])) && !heard.has(String(t['key']))),
+        ...allowed.filter((h) => heard.has(h.track.key)).map((h) => h.track),
+        ...(candidates as SoundTrack[]).filter((t) => !refused.has(String(t['key']))),
+      ];
+      for (const t of fill) {
         if (matches.length >= SIMILAR_FLOOR) break;
         if (taken.some((x) => x.key === t.key || matchRecordings(x, t).verdict === 'same')) continue;
         matches.push({ track: t, match: NaN, unmeasured: true });
@@ -2868,7 +2918,46 @@ export class LocalApi {
   /** Saved plays with each hip-hop artist's remembered subgenres added to a track that only names the family. */
   private historyRows() {
     const map = this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY);
-    return this.store.feedback().map((r) => (r.track ? { ...r, track: withArtistSubs(r.track as Dict, map, r.artist ?? undefined) } : r));
+    // IMPORT-GENRES-002: an imported play carries a title, an artist and a time — no genres, no tempo, no release
+    // date — so thousands of them taught nothing. A row with nothing to teach borrows it from what the app already
+    // knows about that exact song (the catalogue the queue cached, a playlist's copy, the background import
+    // lookup's own answers). No network, and never over the top of what the row itself recorded.
+    const known = this.knownTracks();
+    const imported = this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {};
+    const fill = (t: Dict, key: string): Dict => {
+      // A catalogue copy carried through `knownTracks` may itself be the row's own blank copy, so the import
+      // lookup's own answer is preferred whenever it is the one that actually states a genre.
+      const cat = known.get(key);
+      const found = imported[key];
+      const better = found && statedTags(found).length ? found : cat && statedTags(cat).length ? cat : (cat ?? found);
+      if (!better) return t;
+      const out = { ...t };
+      if (!statedTags(t).length) {
+        const tags = Array.isArray(better['tags']) ? (better['tags'] as unknown[]) : [];
+        if (tags.length) out['tags'] = tags;
+      }
+      if (out['bpm'] === null || out['bpm'] === undefined) {
+        if (better['bpm'] !== null && better['bpm'] !== undefined) out['bpm'] = better['bpm'];
+      }
+      if (!out['release'] && better['release']) out['release'] = better['release'];
+      return out;
+    };
+    return this.store.feedback().map((r) => (r.track ? { ...r, track: withArtistSubs(fill(r.track as Dict, r.key), map, r.artist ?? undefined) } : r));
+  }
+
+  /** For tests: the rows taste is built from, after the history has borrowed what the app knows (IMPORT-GENRES-002). */
+  tasteRowsForTest(): { key: string; kind: string; tags: { name: string }[]; bpm: number | null }[] {
+    return this.historyRows().map((r) => ({
+      key: r.key, kind: r.kind,
+      tags: (Array.isArray((r.track as Dict | null)?.['tags']) ? ((r.track as Dict)['tags'] as { name: string }[]) : []),
+      bpm: ((r.track as Dict | null)?.['bpm'] as number | null) ?? null,
+    }));
+  }
+
+  /** For tests: how many stored judgements taste counts as evidence at all (TASTE-EVIDENCE-001). */
+  tasteEvidenceForTest(): { rows: number; informative: number } {
+    const t = this.taste();
+    return { rows: this.store.feedback().length, informative: t.informative };
   }
 
   /** The listening taste as of now, from every stored playback and feedback event. */
@@ -3239,6 +3328,21 @@ export class LocalApi {
   }
 
   /** One POST for every list edit, so the engine keeps its flat exact-path routing. */
+  /**
+   * KEEP-SIGNAL-001: putting a song in one of the listener's own playlists is a deliberate statement about it, and
+   * used to teach the ranking nothing at all. One event per (song, list) — adding the same song to the same list
+   * again is the same statement — and never a star: Saved and the star read `like`/`save` only.
+   */
+  private async keptForList(listId: string, key: string, body: Dict): Promise<void> {
+    if (!listId || !key) return;
+    const snapshot = (Array.isArray(body['tracks']) ? body['tracks'] : [])
+      .find((t): t is Dict => Boolean(t) && typeof t === 'object' && (t as Dict)['key'] === key)
+      ?? (this.store.feedback().reverse().find((r) => r.key === key && r.track)?.track as Dict | undefined)
+      ?? null;
+    const artist = String((Array.isArray(snapshot?.['artists']) ? (snapshot!['artists'] as unknown[])[0] : snapshot?.['artist']) ?? '');
+    await this.store.addFeedback(`keep:${listId}:${key}`, key, 'keep', artist, snapshot, null, undefined, { origin: 'playlist' });
+  }
+
   private async playlistAction(body: Dict): Promise<LocalResponse> {
     const action = String(body['action'] ?? '');
     const ids = (Array.isArray(body['ids']) ? body['ids'] : body['id'] ? [body['id']] : []).map(String);
@@ -3248,7 +3352,10 @@ export class LocalApi {
       if (action === 'create') {
         lists = createPlaylist(lists, body['name'], unixNow(), newId());
         // Creating a list straight from the like menu puts the song in it in the same step.
-        if (key) lists = addToPlaylists(lists, [lists[lists.length - 1]!.id], key, unixNow());
+        if (key) {
+          lists = addToPlaylists(lists, [lists[lists.length - 1]!.id], key, unixNow());
+          await this.keptForList(lists[lists.length - 1]!.id, key, body);
+        }
         // ALBUM-OPEN-001: a list made from an album brings its songs, kept so the list can show and
         // play every one of them, not only the songs the listener has already played.
         const tracks = (Array.isArray(body['tracks']) ? (body['tracks'] as unknown[]) : [])
@@ -3281,6 +3388,7 @@ export class LocalApi {
       } else if (action === 'add') {
         if (!key) return fail(400, 'Which song?');
         lists = addToPlaylists(lists, ids, key, unixNow());
+        for (const id of ids) await this.keptForList(id, key, body);
         // Radio/programme bookmarks may never have been liked or heard to completion. Retain the
         // actual selected entry so its station and metadata still resolve after reopening the app.
         const snapshot = (Array.isArray(body['tracks']) ? body['tracks'] : [])
@@ -3296,6 +3404,8 @@ export class LocalApi {
         const holding = playlistsHolding(lists, key);
         lists = addToPlaylists(lists, [...wanted], key, unixNow());
         lists = removeFromPlaylists(lists, holding.filter((id) => !wanted.has(id)), key);
+        // Only the lists the song was newly put in are a new statement; unticking is not a judgement against it.
+        for (const id of [...wanted].filter((x) => !holding.includes(x))) await this.keptForList(id, key, body);
       } else {
         return fail(400, `Unknown list action “${action}”.`);
       }

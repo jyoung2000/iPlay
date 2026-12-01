@@ -54,12 +54,13 @@ describe('genres', () => {
 });
 
 describe('older or newer', () => {
-  it('newer prefers recent releases, older prefers old ones, any era and unknown dates are neutral', () => {
-    expect(eraFit(2025, 1, 2026)).toBeGreaterThan(0.9);
-    expect(eraFit(1975, 1, 2026)).toBeLessThan(0.3);
-    expect(eraFit(1975, -1, 2026)).toBeGreaterThan(0.7);
+  it('newer prefers recent releases, older prefers old ones, any era is neutral and unknown is unknown', () => {
+    expect(eraFit(2025, 1, 2026)!).toBeGreaterThan(0.9);
+    expect(eraFit(1975, 1, 2026)!).toBeLessThan(0.3);
+    expect(eraFit(1975, -1, 2026)!).toBeGreaterThan(0.7);
     expect(eraFit(2025, 0, 2026)).toBe(0.5);
-    expect(eraFit(null, 1, 2026)).toBe(0.5);
+    // CUSTOM-UNKNOWN-001: no date is not half-way between older and newer; the caller drops the term.
+    expect(eraFit(null, 1, 2026)).toBeNull();
   });
 });
 

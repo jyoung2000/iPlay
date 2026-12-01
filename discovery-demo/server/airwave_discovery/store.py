@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS transfer (day TEXT NOT NULL, category TEXT NOT NULL, 
   PRIMARY KEY (day, category));
 """
 
+# IMPRESSION-HYGIENE-001 (mirrors web/src/engine/store.ts): two showings of one row closer together than this are
+# one showing; impressions are kept for four exposure windows and pruned as new ones arrive.
+IMPRESSION_DEDUPE_SECONDS = 600
+IMPRESSION_KEEP_SECONDS = 28 * 86400
+
 
 class DiskFull(Exception):
     pass
@@ -168,10 +173,24 @@ class Store:
 
     # ---- impressions -----------------------------------------------------------------------
     def add_impressions(self, keys: list[str], ts: float | None = None) -> None:
+        """IMPRESSION-HYGIENE-001 (mirrors web/src/engine/store.ts): an impression is a SHOWING, not a render.
+
+        The same row offered again within the de-dupe window is the same showing, and rows past the kept
+        window go as new ones arrive rather than only at start-up.
+        """
         self._guard_disk()
         now = ts or time.time()
+        fresh: list[tuple[str, float]] = []
+        for k in dict.fromkeys(keys):
+            row = self._exec("SELECT MAX(ts) FROM impressions WHERE key=?", (k,)).fetchone()
+            last = row[0] if row else None
+            if last is not None and last <= now < last + IMPRESSION_DEDUPE_SECONDS:
+                continue
+            fresh.append((k, now))
         with self._lock:
-            self.db.executemany("INSERT INTO impressions(key,ts) VALUES(?,?)", [(k, now) for k in keys])
+            if fresh:
+                self.db.executemany("INSERT INTO impressions(key,ts) VALUES(?,?)", fresh)
+        self.expire_impressions(now - IMPRESSION_KEEP_SECONDS)
 
     def impressions(self, since: float) -> dict[str, int]:
         rows = self._exec("SELECT key, COUNT(*) FROM impressions WHERE ts>=? GROUP BY key", (since,)).fetchall()

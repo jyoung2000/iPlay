@@ -115,13 +115,28 @@ export const FEEDBACK_WEIGHTS: Record<string, number> = {
   seed: 6.0, // session only, never written as history
   like: 6.0,
   save: 5.0,
+  // KEEP-SIGNAL-001: the listener put this song in one of their own playlists, or spent bytes downloading it. A
+  // deliberate statement about the song — stronger than one play, below a star, and never shown as a star.
+  keep: 3.5,
   replay: 4.0,
   complete: 3.0,
   qualified: 1.5, // imported play: submitted listen is not proof of completion
+  // FEEDBACK-HONEST-001: a song heard a good part of before Next. The most common honest outcome of listening, and
+  // it used to have no weight at all, so it taught the ranking nothing. Weaker than an imported play, and scaled
+  // further by how much was really heard.
+  partial: 1.0,
   dislike: -6.0,
   hide: -3.0,
   skip: -1.0,
 };
+
+/**
+ * FEEDBACK-HONEST-001: the ways a listener reaches a song by their own decision, rather than being handed it by
+ * autoplay. `import:*` is deliberately absent: an imported play is somebody else's history.
+ */
+export const CHOSEN_ORIGINS = new Set(['explicit', 'search', 'playlist']);
+/** How much more a behavioural listen counts when the listener chose the song themselves. */
+export const CHOSEN_BOOST = 1.25;
 
 /** Throws when a weight is outside 0..1 or all weights are non-positive, so a typo cannot flip a factor. */
 export function validateWeights(w: Weights): Weights {

@@ -5,7 +5,7 @@
  */
 import { applyRankingFormula, rankingInputs } from './ranking-formula';
 import * as G from './genres';
-import { AFFINITY_FACTORS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
+import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
 import { splitArtists } from './identity';
 import { releaseYear, trackEraFit, type EraBand } from './era';
 import { TASTE_WEIGHT, tasteFit, type TasteProfile } from './taste';
@@ -331,7 +331,7 @@ export function buildFeedback2(events: FeedbackEvent[], nowTs: number, cfg: Engi
   const latest = new Map<string, [number, string]>();
   const hides = new Map<string, FeedbackEvent>();
   const perDay = new Map<string, number>(); // `${key}|${day}` -> behavioral events already counted
-  const skipStreak = new Map<string, { n: number; ts: number }>(); // consecutive skips with no positive in between
+  const skipStreak = new Map<string, { n: number; ts: number; day: number }>(); // consecutive skip DAYS with no positive in between
   const albumPos = new Map<string, Map<string, number>>(); // album -> key -> best positive weight
   const albumNeg: Record<string, number> = {};
   const skippedByAlbum = new Map<string, Set<string>>();
@@ -342,14 +342,19 @@ export function buildFeedback2(events: FeedbackEvent[], nowTs: number, cfg: Engi
     if (seen.has(e.event_id) || !(e.kind in FEEDBACK_WEIGHTS) || e.kind === 'seed') continue;
     seen.add(e.event_id);
     if (e.kind === 'skip') {
+      // FEEDBACK-HONEST-001: at most one skip per song per UTC day counts toward the streak. Positives already
+      // collapse per song-day; skips did not, so a song that kept resurfacing in one sitting could be rested for
+      // thirty days by a single mood. Three skips still rest it — on three different days.
+      const day = Math.floor(e.ts / 86400);
       const s = skipStreak.get(e.key);
-      skipStreak.set(e.key, { n: (s?.n ?? 0) + 1, ts: e.ts });
-    } else if (e.kind === 'complete' || e.kind === 'replay' || e.kind === 'qualified' || e.kind === 'like' || e.kind === 'save') {
-      skipStreak.delete(e.key); // any renewed interest ends the streak
+      if (!s || s.day !== day) skipStreak.set(e.key, { n: (s?.n ?? 0) + 1, ts: e.ts, day });
+      else skipStreak.set(e.key, { ...s, ts: e.ts });
+    } else if (e.kind === 'complete' || e.kind === 'replay' || e.kind === 'qualified' || e.kind === 'partial' || e.kind === 'like' || e.kind === 'save') {
+      skipStreak.delete(e.key); // any renewed interest ends the streak — hearing most of a song included
     }
     let base = FEEDBACK_WEIGHTS[e.kind]!;
     const conf = e.confidence === null || e.confidence === undefined ? 1 : Math.min(1, Math.max(0, e.confidence));
-    if (e.kind === 'complete' || e.kind === 'replay' || e.kind === 'qualified') {
+    if (e.kind === 'complete' || e.kind === 'replay' || e.kind === 'qualified' || e.kind === 'partial') {
       const day = Math.floor(e.ts / 86400);
       const slot = `${e.key}|${day}`;
       const had = perDay.get(slot) ?? 0;
@@ -359,10 +364,17 @@ export function buildFeedback2(events: FeedbackEvent[], nowTs: number, cfg: Engi
       if (e.medium === 'preview') base *= 0.6; // 30 seconds heard, not the song
       const heard = e.coverage ?? e.listened;
       const dur = Number(e.duration), lis = Number(heard);
-      if (e.kind === 'complete' && e.duration != null && heard != null && Number.isFinite(dur) && dur > 0 && Number.isFinite(lis) && lis >= 0) {
+      if (e.duration != null && heard != null && Number.isFinite(dur) && dur > 0 && Number.isFinite(lis) && lis >= 0) {
         const ratio = Math.min(1, lis / dur);
-        if (ratio < 0.9) base *= Math.max(0.5, ratio); // partial hear counts partially; unknown duration is left alone
+        // FEEDBACK-HONEST-001: what was really heard scales ANY behavioural row that reports it, not only a
+        // `complete` — an imported play or a part-heard song that says how much was heard is read the same way.
+        // A `partial` is scaled by the whole ratio: at a third heard it is a third of an already weak signal.
+        if (ratio < 0.9) base *= e.kind === 'partial' ? Math.max(0.1, ratio) : Math.max(0.5, ratio);
       }
+      // FEEDBACK-HONEST-001: `origin` was written on every event and read by nothing. A song the listener went and
+      // chose themselves is better evidence than one autoplay handed them. Positives only — a skip is a skip —
+      // and never for imported history, which has no in-app choice behind it.
+      if (CHOSEN_ORIGINS.has(String(e.origin ?? ''))) base *= CHOSEN_BOOST;
     }
     const w = base * conf * decay(e.ts, nowTs, cfg.feedbackHalfLifeDays);
     track[e.key] = (track[e.key] ?? 0) + w;

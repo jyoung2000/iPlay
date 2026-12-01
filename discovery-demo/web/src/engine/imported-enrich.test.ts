@@ -187,3 +187,43 @@ describe('saved rows show genres for every song (SAVED-GENRES-001)', () => {
     expect(seeds[0]?.['url']).toBe(held['url']);
   });
 });
+/**
+ * IMPORT-GENRES-002: the same background lookup must also work on imported songs the listener's HISTORY mentions.
+ * Spotify and ListenBrainz imports are plays, not files: they never sit in a playlist, so the list-only rule left
+ * thousands of them blank for ever and the taste profile learned nothing from a whole listening past.
+ */
+describe('imported listening history is enriched too (IMPORT-GENRES-002)', () => {
+  it('looks up an imported play that is in no list, and taste then reads its genres', async () => {
+    const { api, seen } = await open();
+    const r = await api.handle('POST', '/api/import/history', {
+      events: [{
+        event_id: 'imp-h1', key: 'imported:sicko', kind: 'qualified', ts: Math.floor(Date.now() / 1000) - 3600,
+        origin: 'import:spotify', title: 'Sicko Mode', artist: 'Travis Scott', confidence: 0.6,
+      }],
+    });
+    expect(r.status).toBe(200);
+    expect(api.tasteEvidenceForTest().informative).toBe(0);
+
+    await api.handle('GET', '/api/playlists', null); // opening the app is what starts the lookup
+    await api.importedGenresSettled();
+    expect(seen.some((u) => u.startsWith('api.deezer.com/search?q=Travis%20Scott%20Sicko%20Mode'))).toBe(true);
+
+    const row = api.tasteRowsForTest().find((x) => x.key === 'imported:sicko');
+    expect((row?.tags ?? []).map((x) => x.name)).toEqual(expect.arrayContaining(['hip-hop']));
+    expect(api.tasteEvidenceForTest().informative).toBe(1);
+  });
+
+  it('asks about one song once, however many times it was played', async () => {
+    const { api, seen } = await open();
+    const ts = Math.floor(Date.now() / 1000);
+    await api.handle('POST', '/api/import/history', {
+      events: [0, 1, 2].map((i) => ({
+        event_id: `imp-m${i}`, key: 'imported:sicko', kind: 'qualified', ts: ts - 3600 * (i + 1),
+        origin: 'import:spotify', title: 'Sicko Mode', artist: 'Travis Scott', confidence: 0.6,
+      })),
+    });
+    await api.handle('GET', '/api/playlists', null);
+    await api.importedGenresSettled();
+    expect(seen.filter((u) => u.startsWith('api.deezer.com/search?q=Travis%20Scott%20Sicko%20Mode')).length).toBe(1);
+  });
+});

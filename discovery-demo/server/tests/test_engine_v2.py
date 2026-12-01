@@ -150,18 +150,70 @@ def test_v1_golden_path_unchanged_by_v2_additions():
 
 
 def test_three_consecutive_skips_rest_the_song_until_renewed_interest_or_30_days():
+    # FEEDBACK-HONEST-001: a skip DAY is what counts, so these are spread a day apart; three skips in one
+    # sitting are one mood and are pinned in the honest-feedback tests below.
     def skips(n, start, prefix="sk"):
-        return [ev("skip", "a|x", f"{prefix}{i}", ts=start + i * 3600) for i in range(n)]
+        return [ev("skip", "a|x", f"{prefix}{i}", ts=start + i * 86400) for i in range(n)]
 
-    assert "a|x" not in E.build_feedback2(skips(2, NOW_TS - 86400), NOW_TS).excluded
-    assert "a|x" in E.build_feedback2(skips(3, NOW_TS - 86400), NOW_TS).excluded
+    assert "a|x" not in E.build_feedback2(skips(2, NOW_TS - 3 * 86400), NOW_TS).excluded
+    assert "a|x" in E.build_feedback2(skips(3, NOW_TS - 3 * 86400), NOW_TS).excluded
     # a completion between skips breaks the streak
-    broken = skips(2, NOW_TS - 86400) + [
-        ev("complete", "a|x", "c", ts=NOW_TS - 80000),
-        ev("skip", "a|x", "sk9", ts=NOW_TS - 70000),
+    broken = skips(2, NOW_TS - 4 * 86400) + [
+        ev("complete", "a|x", "c", ts=NOW_TS - 2 * 86400),
+        ev("skip", "a|x", "sk9", ts=NOW_TS - 86400),
     ]
     assert "a|x" not in E.build_feedback2(broken, NOW_TS).excluded
     # the rest expires after 30 days
-    assert "a|x" not in E.build_feedback2(skips(3, NOW_TS - 32 * 86400), NOW_TS).excluded
+    assert "a|x" not in E.build_feedback2(skips(3, NOW_TS - 34 * 86400), NOW_TS).excluded
     # v1 reading is unchanged
-    assert "a|x" not in E.build_feedback(skips(3, NOW_TS - 86400), NOW_TS).excluded
+    assert "a|x" not in E.build_feedback(skips(3, NOW_TS - 3 * 86400), NOW_TS).excluded
+# --- FEEDBACK-HONEST-001: mirror of web/src/engine/feedback-honest.test.ts ---
+DAY = 86400
+
+
+def test_a_part_heard_song_teaches_something_weakly():
+    heard = E.build_feedback2([ev("partial", "a|1", "p1", duration=170, coverage=130)], NOW_TS)
+    barely = E.build_feedback2([ev("partial", "a|2", "p2", duration=170, coverage=20)], NOW_TS)
+    played_out = E.build_feedback2([ev("complete", "a|3", "p3", duration=170, coverage=170)], NOW_TS)
+    assert heard.track["a|1"] > barely.track["a|2"] > 0
+    assert heard.track["a|1"] < played_out.track["a|3"]
+
+
+def test_any_behavioural_row_that_reports_coverage_is_scaled_by_it():
+    full = E.build_feedback2([ev("qualified", "a|1", "q1", confidence=1, duration=170, coverage=170)], NOW_TS)
+    third = E.build_feedback2([ev("qualified", "a|2", "q2", confidence=1, duration=170, coverage=55)], NOW_TS)
+    assert third.track["a|2"] < full.track["a|1"]
+
+
+def test_hearing_most_of_a_song_ends_a_skip_streak():
+    rows = [
+        ev("skip", "a|1", "s1", ts=NOW_TS - 5 * DAY),
+        ev("skip", "a|1", "s2", ts=NOW_TS - 4 * DAY),
+        ev("partial", "a|1", "s3", ts=NOW_TS - 3 * DAY, duration=170, coverage=120),
+        ev("skip", "a|1", "s4", ts=NOW_TS - 2 * DAY),
+    ]
+    assert "a|1" not in E.build_feedback2(rows, NOW_TS).excluded
+
+
+def test_three_skips_in_one_sitting_do_not_rest_a_song_but_three_days_do():
+    same_day = [ev("skip", "a|1", f"s{i}", ts=NOW_TS - 3600 * (i + 1)) for i in range(3)]
+    assert "a|1" not in E.build_feedback2(same_day, NOW_TS).excluded
+    spread = [ev("skip", "a|1", f"d{i}", ts=NOW_TS - DAY * (i + 1)) for i in range(3)]
+    assert "a|1" in E.build_feedback2(spread, NOW_TS).excluded
+
+
+def test_a_song_the_listener_chose_counts_for_more_than_one_autoplay_handed_them():
+    chosen = E.build_feedback2([ev("complete", "a|1", "c1", origin="explicit", duration=170, coverage=170)], NOW_TS)
+    given = E.build_feedback2([ev("complete", "a|2", "c2", origin="queue", duration=170, coverage=170)], NOW_TS)
+    unknown = E.build_feedback2([ev("complete", "a|3", "c3", duration=170, coverage=170)], NOW_TS)
+    assert chosen.track["a|1"] > given.track["a|2"]
+    assert unknown.track["a|3"] == given.track["a|2"]
+    skip_chosen = E.build_feedback2([ev("skip", "a|4", "k1", origin="explicit")], NOW_TS)
+    skip_given = E.build_feedback2([ev("skip", "a|5", "k2", origin="queue")], NOW_TS)
+    assert skip_chosen.track["a|4"] == skip_given.track["a|5"]
+
+
+def test_an_imported_play_is_never_a_song_chosen_in_the_app():
+    imported = E.build_feedback2([ev("qualified", "a|1", "i1", origin="import:spotify", confidence=1)], NOW_TS)
+    plain = E.build_feedback2([ev("qualified", "a|2", "i2", confidence=1)], NOW_TS)
+    assert imported.track["a|1"] == plain.track["a|2"]

@@ -5,6 +5,14 @@
  * recomputable and LRU-evicted against `cacheBudget`.
  */
 export type Table = 'kv' | 'seeds' | 'feedback' | 'impressions' | 'cache' | 'vectors' | 'transfer';
+/**
+ * IMPRESSION-HYGIENE-001: two showings of one row closer together than this are one showing. Ten minutes covers a
+ * re-render, a screen reopened, and a refresh that returns the same rows, without hiding a row genuinely offered
+ * again later in the day.
+ */
+export const IMPRESSION_DEDUPE_SECONDS = 600;
+/** How long impressions are kept at all: four exposure windows (28 days), well past the 7 days ranking reads. */
+export const IMPRESSION_KEEP_SECONDS = 28 * 86400;
 const TABLES: Table[] = ['kv', 'seeds', 'feedback', 'impressions', 'cache', 'vectors', 'transfer'];
 
 export interface Backend {
@@ -252,14 +260,28 @@ export class Store {
   }
 
   // ---- impressions ----
+  /**
+   * IMPRESSION-HYGIENE-001: an impression is a SHOWING, not a render. The same row offered again within the
+   * de-dupe window is the same showing (a re-render, a screen reopened a moment later), and anything past the kept
+   * window is dropped as new rows arrive — it used to be pruned only once at start-up, so a long session's table
+   * grew without bound.
+   */
   async addImpressions(keys: string[], ts?: number): Promise<void> {
     await this.guard();
     const t = ts || this.now();
-    for (const key of keys) {
+    const recent = new Map<string, number>();
+    for (const r of this.imp) {
+      const had = recent.get(r.key);
+      if (had === undefined || r.ts > had) recent.set(r.key, r.ts);
+    }
+    for (const key of [...new Set(keys)]) {
+      const last = recent.get(key);
+      if (last !== undefined && t - last < IMPRESSION_DEDUPE_SECONDS && t >= last) continue;
       const row = { id: this.nextImp++, key, ts: t };
       this.imp.push(row);
       this.write(() => this.be.put('impressions', String(row.id), row));
     }
+    this.expireImpressions(t - IMPRESSION_KEEP_SECONDS);
   }
   impressions(since: number): Record<string, number> {
     const out: Record<string, number> = {};

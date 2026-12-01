@@ -627,7 +627,8 @@ export interface PlaylistSummary {
 
 export type PlaylistAction = 'create' | 'rename' | 'delete' | 'add' | 'remove' | 'set' | 'save_album';
 
-export type FeedbackKind = 'qualified' | 'like' | 'dislike' | 'hide' | 'save' | 'replay' | 'complete' | 'skip' | 'partial' | 'unlike' | 'unsave' | 'undislike' | 'unhide';
+/** KEEP-SIGNAL-001: `keep` = the listener put the song in a playlist or downloaded it. Not a star. */
+export type FeedbackKind = 'qualified' | 'like' | 'dislike' | 'hide' | 'save' | 'keep' | 'replay' | 'complete' | 'skip' | 'partial' | 'unlike' | 'unsave' | 'undislike' | 'unhide';
 
 export class ApiError extends Error {
   constructor(

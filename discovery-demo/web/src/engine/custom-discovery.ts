@@ -190,9 +190,14 @@ export function notTheRealSong(title: string): boolean {
 
 /* ---------------------------------------------------------------------------------------- ranking */
 
-/** 0..1: how well a release year suits Older (-1) .. Newer (+1). Any era and unknown years are 0.5. */
-export function eraFit(year: number | null | undefined, era: number, now: number, oldest = 1960): number {
-  if (!era || !year || !Number.isFinite(year)) return 0.5;
+/**
+ * 0..1: how well a release year suits Older (-1) .. Newer (+1). No lean asked for is 0.5 — every song suits it
+ * equally. CUSTOM-UNKNOWN-001: an UNKNOWN year answers null, not 0.5; a song nobody has a date for cannot be
+ * half-way between older and newer, and the caller drops the term instead of inventing a middle.
+ */
+export function eraFit(year: number | null | undefined, era: number, now: number, oldest = 1960): number | null {
+  if (!era) return 0.5;
+  if (!year || !Number.isFinite(year)) return null;
   const t = clamp((year - oldest) / Math.max(1, now - oldest), 0, 1);
   const lean = era > 0 ? t : 1 - t;
   return 0.5 + (lean - 0.5) * Math.abs(era);
@@ -267,14 +272,19 @@ export function pickCustom(pool: readonly CustomCandidate[], crit: CustomCriteri
     const hit = matchesGenres(t, crit.genres, c.genre);
     if (!hit) continue;
     ids.add(id);
-    const fit = tasteFit({ tags: (t.tags ?? []) as Tag[], bpm: t.bpm ?? null }, o.taste)?.value ?? 0.5;
+    // CUSTOM-UNKNOWN-001: a song with no genres and no tempo has nothing for the taste to compare, so the taste
+    // term is LEFT OUT and what is left (is this a name the listener knows?) carries its weight — it used to read
+    // as half a match, which put songs nobody knows anything about in the middle of the list.
+    const fit = tasteFit({ tags: (t.tags ?? []) as Tag[], bpm: t.bpm ?? null }, o.taste)?.value ?? null;
     const known = (t.artists?.length ? t.artists : [t.artist ?? '']).some((a) => o.known.has(fold(a)));
-    const familiar = 0.6 * fit + 0.4 * (known ? 1 : 0);
+    const familiar = fit === null ? (known ? 1 : 0) : 0.6 * fit + 0.4 * (known ? 1 : 0);
     // Adventurous still keeps the taste in mind: it prefers new names, and only partly moves away from the taste.
-    const novel = 0.7 * (known ? 0 : 1) + 0.3 * (1 - fit);
+    const novel = fit === null ? (known ? 0 : 1) : 0.7 * (known ? 0 : 1) + 0.3 * (1 - fit);
     const tasteScore = (1 - crit.adventurous) * familiar + crit.adventurous * novel;
-    const e = Math.abs(crit.era);
-    const base = tasteScore * (1 - 0.5 * e) + eraFit(yearOf(t), crit.era, o.year) * 0.5 * e + (hit === 'tag' ? 0.02 : 0);
+    // CUSTOM-UNKNOWN-001: likewise an undated song is scored as if the Older/Newer slider had not been asked.
+    const ef = eraFit(yearOf(t), crit.era, o.year);
+    const e = ef === null ? 0 : Math.abs(crit.era);
+    const base = tasteScore * (1 - 0.5 * e) + (ef ?? 0) * 0.5 * e + (hit === 'tag' ? 0.02 : 0);
     // CUSTOM-SIZE-001: the size only ever weighs a song down, and never removes it — a thin genre still fills.
     const sized = o.sizeFit ? o.sizeFit(t) : null;
     const score = base * (typeof sized === 'number' && Number.isFinite(sized) ? Math.min(1, Math.max(0, sized)) : 1);

@@ -98,7 +98,7 @@ export function trackEraFit(
 }
 
 /** The judgements that say the listener LIKES a song, so its year belongs to their period. */
-export const ERA_POSITIVE_KINDS = new Set(['like', 'save', 'replay', 'complete', 'qualified']);
+export const ERA_POSITIVE_KINDS = new Set(['like', 'save', 'keep', 'replay', 'complete', 'qualified']);
 
 type Rowish = { kind?: unknown; track?: { release?: unknown } | null };
 type Trackish = { release?: unknown };
