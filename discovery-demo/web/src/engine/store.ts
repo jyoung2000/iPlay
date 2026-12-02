@@ -18,6 +18,8 @@ const TABLES: Table[] = ['kv', 'seeds', 'feedback', 'impressions', 'cache', 'vec
 export interface Backend {
   load(): Promise<Partial<Record<Table, [string, unknown][]>>>;
   put(table: Table, key: string, value: unknown): Promise<void>;
+  /** One durable transaction for related keys; older test/custom backends may write them serially. */
+  putMany?(table: Table, entries: [string, unknown][]): Promise<void>;
   del(table: Table, key: string): Promise<void>;
   clear(table: Table): Promise<void>;
 }
@@ -29,6 +31,10 @@ export class MemoryBackend implements Backend {
   }
   async put(t: Table, k: string, v: unknown) {
     this.data[t].set(k, structuredClone(v));
+  }
+  async putMany(t: Table, entries: [string, unknown][]) {
+    const copies = entries.map(([k, v]) => [k, structuredClone(v)] as const);
+    for (const [k, v] of copies) this.data[t].set(k, v);
   }
   async del(t: Table, k: string) {
     this.data[t].delete(k);
@@ -194,6 +200,20 @@ export class Store {
     const c = structuredClone(v);
     this.kv.set(k, c);
     this.write(() => this.be.put('kv', k, c));
+  }
+  /** Publish related saved-list keys in memory only after their backend transaction commits. */
+  async putBatch(entries: [string, unknown][]): Promise<void> {
+    await this.guard();
+    const copies = entries.map(([k, v]) => [k, structuredClone(v)] as [string, unknown]);
+    const commit = this.queue.then(async () => {
+      if (this.be.putMany) await this.be.putMany('kv', copies);
+      else for (const [k, v] of copies) await this.be.put('kv', k, v);
+      for (const [k, v] of copies) this.kv.set(k, v);
+      this.changes++;
+    });
+    // The caller observes failure; a failed save must not poison later unrelated writes.
+    this.queue = commit.then(() => undefined, () => undefined);
+    await commit;
   }
   drop(k: string): void {
     this.kv.delete(k);

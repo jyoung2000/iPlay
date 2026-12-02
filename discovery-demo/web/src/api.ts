@@ -774,8 +774,8 @@ export const api = {
   importHistory: (events: import('./engine/import').ImportedEvent[]) => call<{ recorded: number; duplicates: number; skipped: number }>('/api/import/history', { method: 'POST', body: json({ events }) }),
   impressions: (keys: string[]) => call<{ recorded: number }>('/api/impressions', { method: 'POST', body: json({ keys }) }),
   /** SOURCE-CHAIN-001: `url` carries a non-YouTube source (SoundCloud); `exclude` names links that failed. */
-  fullSong: (track: Track, retry = false, exclude: readonly string[] = []) =>
-    call<{ id: string | null; source: string; url?: string; note?: string }>('/api/full-song', { method: 'POST', body: json({ track, retry, ...(exclude.length ? { exclude } : {}) }) }),
+  fullSong: (track: Track, retry = false, exclude: readonly string[] = [], options: { avoid_youtube?: boolean } = {}) =>
+    call<{ id: string | null; source: string; url?: string; note?: string; preview?: { url: string; provider: string } }>('/api/full-song', { method: 'POST', body: json({ track, retry, ...(exclude.length ? { exclude } : {}), ...(options.avoid_youtube ? { avoid_youtube: true } : {}) }) }),
   /**
    * Analyse the complete song the shell already holds, rather than Deezer's 30-second preview
    * (FULL-SONG-EMBED-001). Local disk only, so it costs no transfer allowance; a song already

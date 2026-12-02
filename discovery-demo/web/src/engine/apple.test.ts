@@ -34,7 +34,7 @@ describe('Apple Music search parser (ported from applemusic.py)', () => {
     expect(t!.artwork).toContain('600x600bb');
     expect(t!.url).toContain('music.apple.com');
     expect(t!.explicit).toBe(false);
-    expect(t!.preview).toBeNull(); // preview hosts are not on the allowlist
+    expect(t!.preview).toBe('https://audio-ssl.itunes.apple.com/x.m4a'); // PREVIEW-FALLBACK-001: public, no account
     expect(t!.release?.date).toBe('2013-05-17');
   });
 

@@ -1,6 +1,7 @@
 import type { Track } from '../api';
 import { cacheStateOf, preloadPlan, type CardCache, type PreloadSetting } from './queue-controls';
 import type { LocalStatus } from './local-audio';
+import { youtubeAgeRefusal } from './source-failure';
 
 /** WHOLE-QUEUE-001: disk prefetch, NOT a second bank of audio elements/Blobs. */
 export interface QueueCacheStatus {
@@ -30,7 +31,9 @@ interface Backend {
    * The link to download for this song. `exclude` names links that already failed, so a resolver
    * can offer a different source instead of repeating one that cannot work (SOURCE-SWAP-001).
    */
-  resolve(track: Track, retry?: boolean, exclude?: readonly string[]): Promise<string | null>;
+  resolve(track: Track, retry?: boolean, exclude?: readonly string[], avoidYouTube?: boolean): Promise<string | null>;
+  /** A terminal refusal of this upload means the rest of signed-out YouTube is not a fallback. */
+  avoidYouTube?(track: Track, url: string, error: string | null): boolean;
   known?(track: Track): string | null;
   /** Previously expired discovery keys, scoped to recent failed searches, not owner-kept files. */
   expiredKeys?(): readonly string[];
@@ -47,6 +50,8 @@ interface Entry {
   attempts: number; after: number; space?: number; probedSpace?: boolean;
   /** Links that failed for this song, so the resolver can be asked for a different source. */
   dead?: string[];
+  /** Set only by an explicit age refusal for a YouTube URL, and retained for this selection's recovery. */
+  avoidYouTube?: boolean;
   /** When this song was first attempted, so the give-up clock survives list updates. */
   firstTry?: number;
 }
@@ -82,13 +87,13 @@ const RETRY_DELAYS = [0, 2500, 5000, 15_000, 30_000];
  * hear the song. Treated as a rejection, the gated link is dropped at once and the chain reaches a
  * public upload of the same recording instead, with nothing to sign into and nothing to configure.
  */
-const rejectedLink = (error: string | null) => /requested format.*not available|video unavailable|video has been removed|private video|not available in your country|confirm your age|inappropriate for some users/i.test(error ?? '');
+export const rejectedLink = (error: string | null) => /requested format.*not available|video unavailable|video has been removed|private video|not available in your country|confirm your age|inappropriate for some users/i.test(error ?? '');
 /**
  * Failed attempts on one link before the loader asks for a different source (SOURCE-SWAP-001).
  * Two, so a single flaky download does not throw away a good source, but a dead one is not retried
  * for the rest of the session.
  */
-const SWAP_SOURCE_AFTER = 2;
+export const SWAP_SOURCE_AFTER = 2;
 /**
  * SEAMLESS-002: how long a song may fail before the list quietly stops showing it.
  *
@@ -366,11 +371,13 @@ export class QueuePreloader {
       e.after = Date.now() + RETRY_DELAYS[Math.min(RETRY_DELAYS.length - 1, Math.max(0, e.attempts - 1))]!;
       // Explicit rejection skips the link immediately; a transient error gets one quick retry.
       // Remember the failed link so the resolver actually tries a different upload/source.
+      const terminalAge = e.url ? youtubeAgeRefusal(e.url, error) : false;
       if (e.url && (rejectedLink(error) || e.attempts >= SWAP_SOURCE_AFTER)) {
         (e.dead ??= []).push(e.url);
         this.resolvedUrls.delete(e.track.key);
         e.url = undefined;
       }
+      if (terminalAge) { e.avoidYouTube = true; e.attempts = 1; }
     }
   }
   private parked(e: Entry): boolean {
@@ -460,7 +467,13 @@ export class QueuePreloader {
       e.phase = 'waiting'; return false;
     };
     try {
-      e.url ??= await this.backend.resolve(e.track, e.attempts > 1, e.dead) ?? undefined;
+      const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
+      const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
+      if (deadUrl && this.backend.avoidYouTube?.(e.track, deadUrl, failureText)) e.avoidYouTube = true;
+      const resolved = e.avoidYouTube
+        ? await this.backend.resolve(e.track, e.attempts > 1, e.dead, true)
+        : await this.backend.resolve(e.track, e.attempts > 1, e.dead);
+      e.url ??= resolved ?? undefined;
       if (!wanted()) return;
       if (!e.url) { this.fail(e, null); return; }
       this.resolvedUrls.set(e.track.key, e.url);

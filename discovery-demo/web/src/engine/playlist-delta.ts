@@ -132,7 +132,7 @@ export class ListCache {
  * PLAYLIST-KEEP-001: read something the screen already shows, and on failure try again instead of blanking it.
  * A failed read of the lists used to be shown as "no lists": the save menu then offered only "New list", and the
  * empty set was pushed to the car, which lost its Playlists (and with them the heart's playlist choices).
- * Returns a stop function; a read already under way may still deliver its answer.
+ * Returns a stop function; an older in-flight read cannot replace a newer screen snapshot.
  */
 export function keepTrying<T>(read: () => Promise<T>, onValue: (v: T) => void, opts: { tries?: number; waitMs?: number; schedule?: (fn: () => void, ms: number) => unknown; cancel?: (h: unknown) => void } = {}): () => void {
   const schedule = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
@@ -142,7 +142,7 @@ export function keepTrying<T>(read: () => Promise<T>, onValue: (v: T) => void, o
   let stopped = false;
   let timer: unknown = null;
   const go = (): void => {
-    read().then(onValue, () => {
+    read().then(value => { if (!stopped) onValue(value); }, () => {
       if (stopped || left-- <= 0) return;
       timer = schedule(go, waitMs);
     });

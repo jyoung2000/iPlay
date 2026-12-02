@@ -41,6 +41,7 @@ import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers 
 import { engineAvailable, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
+import { serviceClient } from './engine/service-client';
 import { similarDetail, SimilarNotice, type SimilarNote } from './SimilarNotice';
 import { applyCarSettings, discoveryForEngine } from './engine/car-settings';
 import { SettingsView } from './Settings';
@@ -224,7 +225,8 @@ export function App() {
   // PLAYLIST-KEEP-001: "no lists yet" and "the lists have not been read yet" are different things. Until the engine
   // has answered once, the car is not told the listener has no playlists.
   const [listsKnown, setListsKnown] = useState(false);
-  const setLists = useCallback((next: PlaylistSummary[]) => { setListsRaw(next); setListsKnown(true); }, []);
+  const listsVersion = useRef(0);
+  const setLists = useCallback((next: PlaylistSummary[]) => { listsVersion.current++; setListsRaw(next); setListsKnown(true); }, []);
   /**
    * Which saved list the current song was started from, or null for the discovery queue. A list
    * is topped up only once everything in it has been played, so the engine needs to know which.
@@ -1330,7 +1332,7 @@ export function App() {
     pushMediaLibrary(
       activeItems.map((x) => queueSong(x.track)),
       // PLAYLIST-KEEP-001: before the lists have been read the car keeps the playlists it already has.
-      !listsKnown ? null : lists.map((l) => ({
+      serviceClient() || !listsKnown ? null : lists.map((l) => ({
         id: l.id, title: l.name, songs: savedTracks(saved, lists, l.id).map((t) => nativeSong(t)),
         // ALBUM-SAVE-001: saved albums are listed under Albums in the car.
         ...(l.album ? { album: true, artist: l.album.artist, artwork: l.album.artwork } : {}),
@@ -1576,7 +1578,8 @@ export function App() {
     if (tab === 'saved') api.saved().then((r) => setSaved(r.items), () => setSaved((prev) => prev ?? []));
     // The lists are needed on Discover too, for the menu the like button opens.
     if (tab !== 'saved' && tab !== 'discover') return;
-    return keepTrying(() => api.playlists(), (r) => setLists(r.lists));
+    const version = listsVersion.current;
+    return keepTrying(() => api.playlists(), (r) => { if (version === listsVersion.current) setLists(r.lists); });
   }, [tab, flags]);
 
   // CAR-SAVE-HIDDEN-001 (owner, 2026-11-23): while this screen was away the car may have starred songs and added

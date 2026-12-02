@@ -214,6 +214,7 @@ export class Pipeline {
     const collabShared = { left: COLLAB_RUN_BUDGET, perSeed: collabSeedBudget(seeds.length) };
     const rel = (ts: Dict[], relation: string, via: string | null = null): Rel[] => ts.map((t) => [t, relation, via]);
 
+    let scBridges = 0;
     for (const s of seeds) {
       const prof = profiles[String(s['key'])] as Dict;
       const vid = prof['ytm_vid'] as string | null;
@@ -233,7 +234,16 @@ export class Pipeline {
       if (term.trim() && spotify) add('spotify-search', s, async () => rel(await spotify(term, searchWant), 'search_match'));
       if (s['provider'] === 'soundcloud') {
         add('soundcloud-recommended', s, async () => rel(await this.sc.related(s as never, Math.min(perSeed, 20), c), 'sc_recommended'));
+      } else if (!s['fav_artist'] && this.sc && scBridges < 3) {
+        scBridges++;
+        add('soundcloud-recommended', s, async () => {
+          const bridge = await this.sc.recordingBridge(s as never, c);
+          return bridge ? rel(await this.sc.related(bridge, Math.min(perSeed, 20), c), 'sc_recommended') : [];
+        });
       }
+      // Starred artists contribute verified uploads alongside, not instead of, catalogue sources.
+      const uploads = prof['soundcloud_artist_candidates'] as Dict[] | undefined;
+      if (uploads?.length) add('soundcloud-artist', s, async () => rel(uploads, 'seed_artist_top'));
       const dzAlbum = dz?.['album_id'] ? String(dz['album_id']) : '';
       if (/^\d{1,15}$/.test(dzAlbum) && deepAlbums.has(albumKeyOf(dz as never) ?? '')) {
         add('deezer-album', s, async () => {

@@ -253,6 +253,8 @@ object NativeStateCodec {
       // PLAYLIST-KEEP-001: a push that names only the songs (the page has not read its lists yet) keeps the
       // playlists already saved, so a cold start in the car still shows them.
       if (!c.has("playlists")) library?.optJSONArray("playlists")?.let { c.put("playlists", JSONArray(it.toString())) }
+      // The service publishes playlists without touching the phone's current queue.
+      if (!c.has("songs")) library?.optJSONArray("songs")?.let { c.put("songs", JSONArray(it.toString())) }
       if (!write(KEY_LIBRARY, c)) return false
       library = c
       // Songs that carry their original Track are remembered under its exact key.

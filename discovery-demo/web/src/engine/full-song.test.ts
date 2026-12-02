@@ -156,6 +156,42 @@ it('does not reuse a previously cached uncertain near miss as a full song', asyn
   expect(asked.length).toBeGreaterThan(0);
 });
 
+it('after a YouTube age refusal skips YouTube and does not cache the provider-specific miss', async () => {
+  const store = await Store.open(new MemoryBackend());
+  const asked: string[] = [];
+  const api = new LocalApi({ store, encoder: null, spotifySearch: () => async () => [], port: {
+    request: async (req: { url: string }) => {
+      asked.push(new URL(req.url).hostname);
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(ytmusicSearch) };
+    },
+  } });
+  const track = { key: 'age-avoid', provider: 'deezer', platform_id: '1', title: 'Unavailable song', artists: ['Artist'], duration: 101 };
+  const miss = await api.handle('POST', '/api/full-song', { track, retry: true, exclude: ['https://music.youtube.com/watch?v=abcdefghijk'], avoid_youtube: true });
+  expect(miss.body).toMatchObject({ source: 'none' });
+  expect(asked.some(host => host === 'music.youtube.com' || host === 'www.youtube.com')).toBe(false);
+  asked.length = 0;
+  await api.handle('POST', '/api/full-song', { track });
+  expect(asked).toContain('music.youtube.com'); // an age-specific miss did not poison a later normal search
+});
+
+it('after a YouTube age refusal skips YouTube and does not cache the provider-specific miss', async () => {
+  const store = await Store.open(new MemoryBackend());
+  const asked: string[] = [];
+  const api = new LocalApi({ store, encoder: null, spotifySearch: () => async () => [], port: {
+    request: async (req: { url: string }) => {
+      asked.push(new URL(req.url).hostname);
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(ytmusicSearch) };
+    },
+  } });
+  const track = { key: 'age-avoid', provider: 'deezer', platform_id: '1', title: 'Unavailable song', artists: ['Artist'], duration: 101 };
+  const miss = await api.handle('POST', '/api/full-song', { track, retry: true, exclude: ['https://music.youtube.com/watch?v=abcdefghijk'], avoid_youtube: true });
+  expect(miss.body).toMatchObject({ source: 'none' });
+  expect(asked.some(host => host === 'music.youtube.com' || host === 'www.youtube.com')).toBe(false);
+  asked.length = 0;
+  await api.handle('POST', '/api/full-song', { track });
+  expect(asked).toContain('music.youtube.com');
+});
+
 // SC-NOLINK-001: a cached site match without a link (a preview-only SoundCloud upload cached as a
 // bare id) cannot be downloaded; it must be re-asked, not reused for seven days.
 it('does not reuse a cached site match that carries no downloadable link', async () => {

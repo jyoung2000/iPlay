@@ -11,6 +11,14 @@ vi.mock('./queue-preload', () => ({ QueuePreloader: class {
 } }));
 import './queue-audio';
 
+it('prefers a previously held alternate over the original YouTube source hint', () => {
+  const t = { key: 'working-alternate', provider: 'ytmusic', platform_id: 'qapK8Gx6ZTo', title: 'Song', artists: ['Artist'] } as Track;
+  const backend = state.backend as unknown as { known(t: Track): string | null; remember(t: Track, url: string): void };
+  const alternate = 'https://soundcloud.com/artist/song';
+  backend.remember(t, alternate);
+  expect(backend.known(t)).toBe(alternate);
+});
+
 it('does not reintroduce the rejected URL through the track-link fallback', async () => {
   const url = 'https://music.youtube.com/watch?v=qapK8Gx6ZTo';
   const t = { key: 'dead-link', provider: 'ytmusic', platform_id: 'qapK8Gx6ZTo', title: 'Song', artists: ['Artist'], url } as Track;

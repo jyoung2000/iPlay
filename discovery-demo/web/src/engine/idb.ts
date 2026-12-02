@@ -23,6 +23,11 @@ export async function openIdbBackend(name = 'airwave-discovery'): Promise<Backen
     async put(t, k, v) {
       await db.put(t, v, k);
     },
+    async putMany(t, entries) {
+      const tx = db.transaction(t, 'readwrite');
+      for (const [key, value] of entries) void tx.store.put(value, key);
+      await tx.done;
+    },
     async del(t, k) {
       await db.delete(t, k);
     },

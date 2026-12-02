@@ -173,13 +173,13 @@ object Streams {
         Log.w(TAG, "no stream (${clients ?: "defaults"}): ${it.message?.take(200)}")
       }.getOrNull()
       Log.i(TAG, "resolve ${if (found != null) "ok" else "failed"} in ${(System.nanoTime() - t0) / 1_000_000} ms (${clients ?: "defaults"})")
-      // An earlier age failure never stops the loop; only a found file does.
+      // A terminal age refusal belongs to this URL: another client is not a fallback recording.
       outcomes += when {
         found != null -> AttemptOutcome.Success(found)
         age -> AttemptOutcome.Age
         else -> AttemptOutcome.Other
       }
-      if (found != null) break
+      if (found != null || age) break
     }
     return when (val result = decide(outcomes)) {
       is StreamResult.Ok -> {

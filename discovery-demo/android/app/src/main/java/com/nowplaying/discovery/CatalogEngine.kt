@@ -178,6 +178,8 @@ class CatalogEngine(private val context: Context) {
       main.post {
         if (web !== view) return@post
         MediaHub.applyCatalog(obj)
+        // PLAYLIST-PARITY-001: metadata-only pages cannot replace the listener's real saved lists.
+        obj.optJSONObject("playlistSnapshot")?.let { if (claimed) MediaHub.applyServicePlaylists(it) }
         // CAR-SAVE-HIDDEN-001: a car save this engine could not make is kept for the phone app instead.
         obj.optJSONObject("carUnsaved")?.let { if (claimed) CarFeedback.keepForPage(it) }
         // QUEUE-HEARD-001: songs this engine's listening top-up found with the phone app closed join the queue's end.

@@ -55,6 +55,17 @@ class NativeStateCodecTest {
     assertEquals(0, NativeStateCodec.Store(io).library()!!.getJSONArray("playlists").length())
   }
 
+  @Test fun aServicePlaylistOnlyUpdatePreservesTheSavedQueueSongs() {
+    val io = MapIo()
+    val store = NativeStateCodec.Store(io)
+    assertTrue(store.recordLibrary(JSONObject().put("songs", JSONArray().put(song("queue"))).put("playlists", JSONArray())))
+    val lists = JSONArray().put(JSONObject().put("id", "shared").put("title", "Shared").put("songs", JSONArray().put(song("a"))))
+    assertTrue(store.recordLibrary(JSONObject().put("playlists", lists)))
+    val restored = NativeStateCodec.Store(io).library()!!
+    assertEquals(listOf("queue"), ids(restored.getJSONArray("songs")))
+    assertEquals(lists.toString(), restored.getJSONArray("playlists").toString())
+  }
+
   // CAR-SAVE-HIDDEN-001: a song the driver added to a playlist with the phone app away is in the saved lists the
   // car reads on its next cold start, without waiting for the app to be opened.
   @Test fun aSongAddedFromTheCarIsInTheSavedPlaylists() {

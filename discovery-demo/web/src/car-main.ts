@@ -17,8 +17,9 @@ import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { runCarMood } from './engine/car-mood';
 import { carFeedback, carPlaylistAdd, type CarSaveDeps } from './engine/car-saves';
-import { artistNamesOf, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { ServiceListening } from './engine/service-listening';
+import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
 import { engineSend } from './engine/native-engine';
 import { defaultHttpPort, phoneWait } from './engine/native-http';
@@ -102,7 +103,24 @@ async function startService(n: FullBridge): Promise<void> {
     const catalog = catalogFor((t) => queue.isReady(t));
     // Car-found songs first, then the saved queue and playlists by their original Tracks.
     const library = savedLibrary(n);
-    const contexts = new ChainedContexts([catalog, new LibraryContexts(library)]);
+    const savedContexts = new LibraryContexts(library);
+    const savedLists = new ServiceLibrary({
+      initial: library, contexts: savedContexts, source: t => queue.readyUrl(t), publish: pushServicePlaylists,
+      read: async () => {
+        const r = await local.handle('GET', '/api/playlists');
+        if (r.status !== 200) throw new Error('Saved playlists could not be read.');
+        return (r.body as { lists: import('./api').PlaylistSummary[] }).lists;
+      },
+    });
+    local.onPlaylistsChanged(() => { void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); });
+    await savedLists.refresh();
+    // Held-file changes also reach the car when no phone component is mounted. Coalesce download ticks.
+    let libraryTick: ReturnType<typeof setTimeout> | null = null;
+    queue.subscribe(() => {
+      if (libraryTick !== null) return;
+      libraryTick = setTimeout(() => { libraryTick = null; void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); }, 250);
+    });
+    const contexts = new ChainedContexts([catalog, savedContexts]);
     const cars = new CarSources({ contexts, queue, emit: pushSourceUpdates });
     const actor = new ServiceActor({ local, queue, cars, reply: (id, json) => n.apiReply(id, json) });
     const w = window as unknown as ServiceWindow;
@@ -124,7 +142,7 @@ async function startService(n: FullBridge): Promise<void> {
     let similarBusy = false;
     let moodDiscoverBusy = false;
     const carTrackFor = async (key: string) => (await api.last().catch(() => null))?.items.find((it) => it.track.key === key)?.track
-      ?? catalog.find(key) ?? library.tracks.find((t) => t.key === key) ?? null;
+      ?? catalog.find(key) ?? savedLists.snapshot().tracks.find((t) => t.key === key) ?? null;
     // CAR-SAVE-HIDDEN-001: the car's star and playlist choice are saved by this engine whenever the phone page is
     // not in front. A page behind the lock screen is frozen and saved them late, or never.
     const saves: CarSaveDeps = {
@@ -177,7 +195,7 @@ async function startService(n: FullBridge): Promise<void> {
       moodOrder: async (req) => {
         const last = await api.last().catch(() => null);
         const known = new Map((last?.items ?? []).map((it) => [it.track.key, it.track] as const));
-        const findTrack = (key: string) => known.get(key) ?? catalog.find(key) ?? library.tracks.find((t) => t.key === key) ?? null;
+        const findTrack = (key: string) => known.get(key) ?? catalog.find(key) ?? savedLists.snapshot().tracks.find((t) => t.key === key) ?? null;
         return runCarMood(req, { findTrack, mood: api.mood });
       },
     });

@@ -109,8 +109,14 @@ export function parseLibrary(json: unknown): LibrarySnapshot {
  * its title; a tapped song that is not known gives no context at all.
  */
 export class LibraryContexts implements ContextSource {
-  private readonly byKey: Map<string, Track>;
-  constructor(private readonly lib: LibrarySnapshot) { this.byKey = new Map(lib.tracks.map(t => [t.key, t])); }
+  private byKey: Map<string, Track>;
+  constructor(private lib: LibrarySnapshot) { this.byKey = new Map(lib.tracks.map(t => [t.key, t])); }
+
+  /** PLAYLIST-PARITY-001: keep lookup identity, but replace stale playlist membership/order. */
+  replace(lib: LibrarySnapshot): void {
+    this.lib = lib;
+    this.byKey = new Map(lib.tracks.map(t => [t.key, t]));
+  }
 
   contextOf(id: string): CarContext | null {
     const scoped = /^playlist\/([^/]+)\/track\/([^/]+)$/.exec(id);

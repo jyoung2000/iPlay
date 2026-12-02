@@ -20,6 +20,9 @@ export const ALLOWED_HOSTS: ReadonlySet<string> = new Set([
   // Search providers (MusicSearch): Apple, Spotify search API and token, Qobuz, Amazon, Tidal,
   // song.link and lyric/metadata lookups. Search and metadata only; no download resolver host is listed.
   'itunes.apple.com', 'music.apple.com',
+  // PREVIEW-FALLBACK-001: Apple's public preview clips (the iTunes `previewUrl`). No account, and
+  // the only Apple audio reachable without a subscription; used only when no full recording exists.
+  'audio-ssl.itunes.apple.com',
   'api-partner.spotify.com', 'clienttoken.spotify.com', 'open.spotifycdn.com',
   'open.qobuz.com',
   'music.amazon.com', 'na.web.skill.music.a2z.com',

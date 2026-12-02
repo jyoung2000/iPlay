@@ -78,7 +78,7 @@ import { ArtistNotOpened, Artists, partitionFeatures, type ArtistSource } from '
 import { ArtistExtrasReader } from './artist-extras';
 import { albumKeyOf } from './album-key';
 import { ALBUM_LOOKUP_VERSION, albumFromMusicBrainz, realAlbumFrom, wantsAlbum } from './album-name';
-import { SoundCloud } from './soundcloud';
+import { SoundCloud, stripHandle } from './soundcloud';
 import { Bandcamp } from './bandcamp';
 import { Audius } from './audius';
 import { HearThis } from './hearthis';
@@ -308,6 +308,17 @@ export class LocalApi {
   private installingModel: Promise<LocalResponse> | null = null;
   private jobs = new Map<string, Job>();
   private settingsWrite = Promise.resolve();
+  private playlistWrite = Promise.resolve();
+  private readonly playlistListeners = new Set<() => void>();
+
+  /** The shared database owner publishes saved-list changes even without a phone page. */
+  onPlaylistsChanged(listener: () => void): () => void {
+    this.playlistListeners.add(listener);
+    return () => { this.playlistListeners.delete(listener); };
+  }
+  private playlistsChanged(): void {
+    for (const listener of this.playlistListeners) { try { listener(); } catch { /* a view cannot fail a saved edit */ } }
+  }
   private currentJob: string | null = null;
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
@@ -495,7 +506,12 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/genres') return ok(await this.genresFor(((body ?? {})['tracks'] as Dict[] | undefined) ?? []));
       // PLAYLIST-DELTA-001: a caller that names the versions it holds is sent only the lists that changed.
       if (m === 'GET' && path === '/api/playlists') return ok(this.playlists(parseHeld(q.get('have'))));
-      if (m === 'POST' && path === '/api/playlists') return await this.playlistAction(body ?? {});
+      if (m === 'POST' && path === '/api/playlists') {
+        // Phone and car can edit at once: serialize the complete read/merge/write, not just IO.
+        const change = this.playlistWrite.then(() => this.playlistAction(body ?? {}));
+        this.playlistWrite = change.then(() => undefined, () => undefined);
+        return await change;
+      }
       if (m === 'GET' && path === '/api/status') return ok(await this.status());
       if (m === 'POST' && path === '/api/reset') {
         const reset = this.settingsWrite.then(() => this.reset(Boolean(body?.['clear_cache'])));
@@ -1673,7 +1689,12 @@ export class LocalApi {
     return pmap(favs, 3, async (a) => {
       let id = a.deezerId;
       if (!id) id = await this.dz.artistByName(a.name, c).then((x) => x?.id ?? null, () => null);
-      return favSeed(a, id);
+      const part = favSeed(a, id);
+      const { artistCandidates } = await import('./artist-candidates');
+      const known = [...this.knownTracks().values()].filter((t) => ((t['artists'] as string[] | undefined) ?? []).some((n) => fold(stripHandle(n)) === fold(stripHandle(a.name)))) as unknown as NativeTrack[];
+      part.profile['soundcloud_artist_candidates'] = await this.pipeline.call(job, `star-sc:${a.name.slice(0, 24)}`,
+        () => artistCandidates(this.sc, a.name, known, c, this.store), [] as NativeTrack[]);
+      return part;
     });
   }
 
@@ -1838,9 +1859,13 @@ export class LocalApi {
       const ports: CustomPorts = {
         progress: (s) => { job.progress = s; },
         check: () => job.token.check(),
-        openArtist: async (t) => {
-          const v = await this.artists.open({ ...(t.id ? { id: t.id } : {}), name: t.name }, c);
-          return { name: v.name, songs: v.songs as unknown as CandidateTrack[], features: v.features as unknown as CandidateTrack[], similar: v.similar ?? [] };
+        openArtist: async (a) => {
+          const v = await p.call<Awaited<ReturnType<Artists['open']>> | null>(job, `custom-artist-page:${a.name ?? a.id ?? ''}`,
+            () => this.artists.open({ id: a.id, name: a.name }, c), null);
+          if (!v) throw new ProviderError('No artist page answered.');
+          const { artistCandidates, mergeArtistCandidates } = await import('./artist-candidates');
+          const extra = await p.call(job, `custom-sc:${v.name.slice(0, 24)}`, () => artistCandidates(this.sc, v.name, v.songs, c, this.store), [] as NativeTrack[]);
+          return { name: v.name, songs: mergeArtistCandidates(v.songs, extra) as unknown as CandidateTrack[], features: v.features as unknown as CandidateTrack[], similar: v.similar ?? [] };
         },
         everySong: async (t) => {
           const v = await this.artists.open({ ...(t.id ? { id: t.id } : {}), name: t.name }, c);
@@ -1849,10 +1874,15 @@ export class LocalApi {
         artistTop: async (name, id) => {
           const dz = id && /^dz:\d{1,15}$/.test(id) ? id.slice(3) : null;
           const own = await p.call(job, `custom-top:${name.slice(0, 24)}`, () => (dz ? this.dz.artistTop(dz, 10, c).then(usable) : dzTopByName(name)), [] as CandidateTrack[]);
-          if (own.length) return own;
-          // Not on Deezer: YouTube Music by name, keeping only songs the artist leads.
-          const yt = await p.call(job, `custom-yt:${name.slice(0, 24)}`, () => this.ytm.search(name, 10, c), [] as NativeTrack[]);
-          return usable(yt).filter((t) => fold(t.artists?.[0] ?? t.artist ?? '') === fold(name));
+          // Catalogue hits do not suppress the artist's verified SoundCloud-only uploads.
+          const { artistCandidates, mergeArtistCandidates } = await import('./artist-candidates');
+          let catalogue = own;
+          if (!catalogue.length) {
+            const yt = await p.call(job, `custom-yt:${name.slice(0, 24)}`, () => this.ytm.search(name, 10, c), [] as NativeTrack[]);
+            catalogue = usable(yt).filter((t) => fold(t.artists?.[0] ?? t.artist ?? '') === fold(name));
+          }
+          const extra = await p.call(job, `custom-sc:${name.slice(0, 24)}`, () => artistCandidates(this.sc, name, catalogue as unknown as NativeTrack[], c, this.store), [] as NativeTrack[]);
+          return mergeArtistCandidates(catalogue, extra as unknown as CandidateTrack[]);
         },
         search: async (term, kind) => {
           // A genre's own words only on the catalogue services: on upload sites they match titles, not genres.
@@ -3327,14 +3357,15 @@ export class LocalApi {
   }
 
   private async savePlaylists(lists: Playlist[]): Promise<void> {
-    await this.store.put('playlists', lists);
     // The copies of songs held for lists are kept exactly as long as some list holds the song.
     const held = this.store.get<Record<string, Dict>>(LIST_TRACKS_KEY) ?? {};
     const wanted = new Set(lists.flatMap((l) => l.entries.map((e) => e.key)));
     const kept = Object.fromEntries(Object.entries(held).filter(([k]) => wanted.has(k)));
-    if (Object.keys(kept).length !== Object.keys(held).length) await this.store.put(LIST_TRACKS_KEY, kept);
+    // Membership and its original Tracks commit together; neither API nor car sees a speculative save.
+    await this.store.putBatch([['playlists', lists], [LIST_TRACKS_KEY, kept]]);
     // IMPORT-GENRES-001: a list just saved with imported songs starts their lookup in the background.
     if (this.importedWanting().length) this.kickImportedGenres();
+    this.playlistsChanged();
   }
 
   /** ALBUM-SAVE-001: the saved albums as album-taste keys (primary artist and title, folded). */
@@ -3527,6 +3558,11 @@ export class LocalApi {
     const raw: Dict | undefined = body['track'];
     if (!raw || typeof raw !== 'object' || !raw['title'] || !Array.isArray(raw['artists'] ?? [])) return fail(400, 'A track with a title is needed.');
     const t: Dict = { ...raw, artists: ((raw['artists'] as unknown[]) ?? []).map(String).slice(0, 6), title: String(raw['title']).slice(0, 200) };
+    // Old saved SC rows retain display handles that newer provider mapping correctly strips.
+    if (t['provider'] === 'soundcloud') {
+      t['artists'] = (t['artists'] as string[]).map(stripHandle);
+      if (typeof t['artist'] === 'string') t['artist'] = stripHandle(t['artist']);
+    }
     const exclude = (Array.isArray(body['exclude']) ? (body['exclude'] as unknown[]).map(String) : []).slice(0, 8);
     // FOLDER-IMPORT-PLAY-001: an imported file is its own full song. Answer from the track itself,
     // before the cache key (whose duration part differs between import and saved-list copies).
@@ -3534,12 +3570,31 @@ export class LocalApi {
       return ok({ id: null, url: t['url'], source: 'imported' });
     }
     const own = t['provider'] === 'ytmusic' && t['platform_id'] ? String(t['platform_id']) : null;
-    if (own && !exclude.includes(`https://music.youtube.com/watch?v=${own}`)) return ok({ id: own, source: 'own' });
     const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}`;
     const hit = this.store.cacheGet(key);
+    const ctx = { meter: this.playbackMeter(), refresh: body['retry'] === true };
+    // A selected SoundCloud upload is already a source, not a request to substitute a YouTube recording.
+    // Re-read its public policy/identity; SNIP, BLOCK and mismatched edits never become full audio.
+    if (t['provider'] === 'soundcloud' && typeof t['url'] === 'string' && !exclude.includes(t['url'])) {
+      const u = (() => { try { return new URL(t['url'] as string); } catch { return null; } })();
+      if (u?.protocol === 'https:' && ['soundcloud.com', 'www.soundcloud.com', 'on.soundcloud.com'].includes(u.hostname)) {
+        try {
+          const direct = await this.sc.resolveLink(t['url'], ctx);
+          if (direct.url && !exclude.includes(direct.url) && matchRecordings(t as never, direct).verdict === 'same') {
+            const out = { id: null, url: direct.url, source: 'soundcloud' };
+            await this.store.cachePut(key, 'meta', out, 7 * 86400);
+            return ok(out);
+          }
+        } catch (e) { if (e instanceof Cancelled || e instanceof BudgetExceeded) throw e; }
+      }
+    }
     // PASSIVE-CACHE-001: retry a miss against the provider, not the six-hour negative cache.
     // Positive matches are reusable; passive retry must not discard working source identities.
     const retry = body['retry'] === true;
+    // After YouTube itself refused this song, fail over across other public platforms instead of
+    // spending seconds opening the same gate on each YouTube mirror. This miss is deliberately not
+    // cached: a later normal search can still try every provider.
+    const avoidYouTube = body['avoid_youtube'] === true;
     const cached = hit?.value as Dict | undefined;
     // Older builds cached uncertain `close` matches for seven days. Never resurrect them as full
     // songs even when their link once downloaded; refresh the source chain instead.
@@ -3548,7 +3603,7 @@ export class LocalApi {
     const cachedPlayable = cached?.['source'] !== 'close' && !siteWithoutLink;
     // SOURCE-HEARTHIS-002: a cached HearThis link is permission that can be withdrawn. Re-read the
     // creator's own public JSON and re-gate license/download/identity before reusing the link.
-    if (cachedPlayable && !exclude.length && hit && cached?.['source'] === 'hearthis' && typeof cached['url'] === 'string') {
+    if (!avoidYouTube && cachedPlayable && !exclude.length && hit && cached?.['source'] === 'hearthis' && typeof cached['url'] === 'string') {
       const still = await this.hearthis.revalidate(String(cached['url']), { meter: this.playbackMeter() });
       if (!still || matchRecordings(t as never, still).verdict !== 'same') {
         const out: FullSongResult = { id: null, source: 'none' };
@@ -3559,8 +3614,14 @@ export class LocalApi {
     }
     // SOURCE-SWAP-001: a caller naming dead links already knows the cached answer does not work,
     // so the cache is skipped entirely rather than handing back the link that just failed.
-    if (cachedPlayable && !exclude.length && hit && (!retry || cached?.['id'] || cached?.['url'])) return ok(hit.value);
-    const ctx = { meter: this.playbackMeter(), refresh: retry };
+    if (!avoidYouTube && own && !exclude.includes(`https://music.youtube.com/watch?v=${own}`)) {
+      // Keep the working alternate learned after a terminal refusal across app restarts.
+      if (cachedPlayable && !exclude.length && hit && (cached?.['id'] || cached?.['url'])) return ok(hit.value);
+      return ok({ id: own, source: 'own' });
+    }
+    const cachedIsYouTube = cached?.['source'] === 'ytmusic' || cached?.['source'] === 'video';
+    if (!avoidYouTube && cachedPlayable && !exclude.length && hit && (!retry || cached?.['id'] || cached?.['url'])) return ok(hit.value);
+    if (avoidYouTube && cachedPlayable && !cachedIsYouTube && hit && (cached?.['id'] || cached?.['url'])) return ok(hit.value);
     // SOURCE-CHAIN-001: ask every source that can produce a downloadable link, in order of
     // confidence, rather than recording "no source" after one YouTube Music query.
     let out: FullSongResult;
@@ -3573,14 +3634,18 @@ export class LocalApi {
         audius: this.audius as never,
         hearthis: this.hearthis as never,
         archive: this.archive as never,
-      }, { ctx, exclude });
+        // PREVIEW-FALLBACK-001: catalogue searches used only for a public preview clip when no
+        // platform holds the full recording (Apple iTunes first — it answers with no key at all).
+        apple: this.apple as never,
+        deezer: this.dz as never,
+      }, { ctx, exclude, avoidYouTube });
     } catch (e) {
       if (e instanceof FetchError || e instanceof ProviderError) return fail(502, `No source answered: ${e.message}`);
       throw e;
     }
     const got = out.id || out.url;
     // A miss expires quickly: uploads appear over time, and the owner wants the list to fill in.
-    await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
+    if (!avoidYouTube) await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
     return ok(out);
   }
 
@@ -3648,6 +3713,7 @@ export class LocalApi {
 
   private reset(clearCache: boolean): LocalResponse {
     this.store.reset(!clearCache);
+    this.playlistsChanged();
     for (const j of this.jobs.values()) j.token.cancel('the app was reset');
     this.pool = null;
     return ok({ ok: true, cache_kept: !clearCache });

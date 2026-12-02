@@ -36,6 +36,32 @@ export function fold(text: string): string {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+/** fold(), but keeping `*` — catalogue titles censor profanity ("What A F*****g Joke"). */
+export function foldStars(text: string): string {
+  let t = (text || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  t = t.replace(/&/g, ' and ').replace(/’/g, "'");
+  t = t.replace(/[^\p{L}\p{N}_\s*]/gu, ' ');
+  t = t.replace(/_/g, ' ');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * PREVIEW-FALLBACK-002: one side of a comparison masks letters we cannot see. Built from the masked
+ * spelling with each run of stars as "any run of characters", this says whether the other title is the
+ * same words — so Apple's "What A F*****g Joke" still matches "What A Fucking Joke".
+ */
+export function censorMatches(masked: string, plain: string): boolean {
+  if (!masked || !plain || !masked.includes('*')) return false;
+  const words = foldStars(masked).split(' ').filter(Boolean);
+  if (!words.length) return false;
+  const src = words.map((w) => (w.includes('*') ? w.replace(/\*+/g, '.+') : w)).join('\\s+');
+  try {
+    return new RegExp(`^${src}$`).test(foldStars(plain));
+  } catch {
+    return false;
+  }
+}
+
 export function splitArtists(names: string[] | string): string[] {
   const items = typeof names === 'string' ? [names] : [...names];
   const out: string[] = [];
@@ -142,8 +168,9 @@ export function matchRecordings(a: TrackLike, b: TrackLike): MatchResult {
     const tb = new Set(pb.core.split(' ').filter(Boolean));
     const union = new Set([...ta, ...tb]);
     const inter = [...ta].filter((x) => tb.has(x)).length;
-    if (ta.size === 0 || tb.size === 0 || inter / union.size < 0.75) return { verdict: 'different', reason: 'different title' };
-    titleExact = false;
+    const censored = censorMatches(a.title ?? '', b.title ?? '') || censorMatches(b.title ?? '', a.title ?? '');
+    if (ta.size === 0 || tb.size === 0 || (inter / union.size < 0.75 && !censored)) return { verdict: 'different', reason: 'different title' };
+    titleExact = censored;
   }
   if (!setEq(pa.versions, pb.versions)) {
     const diff = [...pa.versions].filter((x) => !pb.versions.has(x)).concat([...pb.versions].filter((x) => !pa.versions.has(x))).sort();

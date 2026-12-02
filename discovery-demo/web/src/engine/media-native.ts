@@ -243,6 +243,27 @@ export function pushMediaLibrary(songs: NativeSong[], playlists: NativeFolder[] 
   send({ state: lastState, library: lastLibrary });
 }
 
+/** The database owner's complete saved lists, split below the existing native bridge size limit.
+ * No state/queue push: publishing a library must never pause, switch or restart the song. */
+let playlistRevision = 0;
+export function pushServicePlaylists(playlists: NativeFolder[]): void {
+  const n = nativeMedia();
+  if (typeof n?.media !== 'function') return;
+  const batches: (NativeFolder & { append: boolean })[][] = [[]];
+  let size = 0;
+  for (const folder of playlists) {
+    for (let offset = 0; offset < Math.max(1, folder.songs.length); offset += 80) {
+      const fragment = { ...folder, songs: folder.songs.slice(offset, offset + 80), append: offset > 0 };
+      const chars = JSON.stringify(fragment).length;
+      if (size + chars > 200_000 && batches.at(-1)!.length) { batches.push([]); size = 0; }
+      batches.at(-1)!.push(fragment);
+      size += chars;
+    }
+  }
+  const revision = ++playlistRevision;
+  batches.forEach((playlists, index) => n.media!(JSON.stringify({ playlistSnapshot: { revision, index, count: batches.length, playlists } })));
+}
+
 function send(payload: { state: NativeState; library?: { songs: NativeSong[]; playlists?: NativeFolder[] }; search?: { requestId: string; query: string; songs: NativeSong[]; albums?: NativeAlbum[]; play?: string; error?: string }; identify?: { requestId: string; songs: NativeSong[]; error?: string };
   similar?: { requestId: string; id: string; added: number; minimum?: number; reason?: string; songs: NativeSong[]; error?: string };
   /** MOOD-DEFAULT-CAR-001: the answer to the car's "Discover for my mood". */

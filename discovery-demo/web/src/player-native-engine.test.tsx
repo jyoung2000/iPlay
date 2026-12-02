@@ -11,15 +11,18 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { markSavedSettingsApplied, resetEngineForTests as resetAudio, setEqConfig, setLocalMix, setMixSlider } from './audio-engine';
 import { resetEngineForTests as resetNative } from './engine/native-engine';
+import { api } from './api';
+import { localLibrary } from './engine/local-audio';
 import type * as DownloadsModule from './engine/downloads';
 
 type Downloads = typeof DownloadsModule;
 
-const { held, readyUrls, sourceHints, diskCheck } = vi.hoisted(() => ({
+const { held, readyUrls, sourceHints, sourceErrors, diskCheck } = vi.hoisted(() => ({
   held: new Set<string>(),
   diskCheck: { blocked: false },
   readyUrls: new Map<string, string>(),
   sourceHints: new Map<string, string>(),
+  sourceErrors: new Map<string, string>(),
 }));
 
 vi.mock('./engine/downloads', async (importOriginal) => {
@@ -31,12 +34,13 @@ vi.mock('./engine/downloads', async (importOriginal) => {
     dl: {
       ...mod.dl,
       cacheConfig: vi.fn(async () => ({ bytes: 0, limitBytes: 1024 ** 3 })),
-      local: (url: string) => diskCheck.blocked ? new Promise(() => {}) : Promise.resolve({ file: held.has(url) ? { name: 'song.opus', bytes: 1 } : null, running: false }),
+      local: (url: string) => diskCheck.blocked ? new Promise(() => {}) : Promise.resolve({ file: held.has(url) ? { name: 'song.opus', bytes: 1 } : null, running: false, error: sourceErrors.get(url) ?? null }),
       start: () => Promise.resolve({ job: { id: 'j' } }),
     },
   };
 });
-vi.mock('./engine/queue-audio', () => ({
+vi.mock('./engine/queue-audio', async (original) => ({
+  ...await original<typeof import('./engine/queue-audio')>(),
   queueAudio: {
     readyUrl: (t: { key: string }) => readyUrls.get(t.key) ?? null,
     sourceHint: (t: { key: string }) => sourceHints.get(t.key) ?? readyUrls.get(t.key) ?? null,
@@ -47,7 +51,7 @@ vi.mock('./engine/queue-audio', () => ({
 vi.mock('./api', () => ({
   api: {
     previewUrl: (route: string) => Promise.resolve({ url: `https://cdn.test/${route}.mp3` }),
-    fullSong: () => Promise.resolve({ id: null, confident: false }),
+    fullSong: vi.fn(async () => ({ id: null as string | null, source: 'none' })),
     embedLocal: () => Promise.resolve({ embedded: true, already: false, source: 'local', segments: 1, seconds: 1 }),
   },
 }));
@@ -81,8 +85,9 @@ const settle = async () => { await act(async () => { for (let i = 0; i < 8; i++)
 
 beforeEach(() => {
   sent = [];
+  vi.mocked(api.fullSong).mockReset().mockResolvedValue({ id: null, source: 'none' } as Awaited<ReturnType<typeof api.fullSong>>);
   diskCheck.blocked = false;
-  held.clear(); readyUrls.clear(); sourceHints.clear();
+  held.clear(); readyUrls.clear(); sourceHints.clear(); sourceErrors.clear();
   (window as unknown as { AirwaveNative: unknown }).AirwaveNative = { engine: (json: string) => void sent.push(JSON.parse(json) as Cmd) };
   const g = globalThis as unknown as Record<string, unknown>;
   g['fetch'] = vi.fn(async () => ({ ok: true, blob: async () => new Blob([new Uint8Array(4)]) }) as unknown as Response);
@@ -340,6 +345,7 @@ it('a song chosen before its file is here waits in the engine and gets its file 
   await settle();
   const last = ops('load').at(-1)!;
   expect(last['song']).toMatchObject({ id: 'one', ready: true, source: SRC_LATE });
+  expect(last['play'], 'buffering is not a listener pause: the completed file must start without another tap').toBe(true);
 });
 
 
@@ -379,4 +385,127 @@ it('cancelling a scrub does not seek or get stuck in drag mode', async () => {
   expect(bar.value).toBe('10');
   fireEvent.change(bar, { target: { value: '20' } });
   expect(ops('seek')).toEqual([{ op: 'seek', positionMs: 20000 }]);
+});
+
+
+it('starts a completed full-song file after native stream lookup stopped waiting with an error', async () => {
+  const url = 'https://music.youtube.com/watch?v=errorready1';
+  sourceHints.set('one', url);
+  render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ playing: false, playWhenReady: true, waiting: false, buffering: false, error: 'This song could not be fetched to this phone.' });
+  sent = [];
+  held.add(url);
+  await localLibrary.refresh(url);
+  await settle();
+  expect(ops('load').at(-1), 'the completed file must leave failed streaming without another tap').toMatchObject({
+    play: true, song: { id: 'one', source: url, ready: true },
+  });
+});
+
+it('native age rejection immediately resolves one alternate without another Play tap', async () => {
+  const playing = song('age-selected');
+  playing.track = { ...playing.track, provider: 'ytmusic', platform_id: 'agegate0001' };
+  const rejected = 'https://music.youtube.com/watch?v=agegate0001';
+  vi.mocked(api.fullSong).mockResolvedValue({ id: 'alternate01', source: 'ytmusic' } as Awaited<ReturnType<typeof api.fullSong>>);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  const event = { id: playing.track.key, url: rejected, reason: 'age_verification', sequence: 1 };
+  await report({ id: playing.track.key, waiting: true, playing: false, sourceFailure: event });
+  await settle(); await settle();
+  await report({ id: playing.track.key, waiting: true, playing: false, sourceFailure: event });
+  await settle();
+  expect(api.fullSong).toHaveBeenCalledTimes(1);
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [rejected], { avoid_youtube: true });
+  const alternateLoads = ops('load').filter(c => (c['song'] as { source?: string }).source === 'https://music.youtube.com/watch?v=alternate01');
+  expect(alternateLoads).toHaveLength(1);
+  expect(alternateLoads[0]).toMatchObject({ play: true });
+  expect(ops('play')).toHaveLength(0);
+});
+
+it('a failed non-preloaded SoundCloud selection uses the same recording resolver with its URL excluded', async () => {
+  const playing = song('sc-selected');
+  const rejected = 'https://soundcloud.com/artist/unavailable-recording';
+  playing.track = { ...playing.track, provider: 'soundcloud', url: rejected };
+  vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, url: rejected, source: 'soundcloud' }).mockResolvedValue({ id: 'scalternate', source: 'ytmusic' });
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  await act(async () => { sourceErrors.set(rejected, 'Video unavailable'); await localLibrary.refresh(rejected); });
+  await settle(); await settle();
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [rejected]);
+  expect(ops('load').at(-1)?.['song']).toMatchObject({ id: playing.track.key, source: 'https://music.youtube.com/watch?v=scalternate' });
+});
+
+it('a superseded resolution and late native failure cannot replace the current selection', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.fullSong>>) => void;
+  vi.mocked(api.fullSong).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  sourceHints.set('old-selected', SRC_ONE);
+  sourceHints.set('new-selected', SRC_TWO);
+  const view = render(createElement(Player, { ...props, playing: song('old-selected') }));
+  await settle();
+  await report({ id: 'old-selected', waiting: true, sourceFailure: { id: 'old-selected', url: SRC_ONE, reason: 'age_verification', sequence: 3 } });
+  await settle();
+  view.rerender(createElement(Player, { ...props, playing: song('new-selected') }));
+  await settle();
+  const before = ops('load').length;
+  await act(async () => { finish({ id: 'lateanswer1', source: 'ytmusic' } as Awaited<ReturnType<typeof api.fullSong>>); });
+  await report({ id: 'old-selected', waiting: true, sourceFailure: { id: 'old-selected', url: SRC_ONE, reason: 'age_verification', sequence: 4 } });
+  await settle();
+  expect(ops('load').length).toBe(before);
+  expect(ops('load').at(-1)?.['song']).toMatchObject({ id: 'new-selected', source: SRC_TWO });
+});
+
+
+it('explicit Play after an exhausted source retries the alternate resolver, never the known bad URL', async () => {
+  const playing = song('explicit-alternate');
+  sourceHints.set(playing.track.key, SRC_ONE);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  await report({ id: playing.track.key, waiting: true, sourceFailure: { id: playing.track.key, url: SRC_ONE, reason: 'age_verification', sequence: 8 } });
+  await settle(); await settle();
+  expect(api.fullSong).toHaveBeenCalledTimes(1);
+  await report({ id: playing.track.key, waiting: true, playWhenReady: false, playing: false });
+  vi.mocked(api.fullSong).mockResolvedValue({ id: 'retryalt001', source: 'ytmusic' });
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  await settle(); await settle();
+  // The URL this song's YouTube id maps to was already refused for age, so the retry skips YouTube too.
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [SRC_ONE], { avoid_youtube: true });
+  expect(api.fullSong).toHaveBeenCalledTimes(2);
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { source: 'https://music.youtube.com/watch?v=retryalt001' } });
+  expect(ops('play')).toHaveLength(0);
+});
+
+it('a transient selected-source failure gets one library retry before resolving an alternate', async () => {
+  const playing = song('transient-selected');
+  const rejected = 'https://soundcloud.com/artist/transient-source';
+  sourceHints.set(playing.track.key, rejected);
+  const retry = vi.spyOn(localLibrary, 'retry').mockResolvedValue();
+  try {
+    render(createElement(Player, { ...props, playing }));
+    await settle();
+    await act(async () => { sourceErrors.set(rejected, 'connection reset'); await localLibrary.refresh(rejected); });
+    await settle();
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(api.fullSong).not.toHaveBeenCalled();
+    vi.mocked(api.fullSong).mockResolvedValue({ id: 'networkalt1', source: 'ytmusic' });
+    await act(async () => { sourceErrors.set(rejected, 'network timed out'); await localLibrary.refresh(rejected); });
+    await settle(); await settle();
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [rejected]);
+  } finally { retry.mockRestore(); }
+});
+
+it('keeps the failure on screen after the engine pauses on it, never a bare 0:00 with Pause', async () => {
+  const playing = song('visible-failure');
+  sourceHints.set(playing.track.key, SRC_ONE);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  // The engine refuses the (age-gated) source and no other full recording can be found.
+  await report({ id: playing.track.key, waiting: true, playWhenReady: true, playing: false, sourceFailure: { id: playing.track.key, url: SRC_ONE, reason: 'age_verification', sequence: 1 } });
+  await settle(); await settle();
+  expect(screen.getByRole('status').textContent).toContain('No other full recording');
+  // The engine then settles into a paused, silent state (its own error string); the note must remain.
+  await report({ id: playing.track.key, waiting: false, playWhenReady: false, playing: false, error: 'Could not play this song' });
+  await settle();
+  expect(screen.getByRole('status').textContent).toContain('No other full recording');
 });

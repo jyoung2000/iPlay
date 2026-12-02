@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LOOK_BUDGET_MS, QueuePreloader } from './queue-preload';
+import { youtubeAgeRefusal } from './source-failure';
 import type { Track } from '../api';
 
 const tracks = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `t${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
-function rig(capacity?: () => Promise<{ bytes: number; limit: number }>, savedExpired = new Set<string>()) {
+function rig(capacity?: () => Promise<{ bytes: number; limit: number }>, savedExpired = new Set<string>(), ageFailover = false) {
   const states = new Map<string, string>();
   const errors = new Map<string, string>();
   const listeners = new Set<() => void>();
   const emit = () => listeners.forEach(f => f());
   const started: string[] = [];
   const configure = vi.fn(async (_gb: number, _protected: string[], _wanted: string[], _parallel: number) => undefined);
-  const resolve = vi.fn(async (t: Track, _retry?: boolean, _exclude?: readonly string[]): Promise<string | null> => `url:${t.key}`);
+  const resolve = vi.fn(async (t: Track, _retry?: boolean, _exclude?: readonly string[], avoidYouTube?: boolean): Promise<string | null> =>
+    avoidYouTube ? 'https://soundcloud.com/artist/matching-track' : `url:${t.key}`);
   const remember = vi.fn();
   const library = {
     status: (u: string) => states.get(u) ?? 'unknown',
@@ -22,6 +24,7 @@ function rig(capacity?: () => Promise<{ bytes: number; limit: number }>, savedEx
     }),
   };
   const loader = new QueuePreloader({ resolve, remember, library, configure, capacity,
+    ...(ageFailover ? { avoidYouTube: (_t, url, error) => youtubeAgeRefusal(url, error) } : {}),
     expiredKeys: () => [...savedExpired], rememberExpired: (key, expired) => { if (expired) savedExpired.add(key); else savedExpired.delete(key); } });
   return { loader, states, started, configure, resolve, remember, savedExpired, library, finish: (u: string) => { states.set(u, 'ready'); emit(); }, fail: (u: string, e: string) => { states.set(u, 'missing'); errors.set(u, e); emit(); } };
 }
@@ -571,12 +574,17 @@ it('asks for a different source after one link keeps failing', async () => {
  * web_embedded, android_vr, mweb, tv and ios clients were all refused with this message.
  */
 it('asks for a different source on the first age-verification failure', async () => {
-  const r = rig();
+  const r = rig(undefined, new Set<string>(), true);
+  r.resolve.mockClear();
+  r.resolve.mockResolvedValueOnce('https://music.youtube.com/watch?v=t0123456789');
   r.loader.update(tracks(1)); await tick();
-  r.fail('url:t0', 'ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.');
+  const failed = 'https://music.youtube.com/watch?v=t0123456789';
+  r.fail(failed, 'ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.');
   await vi.advanceTimersByTimeAsync(8000);
   const exclusions = r.resolve.mock.calls.map(c => c[2]).filter((x): x is readonly string[] => !!x);
-  expect(exclusions.at(-1)).toContain('url:t0'); // one failure is enough: the gate will not open
+  expect(exclusions.at(-1)).toContain(failed); // one failure is enough: the gate will not open
+  expect(r.resolve.mock.calls.some(c => c[3] === true)).toBe(true);
+  expect(r.started).toEqual([failed, 'https://soundcloud.com/artist/matching-track']);
   r.loader.dispose();
 });
 

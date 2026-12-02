@@ -1,7 +1,8 @@
 /**
- * Apple Music search via the public iTunes Search API (no key). Ported from MusicSearch's
- * backend/applemusic.py search path. Search only: preview and artwork hosts are not on the
- * allowlist, so preview is left null and artwork is passed through for the UI to show.
+ * Apple Music search via the public iTunes Search API (no key, no account). Ported from MusicSearch's
+ * backend/applemusic.py search path. The API also returns a public, unencrypted preview clip
+ * (`previewUrl`); PREVIEW-FALLBACK-001 uses it when no platform hosts the full recording, so the
+ * preview host is on the allowlist and the preview is passed through.
  */
 import type { CancelToken, Http, Meter } from './net';
 import { makeTrack, release, type Track } from './track';
@@ -33,7 +34,7 @@ export function parseItunes(resp: Json): Track[] {
         url: String(r['trackViewUrl'] ?? r['collectionViewUrl'] ?? ''),
         isrc: null,
         rel: release(typeof r['releaseDate'] === 'string' ? r['releaseDate'].slice(0, 10) : null, 'release', 'apple'),
-        preview: null,
+        preview: typeof r['previewUrl'] === 'string' && r['previewUrl'] ? String(r['previewUrl']) : null,
         explicit: r['trackExplicitness'] === 'explicit' ? true : r['trackExplicitness'] === 'notExplicit' ? false : null,
         extra: { genre: r['primaryGenreName'] ?? null },
       }),

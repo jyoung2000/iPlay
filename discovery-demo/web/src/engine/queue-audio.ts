@@ -6,6 +6,37 @@ import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, type QueueAudioPort, type ServiceQueue } from './queue-remote';
 import { DiscoveryExpiryMap, ReadySourceMap } from './ready-source';
 import { onSwitchToLocal, serviceClient } from './service-client';
+import { youtubeAgeRefusal } from './source-failure';
+export { youtubeAgeRefusal } from './source-failure';
+
+export interface QueueSource {
+  url: string | null;
+  /** PREVIEW-FALLBACK-001: set only when no full source exists — the public preview clip to play. */
+  preview?: { url: string; provider: string };
+}
+
+/**
+ * Like [resolveQueueSource], but also reports the public preview clip when nothing anywhere holds the
+ * full recording, so the caller can play that instead of sitting silent.
+ */
+export async function resolveQueueSourceDetailed(track: Track, retry = false, exclude: readonly string[] = [], avoidYouTube = false): Promise<QueueSource> {
+  // A song the app already knows a YouTube id for needs no search at all — unless that very link
+  // is the one that keeps failing, in which case it has to go looking like any other (SOURCE-SWAP-001).
+  const direct = track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
+  if (direct && !exclude.includes(direct)) return { url: direct };
+  const match = avoidYouTube
+    ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
+    : await api.fullSong(track, retry, exclude);
+  // SOURCE-CHAIN-001: a SoundCloud match arrives as a link, a YouTube Music one as a video id.
+  const url = match.url ?? sourceUrlFor(match.id) ?? rescueSource({ links: track.url ? [{ url: track.url }] : [], shell: true });
+  // The final track-link fallback must honour exclusions too, not resurrect the rejected link.
+  const full = url && !exclude.includes(url) ? url : null;
+  return full ? { url: full } : { url: null, preview: match.preview };
+}
+
+export async function resolveQueueSource(track: Track, retry = false, exclude: readonly string[] = [], avoidYouTube = false): Promise<string | null> {
+  return (await resolveQueueSourceDetailed(track, retry, exclude, avoidYouTube)).url;
+}
 
 function localQueue(): QueuePreloader {
   const storage = (() => {
@@ -16,7 +47,7 @@ function localQueue(): QueuePreloader {
   const unavailable = new DiscoveryExpiryMap(storage);
   return new QueuePreloader({
     library: localLibrary,
-    known: track => track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : sources.get(track.key),
+    known: track => sources.get(track.key) ?? (track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null),
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),
@@ -29,17 +60,8 @@ function localQueue(): QueuePreloader {
       }
       return { bytes, limit };
     },
-    resolve: async (track: Track, retry = false, exclude: readonly string[] = []) => {
-      // A song the app already knows a YouTube id for needs no search at all — unless that very link
-      // is the one that keeps failing, in which case it has to go looking like any other (SOURCE-SWAP-001).
-      const direct = track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
-      if (direct && !exclude.includes(direct)) return direct;
-      const match = await api.fullSong(track, retry, exclude);
-      // SOURCE-CHAIN-001: a SoundCloud match arrives as a link, a YouTube Music one as a video id.
-      const url = match.url ?? sourceUrlFor(match.id) ?? rescueSource({ links: track.url ? [{ url: track.url }] : [], shell: true });
-      // The final track-link fallback must honour exclusions too, not resurrect the rejected link.
-      return url && !exclude.includes(url) ? url : null;
-    },
+    resolve: resolveQueueSource,
+    avoidYouTube: (_track, url, error) => youtubeAgeRefusal(url, error),
   });
 }
 

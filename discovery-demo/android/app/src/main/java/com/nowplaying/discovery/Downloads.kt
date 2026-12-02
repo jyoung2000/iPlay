@@ -421,11 +421,14 @@ object Downloads {
       require(urlAllowed(url)) { "Not a link this app downloads from." }
       val held = localFile(context, url)
       val running = jobs.values.any { it.url == url && (it.state == "queued" || it.state == "running") }
+      // The selected-song controller polls this endpoint too, not just the background job list.
+      val latest = order.asReversed().firstNotNullOfOrNull { jobs[it]?.takeIf { job -> job.url == url } }
       JSONObject()
         .put("file", held?.let { (uri, size, _) -> JSONObject().put("name", uri.lastPathSegment ?: "song").put("bytes", size) } ?: JSONObject.NULL)
         .put("cached", cachedGet(context, url) != null)
         .put("kept", libraryGet(context, url) != null)
         .put("running", running)
+        .put("error", if (held == null && !running && latest?.state == "failed") latest.error ?: "The source could not be downloaded." else JSONObject.NULL)
     }
     else -> throw IllegalArgumentException("Unknown request: $op")
   }
@@ -489,6 +492,7 @@ object Downloads {
       }
       // The library throws on a non-zero exit rather than returning it, so a failed attempt is a catch.
       val attemptBegan = android.os.SystemClock.elapsedRealtime()
+      var terminalAge = false
       val exit = try {
         YoutubeDL.getInstance().execute(request(context, job, clients), job.id) { progress, _, line ->
           if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
@@ -498,15 +502,16 @@ object Downloads {
             job.message = t.take(300)
             if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
           }
-        }.let { resp -> if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
+        }.let { resp -> terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
       } catch (e: Exception) {
         if (job.cancelled) return
+        terminalAge = isYouTubeAgeFailure(job.url, e.message)
         lastLine(e.message ?: "") ?: e.javaClass.simpleName
       }
       if (job.cancelled) return
       problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
       Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
-      if (problem == null) break
+      if (problem == null || terminalAge) break
     }
     if (problem != null) return fail(job, problem)
     job.stage = "finalizing"

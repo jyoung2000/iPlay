@@ -151,6 +151,20 @@ describe('search variants', () => {
 });
 
 describe('the source chain', () => {
+  it('provider-wide age failover never tries another YouTube mirror and still rejects wrong uploads', async () => {
+    const asked = { ytm: 0, videos: 0, sc: 0, bandcamp: 0 };
+    const s: ChainSources = {
+      ytm: { search: async () => { asked.ytm++; return [cand({ platform_id: 'cached00001' })]; } },
+      videos: { search: async () => { asked.videos++; return [cand({ platform_id: 'mirror00001' })]; } },
+      sc: { search: async () => { asked.sc++; return [cand({ provider: 'soundcloud', url: 'https://soundcloud.com/artist/short', duration: 30 })]; } },
+      bandcamp: { search: async () => { asked.bandcamp++; return [cand({ provider: 'bandcamp', url: 'https://kevinmacleod.bandcamp.com/track/wallpaper', duration: 30 })]; } },
+    };
+    const r = await findFullSong(track(), s, { avoidYouTube: true, exclude: ['https://music.youtube.com/watch?v=dead1234567'] });
+    expect(asked.ytm).toBe(0); expect(asked.videos).toBe(0);
+    expect(asked.sc).toBeGreaterThan(0); expect(asked.bandcamp).toBeGreaterThan(0);
+    expect(r).toMatchObject({ id: null, source: 'none' });
+  });
+
   it('uses an exact YouTube Music match and does not touch another source', async () => {
     const { s, asked } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [cand()] } });
     const r = await findFullSong(track(), s, {});
@@ -400,5 +414,40 @@ describe('Bandcamp and Audius legs', () => {
       audius: { search: async () => [cand({ provider: 'audius', platform_id: '95wro', url: 'https://audius.co/a/b' })] },
     };
     expect(await findFullSong(track(), throwing, {})).toMatchObject({ source: 'audius' });
+  });
+});
+
+/**
+ * PREVIEW-FALLBACK-001 — when no platform holds the full recording, hand back the public preview
+ * clip rather than silence. The clip is never a full song and never replaces one.
+ */
+describe('preview fallback when no full recording exists', () => {
+  const apple = (o: Partial<Track> = {}): Track => ({
+    key: 'a', provider: 'apple', platform_id: '4133529121', title: 'Wallpaper', artists: ['Kevin MacLeod'],
+    duration: 180, preview: 'https://audio-ssl.itunes.apple.com/p.m4a', ...o,
+  } as Track);
+  const bare: ChainSources = { ytm: { search: async () => [] }, sc: null };
+
+  it('returns the same recipe when every full-song leg misses', async () => {
+    const s: ChainSources = { ...bare, apple: { search: async () => [apple()] } };
+    expect(await findFullSong(track(), s, {})).toEqual({
+      id: null, source: 'none', preview: { url: 'https://audio-ssl.itunes.apple.com/p.m4a', provider: 'apple' },
+    });
+  });
+
+  it('never offers a near-miss recording as a preview, and falls through to Deezer', async () => {
+    const wrong = apple({ duration: 400 });
+    const dz: Track = { key: 'z', provider: 'deezer', platform_id: '9', title: 'Wallpaper', artists: ['Kevin MacLeod'], duration: 180, preview: 'https://cdns-preview-1.dzcdn.net/p.mp3' } as Track;
+    const s: ChainSources = { ...bare, apple: { search: async () => [wrong] }, deezer: { search: async () => [dz] } };
+    expect(await findFullSong(track(), s, {})).toMatchObject({ source: 'none', preview: { provider: 'deezer' } });
+  });
+
+  it('still reports plain silence when there is no preview anywhere', async () => {
+    expect(await findFullSong(track(), bare, {})).toEqual({ id: null, source: 'none' });
+  });
+
+  it('never lets a preview outrank a real full recording', async () => {
+    const s: ChainSources = { ytm: { search: async () => [cand()] }, sc: null, apple: { search: async () => [apple()] } };
+    expect(await findFullSong(track(), s, {})).toMatchObject({ source: 'match' });
   });
 });

@@ -32,6 +32,8 @@ import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
 import com.nowplaying.discovery.Streams
+import com.nowplaying.discovery.StreamResult
+import com.nowplaying.discovery.FailReason
 import com.nowplaying.discovery.WebPlayer
 import com.nowplaying.discovery.dsp.EqConfig
 import com.nowplaying.discovery.dsp.EqMath
@@ -79,7 +81,9 @@ class EnginePlayer(
   /** Subscribes to "this link's file is now held"; returns the unsubscribe. */
   landed: ((String) -> Unit) -> () -> Unit = Downloads::onLanded,
   /** STREAM-DL-001: the song's audio file at its source, for playing while the download runs. */
-  private val stream: (MediaHub.Song) -> Streams.Stream? = { song -> song.source?.let { Streams.resolve(it) } },
+  private val stream: ((MediaHub.Song) -> Streams.Stream?)? = null,
+  /** Typed production resolver; the older nullable injection remains compatible with file/stream tests. */
+  private val streamResult: ((MediaHub.Song) -> StreamResult)? = null,
 ) : SimpleBasePlayer(looper) {
 
   /** The page, when there is one. All calls are made on the player's looper. */
@@ -176,6 +180,7 @@ class EnginePlayer(
   private fun savedAtMs(): Long = NativeStateCodec.stopTimeToSave(idleSince, System.currentTimeMillis())
   private var ended = false
   private var error: PlaybackException? = null
+  private val sourceFailures = SourceFailures()
   /** Bumped whenever the current song changes, so a slow open for an old song is dropped. */
   @Volatile private var loadGeneration = 0
   private var loadedKey: String? = null
@@ -271,9 +276,14 @@ class EnginePlayer(
     if (current != null && current.song.id == song.id) {
       // Same song: keep it playing where it is; only pick up a file that arrived for it.
       if (loadedKey != song.id) replaceCurrent(Entry(song, id))
-      if (waitingFor == song.id && song.source != null) {
-        if (waitingSource != song.source) loadCurrent(pendingStartMs, chosen = true)
-        else checkWaitingFile() // metadata/ready echoes do not cancel the stream or reset a seek
+      // Reconsider the file not only while waiting: a stream attempt that failed leaves an error with
+      // no loaded file, and the completed download (or a replacement link) must revive this song.
+      val needFile = song.source != null && (waitingFor == song.id || error != null || loadedKey == null)
+      if (needFile) {
+        if (waitingSource != song.source || loadedKey == null) {
+          playWhenReady = play
+          loadCurrent(pendingStartMs, chosen = true)
+        } else checkWaitingFile() // metadata/ready echoes do not cancel the stream or reset a seek
       }
       changePlayWhenReady(play)
       return
@@ -952,6 +962,7 @@ class EnginePlayer(
     pendingStartMs = startMs
     ended = false
     error = null
+    sourceFailures.clear()
     if (cueFor != song.id) { cue = null; cueFor = null }
     engine.setNext(null, null)
     invalidateState()
@@ -1014,7 +1025,21 @@ class EnginePlayer(
     // seconds, and the file opener must stay free for a download that lands first.
     streamer.execute {
       if (gen != loadGeneration) return@execute
-      val s = runCatching { stream(song) }.onFailure { Log.w(TAG, "no stream for ${song.id.take(60)}", it) }.getOrNull() ?: return@execute
+      val outcome = runCatching {
+        streamResult?.invoke(song) ?: if (stream != null) {
+          stream.invoke(song)?.let { StreamResult.Ok(it) } ?: StreamResult.Failed(FailReason.OTHER)
+        } else Streams.resolveResult(song.source!!)
+      }.onFailure { Log.w(TAG, "no stream for ${song.id.take(60)}", it) }.getOrDefault(StreamResult.Failed(FailReason.OTHER))
+      if (outcome is StreamResult.Failed) {
+        // HLS-only sources can still finish downloading. Only an explicit terminal refusal swaps now.
+        if (outcome.reason == FailReason.AGE_VERIFICATION) main.post {
+          if (gen == loadGeneration && waitingFor == song.id && queue.current?.song?.source == song.source) {
+            if (sourceFailures.report(song.id, song.source!!, outcome.reason)) emit(null)
+          }
+        }
+        return@execute
+      }
+      val s = (outcome as StreamResult.Ok).stream
       if (gen != loadGeneration || waitingFor != song.id) return@execute
       val t0 = SystemClock.elapsedRealtime()
       val source = runCatching { DecodedSource(context, Uri.parse(s.url), s.headers) }
@@ -1130,6 +1155,14 @@ class EnginePlayer(
     Log.w(TAG, "playback failed for $key", cause)
     if (queue.current?.song?.id != key) return
     error = PlaybackException("Could not play this song", cause, PlaybackException.ERROR_CODE_DECODING_FAILED)
+    // A stream/decoder failure clears waitingFor, so a download that lands afterwards used to be
+    // ignored and the chosen song never played. Re-arm the file wait when there is a link to fetch:
+    // the completed file (or the page's replacement link) then revives this song by itself.
+    val song = queue.current?.song
+    if (song?.source != null && loadedKey == null) {
+      waitingFor = key
+      watchForFile()
+    }
     holdWake(false)
     invalidateState()
     emit(null)
@@ -1189,7 +1222,15 @@ class EnginePlayer(
    */
   private val stopLanded = landed { url ->
     main.post {
-      if (waitingFor != null && queue.current?.song?.source == url) {
+      val song = queue.current?.song
+      if (song?.source != url) return@post
+      // A file that lands for the chosen song revives it even after a stream attempt already failed
+      // (that path clears waitingFor and leaves an error with nothing loaded).
+      if (waitingFor == null && loadedKey == null) {
+        waitingFor = song.id
+        waitedSince = SystemClock.elapsedRealtime()
+      }
+      if (waitingFor != null) {
         main.removeCallbacks(fileWatch)
         fileWatch.run()
       }
@@ -1244,6 +1285,7 @@ class EnginePlayer(
       .put("streaming", streamingKey != null && streamingKey == loadedKey)
       .put("ended", ended)
       .put("error", error?.message ?: JSONObject.NULL)
+      .put("sourceFailure", sourceFailures.forSong(current?.song?.id, current?.song?.source) ?: JSONObject.NULL)
       .put("positionMs", positionMs(snap))
       .put("durationMs", if (current != null) durationUs(current.song, snap).let { if (it == C.TIME_UNSET) -1 else it / 1000 } else -1)
       .put("blending", snap.blendingInto ?: JSONObject.NULL)

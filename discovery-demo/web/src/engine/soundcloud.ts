@@ -6,7 +6,7 @@
  */
 import type { CancelToken, Http, Meter } from './net';
 import { BudgetExceeded, Cancelled } from './net';
-import { fold, splitArtists } from './identity';
+import { fold, splitArtists, matchRecordings } from './identity';
 import * as G from './genres';
 import { makeTrack, release, type Track } from './track';
 import { cached, ProviderError } from './deezer';
@@ -36,6 +36,8 @@ const CLIENT_ID = /"?\bclient_id"?\s*:\s*["']([0-9a-zA-Z]{32})["']/;
  */
 const BUNDLE_CAP = 6_000_000;
 const DAY = 86400;
+// Mapping changes must not replay a week of old display-name identities.
+const MAPPING = 'v2';
 
 /** yt-dlp's tag_list grammar: quoted phrases or bare words. */
 export function parseTags(list: string | null | undefined): string[] {
@@ -144,13 +146,13 @@ export class SoundCloud {
     // matching finds no shared artist with the same recording on another service and a playable
     // upload is rejected. The handle is dropped only when a name remains without it.
     const userName: string = stripHandle(e.user?.username ?? '');
-    const publisher: string = e.publisher_metadata?.artist ?? '';
+    const publisher: string = stripHandle(e.publisher_metadata?.artist ?? '');
     let artist = publisher || userName;
     let title: string = e.title ?? '';
     // Uploader-only titles are often "Artist - Title"; keep the uploader as artist unless that pattern is explicit.
     const m = /^(.{1,60}?)\s+[-–—]\s+(.+)$/.exec(e.title ?? '');
     if (m && !publisher && fold(m[1]!) !== fold(title)) {
-      artist = m[1]!;
+      artist = stripHandle(m[1]!);
       title = m[2]!;
     }
     const tags: (G.Tag | null)[] = [];
@@ -173,7 +175,7 @@ export class SoundCloud {
   }
 
   search(q: string, limit = 10, c: Ctx = {}): Promise<Track[]> {
-    return cached(c.refresh ? undefined : this.store, `sc:search:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
+    return cached(c.refresh ? undefined : this.store, `sc:${MAPPING}:search:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const d = await this.get(`/search/tracks?q=${encodeURIComponent(q)}&limit=${limit}&offset=0`, c);
       return ((d.collection as Json[]) ?? []).filter((e) => e && e.kind === 'track').slice(0, limit).map((e) => this.toTrack(e));
     });
@@ -186,7 +188,7 @@ export class SoundCloud {
     const m = SC_PATH.exec(u.pathname);
     if (!m || SC_RESERVED.has(m[1]!) || NOT_A_TRACK.has(m[2]!)) throw new ProviderError('That SoundCloud link is a profile or page, not a track.');
     const clean = `https://soundcloud.com/${m[1]}/${m[2]}`;
-    return cached(this.store, `sc:track:${clean}`, 'track', 7 * DAY, async () => {
+    return cached(c.refresh ? undefined : this.store, `sc:${MAPPING}:track:${clean}`, 'track', 7 * DAY, async () => {
       let d: Json;
       try {
         d = await this.get(`/resolve?url=${encodeURIComponent(clean)}`, c);
@@ -199,11 +201,22 @@ export class SoundCloud {
     });
   }
 
-  related(t: Track, limit: number, c: Ctx = {}): Promise<Track[]> {
-    return cached(this.store, `sc:related:${t.url.replace(/\/$/, '')}:${limit}`, 'related', 12 * 3600, async () => {
+  async related(t: Track, limit: number, c: Ctx = {}): Promise<Track[]> {
+    c.token?.check();
+    if (!/^\d{1,15}$/.test(t.platform_id)) throw new ProviderError('SoundCloud related needs a numeric track id.');
+    return cached(c.refresh ? undefined : this.store, `sc:${MAPPING}:related:${t.platform_id}:${limit}`, 'related', 12 * 3600, async () => {
       const d = await this.get(`/tracks/${encodeURIComponent(t.platform_id)}/related?limit=${limit}`, c);
       return ((d.collection as Json[]) ?? []).filter((e) => e && e.kind === 'track').slice(0, limit).map((e) => this.toTrack(e));
     });
+  }
+
+  /** One small search, accepting only a strict same-recording verdict, never a fuzzy title hit. */
+  async recordingBridge(t: Track, c: Ctx = {}): Promise<Track | null> {
+    c.token?.check();
+    const seed = { ...t, artists: (t.artists ?? []).map(stripHandle) };
+    if (!seed.title || !seed.artists[0] || !(seed.duration && seed.duration > 0)) return null;
+    const hits = await this.search(`${seed.artists[0]} ${seed.title}`, 5, c);
+    return hits.find((x) => /^\d{1,15}$/.test(x.platform_id) && matchRecordings(seed, x).verdict === 'same') ?? null;
   }
 
   playbackLink(t: Track): { kind: 'embed'; embed: string; open: string; label: string } {

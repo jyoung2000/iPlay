@@ -41,6 +41,9 @@ export interface ChainSources {
   audius?: SearchSource | null;
   hearthis?: SearchSource | null;
   archive?: SearchSource | null;
+  /** PREVIEW-FALLBACK-001: catalogue searches kept only for their public preview clip. */
+  apple?: SearchSource | null;
+  deezer?: SearchSource | null;
 }
 
 export interface FullSongResult {
@@ -50,6 +53,13 @@ export interface FullSongResult {
   url?: string;
   /** Optional source diagnostic; never authorizes uncertain playback. */
   note?: string;
+  /**
+   * PREVIEW-FALLBACK-001. Only ever set alongside `source: 'none'`: no platform holds the full
+   * recording, so this public, unencrypted clip (Apple iTunes / Deezer, no account) is the best that
+   * exists. It is never a full song and must never be treated as one — the caller plays it solely
+   * because the alternative is silence, and only when it is the same recording.
+   */
+  preview?: { url: string; provider: 'apple' | 'deezer' };
 }
 
 export interface ChainOptions {
@@ -65,6 +75,8 @@ export interface ChainOptions {
    * tries something else instead of re-offering the upload that just failed.
    */
   exclude?: readonly string[];
+  /** A public YouTube refusal: do not spend the remaining recovery budget on more YouTube IDs. */
+  avoidYouTube?: boolean;
 }
 
 const DEFAULT_MAX_QUERIES = 4;
@@ -161,18 +173,32 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     return { id: null, source: verified.source, url: verified.url, note: verified.note };
   }
 
-  const exact = await ask(s.ytm, t, variants, limit, o.ctx, dead);
+  // A refused YouTube URL should reach another platform before paying for more YouTube mirrors.
+  // This only changes search order: the same identity/version/duration checks still apply.
+  const scFirst = [...excluded].some(url => {
+    try { const host = new URL(url).hostname; return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com'); }
+    catch { return false; }
+  });
+  if (scFirst && s.sc) {
+    const onSc = await ask(s.sc, t, variants, limit, o.ctx, dead);
+    if (onSc) return resultFor(onSc, 'soundcloud');
+  }
+  // A terminal age refusal is a provider-level circuit breaker for this recovery pass, not just
+  // the one URL. Every YouTube ID here is subject to the same gate; try the remaining public
+  // platforms under the same strict recording matcher instead of serially spending a retry per ID.
+  const avoidYouTube = o.avoidYouTube === true;
+  const exact = avoidYouTube ? null : await ask(s.ytm, t, variants, limit, o.ctx, dead);
   if (exact) return resultFor(exact, 'match');
 
   // A user upload is held to the strict bar: confident matches only, never a near miss. The
   // matcher's own version tokens (slowed, reverb, remix, cover) reject the re-uploads that make up
   // most of what a video search returns.
-  if (s.videos) {
+  if (s.videos && !avoidYouTube) {
     const onVideo = await ask(s.videos, t, variants, limit, o.ctx, dead);
     if (onVideo) return resultFor(onVideo, 'video');
   }
 
-  if (s.sc) {
+  if (s.sc && !scFirst) {
     const onSc = await ask(s.sc, t, variants, limit, o.ctx, dead);
     if (onSc) return resultFor(onSc, 'soundcloud');
   }
@@ -198,5 +224,34 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     if (onArchive) return resultFor(onArchive, 'archive');
   }
 
+  // PREVIEW-FALLBACK-001: nobody holds the full recording. Before reporting silence, take the public
+  // preview clip the catalogue search offers for this very recording (Apple iTunes, then Deezer) —
+  // no account, no token — so the listener hears something rather than nothing. One query each: a
+  // preview is a courtesy, not worth spending the download budget on.
+  const preview = await findPreview(s, t, variants[0], limit, o.ctx);
+  if (preview) return { id: null, source: 'none', preview };
   return { id: null, source: 'none' };
+}
+
+/**
+ * The first public preview clip that is confidently the same recording, or null. Strict identity
+ * applies exactly as for a full download: a near miss never becomes a preview either.
+ */
+async function findPreview(
+  s: ChainSources, t: Track, q: string | undefined, limit: number, ctx: unknown,
+): Promise<{ url: string; provider: 'apple' | 'deezer' } | null> {
+  if (!q) return null;
+  const legs: [SearchSource | null | undefined, 'apple' | 'deezer'][] = [[s.apple, 'apple'], [s.deezer, 'deezer']];
+  for (const [src, provider] of legs) {
+    if (!src) continue;
+    let results: Track[];
+    try {
+      results = await src.search(q, limit, ctx);
+    } catch {
+      continue; // this catalogue is not answering; the next one still gets its turn
+    }
+    const hit = results.find(r => r.preview && matchRecordings(t as never, r as never).verdict === 'same');
+    if (hit?.preview) return { url: String(hit.preview), provider };
+  }
+  return null;
 }

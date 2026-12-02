@@ -168,6 +168,8 @@ object MediaHub {
   }
   fun clearCatalogSink(s: (JSONObject) -> Unit) {
     if (catalogSink !== s) return
+    serviceOwnsPlaylists = false
+    servicePlaylistSnapshot = PlaylistSnapshot()
     catalogSink = null
     catalogReady = false
     failPending("catalog", "The music catalogue stopped")
@@ -213,12 +215,26 @@ object MediaHub {
   fun addListener(l: () -> Unit) { listeners.add(l) }
   fun removeListener(l: () -> Unit) { listeners.remove(l) }
 
+  private var servicePlaylistSnapshot = PlaylistSnapshot()
+  @Volatile private var serviceOwnsPlaylists = false
+
+  /** Only CatalogEngine's claimed database owner may call this. Never marks the phone page alive. */
+  fun applyServicePlaylists(part: JSONObject) {
+    val complete = servicePlaylistSnapshot.accept(part) ?: return
+    playlists = parseFolders(complete)
+    serviceOwnsPlaylists = true
+    recordLibrary(JSONObject().put("playlists", complete))
+    notifyListeners()
+  }
+
   /** Replace the snapshot from a page push and wake the session on the main thread. */
   fun apply(json: JSONObject) {
     val firstAnswer = !pageAnswering
     pageAnswering = true
     json.optJSONObject("state")?.let { state = parseState(it) }
-    json.optJSONObject("library")?.let { lib ->
+    json.optJSONObject("library")?.let { incoming ->
+      // The UI can have an older in-flight reply: only the database owner replaces saved playlists.
+      val lib = if (serviceOwnsPlaylists) JSONObject(incoming.toString()).apply { remove("playlists") } else incoming
       lib.optJSONArray("songs")?.let { songs = parseSongs(it) }
       lib.optJSONArray("playlists")?.let { playlists = parseFolders(it) }
       recordLibrary(lib)

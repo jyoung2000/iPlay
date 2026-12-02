@@ -78,6 +78,8 @@ describe('host allowlist (the web engine\'s own list; server/net.py has a narrow
   it('allows the search providers (MusicSearch) and their artwork hosts', () => {
     for (const h of ['itunes.apple.com', 'api-partner.spotify.com', 'clienttoken.spotify.com', 'open.qobuz.com',
       'na.web.skill.music.a2z.com', 'music.amazon.com', 'resources.tidal.com', 'api.song.link', 'lrclib.net', 'musicbrainz.org', 'i.ytimg.com',
+      // PREVIEW-FALLBACK-001: Apple's public preview clip host (no account).
+      'audio-ssl.itunes.apple.com',
       // SOURCE-MORE-001: Audius's keyless read API and Bandcamp's own search/details endpoints.
       'api.audius.co', 'audius.co', 'bandcamp.com', 'api-v2.hearthis.at']) {
       expect(hostAllowed(h), h).toBe(true);
