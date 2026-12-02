@@ -861,6 +861,23 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
   }
   const chosen: Scored[] = [];
   const perArtist: Record<string, number> = { ...(ctx.artistLoad ?? {}) };
+  // ARTIST-VARIETY-002 (owner, 2026-12-02): one song per artist until every artist in the pool has had one, then a
+  // second. While any artist in these pools still has nothing picked the cap is one, so the first pass over a rich
+  // pool is all different artists. Songs already waiting from earlier batches are in perArtist, so they count as that
+  // artist's turn having been taken. The Python engine carries the same rule (server/airwave_discovery/engine.py).
+  const poolArtists = new Set<string>();
+  for (const k of Object.keys(pools)) {
+    for (const s of pools[k]!) {
+      const a = primaryArtist(s.track);
+      // A song pushed down for resembling a removed one is not this rule's business: the cap must not
+      // force an artist's turn out of songs breadth already refused (BREADTH-001).
+      if (a && !s.removedNear) poolArtists.add(a);
+    }
+  }
+  const capNow = (): number => {
+    for (const a of poolArtists) if ((perArtist[a] ?? 0) === 0) return 1;
+    return cfg.maxPerArtist;
+  };
   const perSeed: Record<string, number> = {};
   const seeds = ctx.seeds.map((s) => s.key);
   const emphOf = (s: Track) => Math.max(0.1, Number(s.emphasis ?? 1.0));
@@ -938,7 +955,7 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
       for (const s of pools[tier] ?? []) {
         const pa = primaryArtist(s.track);
         if (!pa || br.familiar.has(pa) || newArtists.has(pa)) continue;
-        if ((perArtist[pa] ?? 0) >= cfg.maxPerArtist) continue;
+        if ((perArtist[pa] ?? 0) >= capNow()) continue;
         if (s.removedNear) continue;
         if (!onMood(s)) continue; // known off-mood: no reserved slot
         const val = valOf(s) + breadthBonus(s);
@@ -976,7 +993,7 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
       let bestVal = -1e9;
       for (const s of pools[tier] ?? []) {
         const pa = primaryArtist(s.track);
-        if ((perArtist[pa] ?? 0) >= cfg.maxPerArtist) continue;
+        if ((perArtist[pa] ?? 0) >= capNow()) continue;
         const val = valOf(s);
         if (val > bestVal || (val === bestVal && best !== null && s.track.key < best.track.key)) {
           best = s;
@@ -1004,7 +1021,7 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
     for (const s of heldBack.sort((a, b) => b.final - a.final)) {
       if (chosen.length >= n) break;
       const pa = primaryArtist(s.track);
-      if (pa && (perArtist[pa] ?? 0) >= cfg.maxPerArtist) continue;
+      if (pa && (perArtist[pa] ?? 0) >= capNow()) continue;
       chosen.push(s);
       if (pa) perArtist[pa] = (perArtist[pa] ?? 0) + 1;
     }

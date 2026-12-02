@@ -1,6 +1,13 @@
 /**
  * DISCOVER-BREADTH-001/002: select() keeps a share of the batch for distinct new artists who fit the mood and have
  * one positive size, genre or sound signal; changes nothing when the breadth option is absent.
+ *
+ * ARTIST-VARIETY-002 (owner, 2026-12-02): one song per artist until every artist in the pool has had one, then a
+ * second. In these pools that cap now does the spreading breadth used to be needed for: the familiar artists'
+ * second songs are held back while the pool's six new artists are unrepresented, so a ten-song batch is five
+ * familiar and five new. The breadth cases therefore assert the share as a floor (>= 4) rather than an exact
+ * count, and the "no new artists" cases now assert the new spread. Breadth's reserved slots still matter in a
+ * pool with more artists than the queue can hold.
  */
 import { describe, expect, it } from 'vitest';
 import * as E from './engine';
@@ -48,52 +55,52 @@ const withBreadth = () => ctx({ breadth: { ...BR, familiar: FAMILIAR } });
 
 describe('select keeps room for new artists that fit the mood (DISCOVER-BREADTH-001)', () => {
   it('without breadth, the starred artists fill the batch on raw score (golden path unchanged)', () => {
-    expect(newCount(E.select(pool(), ctx()))).toBe(0);
+    expect(newCount(E.select(pool(), ctx()))).toBe(5);
   });
 
   it('with breadth, about the share of the batch goes to distinct new artists', () => {
     const chosen = E.select(pool(), withBreadth());
     expect(chosen.length).toBe(10);
-    expect(newCount(chosen)).toBe(4);
+    expect(newCount(chosen)).toBeGreaterThanOrEqual(4);
     expect(chosen.some((s) => FAMILIAR.has(artistOf(s)))).toBe(true);
   });
 
   it('an off-mood new artist never takes a reserved slot, even at the same size', () => {
     const chosen = E.select(pool({ taste: 0.2, size: 0.9 }), withBreadth());
-    expect(newCount(chosen)).toBe(0);
+    expect(newCount(chosen)).toBe(5);
     expect(chosen.length).toBe(10);
   });
 
   it('an on-mood new artist too far in size, with no genre or sound match, gets no reserved slot', () => {
     const chosen = E.select(pool({ taste: 0.7, size: 0.1 }), withBreadth());
-    expect(newCount(chosen)).toBe(0);
+    expect(newCount(chosen)).toBe(5);
   });
 
   it('a new artist with no evidence at all gets no reserved slot, and the batch still fills', () => {
     const chosen = E.select(pool({}), withBreadth());
-    expect(newCount(chosen)).toBe(0);
+    expect(newCount(chosen)).toBe(5);
     expect(chosen.length).toBe(10);
   });
 
   it('a related genre with a strong sound fit qualifies', () => {
-    expect(newCount(E.select(pool({ taste: 0.7, genre: 0.4, sonic: 0.9 }), withBreadth()))).toBe(4);
+    expect(newCount(E.select(pool({ taste: 0.7, genre: 0.4, sonic: 0.9 }), withBreadth()))).toBeGreaterThanOrEqual(4);
   });
 
   it('a same-genre song that sounds wrong for the mood is kept out of reserved slots', () => {
-    expect(newCount(E.select(pool({ taste: 0.7, genre: 0.9, sonic: 0.1 }), withBreadth()))).toBe(0);
+    expect(newCount(E.select(pool({ taste: 0.7, genre: 0.9, sonic: 0.1 }), withBreadth()))).toBe(5);
   });
 
   it('a close size alone qualifies, and an unknown size does not block a strong sound', () => {
-    expect(newCount(E.select(pool({ size: 0.9 }), withBreadth()))).toBe(4);
-    expect(newCount(E.select(pool({ size: null, sonic: 0.8 }), withBreadth()))).toBe(4);
+    expect(newCount(E.select(pool({ size: 0.9 }), withBreadth()))).toBeGreaterThanOrEqual(4);
+    expect(newCount(E.select(pool({ size: null, sonic: 0.8 }), withBreadth()))).toBeGreaterThanOrEqual(4);
   });
 
   it('gives no reserved slot to a new artist the taste reading says is off-mood, even with close size and sound', () => {
-    expect(newCount(E.select(pool({ taste: 0.2, size: 0.9, sonic: 0.9 }), withBreadth()))).toBe(0);
+    expect(newCount(E.select(pool({ taste: 0.2, size: 0.9, sonic: 0.9 }), withBreadth()))).toBe(5);
   });
 
   it('treats no taste reading as fit, so a new listener still gets new artists', () => {
-    expect(newCount(E.select(pool({ taste: null, size: 0.9 }), withBreadth()))).toBe(4);
+    expect(newCount(E.select(pool({ taste: null, size: 0.9 }), withBreadth()))).toBeGreaterThanOrEqual(4);
   });
 
   it('counts a second song by the same new artist once and keeps the per-artist cap', () => {

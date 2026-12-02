@@ -1999,24 +1999,74 @@
     "new_release": false
    },
    {
-    "key": "c58",
-    "final": 0.358658230803,
-    "affinity": 0.503379973057,
-    "coverage": 0.361111111111,
+    "key": "c14",
+    "final": 0.243290995485,
+    "affinity": 0.308940946647,
+    "coverage": 0.527777777778,
     "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c24",
+    "final": 0.220088119044,
+    "affinity": 0.26677347763,
+    "coverage": 0.611111111111,
+    "tier": "related",
     "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c17",
+    "final": 0.271745392087,
+    "affinity": 0.350639215596,
+    "coverage": 0.5,
+    "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c42",
+    "final": 0.199516,
+    "affinity": 0.25744,
+    "coverage": 0.5,
+    "tier": "experimental",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c57",
+    "final": 0.249340064757,
+    "affinity": 0.321729115816,
+    "coverage": 0.5,
+    "tier": "emerging",
+    "best_seed": "seedB",
     "exposure_penalty": 0.0,
     "new_release": true
    },
    {
-    "key": "c45",
-    "final": 0.294296129033,
-    "affinity": 0.379736940688,
-    "coverage": 0.5,
-    "tier": "related",
+    "key": "c43",
+    "final": 0.168648576852,
+    "affinity": 0.228676036409,
+    "coverage": 0.416666666667,
+    "tier": "emerging",
     "best_seed": "seedB",
     "exposure_penalty": 0.0,
-    "new_release": true
+    "new_release": false
+   },
+   {
+    "key": "c30",
+    "final": 0.118721141806,
+    "affinity": 0.153188570072,
+    "coverage": 0.5,
+    "tier": "emerging",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
    },
    {
     "key": "c49",
@@ -2039,12 +2089,72 @@
     "new_release": true
    },
    {
+    "key": "c52",
+    "final": 0.326246521739,
+    "affinity": 0.457889855072,
+    "coverage": 0.361111111111,
+    "tier": "related",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c11",
+    "final": 0.329466989795,
+    "affinity": 0.342303366021,
+    "coverage": 0.916666666667,
+    "tier": "strong",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
     "key": "c31",
     "final": 0.315033850228,
     "affinity": 0.400042984417,
     "coverage": 0.527777777778,
     "tier": "related",
     "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c12",
+    "final": 0.412715114218,
+    "affinity": 0.559613714194,
+    "coverage": 0.416666666667,
+    "tier": "strong",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c26",
+    "final": 0.211474711833,
+    "affinity": 0.281966282443,
+    "coverage": 0.444444444444,
+    "tier": "related",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c29",
+    "final": 0.227644101187,
+    "affinity": 0.275932243863,
+    "coverage": 0.611111111111,
+    "tier": "experimental",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c58",
+    "final": 0.358658230803,
+    "affinity": 0.503379973057,
+    "coverage": 0.361111111111,
+    "tier": "emerging",
+    "best_seed": "seedA",
     "exposure_penalty": 0.0,
     "new_release": true
    },
@@ -2059,96 +2169,6 @@
     "new_release": true
    },
    {
-    "key": "c36",
-    "final": 0.399744943584,
-    "affinity": 0.542027042148,
-    "coverage": 0.416666666667,
-    "tier": "strong",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c29",
-    "final": 0.227644101187,
-    "affinity": 0.275932243863,
-    "coverage": 0.611111111111,
-    "tier": "experimental",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c55",
-    "final": 0.271464881653,
-    "affinity": 0.368087975123,
-    "coverage": 0.416666666667,
-    "tier": "related",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c14",
-    "final": 0.243290995485,
-    "affinity": 0.308940946647,
-    "coverage": 0.527777777778,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c40",
-    "final": 0.252992605041,
-    "affinity": 0.343040820394,
-    "coverage": 0.416666666667,
-    "tier": "related",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c4",
-    "final": 0.202935029513,
-    "affinity": 0.202935029513,
-    "coverage": 1.0,
-    "tier": "experimental",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c17",
-    "final": 0.271745392087,
-    "affinity": 0.350639215596,
-    "coverage": 0.5,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c57",
-    "final": 0.249340064757,
-    "affinity": 0.321729115816,
-    "coverage": 0.5,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c42",
-    "final": 0.199516,
-    "affinity": 0.25744,
-    "coverage": 0.5,
-    "tier": "experimental",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
     "key": "c48",
     "final": 0.219321290323,
     "affinity": 0.307819354839,
@@ -2159,29 +2179,9 @@
     "new_release": false
    },
    {
-    "key": "c43",
-    "final": 0.168648576852,
-    "affinity": 0.228676036409,
-    "coverage": 0.416666666667,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
     "key": "c54",
     "final": 0.2223424,
     "affinity": 0.286893419355,
-    "coverage": 0.5,
-    "tier": "emerging",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c30",
-    "final": 0.118721141806,
-    "affinity": 0.153188570072,
     "coverage": 0.5,
     "tier": "emerging",
     "best_seed": "seedA",
@@ -2241,10 +2241,10 @@
     "new_release": true
    },
    {
-    "key": "c23",
-    "final": 0.456042989678,
-    "affinity": 0.586850269339,
-    "coverage": 0.504672897196,
+    "key": "c12",
+    "final": 0.414106653262,
+    "affinity": 0.563374595029,
+    "coverage": 0.411214953271,
     "tier": "strong",
     "best_seed": "seedA",
     "exposure_penalty": 0.0,
@@ -2261,6 +2261,76 @@
     "new_release": true
    },
    {
+    "key": "c31",
+    "final": 0.296725972126,
+    "affinity": 0.381836187823,
+    "coverage": 0.504672897196,
+    "tier": "related",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c29",
+    "final": 0.171665740931,
+    "affinity": 0.21228817428,
+    "coverage": 0.57476635514,
+    "tier": "experimental",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c50",
+    "final": 0.214530735509,
+    "affinity": 0.291859996179,
+    "coverage": 0.411214953271,
+    "tier": "emerging",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c42",
+    "final": 0.135556039499,
+    "affinity": 0.176830188679,
+    "coverage": 0.481308411215,
+    "tier": "experimental",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c57",
+    "final": 0.187617336427,
+    "affinity": 0.244743127067,
+    "coverage": 0.481308411215,
+    "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c43",
+    "final": 0.112700611137,
+    "affinity": 0.153324416931,
+    "coverage": 0.411214953271,
+    "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c30",
+    "final": 0.060161721567,
+    "affinity": 0.078479783087,
+    "coverage": 0.481308411215,
+    "tier": "emerging",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
     "key": "c59",
     "final": 0.392522388442,
     "affinity": 0.534010115236,
@@ -2271,24 +2341,24 @@
     "new_release": true
    },
    {
-    "key": "c18",
-    "final": 0.349082186578,
-    "affinity": 0.488897826752,
-    "coverage": 0.364485981308,
-    "tier": "related",
+    "key": "c49",
+    "final": 0.445453389479,
+    "affinity": 0.573223243227,
+    "coverage": 0.504672897196,
+    "tier": "strong",
     "best_seed": "seedA",
     "exposure_penalty": 0.0,
     "new_release": false
    },
    {
-    "key": "c12",
-    "final": 0.414106653262,
-    "affinity": 0.563374595029,
+    "key": "c36",
+    "final": 0.404999518492,
+    "affinity": 0.550984723187,
     "coverage": 0.411214953271,
     "tier": "strong",
     "best_seed": "seedA",
     "exposure_penalty": 0.0,
-    "new_release": false
+    "new_release": true
    },
    {
     "key": "c20",
@@ -2311,34 +2381,14 @@
     "new_release": true
    },
    {
-    "key": "c47",
-    "final": 0.186054769234,
-    "affinity": 0.242704788881,
+    "key": "c40",
+    "final": 0.253824374062,
+    "affinity": 0.331108906121,
     "coverage": 0.481308411215,
-    "tier": "experimental",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c31",
-    "final": 0.296725972126,
-    "affinity": 0.381836187823,
-    "coverage": 0.504672897196,
     "tier": "related",
     "best_seed": "seedB",
     "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c41",
-    "final": 0.238335661318,
-    "affinity": 0.324245591368,
-    "coverage": 0.411214953271,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
+    "new_release": false
    },
    {
     "key": "c53",
@@ -2346,6 +2396,36 @@
     "affinity": 0.298883002336,
     "coverage": 0.504672897196,
     "tier": "related",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c1",
+    "final": 0.250484394913,
+    "affinity": 0.255864727978,
+    "coverage": 0.953271028037,
+    "tier": "experimental",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.08,
+    "new_release": true
+   },
+   {
+    "key": "c58",
+    "final": 0.302810333312,
+    "affinity": 0.424093006078,
+    "coverage": 0.364485981308,
+    "tier": "emerging",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c48",
+    "final": 0.15556564946,
+    "affinity": 0.217873357228,
+    "coverage": 0.364485981308,
+    "tier": "emerging",
     "best_seed": "seedB",
     "exposure_penalty": 0.0,
     "new_release": false
@@ -2361,89 +2441,9 @@
     "new_release": false
    },
    {
-    "key": "c29",
-    "final": 0.171665740931,
-    "affinity": 0.21228817428,
-    "coverage": 0.57476635514,
-    "tier": "experimental",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c14",
-    "final": 0.199952006589,
-    "affinity": 0.257304446242,
-    "coverage": 0.504672897196,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c42",
-    "final": 0.135556039499,
-    "affinity": 0.176830188679,
-    "coverage": 0.481308411215,
-    "tier": "experimental",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c50",
-    "final": 0.214530735509,
-    "affinity": 0.291859996179,
-    "coverage": 0.411214953271,
-    "tier": "emerging",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c57",
-    "final": 0.187617336427,
-    "affinity": 0.244743127067,
-    "coverage": 0.481308411215,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
-    "key": "c48",
-    "final": 0.15556564946,
-    "affinity": 0.217873357228,
-    "coverage": 0.364485981308,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
     "key": "c54",
     "final": 0.158789253181,
     "affinity": 0.207137459193,
-    "coverage": 0.481308411215,
-    "tier": "emerging",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c43",
-    "final": 0.112700611137,
-    "affinity": 0.153324416931,
-    "coverage": 0.411214953271,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c30",
-    "final": 0.060161721567,
-    "affinity": 0.078479783087,
     "coverage": 0.481308411215,
     "tier": "emerging",
     "best_seed": "seedA",
@@ -2493,10 +2493,10 @@
     "new_release": true
    },
    {
-    "key": "c19",
-    "final": 0.482834439754,
-    "affinity": 0.69236636644,
-    "coverage": 0.327485380117,
+    "key": "c29",
+    "final": 0.40850410226,
+    "affinity": 0.500746964061,
+    "coverage": 0.590643274854,
     "tier": "emerging",
     "best_seed": "seedB",
     "exposure_penalty": 0.0,
@@ -2523,22 +2523,22 @@
     "new_release": true
    },
    {
-    "key": "c11",
-    "final": 0.435041863643,
-    "affinity": 0.452920296395,
-    "coverage": 0.912280701754,
+    "key": "c57",
+    "final": 0.441656173627,
+    "affinity": 0.578721882684,
+    "coverage": 0.473684210526,
     "tier": "strong",
     "best_seed": "seedB",
     "exposure_penalty": 0.0,
     "new_release": true
    },
    {
-    "key": "c29",
-    "final": 0.40850410226,
-    "affinity": 0.500746964061,
-    "coverage": 0.590643274854,
+    "key": "c50",
+    "final": 0.451579385722,
+    "affinity": 0.624000605725,
+    "coverage": 0.385964912281,
     "tier": "emerging",
-    "best_seed": "seedB",
+    "best_seed": "seedA",
     "exposure_penalty": 0.0,
     "new_release": true
    },
@@ -2563,22 +2563,62 @@
     "new_release": true
    },
    {
-    "key": "c50",
-    "final": 0.451579385722,
-    "affinity": 0.624000605725,
-    "coverage": 0.385964912281,
+    "key": "c4",
+    "final": 0.328613065536,
+    "affinity": 0.328613065536,
+    "coverage": 1.0,
     "tier": "emerging",
     "best_seed": "seedA",
     "exposure_penalty": 0.0,
     "new_release": true
    },
    {
-    "key": "c57",
-    "final": 0.441656173627,
-    "affinity": 0.578721882684,
+    "key": "c43",
+    "final": 0.273721409805,
+    "affinity": 0.378233220822,
+    "coverage": 0.385964912281,
+    "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c30",
+    "final": 0.218283727212,
+    "affinity": 0.286026952898,
     "coverage": 0.473684210526,
+    "tier": "emerging",
+    "best_seed": "seedA",
+    "exposure_penalty": 0.0,
+    "new_release": false
+   },
+   {
+    "key": "c31",
+    "final": 0.434432990189,
+    "affinity": 0.559608597532,
+    "coverage": 0.502923976608,
     "tier": "strong",
     "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c45",
+    "final": 0.406062658312,
+    "affinity": 0.532082103995,
+    "coverage": 0.473684210526,
+    "tier": "related",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": true
+   },
+   {
+    "key": "c20",
+    "final": 0.435721793731,
+    "affinity": 0.570945798682,
+    "coverage": 0.473684210526,
+    "tier": "strong",
+    "best_seed": "seedA",
     "exposure_penalty": 0.0,
     "new_release": true
    },
@@ -2593,26 +2633,6 @@
     "new_release": true
    },
    {
-    "key": "c1",
-    "final": 0.45918298087,
-    "affinity": 0.471593331704,
-    "coverage": 0.941520467836,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.08,
-    "new_release": true
-   },
-   {
-    "key": "c31",
-    "final": 0.434432990189,
-    "affinity": 0.559608597532,
-    "coverage": 0.502923976608,
-    "tier": "strong",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": true
-   },
-   {
     "key": "c13",
     "final": 0.338161174902,
     "affinity": 0.458933023081,
@@ -2623,24 +2643,34 @@
     "new_release": true
    },
    {
-    "key": "c4",
-    "final": 0.328613065536,
-    "affinity": 0.328613065536,
-    "coverage": 1.0,
+    "key": "c19",
+    "final": 0.482834439754,
+    "affinity": 0.69236636644,
+    "coverage": 0.327485380117,
     "tier": "emerging",
-    "best_seed": "seedA",
+    "best_seed": "seedB",
     "exposure_penalty": 0.0,
     "new_release": true
    },
    {
-    "key": "c20",
-    "final": 0.435721793731,
-    "affinity": 0.570945798682,
-    "coverage": 0.473684210526,
-    "tier": "strong",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
+    "key": "c1",
+    "final": 0.45918298087,
+    "affinity": 0.471593331704,
+    "coverage": 0.941520467836,
+    "tier": "emerging",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.08,
     "new_release": true
+   },
+   {
+    "key": "c44",
+    "final": 0.352942127451,
+    "affinity": 0.487701848841,
+    "coverage": 0.385964912281,
+    "tier": "related",
+    "best_seed": "seedB",
+    "exposure_penalty": 0.0,
+    "new_release": false
    },
    {
     "key": "c17",
@@ -2673,39 +2703,9 @@
     "new_release": false
    },
    {
-    "key": "c44",
-    "final": 0.352942127451,
-    "affinity": 0.487701848841,
-    "coverage": 0.385964912281,
-    "tier": "related",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c43",
-    "final": 0.273721409805,
-    "affinity": 0.378233220822,
-    "coverage": 0.385964912281,
-    "tier": "emerging",
-    "best_seed": "seedB",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
     "key": "c54",
     "final": 0.314802433115,
     "affinity": 0.412499739944,
-    "coverage": 0.473684210526,
-    "tier": "emerging",
-    "best_seed": "seedA",
-    "exposure_penalty": 0.0,
-    "new_release": false
-   },
-   {
-    "key": "c30",
-    "final": 0.218283727212,
-    "affinity": 0.286026952898,
     "coverage": 0.473684210526,
     "tier": "emerging",
     "best_seed": "seedA",

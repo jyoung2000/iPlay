@@ -548,6 +548,19 @@ def select(scored: list[Scored], ctx: Context) -> list[Scored]:
     seed_share = {s["key"]: max(0.1, float(s.get("emphasis", 1.0))) / emph_total for s in ctx.seeds}
     filled = {k: 0 for k in shares}
     lam = 0.06 + 0.06 * min(1.0, 2 * ctx.settings.adventurous)
+    # ARTIST-VARIETY-002 (owner, 2026-12-02): one song per artist until every artist in the pool has had
+    # one, then a second. While any artist in these pools is still unrepresented the cap is one, so the
+    # first pass over a rich pool is all different artists. The TypeScript engine carries the same rule
+    # (web/src/engine/engine.ts); keep the two identical or the golden parity test fails.
+    pool_artists = {primary_artist(s.track) for k in pools for s in pools[k]}
+    pool_artists.discard(None)
+
+    def cap_now() -> int:
+        for a in pool_artists:
+            if per_artist.get(a, 0) == 0:
+                return 1
+        return cfg.max_per_artist
+
     while len(chosen) < n:
         # tier with the largest deficit that still has an eligible item
         order = sorted(shares, key=lambda k: (-(shares[k] * (len(chosen) + 1) - filled[k]), k))
@@ -556,7 +569,7 @@ def select(scored: list[Scored], ctx: Context) -> list[Scored]:
             best, best_val = None, -1e9
             for s in pools[tier]:
                 pa = primary_artist(s.track)
-                if per_artist.get(pa, 0) >= cfg.max_per_artist:
+                if per_artist.get(pa, 0) >= cap_now():
                     continue
                 val = s.final - s.exposure_penalty
                 if chosen:
