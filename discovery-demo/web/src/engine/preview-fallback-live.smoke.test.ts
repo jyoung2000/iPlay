@@ -59,4 +59,19 @@ describe.skipIf(!live)('the preview leg, against the real catalogues', () => {
     console.log('  chain =>', r.source, r.preview ? `${r.preview.provider}:${r.preview.url.slice(0, 60)}` : '(no preview)');
     expect(r.preview?.url).toContain('audio-ssl.itunes.apple.com');
   }, 120_000);
+
+  it('reports exactly what the chain offers for an ordinary pop track (Get Me Bodied)', async () => {
+    const apple = asSource(new AppleMusic(new Http(port)));
+    const sc = asSource(new SoundCloud(new Http(port)));
+    const track = {
+      key: 'beyonce|get me bodied|', provider: 'deezer', platform_id: '3135556',
+      title: 'Get Me Bodied', artists: ['Beyoncé'], duration: 217,
+    } as unknown as Track;
+    const r = await findFullSong(track, { ytm: empty, sc, apple }, {});
+    console.log('  chain =>', JSON.stringify({
+      id: r.id, source: r.source, url: r.url ?? null,
+      preview: r.preview ? { provider: r.preview.provider, url: r.preview.url.slice(0, 80), absolute: /^https?:\/\//.test(r.preview.url) } : null,
+    }));
+    if (r.preview) expect(r.preview.url.startsWith('https://')).toBe(true);
+  }, 120_000);
 });

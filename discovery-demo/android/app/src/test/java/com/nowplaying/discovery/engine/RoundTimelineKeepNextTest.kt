@@ -126,4 +126,26 @@ class RoundTimelineKeepNextTest {
     assertTrue("a song that can still be streamed is a real window", at < shown.size - 1)
     assertEquals("fetching", queue.items[shown[at + 1]].key)
   }
+
+  @Test fun fromTheSongPlayingOnwardTheCarIsOnlyOfferedSongsThisRoundHasNotPlayed() {
+    // AA-SHUFFLE-ONCE-001 (owner: "Shuffle on android auto replayed songs that were already played in the
+    // queue"): Android Auto is a Media3 controller and shuffles the timeline it is handed, so a published
+    // timeline that also carries the songs already played this round lets the car pick one of them again.
+    // EnginePlayer therefore publishes the round from the song playing onward; the played songs sit behind
+    // it, where the controller cannot reach them. This is the invariant that publishing depends on.
+    for (seed in 0 until 50) {
+      val queue = q(S("a"), S("b"), S("c"), S("d"), S("e"), shuffle = true, seed = seed)
+      val firstPlayed = queue.current!!.key
+      queue.advance(pressed = false)
+      val round = queue.roundTimeline(keepNext = true)
+      val at = round.indexOf(queue.index)
+      assertTrue("seed $seed: the song playing is in the published timeline", at >= 0)
+      val stillToCome = round.size - 1 - at
+      if (stillToCome > 0) {
+        val reached = round.drop(at).map { queue.items[it].key }
+        assertEquals("seed $seed: the song playing leads, then what is left of the round", stillToCome + 1, reached.size)
+        assertTrue("seed $seed: a song already played must never be offered to the car: $reached", firstPlayed !in reached)
+      }
+    }
+  }
 }

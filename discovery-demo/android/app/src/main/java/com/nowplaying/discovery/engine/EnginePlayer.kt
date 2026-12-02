@@ -471,7 +471,18 @@ class EnginePlayer(
    * decide for itself that this app is finished. [answerable] is that promise, and nothing else.
    */
   private fun shownOrder(): List<Int> =
-    if (queue.shuffle && !radioLive) queue.roundTimeline(::canFetch, keepNext = answerable())
+    if (queue.shuffle && !radioLive) {
+      // AA-SHUFFLE-ONCE-001: Android Auto is a Media3 controller and shuffles whatever timeline it is
+      // given. A timeline that also carries the songs already played this round therefore lets the
+      // controller pick one of them again — which is how the car replayed songs the queue had already
+      // played. Under shuffle the published timeline is the song playing and the songs still to come,
+      // in the round's own order, so everything the controller can reach is unplayed this round. The
+      // played songs stay in the queue itself (SHUFFLE-STAY-001) — they are simply not offered to a
+      // controller that will shuffle them.
+      val round = queue.roundTimeline(::canFetch, keepNext = answerable())
+      val at = round.indexOf(queue.index)
+      if (at <= 0) round else round.drop(at)
+    }
     // Shuffle off, the list IS the play order and the car shows it as the listener wrote it; the car
     // only runs out of a next window on the list's very last row, which is not what hours of Discover
     // listening reaches (Discover shuffles). Re-ordering it here would move played songs above the
