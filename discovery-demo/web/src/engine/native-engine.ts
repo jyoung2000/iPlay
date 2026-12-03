@@ -13,6 +13,7 @@ import { COMPLETE_S, classifyNext, qualifiesCompletion } from '../util';
 import { songFromTrack, type NativeSong } from './media-native';
 import { sourceUrlFor } from './local-audio';
 import { streamableSource } from './stream-pick';
+import { isPublicPreviewAudio } from './public-preview';
 import type { Track } from '../api';
 
 /** A song as the engine needs it (`songFromTrack`). `source` is the download link of the complete local file. */
@@ -28,21 +29,13 @@ export function engineSong(track: Track, ready: boolean, link: string | null): E
 }
 
 /**
- * PLAY-STREAM-001 / PREVIEW-FALLBACK-001. `source` is the link the engine streams a song from while its
- * file downloads (STREAM-DL-001, `EnginePlayer.playFromSource`) — and then uses as the key it looks that
- * file up under. The engine can only resolve a link on the yt-dlp allowlist (`Streams.streamable`), the
- * same list the page's download uses, so `source` must NEVER be a link it cannot resolve — a preview clip
- * (a Deezer/Apple CDN URL, or the `/api/preview/deezer/…` route) or a link only a browser could play.
- * Handed one, the engine finds no file there, cannot stream, and skips the listener's song — which is the
- * owner's `iron veil|what a fucking joke|`: its full 3.06 MB download landed under the page's own link
- * (`localSource`) while the page had handed the engine the preview clip, so the engine waited on a key
- * nothing was ever written to and moved on. So: the page's link when the engine can stream or open it
- * (that is also the download's key, so the file that lands is found), else the track's own YouTube Music
- * watch URL, else nothing — the page plays a preview clip on its own deck and the engine is never told
- * about a link it cannot use.
+ * The normal source remains the download's exact key. After all full recordings fail, the page may
+ * explicitly select a verified public preview. Preserve that direct-audio URL: replacing it with the
+ * track's refused YouTube id silently defeats recovery. Android opens trusted clips without yt-dlp.
+ * Browser-only proxy routes and untrusted URLs still cannot become native sources.
  */
 function engineSource(track: Track, link: string | null): string | null {
-  if (link && streamableSource(link)) return link;
+  if (link && (streamableSource(link) || isPublicPreviewAudio(link))) return link;
   return track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
 }
 

@@ -135,6 +135,9 @@ object Streams {
    */
   fun resolve(url: String): Stream? {
     if (!streamable(url)) return null
+    // A verified catalogue preview is the audio itself, not an extractor page. Do not send it
+    // through yt-dlp (or wait for a full-song download) before opening the native decoder.
+    if (Downloads.previewAllowed(url)) return Stream(url, emptyMap())
     cache.get(url, System.currentTimeMillis())?.let { return it }
     return runs.get(url)
   }

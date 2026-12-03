@@ -45,6 +45,16 @@ object Downloads {
   val YTDLP_SUFFIXES = listOf(".bandcamp.com")
   val FORMATS = setOf("mp3", "m4a", "opus", "flac", "wav", "original")
 
+  /**
+   * PREVIEW-PLAY-001 (owner, 2026-12-03): the account-free preview clips the zero-setup rule falls back to
+   * are DIRECT audio URLs from Apple's public CDN and from Deezer's. Only yt-dlp hosts were accepted here
+   * before, so a preview was handed to the engine and could not be opened — on a phone with no full
+   * recording that left the song silent and then skipped, which is the owner's "even the preview doesn't
+   * play". These are the same hosts NativeHttp already trusts for the page's own preview fetches.
+   */
+  val PREVIEW_HOSTS = setOf("audio-ssl.itunes.apple.com")
+  val PREVIEW_SUFFIXES = listOf(".dzcdn.net", ".mzstatic.com")
+
   private val audioExtensions = setOf("mp3", "m4a", "aac", "flac", "opus", "ogg", "oga", "wav", "webm", "mka")
   private val mime = mapOf("mp3" to "audio/mpeg", "m4a" to "audio/mp4", "aac" to "audio/aac", "flac" to "audio/flac", "opus" to "audio/ogg", "ogg" to "audio/ogg", "oga" to "audio/ogg", "wav" to "audio/wav", "webm" to "audio/webm", "mka" to "audio/x-matroska")
 
@@ -365,6 +375,16 @@ object Downloads {
     }
   }
 
+  /** Direct public audio only; mirrored by web/src/engine/public-preview.ts. */
+  fun previewAllowed(raw: String?): Boolean {
+    if (raw == null || raw.length > 2048 || raw.any { it.isWhitespace() || it.code < 32 }) return false
+    val u = runCatching { URI(raw) }.getOrNull() ?: return false
+    val host = u.host?.lowercase() ?: return false
+    return u.scheme == "https" && u.userInfo == null && u.port in listOf(-1, 443) &&
+      (host in PREVIEW_HOSTS || PREVIEW_SUFFIXES.any(host::endsWith)) &&
+      (u.path ?: "").lowercase().let { it.endsWith(".m4a") || it.endsWith(".mp3") || it.endsWith(".aac") }
+  }
+
   fun urlAllowed(raw: String): Boolean {
     if (raw.length > 500 || raw.any { it.isWhitespace() || it.code < 32 }) return false
     val u = runCatching { URI(raw) }.getOrNull() ?: return false
@@ -379,7 +399,8 @@ object Downloads {
     val hearThisTrack = host == "hearthis.at" && u.port == -1 && u.query == null && u.fragment == null &&
       raw == "https://hearthis.at" + (u.rawPath ?: "") &&
       Regex("^/[A-Za-z0-9][A-Za-z0-9._-]{0,100}/[A-Za-z0-9][A-Za-z0-9._-]{0,180}/$").matches(u.rawPath ?: "")
-    return archiveAudio || hearThisTrack || host in YTDLP_HOSTS || (YTDLP_SUFFIXES.any(host::endsWith) && host != "www.bandcamp.com" && Regex("^/track/[^/]+/?$").matches(u.path ?: ""))
+    return archiveAudio || hearThisTrack || host in YTDLP_HOSTS || previewAllowed(raw) ||
+      (YTDLP_SUFFIXES.any(host::endsWith) && host != "www.bandcamp.com" && Regex("^/track/[^/]+/?$").matches(u.path ?: ""))
   }
 
   fun health(context: Context): JSONObject {

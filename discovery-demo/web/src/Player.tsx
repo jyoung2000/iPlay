@@ -1142,7 +1142,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     <p className="np__note np__note--bad" role="status">
       <Glyph name="warning" size={12} /> {err}
     </p>
-  ) : !playing ? null : pending ? (
+  ) : !playing ? null : native && previewPick ? (
+    <p className="np__note" role="status">
+      {`Preview from ${previewFrom === 'apple' ? 'Apple Music' : 'Deezer'}${loading ? ' — loading…' : ': no full version could be played.'}`}
+    </p>
+  ) : pending ? (
     <p className="np__note vh">
       {askingLocal ? 'Loading the full song…' : fetchingLocal ? 'Downloading the full song to the player…' : 'Finding the full song…'}
     </p>
@@ -1475,8 +1479,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
               <span className="np__title">{t!.title}</span>
               {/* ARTIST-PAGE-001: the phone's docked strip opens the artist page too (owner report 2026-11-15). */}
               {onOpenArtist ? <ArtistNames track={t!} onOpen={onOpenArtist} className="np__artist" /> : <span className="np__artist">{artistOf(t!)}</span>}
-              {!docked && status}
-              {docked && err && (
+              {(!docked || (native && previewPick)) && status}
+              {docked && err && !previewPick && (
                 <p className="np__note np__note--bad" role="status" aria-live="polite">{err}</p>
               )}
               {/*
