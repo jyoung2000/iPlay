@@ -84,8 +84,15 @@ class PlayQueue<T>(
   /**
    * WP7-ORDER-001: the page's now playing queue arrives already shuffled by the page, so the queue plays it in the
    * list's order instead of drawing its own. A saved list (no page saying it plays once) keeps the native shuffle.
+   *
+   * WP7-ORDER-001 no longer holds once shuffle is toggled (owner, 2026-12-02: "shuffle should re shuffle the queue in
+   * a unique order everytime its turnt on and off"): from the moment shuffle is switched on for the page's now playing
+   * queue, the queue draws and keeps its OWN order (SHUFFLE-TOGGLE-REDRAW-001), so every later toggle deals a fresh
+   * one and a page push cannot put the list's order back.
    */
-  private val listOrdered: Boolean get() = shuffle && playsOnce
+  private val listOrdered: Boolean get() = shuffle && playsOnce && !ownOrder
+  /** SHUFFLE-TOGGLE-REDRAW-001: the listener turned shuffle on for a populated queue, so the queue owns the order. */
+  private var ownOrder = false
   /**
    * SHUFFLE-STAY-001 (owner, 2026-11-24): "the song should stay in the queue but the song shouldnt be played again if
    * other songs in the queue havent been played once". The page's heard-on-record marks hold a song back for the first
@@ -117,6 +124,10 @@ class PlayQueue<T>(
     set(value) {
       if (field == value) return
       field = value
+      // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02): a toggle re-deals a fresh order. For the page's now playing
+      // queue the queue draws its own from here on (WP7-ORDER-001 left the page's list order standing, so the toggle
+      // had nothing to reorganise); switching it off puts the list's own order back.
+      ownOrder = value && playsOnce && items.isNotEmpty()
       // Toggling the mode is not a new round: songs already played this round stay played.
       rebuildOrder()
     }
@@ -217,7 +228,7 @@ class PlayQueue<T>(
    */
   fun roundTimeline(canFollow: (T) -> Boolean = { false }, keepNext: Boolean = false): List<Int> {
     val at = index
-    val drawn = order.filter { it in items.indices }
+    val drawn = order.filter { it in items.indices }.distinct()
     val seen = drawn.toHashSet()
     val all = drawn + items.indices.filter { it !in seen }
     // Same rule as findNext's open list (playedThisRound covers both the round's heard set and the

@@ -11,6 +11,8 @@
  */
 import { COMPLETE_S, classifyNext, qualifiesCompletion } from '../util';
 import { songFromTrack, type NativeSong } from './media-native';
+import { sourceUrlFor } from './local-audio';
+import { streamableSource } from './stream-pick';
 import type { Track } from '../api';
 
 /** A song as the engine needs it (`songFromTrack`). `source` is the download link of the complete local file. */
@@ -22,7 +24,24 @@ export type EngineSong = NativeSong;
  * the file lands, with no help from this page. The link only ever names a file the app downloaded.
  */
 export function engineSong(track: Track, ready: boolean, link: string | null): EngineSong {
-  return { ...songFromTrack(track, ready, link), source: link };
+  return { ...songFromTrack(track, ready, link), source: engineSource(track, ready, link) };
+}
+
+/**
+ * PLAY-STREAM-001 (owner, 2026-12-02: "playing a song should play the song and load the song as fast as
+ * possible, the play button shouldnt start automatically downloading a song if thats not what the user
+ * clicked"). The engine plays a chosen song straight from its source while its file downloads
+ * (STREAM-DL-001, `EnginePlayer.playFromSource`) — but only when that link is one the shell can stream,
+ * the same yt-dlp allowlist the download uses (`Streams.streamable`). A YouTube Music track's streamable
+ * source is its watch URL, so hand the engine that whenever the page's own link is not streamable: a link
+ * it holds nothing for yet, or one only a browser could play. Then a play press streams (~3 s measured)
+ * instead of waiting out the download (~30 s). A ready file, a streamable link (a SoundCloud match, say)
+ * and an explicit preview clip are all left exactly as the page set them.
+ */
+function engineSource(track: Track, ready: boolean, link: string | null): string | null {
+  if (ready || streamableSource(link)) return link;
+  const watch = track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
+  return watch ?? link;
 }
 
 /** Something the engine did by itself, with how much of the song it left was heard. */
