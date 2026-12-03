@@ -140,4 +140,26 @@ class CarPickListTest {
     assertEquals("Added to Gym", CarPickList.added("Gym", already = false))
     assertEquals("Already in Gym", CarPickList.added("Gym", already = true))
   }
+
+  // CAR-HEART-EXPLICIT-001 (owner, 2026-12-03): "android auto fills the heart in the favorite song even
+  // though i pressed the back button". Only an explicit like fills the heart: opening the pick list, and
+  // pressing its first row (the way back), never do.
+  @Test fun onlyAPickThatSavesTheSongFillsTheHeart() {
+    assertTrue(CarPickList.pickSavesTheSong("p1"))
+    assertTrue(CarPickList.pickSavesTheSong(CarPickList.NEW_LIST))
+    assertTrue("the way back saves nothing", !CarPickList.pickSavesTheSong(CarPickList.CANCEL))
+    assertTrue("the picker's Cancel saves nothing", !CarPickList.pickSavesTheSong(""))
+    assertTrue("taking a star off is not a like", !CarPickList.pickSavesTheSong(CarPickList.UNSTAR))
+  }
+
+  @Test fun pressingTheWayBackOutOfThePickerDoesNotFillTheHeart() {
+    // The pick list's first row is the way back; the car's own back and a player back control resolve to it.
+    val plain = CarPickList.choices(lists, emptySet())
+    assertTrue("a plain picker's way back", !CarPickList.backSavesTheSong("Song", plain))
+    val starred = CarPickList.choices(lists, emptySet(), starredBefore = true)
+    assertTrue("a starred picker's way back", !CarPickList.backSavesTheSong("Song", starred))
+    assertTrue("a nameless song's way back", !CarPickList.backSavesTheSong(null, CarPickList.choices(emptyList(), emptySet())))
+    // Every playlist row really does save the song, so a real choice still fills the heart.
+    for (row in CarPickList.rows("Song", plain).drop(1)) assertTrue(CarPickList.pickSavesTheSong(row.listId))
+  }
 }

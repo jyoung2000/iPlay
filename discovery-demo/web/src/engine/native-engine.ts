@@ -24,24 +24,26 @@ export type EngineSong = NativeSong;
  * the file lands, with no help from this page. The link only ever names a file the app downloaded.
  */
 export function engineSong(track: Track, ready: boolean, link: string | null): EngineSong {
-  return { ...songFromTrack(track, ready, link), source: engineSource(track, ready, link) };
+  return { ...songFromTrack(track, ready, link), source: engineSource(track, link) };
 }
 
 /**
- * PLAY-STREAM-001 (owner, 2026-12-02: "playing a song should play the song and load the song as fast as
- * possible, the play button shouldnt start automatically downloading a song if thats not what the user
- * clicked"). The engine plays a chosen song straight from its source while its file downloads
- * (STREAM-DL-001, `EnginePlayer.playFromSource`) — but only when that link is one the shell can stream,
- * the same yt-dlp allowlist the download uses (`Streams.streamable`). A YouTube Music track's streamable
- * source is its watch URL, so hand the engine that whenever the page's own link is not streamable: a link
- * it holds nothing for yet, or one only a browser could play. Then a play press streams (~3 s measured)
- * instead of waiting out the download (~30 s). A ready file, a streamable link (a SoundCloud match, say)
- * and an explicit preview clip are all left exactly as the page set them.
+ * PLAY-STREAM-001 / PREVIEW-FALLBACK-001. `source` is the link the engine streams a song from while its
+ * file downloads (STREAM-DL-001, `EnginePlayer.playFromSource`) — and then uses as the key it looks that
+ * file up under. The engine can only resolve a link on the yt-dlp allowlist (`Streams.streamable`), the
+ * same list the page's download uses, so `source` must NEVER be a link it cannot resolve — a preview clip
+ * (a Deezer/Apple CDN URL, or the `/api/preview/deezer/…` route) or a link only a browser could play.
+ * Handed one, the engine finds no file there, cannot stream, and skips the listener's song — which is the
+ * owner's `iron veil|what a fucking joke|`: its full 3.06 MB download landed under the page's own link
+ * (`localSource`) while the page had handed the engine the preview clip, so the engine waited on a key
+ * nothing was ever written to and moved on. So: the page's link when the engine can stream or open it
+ * (that is also the download's key, so the file that lands is found), else the track's own YouTube Music
+ * watch URL, else nothing — the page plays a preview clip on its own deck and the engine is never told
+ * about a link it cannot use.
  */
-function engineSource(track: Track, ready: boolean, link: string | null): string | null {
-  if (ready || streamableSource(link)) return link;
-  const watch = track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
-  return watch ?? link;
+function engineSource(track: Track, link: string | null): string | null {
+  if (link && streamableSource(link)) return link;
+  return track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
 }
 
 /** Something the engine did by itself, with how much of the song it left was heard. */

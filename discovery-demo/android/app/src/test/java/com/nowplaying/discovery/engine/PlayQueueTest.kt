@@ -665,36 +665,47 @@ class PlayQueueTest {
     }
   }
 
-  // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02: "shuffle should re shuffle the queue in a unique order everytime
-  // its turnt on and off"). WP7-ORDER-001 let the page's now playing queue stand in its own list order, so a shuffle
-  // toggle had nothing to reorganise. Turning shuffle on for the queue now draws the queue's OWN order, and every
-  // later toggle deals a fresh one; a page push cannot put the list's order back.
-  private fun nowPlayingQueue(seed: Int) = onceQueue(*(1..8).map { H("s$it") }.toTypedArray(), seed = seed)
-  private val pageOrder = (1..8).map { "s$it" }.drop(1)
+  // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02: "shuffle should re shuffle the queue in a unique order
+  // everytime its turnt on and off"). The owner toggles shuffle in the web UI and the page re-sends its
+  // queue; EnginePlayer.libraryChanged applies that push in one fixed order — the list, then the shuffle
+  // flag, then plays-once. These tests model THAT push rather than a bare `shuffle = true`, which is the
+  // spec the previous attempt got wrong (it passed while the listener saw no new order). The page's `once`
+  // flag is the Discover-shuffle flag, so it is FALSE before the toggle (shuffle is off) and TRUE on the
+  // toggle's own push: `ownOrder` read it a write behind the shell's own `shuffle =`, stayed false, and
+  // `playsOnce` then flipped `listOrdered` true and put the page's list order back — so every toggle drew
+  // nothing the listener could see.
+  private fun pageRows() = (1..8).map { H("s$it") }
+  private val pageListOrder = (1..8).map { "s$it" }.drop(1)
+  private fun pageQueue(seed: Int) = PlayQueue<H>({ it.key }, { true }, Random(seed), heardBefore = { it.heard })
+  /** EnginePlayer.libraryChanged: the list, then the shuffle flag, then plays-once — the real push order. */
+  private fun pagePush(q: PlayQueue<H>, shuffle: Boolean, once: Boolean) {
+    q.set(pageRows(), 0); q.shuffle = shuffle; q.playsOnce = once
+  }
 
   @Test fun togglingShuffleRedrawsThePageNowPlayingQueue() {
-    assertEquals("the page's own list order stands before any toggle", pageOrder, nowPlayingQueue(7).roundAhead())
     var drewItsOwn = 0
-    for (seed in 0 until 40) {
-      val q = nowPlayingQueue(seed)
-      q.shuffle = false
-      q.shuffle = true
-      if (q.roundAhead() != pageOrder) drewItsOwn++
+    for (seed in 0 until 60) {
+      val q = pageQueue(seed)
+      pagePush(q, shuffle = false, once = false)
+      pagePush(q, shuffle = true, once = true)
+      // Before the fix the toggle left the queue playing the page's list order (== pageListOrder), so the
+      // listener saw no new deal; a drawn order is anything else.
+      if (q.roundAhead() != pageListOrder) drewItsOwn++
     }
     assertTrue("a toggle draws the queue's own order, not the page's list order", drewItsOwn > 0)
   }
 
   @Test fun aPagePushAfterAToggleKeepsTheQueuesOwnOrder() {
     var differed = 0
-    for (seed in 0 until 40) {
-      val q = nowPlayingQueue(seed)
-      q.shuffle = false
-      q.shuffle = true
+    for (seed in 0 until 60) {
+      val q = pageQueue(seed)
+      pagePush(q, shuffle = false, once = false)
+      pagePush(q, shuffle = true, once = true)
       val drawn = q.roundAhead()
-      // The page re-sends its queue (its own shuffle, a download landing): the drawn order must survive.
-      q.set((1..8).map { H("s$it") }, 0)
+      // The page re-sends its queue again (a download landing, a heard mark): the drawn order must survive.
+      pagePush(q, shuffle = true, once = true)
       assertEquals("seed $seed: a page push does not put the list order back", drawn, q.roundAhead())
-      if (drawn != pageOrder) differed++
+      if (drawn != pageListOrder) differed++
     }
     assertTrue("the drawn order really was the queue's own", differed > 0)
   }
@@ -702,15 +713,13 @@ class PlayQueueTest {
   @Test fun everyShuffleToggleDealsAFreshOrder() {
     var drawnOn = 0
     var twoDifferent = false
-    for (seed in 0 until 40) {
-      val q = nowPlayingQueue(seed)
-      q.shuffle = false
-      q.shuffle = true // switch on: a fresh draw
+    for (seed in 0 until 60) {
+      val q = pageQueue(seed)
+      pagePush(q, shuffle = false, once = false); pagePush(q, shuffle = true, once = true) // on: a fresh draw
       val on1 = q.roundAhead()
-      q.shuffle = false
-      q.shuffle = true // switch on again: another fresh draw
+      pagePush(q, shuffle = false, once = false); pagePush(q, shuffle = true, once = true) // on again: another
       val on2 = q.roundAhead()
-      if (on1 != pageOrder) drawnOn++
+      if (on1 != pageListOrder) drawnOn++
       if (on1 != on2) twoDifferent = true
     }
     assertTrue("turning shuffle on draws the queue's own order, not the list's", drawnOn > 0)
@@ -718,10 +727,10 @@ class PlayQueueTest {
   }
 
   @Test fun afterAToggleTheRoundStillReachesEverySongOnce() {
-    for (seed in 0 until 40) {
-      val q = nowPlayingQueue(seed)
-      q.shuffle = false
-      q.shuffle = true
+    for (seed in 0 until 60) {
+      val q = pageQueue(seed)
+      pagePush(q, shuffle = false, once = false)
+      pagePush(q, shuffle = true, once = true)
       val played = mutableListOf(q.items[q.index].key)
       while (true) { val i = q.advance(pressed = false) ?: break; played += q.items[i].key }
       assertEquals("seed $seed: every song exactly once", (1..8).map { "s$it" }, played.sorted())

@@ -137,4 +137,22 @@ object CarPickList {
   /** What the car says after a pick. */
   fun added(listName: String, already: Boolean): String =
     if (already) "Already in $listName" else "Added to $listName"
+
+  /**
+   * CAR-HEART-EXPLICIT-001 (owner, 2026-12-03): "android auto fills the heart in the favorite song even
+   * though i pressed the back button". Only an explicit like fills the heart. Opening the pick list is not
+   * a like — it is how the listener reaches the choices — and neither is its first row, [CANCEL], the way
+   * back. A pick that really saves the song is a playlist, or the car's own new one [NEW_LIST]; [UNSTAR]
+   * plainly unsaves, and [CANCEL] and the empty id save nothing. So the service must never star a song just
+   * because the picker opened, and [CANCEL] is never a playlist.
+   */
+  fun pickSavesTheSong(listId: String): Boolean =
+    listId.isNotEmpty() && listId != CANCEL && listId != UNSTAR
+
+  /**
+   * CAR-HEART-EXPLICIT-001: whether the pick list's first row — the way back, [CANCEL] — saves the song. It
+   * never does, and neither does the back the car draws for it, so pressing it must not fill the heart.
+   */
+  fun backSavesTheSong(songTitle: String?, choices: List<Choice>): Boolean =
+    rows(songTitle, choices).firstOrNull()?.let { pickSavesTheSong(it.listId) } ?: false
 }

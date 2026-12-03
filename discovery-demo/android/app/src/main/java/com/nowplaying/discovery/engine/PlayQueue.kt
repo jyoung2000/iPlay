@@ -76,8 +76,11 @@ class PlayQueue<T>(
     set(value) {
       if (field == value) return
       field = value
-      // WP7-ORDER-001: whose order applies has changed; the round is not restarted.
-      if (shuffle) rebuildOrder()
+      // WP7-ORDER-001: whose order applies has changed; the round is not restarted. SHUFFLE-TOGGLE-REDRAW-001: but a
+      // queue that already owns its order (the listener toggled shuffle on) keeps the order a toggle just dealt — a
+      // page push that only now says "this is the now playing queue" must not throw that fresh deal away and put the
+      // page's list order back.
+      if (shuffle && !ownOrder) rebuildOrder()
     }
   /** AA-SHUFFLE-ONCE-001: shuffle always plays each song once per round; only repeat all opens another round. */
   private val once: Boolean get() = shuffle
@@ -124,10 +127,18 @@ class PlayQueue<T>(
     set(value) {
       if (field == value) return
       field = value
-      // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02): a toggle re-deals a fresh order. For the page's now playing
-      // queue the queue draws its own from here on (WP7-ORDER-001 left the page's list order standing, so the toggle
-      // had nothing to reorganise); switching it off puts the list's own order back.
-      ownOrder = value && playsOnce && items.isNotEmpty()
+      // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02): "shuffle should re shuffle the queue in a unique order
+      // everytime its turnt on and off". A toggle re-deals a fresh order: for the page's now playing queue the queue
+      // draws its own from here on (WP7-ORDER-001 left the page's list order standing, so the toggle had nothing to
+      // reorganise), and switching it off puts the list's own order back.
+      //
+      // ownOrder is set from `value` and a populated queue ONLY — deliberately NOT gated on playsOnce. The page's
+      // push (EnginePlayer.libraryChanged) writes the list, then `shuffle`, then `playsOnce` (its `once` flag is the
+      // Discover-shuffle flag, false while the listener plays from a saved list or an album). Gating on playsOnce read
+      // it a push behind the shell's own write, so ownOrder stayed false at the toggle, listOrdered then flipped true
+      // on a later push, and the queue played the page's list order again: every toggle drew nothing the listener
+      // could see. Without the gate the draw the toggle made always stands while shuffle is on.
+      ownOrder = value && items.isNotEmpty()
       // Toggling the mode is not a new round: songs already played this round stay played.
       rebuildOrder()
     }

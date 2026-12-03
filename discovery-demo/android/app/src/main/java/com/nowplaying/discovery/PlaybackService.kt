@@ -182,6 +182,9 @@ class PlaybackService : MediaLibraryService() {
   /** CAR-PICK-ON-PLAYER-001 / CAR-PICK-LIST-001: the driver chose [listId] (a playlist, or one of the other choices) for [songId]. */
   private fun applyPick(listId: String, songId: String) {
     setPickFor(null)
+    // CAR-HEART-EXPLICIT-001: only an explicit like fills the heart. The press that OPENED this picker no
+    // longer stars the song, so a pick that really saves it — a playlist, or the car's own new one — is the
+    // explicit like, and [CANCEL] (the way back) and [UNSTAR] never are. `pickSavesTheSong` is that rule.
     if (listId == CarPickList.UNSTAR && songId.isNotEmpty()) {
       CarFeedback.submit(songId, "unlike")
       tellDriver("Star removed")
@@ -190,13 +193,13 @@ class PlaybackService : MediaLibraryService() {
       // CAR-NO-DUP-LIST-001: a "Car picks" made since the picker opened that already holds the song takes it no twice.
       val picks = MediaHub.savedLists().firstOrNull { it.title == CarPickList.NEW_LIST_NAME }
       val already = picks != null && !CarPickList.mayAdd(picks.id, listsHolding(songId))
-      if (!already) CarFeedback.addToPlaylist(songId, listId)
+      if (!already) { CarFeedback.submit(songId, "like"); CarFeedback.addToPlaylist(songId, listId) }
       tellDriver(CarPickList.added(CarPickList.NEW_LIST_NAME, already))
-    } else if (listId.isNotEmpty() && listId != CarPickList.CANCEL && songId.isNotEmpty()) {
+    } else if (CarPickList.pickSavesTheSong(listId) && songId.isNotEmpty()) {
       val list = MediaHub.playlist(listId)
       // CAR-NO-DUP-LIST-001: checked again at the add, so a stale picker or a second tap never adds the song twice.
       val already = !CarPickList.mayAdd(listId, listsHolding(songId))
-      if (!already) CarFeedback.addToPlaylist(songId, listId)
+      if (!already) { CarFeedback.submit(songId, "like"); CarFeedback.addToPlaylist(songId, listId) }
       tellDriver(CarPickList.added(list?.title ?: "the playlist", already))
     }
     refreshCarButtons()
@@ -1054,10 +1057,10 @@ class PlaybackService : MediaLibraryService() {
       args: Bundle,
     ): ListenableFuture<SessionResult> {
       if (customCommand.customAction == ACTION_STAR_TO_PLAYLIST) {
-        // CAR-CONTROLS-001: star the song on that row (never un-star it) and open the picker for it.
+        // CAR-CONTROLS-001 / CAR-HEART-EXPLICIT-001: the row's star opens the picker for the song. Only a pick
+        // that saves it fills the heart (CAR-HEART-EXPLICIT-001), so this press itself must not star it.
         val song = rowSong(args.getString(MediaConstants.EXTRA_KEY_MEDIA_ID))
           ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
-        if (!CarFeedback.state(song.id).first) { CarFeedback.submit(song.id, "like"); moodNudge(song.id, "like") }
         refreshCarButtons()
         val open = Bundle().apply { putString(RESULT_BROWSE_NODE, "$ADD_TO_PREFIX${Uri.encode(song.id)}") }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, open))
@@ -1075,9 +1078,9 @@ class PlaybackService : MediaLibraryService() {
             val song = MediaHub.radioSong
             if (song == null) tellDriver("No song has been identified on this station yet.")
             else {
-              // CAR-HEART-ALWAYS-001: the heart always brings the picker; it no longer takes a star off by itself.
+              // CAR-HEART-ALWAYS-001 / CAR-HEART-EXPLICIT-001: the heart always brings the picker, and the press
+              // itself stars nothing — only a pick that saves the song does.
               val starredBefore = CarFeedback.state(song.id).first
-              if (!starredBefore) CarFeedback.submit(song.id, "like")
               pickUnstar = starredBefore
               // CAR-PICK-LIST-001: in the car the playlists come as a list in place of the player, radio included.
               val asList = picksFromList(session, controller)
@@ -1106,17 +1109,17 @@ class PlaybackService : MediaLibraryService() {
           val id = currentSongId() ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
           // CAR-HEART-ALWAYS-001 (owner, 2026-11-23): "hearting a song doesnt bring up the playlist sub menu like
           // desired". The heart always brings the picker: a song already starred keeps its star and gets the same
-          // choices plus "Remove star". Only a song the car cannot name (nothing to add) still toggles.
+          // choices plus "Remove star". CAR-HEART-EXPLICIT-001 (owner, 2026-12-03): but the press itself stars
+          // nothing — the listener only opened the choices — so pressing the way back out of the picker leaves the
+          // heart as it was, not newly filled. Only a pick that saves the song does.
           val starredBefore = CarFeedback.state(id).first
           val picking = MediaHub.findSong(id) != null
-          if (!starredBefore) CarFeedback.submit(id, "like") else if (!picking) CarFeedback.submit(id, "unlike")
           pickUnstar = starredBefore
           // CAR-PICK-LIST-001: in the car the playlists come as a list in place of the player. Anywhere else
           // (CAR-PICK-ON-PLAYER-001) they become the player's buttons, so say what to do, not where to go.
           val asList = picking && picksFromList(session, controller)
           setPickFor(if (picking) id else null, asList)
           if (picking && !asList) tellDriver(CarPickList.hint(MediaHub.findSong(id)?.title, pickChoices(id), starredBefore))
-          if (!starredBefore) moodNudge(id, "like")
         }
         // CAR-PICK-ON-PLAYER-001: one of those list buttons (or Cancel) was pressed.
         ACTION_PICK_LIST -> {

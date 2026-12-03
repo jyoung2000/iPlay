@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { engineSong } from './native-engine';
 import { sourceUrlFor } from './local-audio';
+import { streamableSource } from './stream-pick';
 import type { Track } from '../api';
 
 const track = (over: Partial<Track> = {}): Track =>
@@ -16,6 +17,7 @@ const track = (over: Partial<Track> = {}): Track =>
 
 const WATCH = 'https://music.youtube.com/watch?v=abcdefghijk';
 const DEEZER_PREVIEW = 'https://cdns-preview-9.dzcdn.net/stream/abcdef.mp3';
+const PREVIEW_ROUTE = '/api/preview/deezer/123';
 const SOUNDCLOUD = 'https://soundcloud.com/artist/track';
 
 describe('PLAY-STREAM-001: the source the page hands the engine', () => {
@@ -28,17 +30,27 @@ describe('PLAY-STREAM-001: the source the page hands the engine', () => {
     // The trap the owner hit: a resolved link only a browser could play (a preview CDN) left the engine
     // nothing to stream from, so a play press waited out the file download instead.
     expect(engineSong(track(), false, DEEZER_PREVIEW).source).toBe(WATCH);
+    expect(engineSong(track(), false, PREVIEW_ROUTE).source).toBe(WATCH);
   });
 
   it('keeps a link the engine can already stream, whatever platform found it', () => {
     expect(engineSong(track(), false, WATCH).source).toBe(WATCH);
     expect(engineSong(track(), false, SOUNDCLOUD).source).toBe(SOUNDCLOUD);
+    expect(engineSong(track(), true, WATCH).source).toBe(WATCH);
   });
 
-  it('never touches a ready file or an explicit preview clip', () => {
-    // ready=true means the page has a real playable source: a held file, a stream, or a preview clip.
-    expect(engineSong(track(), true, DEEZER_PREVIEW).source).toBe(DEEZER_PREVIEW);
-    expect(engineSong(track(), true, WATCH).source).toBe(WATCH);
+  it('never hands the engine a \u201cready\u201d link it cannot resolve (the preview trap)', () => {
+    // ready=true whenever the page has *a* playable source, and a preview clip is one — but the engine
+    // cannot open a preview clip or stream it, so it is NOT what the engine may be given. The owner's
+    // `iron veil|what a fucking joke|`: its full 3.06 MB download landed under the page's own link while
+    // the engine sat on the preview clip, waited on a key nothing wrote to, and skipped the song on.
+    expect(streamableSource(DEEZER_PREVIEW)).toBe(false);
+    expect(streamableSource(PREVIEW_ROUTE)).toBe(false);
+    expect(engineSong(track(), true, DEEZER_PREVIEW).source).toBe(WATCH);
+    expect(engineSong(track(), true, PREVIEW_ROUTE).source).toBe(WATCH);
+    // A track with no watch URL of its own is left with no source, never the preview clip it cannot use.
+    expect(engineSong(track({ provider: 'deezer', platform_id: 'p' }), true, DEEZER_PREVIEW).source).toBeNull();
+    expect(engineSong(track({ provider: 'apple', platform_id: 'p' }), true, PREVIEW_ROUTE).source).toBeNull();
   });
 
   it('leaves a track with no YouTube Music id alone', () => {
