@@ -101,3 +101,65 @@ describe('Find my next favorite with no starting song and an empty queue', () =>
     expect(String((out.body as { error?: string }).error ?? out.body['detail'] ?? '')).toMatch(/Nothing to go on yet/);
   });
 });
+
+describe('button-started background handoff', () => {
+  it('persists the intent across two LocalApi instances and resumes using the saved taste/star inputs', { timeout: 120_000 }, async () => {
+    const backend = new MemoryBackend();
+    const storeForUi = await Store.open(backend);
+    const ui = api(storeForUi);
+    await ui.handle('POST', '/api/fav-artists', { op: 'add', artist: { name: 'Summrs' } });
+    const started = await ui.handle('POST', '/api/recommend', {});
+    const oldJob = String((started.body as { job?: string }).job ?? '');
+    expect(oldJob).not.toBe('');
+    expect((await ui.handle('POST', '/api/jobs/pending', { job: oldJob })).status).toBe(200);
+
+    const storeForService = await Store.open(backend);
+    const service = api(storeForService);
+    const resumed = await service.handle('POST', '/api/jobs/pending/resume', {});
+    const serviceJob = String((resumed.body as { job?: string }).job ?? '');
+    expect(serviceJob).not.toBe('');
+    expect(serviceJob).not.toBe(oldJob);
+    const done = await runStarted(service, serviceJob);
+    expect(done.error).toBeFalsy();
+    expect(((await service.handle('GET', '/api/jobs/pending/current')).body as { result?: { discovery?: { added?: number } } }).result?.discovery?.added).toBeGreaterThan(0);
+    await service.handle('DELETE', '/api/jobs/pending/current');
+    expect(await service.handle('POST', '/api/jobs/pending/resume', {})).toMatchObject({ body: { job: null } });
+  });
+
+  it('keeps waiting for an already-running service job, then starts the saved pending run', { timeout: 120_000 }, async () => {
+    const backend = new MemoryBackend();
+    const storeForUi = await Store.open(backend);
+    const ui = api(storeForUi);
+    await ui.handle('POST', '/api/fav-artists', { op: 'add', artist: { name: 'Summrs' } });
+    const button = await ui.handle('POST', '/api/recommend', {});
+    const buttonId = String((button.body as { job?: string }).job ?? '');
+    expect(buttonId).not.toBe('');
+    await ui.handle('POST', '/api/jobs/pending', { job: buttonId });
+
+    const storeForService = await Store.open(backend);
+    const service = api(storeForService);
+    const active = await service.handle('POST', '/api/recommend', {});
+    const activeId = String((active.body as { job?: string }).job ?? '');
+    expect(activeId).not.toBe('');
+    // The active service job is already running. Resume must neither attach the button marker to it
+    // nor report it as the pending job; after it finishes, a retry starts the actual saved-seed run.
+    expect(await service.handle('POST', '/api/jobs/pending/resume', {})).toMatchObject({ body: { job: null, done: false } });
+    await runStarted(service, activeId);
+    const resumed = await service.handle('POST', '/api/jobs/pending/resume', {});
+    const resumedId = String((resumed.body as { job?: string }).job ?? '');
+    expect(resumedId).not.toBe('');
+    expect(resumedId).not.toBe(buttonId);
+    expect(resumedId).not.toBe(activeId);
+    const done = await runStarted(service, resumedId);
+    expect((done.result as { started_from?: string }).started_from).toMatch(/starred artists: Summrs/i);
+  });
+});
+
+async function runStarted(a: LocalApi, id: string) {
+  for (let i = 0; i < 400; i++) {
+    const state = (await a.handle('GET', `/api/jobs/${id}`)).body as { done: boolean; error?: string | null; result?: unknown };
+    if (state.done) return state;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('resumed discovery never finished');
+}

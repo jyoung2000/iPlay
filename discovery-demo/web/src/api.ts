@@ -761,11 +761,18 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
+  /** Keep a button-started Discover job alive for the Android playback service if its page closes. */
+  handoffDiscovery: (job: string) => call<{ job: string }>('/api/jobs/pending', { method: 'POST', body: json({ job }) }),
+  pendingDiscoveries: () => call<{ jobs: string[] }>('/api/jobs/pending'),
+  resumePendingDiscoveries: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/resume', { method: 'POST', body: json({}) }),
+  pendingDiscovery: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/current'),
+  finishDiscoveryHandoff: () => call<{ ok: boolean }>('/api/jobs/pending/current', { method: 'DELETE' }),
+  activeRecommend: (currentKey: string, signal?: AbortSignal) => call<{ job: string | null }>('/api/recommend/active', { method: 'POST', body: json({ current_key: currentKey }), signal }),
   similar: (track: Track) => call<{ job: string }>('/api/similar', { method: 'POST', body: json({ track }) }),
   /** NEXT-FAV-CUSTOM-001: Find my next favorite with chosen genres, artists, count, familiarity and era. */
   discoverCustom: (criteria: import('./engine/custom-discovery').CustomCriteria, exclude: string[]) =>
     call<{ job: string }>('/api/discover/custom', { method: 'POST', body: json({ criteria, exclude }) }),
-  job: (id: string, signal?: AbortSignal) => call<JobStatus>(`/api/jobs/${id}`, signal ? { signal } : {}),
+  job: (id: string, signal?: AbortSignal) => call<JobStatus>(`/api/jobs/${id}`, { ...(signal ? { signal } : {}) }),
   cancelJob: (id: string) => call<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   feedback: (kind: FeedbackKind, track: Track, extra: { event_id?: string; listened?: number; duration?: number; coverage?: number; medium?: string; session?: string; origin?: string; confidence?: number; /** RADIO-TASTE-001: the earlier, shorter report of this same radio listen. */ supersedes?: string } = {}) =>
     call<{ recorded?: boolean; duplicate?: boolean; removed?: number }>('/api/feedback', { method: 'POST', body: json({ kind, track, ...extra }) }),

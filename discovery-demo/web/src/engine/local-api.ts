@@ -158,6 +158,9 @@ const MOOD_DISCOVERY_AT = 'mood_discovery_at';
 const MOOD_DISCOVERY_EVERY_S = 600;
 /** AA-TOPUP-60-001: the distinct-first-play count at the last 60% top-up; a top-up needs a new first play after it. */
 const TOPUP_HEARD_AT = 'topup_heard_at';
+/** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
+const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
+const ACTIVE_DISCOVERY_EVERY_S = 300;
 const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
@@ -487,8 +490,18 @@ export class LocalApi {
         if (body?.['trigger'] === 'listening') await this.syncNetwork();
         return this.recommend(body ?? {});
       }
+      if (m === 'POST' && path === '/api/recommend/active') {
+        await this.syncNetwork();
+        return this.activeRecommend(String(body?.['current_key'] ?? ''));
+      }
       if (m === 'POST' && path === '/api/similar') return this.similar(body ?? {});
       if (m === 'POST' && path === '/api/discover/custom') return this.discoverCustom(body ?? {});
+      if (m === 'POST' && path === '/api/jobs/pending/resume') return await this.resumePendingJobs();
+      if (m === 'GET' && path === '/api/jobs/pending/current') return this.pendingJobStatus();
+      if (m === 'DELETE' && path === '/api/jobs/pending/current') return await this.clearCurrentPendingJob();
+
+      if (m === 'POST' && path === '/api/jobs/pending') return await this.trackPendingJob(String(body?.['job'] ?? ''));
+      if (m === 'GET' && path === '/api/jobs/pending') return this.pendingJobs();
       const job = /^\/api\/jobs\/([A-Za-z0-9]+)$/.exec(path);
       if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!);
       if (m === 'GET' && path === '/api/export') {
@@ -2265,8 +2278,95 @@ export class LocalApi {
     return ok({ job: j.id, phase: j.phase, progress: j.progress, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
 
+  private async trackPendingJob(id: string): Promise<LocalResponse> {
+    if (!/^[A-Za-z0-9]{1,80}$/.test(id)) return fail(400, 'Invalid discovery job id.');
+    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
+    if (!pending.includes(id)) await this.store.put('pending_discovery_jobs', [...pending, id].slice(-8));
+    return ok({ job: id });
+  }
+
+  private async resumePendingJobs(): Promise<LocalResponse> {
+    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
+    if (!pending.length) return ok({ job: null });
+    const resumedJobs = this.store.get<Record<string, string>>('pending_discovery_resumed') ?? {};
+    const id = pending.find((candidate) => !resumedJobs[candidate]) ?? pending[pending.length - 1]!;
+    const resumedId = resumedJobs[id];
+    if (resumedId) {
+      const existing = this.jobs.get(resumedId);
+      if (existing && !existing.done) return this.jobStatus(resumedId);
+      if (existing?.done) return this.jobStatus(resumedId);
+      return ok({ job: resumedId, done: true, error: null, result: this.store.get('last_result') ?? null });
+    }
+    const active = this.currentJob ? this.jobs.get(this.currentJob) : null;
+    if (active && !active.done) {
+      return ok({ job: null, done: false, reason: 'Another discovery is finishing before the pending run resumes.' });
+    }
+    const restarted = this.recommend({});
+    const newId = String((restarted.body as Dict)?.['job'] ?? '');
+    if (!newId) return restarted;
+    await this.store.putBatch([['pending_discovery_resumed', { ...resumedJobs, [id]: newId }]]);
+    return this.jobStatus(newId);
+  }
+
+  private forgetPendingJob(id: string): void {
+    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
+    if (pending.includes(id)) void this.store.put('pending_discovery_jobs', pending.filter((x) => x !== id));
+  }
+
+  private pendingJobs(): LocalResponse {
+    const ids = (this.store.get<string[]>('pending_discovery_jobs') ?? []).filter((id) => this.jobs.has(id));
+    return ok({ jobs: ids });
+  }
+
+  private pendingJobStatus(): LocalResponse {
+    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
+    const id = pending[pending.length - 1];
+    if (!id) return ok({ job: null, done: true });
+    const resumed = this.store.get<Record<string, string>>('pending_discovery_resumed')?.[id];
+    if (!resumed) return ok({ job: null, done: false });
+    return this.jobs.has(resumed) ? this.jobStatus(resumed) : ok({ job: resumed, done: true, error: null, result: this.store.get('last_result') ?? null });
+  }
+
+  private async clearCurrentPendingJob(): Promise<LocalResponse> {
+    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
+    const id = pending[pending.length - 1];
+    if (!id) return ok({ ok: true });
+    await this.store.putBatch([['pending_discovery_jobs', pending.filter((job) => job !== id)]]);
+    const resumed = { ...(this.store.get<Record<string, string>>('pending_discovery_resumed') ?? {}) };
+    const resumedId = resumed[id];
+    if (resumedId) this.jobs.get(resumedId)?.token.cancel('cancelled by you');
+    delete resumed[id];
+    await this.store.putBatch([['pending_discovery_resumed', resumed]]);
+    await this.store.flush();
+    return ok({ ok: true });
+  }
+
+  private async activeRecommend(currentKey: string): Promise<LocalResponse> {
+    const settings = this.settings();
+    if (settings['discover_while_listening'] === false) return ok({ job: null, reason: 'Discovery while listening is turned off.' });
+    const now = unixNow();
+    if (now - Number(this.store.get(ACTIVE_DISCOVERY_AT) ?? 0) < ACTIVE_DISCOVERY_EVERY_S) {
+      return ok({ job: null, reason: 'The active-listening discovery interval has not elapsed yet.' });
+    }
+    if (!currentKey || currentKey.includes('/') || currentKey.startsWith('radio:')) return ok({ job: null, reason: 'The current item is not in the Discover queue.' });
+    const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+    const track = items.find((item) => item.track?.['key'] === currentKey)?.track;
+    if (!track) return ok({ job: null, reason: 'The current song is not in the Discover queue.' });
+    const existing = this.currentJob ? this.jobs.get(this.currentJob) : null;
+    if (existing && !existing.done) return ok({ job: null, reason: 'Discovery is already running.' });
+    const seeds = [track, ...(this.store.seeds() as Dict[]).filter((seed) => seed['key'] !== currentKey)];
+    const job = new Job(newId());
+    this.jobs.set(job.id, job);
+    this.currentJob = job.id;
+    for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
+    void this.runJob(job, seeds, settings, 'listening', 'background');
+    await this.store.put(ACTIVE_DISCOVERY_AT, now);
+    return ok({ job: job.id });
+  }
+
   private cancelJob(id: string): LocalResponse {
     this.jobs.get(id)?.token.cancel('cancelled by you');
+    this.forgetPendingJob(id);
     return ok({ ok: true });
   }
 

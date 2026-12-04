@@ -11,15 +11,22 @@
  */
 import type { Track } from '../api';
 import { listenFromEvent, type EngineEvent } from './native-engine';
+import { ActiveDiscoveryTicker } from './active-discovery';
 
 export interface ListeningDeps<S extends { id: string } = { id: string; [k: string]: unknown }> {
   findTrack(key: string): Promise<Track | null> | Track | null;
   feedback(kind: 'complete' | 'skip' | 'partial', track: Track, extra: { event_id: string; listened: number; duration?: number; coverage: number; medium: string; origin: string; at?: number }): Promise<unknown>;
   recommend(o: { event_id: string; exclude: string[] }): Promise<{ job: string | null; reason?: string }>;
-  job(id: string): Promise<{ done: boolean; error?: string | null }>;
+  job(id: string): Promise<{ done: boolean; error?: string | null; result?: { discovery?: { added?: number } } | null }>;
   last(): Promise<{ items: { track: Track }[] } | null>;
   song(t: Track): S;
   append(songs: S[]): void;
+  /** Append results from a job the page started before it closed. */
+  pendingJob?: () => Promise<{ job: string | null; done: boolean; reason?: string; error?: string | null; result?: { items?: { track: Track }[]; discovery?: { added?: number } } | null }>;
+  resumePending?: () => Promise<{ job: string | null; done?: boolean; reason?: string; error?: string | null; result?: { items?: { track: Track }[]; discovery?: { added?: number } } | null }>;
+  acknowledgePending?: () => Promise<unknown>;
+  activeRecommend?: (currentKey: string) => Promise<{ job: string | null }>;
+  cancelJob?: (id: string) => Promise<unknown>;
   wait(ms: number): Promise<void>;
 }
 
@@ -42,6 +49,11 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
   private readonly seen = new Set<string>();
   private chain: Promise<void> = Promise.resolve();
   private topping = false;
+  private adopting = false;
+  private pendingPoll = false;
+  private adoptedJob: string | null = null;
+  private latestState: Record<string, unknown> | null = null;
+  private readonly ticker = new ActiveDiscoveryTicker((currentKey, isCurrent, signal) => this.activeTopUp(currentKey, isCurrent, signal));
 
   constructor(private readonly d: ListeningDeps<S>) {}
 
@@ -53,10 +65,15 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     } catch {
       return;
     }
-    if (!o || typeof o !== 'object' || o['pageLive'] !== false) return;
+    if (!o || typeof o !== 'object') return;
+    this.latestState = o;
+    this.ticker.update(o);
+    if (o['pageLive'] !== false) return;
+    const playing = o['playing'] === true;
+    const mediaId = typeof o['mediaId'] === 'string' ? (o['mediaId'] as string) : '';
+    if (playing && !mediaId.includes('/') && !mediaId.startsWith('radio:')) this.adoptPending();
     const ev = o['event'] as Event | undefined;
     if (!ev || typeof ev.seq !== 'number' || !ev.from || typeof ev.from.id !== 'string' || !ev.from.id) return;
-    const mediaId = typeof o['mediaId'] === 'string' ? (o['mediaId'] as string) : '';
     if (mediaId.includes('/') || ev.from.id.includes('/')) return;
     const mark = `${ev.seq}:${ev.at ?? ''}:${ev.from.id}`;
     if (this.seen.has(mark)) return;
@@ -69,6 +86,8 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
   idle(): Promise<void> {
     return this.chain;
   }
+
+  dispose(): void { this.ticker.dispose(); }
 
   private async handle(ev: Event): Promise<void> {
     const listen = listenFromEvent(ev);
@@ -107,6 +126,80 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
       if (fresh.length) this.d.append(fresh.map((t) => this.d.song(t)));
     } finally {
       this.topping = false;
+    }
+  }
+
+  private adoptPending(): void {
+    if (!this.d.pendingJob || this.adopting || this.topping) return;
+    this.adopting = true;
+    this.chain = this.chain.then(async () => {
+      const current = await this.d.pendingJob?.();
+      if (!this.isLiveDiscover() || !current) return;
+      if (!current.job) {
+        const resumed = await this.d.resumePending?.();
+        if (resumed?.job || resumed?.reason) this.schedulePendingPoll();
+        return;
+      }
+      if (current.job === this.adoptedJob) return;
+      if (!current.done) { this.schedulePendingPoll(); return; }
+      this.adoptedJob = current.job;
+      try {
+        if (current.error || !current.result?.items) return;
+        const addedRaw = Number(current.result.discovery?.added);
+        const added = Number.isFinite(addedRaw) ? Math.max(0, Math.min(current.result.items.length, Math.trunc(addedRaw))) : 0;
+        const fresh = current.result.items.slice(-added).map((item) => item.track).filter((track) => track?.key);
+        if (fresh.length && this.isLiveDiscover()) this.d.append(fresh.map((track) => this.d.song(track)));
+      } finally {
+        await this.d.acknowledgePending?.();
+      }
+    }).catch(() => undefined).finally(() => { this.adopting = false; });
+  }
+
+  private schedulePendingPoll(): void {
+    if (this.pendingPoll || !this.isLiveDiscover()) return;
+    this.pendingPoll = true;
+    void this.d.wait(POLL_MS).then(async () => {
+      this.pendingPoll = false;
+      if (!this.isLiveDiscover()) return;
+      const current = await this.d.pendingJob?.();
+      if (current?.job && current.done) this.adoptPending();
+      else if (!current?.job) {
+        const resumed = await this.d.resumePending?.();
+        if (resumed?.job || resumed?.reason) this.schedulePendingPoll();
+      } else this.schedulePendingPoll();
+    }).catch(() => { this.pendingPoll = false; });
+  }
+
+  private isLiveDiscover(): boolean {
+    return this.latestState?.['pageLive'] === false && this.latestState?.['playing'] === true && typeof this.latestState?.['mediaId'] === 'string' &&
+      !(this.latestState['mediaId'] as string).includes('/') && !(this.latestState['mediaId'] as string).startsWith('radio:');
+  }
+
+  private async activeTopUp(currentKey: string, isCurrent: () => boolean, signal: AbortSignal): Promise<void> {
+    if (!this.isLiveDiscover() || !isCurrent() || !this.d.activeRecommend) return;
+    const started = await this.d.activeRecommend(currentKey);
+    if (!started.job) return;
+    const cancel = () => { void this.d.cancelJob?.(started.job!); };
+    signal.addEventListener('abort', cancel, { once: true });
+    const before = new Set(((await this.d.last())?.items ?? []).map((item) => item.track.key));
+    const until = Date.now() + JOB_WAIT_MS;
+    try {
+      for (;;) {
+        if (!isCurrent() || !this.isLiveDiscover()) { cancel(); return; }
+        const status = await this.d.job(started.job);
+        if (status.done) {
+          if (status.error) return;
+          const last = await this.d.last();
+          const added = Math.max(0, Math.min(last?.items.length ?? 0, Math.trunc(Number(status.result?.discovery?.added ?? 0))));
+          const fresh = (last?.items ?? []).slice(-added).map((item) => item.track).filter((track) => track?.key && !before.has(track.key));
+          if (fresh.length && isCurrent() && this.isLiveDiscover()) this.d.append(fresh.map((track) => this.d.song(track)));
+          return;
+        }
+        if (Date.now() > until) return;
+        await this.d.wait(POLL_MS);
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel);
     }
   }
 }

@@ -133,6 +133,13 @@ async function startService(n: FullBridge): Promise<void> {
       feedback: (kind, t, extra) => api.feedback(kind, t, extra),
       recommend: (o) => api.recommend(o),
       job: (id) => api.job(id),
+      pendingJob: async () => {
+        return api.pendingDiscovery();
+      },
+      resumePending: () => api.resumePendingDiscoveries(),
+      acknowledgePending: () => api.finishDiscoveryHandoff(),
+      activeRecommend: (currentKey) => api.activeRecommend(currentKey),
+      cancelJob: (id) => api.cancelJob(id),
       last: () => api.last().catch(() => null),
       song: carSong,
       append: pushQueueTopUp,

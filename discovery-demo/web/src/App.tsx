@@ -34,7 +34,8 @@ import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { captureRows, moodMovable, pinNext, placeMood, playMoodMove } from './engine/mood-apply';
 import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
 import { MAX_ARTIST_RUN } from './engine/artist-variety';
-import { phoneWait } from './engine/native-http';
+import { isNative, phoneWait } from './engine/native-http';
+import { ActiveDiscoveryTicker } from './engine/active-discovery';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
@@ -458,7 +459,10 @@ export function App() {
       const { job: id, reason } = await api.recommend();
       discoveryStarting.current = false;
       setStartingDiscovery(false);
-      if (id) await follow(id);
+      if (id) {
+        if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
+        await follow(id);
+      }
       else { setJob(null); if (reason) setRunErr(reason); }
     } catch (e) {
       discoveryStarting.current = false;
@@ -561,7 +565,12 @@ export function App() {
   };
 
   const cancel = () => {
-    if (jobRef.current) void api.cancelJob(jobRef.current).catch(() => undefined);
+    const id = jobRef.current;
+    if (!id) return;
+    void api.cancelJob(id).catch(() => undefined);
+    void api.finishDiscoveryHandoff().catch(() => undefined);
+    jobRef.current = null;
+    setJob(null);
   };
 
   /** Empty the song list (starting songs + queue). Taste, history and settings stay. */
@@ -1091,6 +1100,43 @@ export function App() {
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
   const [songPlaying, setSongPlaying] = useState(false);
+  const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
+  useEffect(() => {
+    if (!downloadsAvailable() || mediaNativeAvailable()) return;
+    const ticker = new ActiveDiscoveryTicker(async (currentKey, isCurrent, signal) => {
+      if (!isCurrent()) return;
+      const before = new Set(((await api.last().catch(() => null))?.items ?? []).map((item) => item.track.key));
+      const started = await api.activeRecommend(currentKey);
+      if (!started.job) return;
+      const cancel = () => { void api.cancelJob(started.job!).catch(() => undefined); };
+      if (!isCurrent()) { cancel(); return; }
+      signal.addEventListener('abort', cancel, { once: true });
+      const until = Date.now() + 240_000;
+      try {
+        for (;;) {
+          if (!isCurrent()) { cancel(); return; }
+          const status = await api.job(started.job, signal);
+          if (status.done) {
+            if (status.error) return;
+            const latest = await api.last().catch(() => null);
+            const added = Math.max(0, Math.trunc(Number((status.result as unknown as { discovery?: { added?: number } } | null)?.discovery?.added ?? 0)));
+            const fresh = (latest?.items ?? []).slice(-added).filter((item) => !before.has(item.track.key));
+            if (latest && fresh.length && isCurrent()) setResult(latest);
+            return;
+          }
+          if (Date.now() > until) return;
+          await phoneWait(1500);
+        }
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    });
+    activeDiscoveryTicker.current = ticker;
+    return () => { ticker.dispose(); activeDiscoveryTicker.current = null; };
+  }, []);
+  useEffect(() => {
+    activeDiscoveryTicker.current?.update({ playing: songPlaying, pageLive: false, mediaId: playingKey ?? '' });
+  }, [songPlaying, playingKey]);
   // SESSION-RESET-001: play counts per listening session, and the stop marker that starts the next one.
   const [plays, setPlays] = useState<Record<string, number>>(() => readPlays(localStorage));
   const sessionReady = useRef(false);

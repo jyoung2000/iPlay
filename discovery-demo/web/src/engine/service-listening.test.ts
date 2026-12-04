@@ -21,7 +21,7 @@ function deps(over: Partial<ListeningDeps> = {}) {
     recommend: vi.fn(async () => ({ job: 'j1' })),
     job: vi.fn(async () => {
       queue = [...queue, 'n1', 'n2', 'n3'];
-      return { done: true, error: null };
+      return { done: true, error: null, result: { discovery: { added: 3 } } };
     }),
     last: async () => ({ items: queue.map((k) => ({ track: track(k) })) }),
     song: (t) => ({ id: t.key, title: t.title }),
@@ -110,6 +110,68 @@ describe('it stays out of the way', () => {
     await s.idle();
     await settle();
     expect(d.appended).toEqual([['n1', 'n2', 'n3']]);
+  });
+});
+
+describe('handoff from Find my next favorite when the phone UI closes', () => {
+  it('appends only the new rows of a completed button job, once', async () => {
+    const current = track('k1');
+    const fresh = track('n1');
+    const pendingJob = vi.fn(async () => ({
+      job: 'button-job', done: true, error: null,
+      result: { items: [{ track: current }, { track: fresh }], discovery: { added: 1 } },
+    }));
+    const d = deps({ pendingJob });
+    const s = new ServiceListening(d);
+    s.onState(state({ playing: false }));
+    await s.idle();
+    expect(d.appended).toEqual([]);
+    s.onState(state({}));
+    await s.idle();
+    expect(d.appended).toEqual([['n1']]);
+    s.onState(state({ positionMs: 1000 }));
+    await s.idle();
+    expect(d.appended).toEqual([['n1']]);
+    expect(pendingJob.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('waits for an active service discovery to finish, then resumes and appends only the pending run', async () => {
+    const current = track('k1');
+    const fresh = track('button-new');
+    let waits = 0;
+    let resumed = false;
+    const pendingJob = vi.fn(async () => resumed
+      ? { job: 'button-service-job', done: true, result: { items: [{ track: current }, { track: fresh }], discovery: { added: 1 } } }
+      : { job: null, done: false });
+    const resumePending = vi.fn(async () => { resumed = true; return { job: null, done: false, reason: 'Another discovery is finishing.' }; });
+    const d = deps({ pendingJob, resumePending, wait: async () => { waits++; await new Promise((resolve) => setTimeout(resolve, 1)); } });
+    const s = new ServiceListening(d);
+    s.onState(state({}));
+    await s.idle();
+    for (let i = 0; i < 10 && !d.appended.length; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      await s.idle();
+    }
+    expect(waits).toBeGreaterThanOrEqual(1);
+    expect(resumePending).toHaveBeenCalledTimes(1);
+    expect(d.appended).toEqual([['button-new']]);
+    s.dispose();
+  });
+
+  it('does not append unfinished, failed, non-Discover, or empty results', async () => {
+    const append = vi.fn();
+    const pendingJob = vi.fn()
+      .mockResolvedValueOnce({ job: 'unfinished', done: false })
+      .mockResolvedValueOnce({ job: 'failed', done: true, error: 'offline', result: { items: [{ track: track('n2') }], discovery: { added: 1 } } })
+      .mockResolvedValueOnce({ job: 'empty', done: true, result: { items: [], discovery: { added: 0 } } });
+    const d = deps({ pendingJob, append });
+    const s = new ServiceListening(d);
+    s.onState(state({})); await s.idle();
+    s.onState(state({ positionMs: 2000 })); await s.idle();
+    s.onState(state({ positionMs: 3000 })); await s.idle();
+    s.onState(state({ mediaId: 'playlist/a/track/b' })); await s.idle();
+    expect(append).not.toHaveBeenCalled();
+    expect(pendingJob.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });
 
