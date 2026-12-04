@@ -3,7 +3,7 @@
 // No server, no Python, no uv. The page is served from the app's own files over an https origin (so
 // wasm, ES modules and YouTube's embed behave as in the APK); music-service requests go through the
 // guarded bridge in bridge.cjs; storage is IndexedDB in the app's profile.
-const { app, BrowserWindow, ipcMain, protocol, net, shell, session, dialog, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, protocol, net, shell, session, dialog, powerSaveBlocker } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -42,6 +42,8 @@ if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', brandFo
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
+let tray = null;
+let quitting = false;
 
 const TOOLS = app.isPackaged ? path.join(process.resourcesPath, 'tools') : path.join(__dirname, '..', '.data', 'tools');
 const radio = require('./radio.cjs').createRadio({ toolsDir: TOOLS, favouritesPath: path.join(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('userData'), 'radio-stations.json'),
@@ -187,6 +189,9 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
   });
   win.removeMenu();
+  win.on('close', (event) => {
+    if (!quitting) { event.preventDefault(); win.hide(); }
+  });
   win.webContents.on('render-process-gone', () => {
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
   });
@@ -205,6 +210,26 @@ function createWindow() {
     }
   });
   void win.loadURL(`https://${APP_HOST}/index.html`);
+}
+
+function showWindow() {
+  if (!win) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createTray() {
+  if (tray) return;
+  const iconPath = app.isPackaged ? path.join(process.resourcesPath, 'launcher', 'jplay.ico') : path.join(__dirname, '..', 'launcher', 'jplay.ico');
+  tray = new Tray(nativeImage.createFromPath(iconPath));
+  tray.setToolTip('jPlay');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open jPlay', click: showWindow },
+    { type: 'separator' },
+    { label: 'Quit jPlay', click: () => { quitting = true; tray?.destroy(); tray = null; app.quit(); } },
+  ]));
+  tray.on('double-click', showWindow);
 }
 
 async function serveLocalAudio(req, sourceUrl) {
@@ -302,14 +327,11 @@ app.whenReady().then(() => {
     if (!headers.Referer && !headers.referer) headers.Referer = `https://${APP_HOST}/`;
     cb({ requestHeaders: headers });
   });
+  createTray();
   createWindow();
-  app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
+  app.on('activate', showWindow);
 });
 
-app.on('second-instance', () => {
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
-});
-app.on('window-all-closed', () => app.quit());
+app.on('second-instance', showWindow);
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (quitting) app.quit(); });

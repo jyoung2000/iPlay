@@ -34,3 +34,12 @@ test('the update keeps the library: the profile folder is moved to jPlay before 
   assert.match(main, /hasSwitch\('user-data-dir'\) \? \{ rename: \(\) => \{ throw/);
   assert.doesNotMatch(main, /Airwave Discovery/);
 });
+
+test('closing to tray keeps the window alive; opening restores it and tray Quit exits explicitly', () => {
+  assert.match(main, /new Tray\(nativeImage\.createFromPath\(iconPath\)\)/);
+  assert.match(main, /label: 'Open jPlay', click: showWindow/);
+  assert.match(main, /label: 'Quit jPlay', click: \(\) => \{ quitting = true; tray\?\.destroy\(\); tray = null; app\.quit\(\); \}/);
+  assert.match(main, /if \(!quitting\) \{ event\.preventDefault\(\); win\.hide\(\); \}/);
+  assert.match(main, /app\.on\('window-all-closed', \(\) => \{ if \(quitting\) app\.quit\(\); \}\)/);
+  assert.match(main, /app\.on\('before-quit', \(\) => \{ quitting = true; \}\)/);
+});
