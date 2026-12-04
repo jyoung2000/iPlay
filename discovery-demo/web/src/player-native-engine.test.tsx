@@ -521,6 +521,52 @@ it('hands the native decoder the actual Apple clip after a known YouTube id is a
   await settle();
   await report({ id: playing.track.key, waiting: true, playing: false, sourceFailure: { id: playing.track.key, url: rejected, reason: 'age_verification', sequence: 1 } });
   await settle(); await settle();
-  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: playing.track.key, source: clip } });
+  expect(ops('load').findLast((op) => (op['song'] as { source?: string }).source === clip)).toMatchObject({ play: true, song: { id: playing.track.key, source: clip } });
   expect(screen.getByRole('status').textContent).toContain('Preview from Apple Music');
+});
+
+it('does not send a catalogue preview while a full recording is still a viable source', async () => {
+  const playing = song('walk-it-talk-it');
+  playing.playback = { ...playing.playback, preview: 'https://cdns-preview.dzcdn.net/stream/preview.mp3' };
+  sourceHints.set(playing.track.key, SRC_ONE);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  expect(ops('load').map((x) => (x['song'] as { source?: string }).source)).not.toContain(playing.playback.preview);
+  expect(ops('load').at(-1)?.['song']).toMatchObject({ source: SRC_ONE });
+});
+
+
+it('pressing Play on a playing preview rechecks full sources and replaces it when found', async () => {
+  const playing = song('wake-playing-preview');
+  const clip = 'https://cdns-preview.dzcdn.net/stream/preview.mp3';
+  playing.playback = { ...playing.playback, preview: clip };
+  vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, source: 'none', preview: { url: clip, provider: 'deezer' } } as Awaited<ReturnType<typeof api.fullSong>>)
+    .mockResolvedValueOnce({ id: 'fullwake001', source: 'match' } as Awaited<ReturnType<typeof api.fullSong>>);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  await report({ id: playing.track.key, waiting: false, playing: true, playWhenReady: true });
+  await settle();
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+  await report({ id: playing.track.key, waiting: false, playing: false, playWhenReady: false });
+  await settle();
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  await settle(); await settle();
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, []);
+  expect(ops('load').at(-1)?.['song']).toMatchObject({ source: 'https://music.youtube.com/watch?v=fullwake001' });
+});
+
+it('pressing Play on a paused fallback preview rechecks full sources before replaying the clip', async () => {
+  const playing = song('wake-up-in-the-sky');
+  const clip = 'https://cdns-preview.dzcdn.net/stream/preview.mp3';
+  playing.playback = { ...playing.playback, preview: clip };
+  vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, source: 'none', preview: { url: clip, provider: 'deezer' } } as Awaited<ReturnType<typeof api.fullSong>>)
+    .mockResolvedValueOnce({ id: 'fullwake001', source: 'match' } as Awaited<ReturnType<typeof api.fullSong>>);
+  render(createElement(Player, { ...props, playing }));
+  await settle();
+  await report({ id: playing.track.key, playing: false, playWhenReady: false, waiting: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  await settle(); await settle();
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, []);
+  expect(ops('load').at(-1)?.['song']).toMatchObject({ source: 'https://music.youtube.com/watch?v=fullwake001' });
 });

@@ -267,6 +267,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const [replacement, setReplacement] = useState<{ key: string; url: string | null } | null>(null);
   // PREVIEW-FALLBACK-001: the public preview clip returned by a recovery pass that found no full song.
   const [recoveryPreview, setRecoveryPreview] = useState<{ key: string; url: string; provider: string } | null>(null);
+  const [recoveryResolved, setRecoveryResolved] = useState<{ key: string; url: string | null } | null>(null);
   const [found, setFound] = useState<{ key: string; id: string | null; url?: string; preview?: { url: string; provider: string } } | null>(null);
   // STREAM-DL-001: this song's stream from its source while its download runs (engine/stream-pick.ts).
   const [streamOf, setStreamOf] = useState<{ key: string; url: string | null; started: boolean; failed: boolean; hls?: boolean } | null>(null);
@@ -349,8 +350,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // PREVIEW-FALLBACK-001: in the installed apps a song that no platform holds in full would
   // otherwise be silent. Play its public preview clip instead — but only after the last-ditch
   // full-song attempt (`rescue`) has also come up empty, so a preview never pre-empts a recording.
-  const previewPick = previewBrowser ?? (canLocal && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
   const localSource = replacement?.key === key ? replacement.url : originalSource;
+  const recoveryFallback = recoveryResolved?.key === key && !recoveryResolved.url && recoveryPreview?.key === key;
+  const previewPick = previewBrowser ?? (canLocal && recoveryFallback ? previewSrc :
+    canLocal && !localSource && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
   const nextTrackForCache = upNext[0]?.track;
   const upcomingSource = nextTrackForCache?.provider === 'ytmusic' ? sourceUrlFor(nextTrackForCache.platform_id) : null;
   const localStatus = localSource ? localLibrary.status(localSource) : 'missing';
@@ -440,8 +443,13 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     void (dead.size <= 3 ? resolveQueueSourceDetailed(track, true, [...dead], terminalAge) : Promise.resolve({ url: null } as QueueSource)).then(({ url, preview }) => {
       if (!mounted.current || selectedRequest.current !== token) return;
       setReplacement({ key: track.key, url: url && !dead.has(url) ? url : null });
+      setRecoveryResolved({ key: track.key, url: url && !dead.has(url) ? url : null });
       setStreamOf(null);
-      if (url) setErr(null);
+      if (url && !dead.has(url)) {
+        setErr(null);
+        recoveryPlay.current = explicit ? true : null;
+        if (native) engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play: true, rev: engineRev() });
+      }
       // PREVIEW-FALLBACK-001: no platform holds this recording in full. Play its public preview clip
       // rather than dead-ending, so the song is heard (and is never confused with a full recording).
       if (!url && preview) {
@@ -452,7 +460,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         setLoading(false);
         setPaused(false);
         setErr(null);
-        engineSend({ op: 'play' });
+        if (native) engineSend({ op: 'load', song: engineSong(track, true, preview.url), positionMs: 0, play: true, rev: engineRev() });
+        else engineSend({ op: 'play' });
       }
       if (!url && !preview) {
         setLoading(false);
@@ -465,6 +474,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     }).catch(() => {
       if (mounted.current && selectedRequest.current === token) {
         setReplacement({ key: track.key, url: null });
+        setRecoveryResolved({ key: track.key, url: null });
         setLoading(false);
         setPaused(true);
         exhaustedRecovery.current = token;
@@ -504,7 +514,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     if (!playing || !needsLookup) return;
     let live = true;
     api
-      .fullSong(playing.track)
+      .fullSong(playing.track, canLocal)
       .then((r) => live && setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview }))
       .catch(() => live && setFound({ key: playing.track.key, id: null }));
     return () => {
@@ -828,11 +838,48 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mix, onDeck, nextKey, nextPreview, nextTrack, nextKnownId, repeatingThis, canLocal, libraryTick]);
 
+  const retryPreviewForFullSong = () => {
+    if (!playing || !previewPick || !canLocal) return;
+    const token = selectedRequest.current;
+    if (recovering.current === token) return;
+    recovering.current = token;
+    const track = playing.track;
+    const dead = [...(rejectedSources.current.get(track.key) ?? [])];
+    const avoidYouTube = Boolean(ageRejectedSources.current.get(track.key)?.size);
+    setLoading(true);
+    setErr(null);
+    const resumePreview = () => {
+      if (native) engineSend({ op: 'play' });
+      else {
+        resumeEngine();
+        void audio.current?.play().catch(() => setErr('This preview could not start.'));
+      }
+      setLoading(false);
+      setPaused(false);
+    };
+    void resolveQueueSourceDetailed(track, true, dead, avoidYouTube).then(({ url }) => {
+      if (!mounted.current || selectedRequest.current !== token) return;
+      if (!url || dead.includes(url)) { resumePreview(); return; }
+      recoveryPlay.current = true;
+      if (native) {
+        engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play: true, rev: engineRev() });
+      }
+      setReplacement({ key: track.key, url });
+      setRecoveryPreview(null);
+      setPaused(false);
+    }).catch(() => {
+      if (mounted.current && selectedRequest.current === token) resumePreview();
+    }).finally(() => { if (recovering.current === token) recovering.current = null; });
+  };
   const toggle = () => {
     // NATIVE-TAP-001: Pause must stop playback intent even while a file is opening/downloading.
     // A failed download may be retried on Play, never in place of a Pause command.
     if (native) {
       if (!playing) return;
+      if (shownPaused && mode === 'preview' && canLocal) {
+        retryPreviewForFullSong();
+        return;
+      }
       if (shownPaused && canLocal && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
         recoverSelected(localError ?? 'Source failed', true);
         return;
@@ -841,6 +888,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       engineSend({ op: shownPaused ? 'play' : 'pause' });
       setPaused(!shownPaused);
       setHeld((h) => h ? { ...h, paused: !shownPaused } : h);
+      return;
+    }
+    if (canLocal && mode === 'preview' && audio.current?.paused) {
+      retryPreviewForFullSong();
       return;
     }
     if (canLocal && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
@@ -1218,7 +1269,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // also watches for the file itself, because this page may be asleep when it lands.
   const heldNow = Boolean(src);
   useEffect(() => {
-    if (!native || !playing || !localSource) return;
+    if (!native || !playing || !localSource || recoveryResolved?.key === key) return;
     const st = engineState();
     if (st && st.id !== key) return;
     // A failed streaming lookup stops waiting, but its independent full-file download can still
@@ -1230,19 +1281,20 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     // the load with that link — without it the engine keeps the dead YouTube source it was given
     // before the recovery pass answered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, key, localSource, heldNow, previewPick]);
+  }, [native, key, localSource, heldNow, previewPick, recoveryResolved]);
   // PREVIEW-FALLBACK-001: when a track turns out to exist only as a public preview clip, hand the
   // engine that clip. Without this the phone keeps the age-gated YouTube source it was given before
   // the recovery pass answered, and the listener hears nothing at all.
   const previewSent = useRef<string | null>(null);
   useEffect(() => {
     if (!native || !playing) return;
-    if (mode !== 'preview' || !previewPick) return;
+    if (recovering.current === selectedRequest.current || (recoveryResolved?.key === key && recoveryResolved.url)) return;
+    if (mode !== 'preview' || !previewPick) { previewSent.current = null; return; }
     const tag = key + '|' + previewPick;
     if (previewSent.current === tag) return;
     previewSent.current = tag;
     engineSend({ op: 'load', song: engineSong(playing.track, true, previewPick), positionMs: 0, play: true, rev: engineRev() });
-  }, [native, playing, mode, previewPick, key]);
+  }, [native, playing, mode, previewPick, localSource, replacement, recoveryResolved, key]);
   // The engine's sound follows this app's controls: the EQ, the mixer, how much of each song plays
   // before it blends, and the volume.
   useEffect(() => {
