@@ -261,6 +261,24 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             Look for more songs once you finish one from your now playing queue and 3 or fewer unplayed ones are
             left. Pausing, seeking, skipping or replaying never starts a search on its own.
           </p>
+          {/* UNOFFICIAL-SONGS-001 (owner): off by default. On adds publicly available YouTube uploads of
+              unreleased songs, remixes and mashups related to the songs the listener likes; each is kept as
+              its own recording and plays that exact upload when chosen. */}
+          <label className="chk discovery-settings__toggle">
+            <input
+              type="checkbox"
+              checked={settings?.include_unofficial ?? false}
+              aria-describedby="unofficial-help"
+              onChange={(e) => onSettings({ include_unofficial: e.target.checked })}
+            />
+            <span className="box" aria-hidden="true" />
+            <span>Include unreleased songs, remixes and mashups</span>
+          </label>
+          <p className="note" id="unofficial-help">
+            Also look through publicly available YouTube uploads — unreleased tracks, remixes and mashups
+            related to the music you like. They are separate recordings, so choosing one plays that exact
+            upload and never replaces the original. Availability and labels vary, and a search may find none.
+          </p>
           <label className="chk discovery-settings__toggle">
             <input
               type="checkbox"

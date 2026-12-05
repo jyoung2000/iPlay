@@ -419,6 +419,17 @@ class YouTubeMusic(Provider):
 
         return self.cached(f"yt:search:{fold(q)}:{limit}", "search", 15 * 60, run)
 
+    def search_videos(self, q: str, limit: int = 15, meter=None, token=None) -> list[dict]:
+        """UNOFFICIAL-SONGS-001: YouTube's *videos* listing — user uploads, not the songs catalogue.
+        Only asked when the listener turns on unreleased songs, remixes and mashups. The results are
+        ordinary YouTube ids, so the shells download them exactly as they do a song. TypeScript twin:
+        web/src/engine/ytmusic.ts searchVideos."""
+        def run():
+            res = self._run(meter, lambda: self.yt.search(q, filter="videos", limit=limit))
+            return [self.to_track(x) for x in res if x.get("videoId")][:limit]
+
+        return self.cached(f"yt:videos:{fold(q)}:{limit}", "search", 15 * 60, run)
+
     def song(self, vid: str, meter=None, token=None) -> dict:
         def run():
             try:

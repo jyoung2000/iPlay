@@ -167,7 +167,7 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, prefer_explicit: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 60;
@@ -1627,7 +1627,7 @@ export class LocalApi {
       if (typeof value !== 'number' || !Number.isFinite(value)) return fail(400, `${key} must be a finite number`);
       cur[key] = Math.min(max, Math.max(min, value));
     }
-    for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue', 'prefer_explicit']) if (k in body) cur[k] = Boolean(body[k]);
+    for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue', 'prefer_explicit', 'include_unofficial']) if (k in body) cur[k] = Boolean(body[k]);
     if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
     // WP6: the mood plan's rollback switch ('v1' = the old order).
     if ('mood_plan' in body) cur['mood_plan'] = body['mood_plan'] === 'v1' ? 'v1' : 'v2';
@@ -2614,7 +2614,7 @@ export class LocalApi {
       const colours = this.moodColours(this.colourList(taste));
       if (colours.length) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, es.fresh, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true });
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, es.fresh, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).

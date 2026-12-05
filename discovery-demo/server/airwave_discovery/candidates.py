@@ -26,6 +26,7 @@ from .identity import fold, match_recordings, parse_title, split_artists
 from .net import BudgetExceeded, Cancelled, CancelToken, FetchError, Http, Meter
 from .providers import CURRENT_METER, Deezer, Provider, ProviderError, SoundCloud, YouTubeMusic, today
 from .store import Store
+from .unofficial import UNOFFICIAL_PER_QUERY, UNOFFICIAL_SEED_BUDGET, is_unofficial_candidate, unofficial_queries
 
 SOURCE_LABELS = {
     "ytmusic-related": "YouTube Music · You might also like",
@@ -37,6 +38,7 @@ SOURCE_LABELS = {
     "deezer-recent": "Deezer · recent releases",
     "deezer-genre-chart": "Deezer · genre chart (exploration)",
     "soundcloud-recommended": "SoundCloud · recommended",
+    "ytmusic-unofficial": "YouTube · unreleased, remixes and mashups",
 }
 
 
@@ -132,7 +134,7 @@ class Pipeline:
         return s
 
     # ---------------------------------------------------------------------------------------
-    def gather(self, job: Job, seeds: list[dict], profiles: dict[str, dict], cfg: EngineConfig, fresh: bool) -> tuple[list[dict], dict[str, set[str]]]:
+    def gather(self, job: Job, seeds: list[dict], profiles: dict[str, dict], cfg: EngineConfig, fresh: bool, include_unofficial: bool = False) -> tuple[list[dict], dict[str, set[str]]]:
         n = max(1, len(seeds))
         per_seed = max(6, math.ceil(cfg.per_source_cap / n))
         m = job.meter
@@ -178,6 +180,21 @@ class Pipeline:
             vid = profiles[s["key"]].get("ytm_vid")
             if vid:
                 tasks.append(("ytmusic-similar-artists", s["key"], lambda vid=vid: [("artist", a["name"]) for a in self.ytm.related(vid, m, job.token)["artists"]]))
+
+        # UNOFFICIAL-SONGS-001: only when the listener turns on "Include unreleased songs, remixes and
+        # mashups" do we ask YouTube's videos listing for uploads related to their starting songs. The
+        # work is bounded (a few seeds, two questions each, a small page) and, off, adds no task at all.
+        if include_unofficial:
+            for s in seeds[:UNOFFICIAL_SEED_BUDGET]:
+                for q in unofficial_queries(s):
+                    add("ytmusic-unofficial", s, lambda q=q: [
+                        # A user upload is not the catalogue's song, so it is asked for as a song
+                        # deliberately (the merge drops a "video"). Its own id is kept, so selecting it
+                        # plays that exact upload and never the original it was made from.
+                        ({**t, "kind": "song", "unofficial": True}, "unofficial", q)
+                        for t in self.ytm.search_videos(q, UNOFFICIAL_PER_QUERY, m, job.token)
+                        if is_unofficial_candidate(t, seeds)
+                    ])
 
         results: dict[str, dict[str, list]] = {}
 

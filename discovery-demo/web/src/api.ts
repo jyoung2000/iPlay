@@ -473,6 +473,13 @@ export interface Settings {
   mood_queue?: boolean;
   /** EXPLICIT-PREFER-001: play a song's explicit version when one exists (default off); clean only when none does. */
   prefer_explicit?: boolean;
+  /**
+   * UNOFFICIAL-SONGS-001: also include publicly available YouTube uploads of unreleased songs,
+   * remixes and mashups related to the songs the listener likes (default off). Each upload is kept
+   * as its own recording and, when chosen, plays that exact upload - never a substitute for the
+   * original.
+   */
+  include_unofficial?: boolean;
   /** WP6: the mood plan ('v2' default: follows without locking in; 'v1': the old order, the rollback switch). */
   mood_plan?: 'v1' | 'v2';
   /** 0.20.19: mood lead (option 1). On by default; false = off. */

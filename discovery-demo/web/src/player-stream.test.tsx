@@ -140,6 +140,28 @@ it('plays a song from its source while its download runs, through this page\u201
   expect(note()).toContain('equaliser');
 });
 
+it('does not start a paused deck when its download lands before the stream sounds', async () => {
+  const SRC = 'https://music.youtube.com/watch?v=keeptwo02';
+  sourceHints.set('three', SRC);
+  const view = render(createElement(Player, { ...props, playing: song('three') }));
+  await settle(); await settle();
+  expect(deckSrc()).toBe(streamAudioUrl(SRC));
+  const deck = view.container.querySelector('audio')!;
+  const play = vi.spyOn(deck, 'play');
+  const button = () => view.container.querySelector<HTMLButtonElement>('.tbtn--main')!;
+  await act(async () => { button().click(); }); // Pause before the stream has made a sound
+  expect(deck.paused, 'a tap during the fetch must not be dropped').toBe(true);
+  const attempts = play.mock.calls.length;
+  held.add(SRC);
+  await act(async () => { await localLibrary.refresh(SRC); });
+  await settle(); await settle();
+  expect(deckSrc()).toBe(LOCAL); // the answer arrived and re-armed the deck
+  expect(play.mock.calls.length, 'the file landing must not start a paused song').toBe(attempts);
+  expect(deck.paused).toBe(true);
+  await act(async () => { button().click(); });
+  expect(deck.paused).toBe(false);
+});
+
 it('keeps playing the stream when the download lands, rather than restarting the song', async () => {
   const SRC = 'https://music.youtube.com/watch?v=bbbbbbbbbbb';
   sourceHints.set('two', SRC);

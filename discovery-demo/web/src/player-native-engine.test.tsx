@@ -124,6 +124,47 @@ it('keeps Pause and Play responsive while a native full song is still loading', 
   expect(ops('play')).toHaveLength(1);
 });
 
+it('dispatches every tap in order across in-flight native reports, then yields to the car', async () => {
+  held.add(SRC_ONE); readyUrls.set('one', SRC_ONE);
+  render(createElement(Player, { ...props, upNext: Array.from({ length: 100 }, (_, i) => upNext(`q${i}`)[0]!), playing: song('one') }));
+  await settle();
+  await report({ playWhenReady: true }); // the engine is playing
+  const button = () => screen.getByRole('button', { name: /^(Play|Pause)$/ });
+  const timings: number[] = [];
+  let start = 0;
+  (window as unknown as { AirwaveNative: unknown }).AirwaveNative = { engine: (json: string) => { timings.push(performance.now() - start); sent.push(JSON.parse(json)); } };
+  const tap = () => { start = performance.now(); fireEvent.click(button()); };
+  const presses = () => sent.filter(c => c.op === 'pause' || c.op === 'play').map(c => c.op);
+  tap();
+  expect(presses()).toEqual(['pause']);
+  // The engine had already sampled its state before Pause reached it; that older report must not
+  // redraw the button as "playing", or the next tap would send a second Pause.
+  await report({ playWhenReady: true });
+  expect(button().getAttribute('aria-label')).toBe('Play');
+  tap();
+  expect(presses()).toEqual(['pause', 'play']);
+  await report({ playWhenReady: true }); // the engine caught up with Play
+  // A play/pause the engine (or the car) makes afterwards is its own; the next tap answers it.
+  await report({ playWhenReady: false });
+  expect(button().getAttribute('aria-label')).toBe('Play');
+  tap();
+  expect(presses().at(-1)).toBe('play');
+  console.info('Player click-to-native-bridge ms:', timings.map(v => v.toFixed(2)).join(', '));
+});
+
+it('preserves Pause when a slow native source replacement finishes', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.fullSong>>) => void;
+  sourceHints.set('one', SRC_ONE);
+  vi.mocked(api.fullSong).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ waiting: true, playing: false, sourceFailure: { id: 'one', url: SRC_ONE, reason: 'age_verification', sequence: 8 } });
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+  await act(async () => { finish({ id: 'alternate01', source: 'ytmusic' }); });
+  const replacement = ops('load').filter(c => (c['song'] as { source?: string }).source?.endsWith('alternate01'));
+  expect(replacement.map(c => c.play)).toEqual([false]);
+});
+
 it('opens a verified cached song without waiting for a second native file check', async () => {
   const source = 'https://music.youtube.com/watch?v=cachedfast1';
   readyUrls.set('cached-fast', source);

@@ -27,6 +27,7 @@ import * as G from './genres';
 import { cheapestFirst } from './queue-data-flow';
 
 import { walkCollaborators, collabSeedBudget, COLLAB_RUN_BUDGET } from './collab-walk';
+import { unofficialQueries, isUnofficialCandidate, UNOFFICIAL_SEED_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
 export interface Embedder {
   /** Trim, tempo and optionally the embedding for one decoded clip; may run on another thread. */
   analyse(
@@ -204,7 +205,7 @@ export class Pipeline {
     colour: { colours: Colour[]; cursor: number } = { colours: [], cursor: 0 },
     /** ARTIST-SIZE-001: an underground listener's run skips the genre charts, which list the biggest acts. */
     /** QUEUE-DATA-FLOW-001: `cheapFirst` asks the small sources before YouTube Music (a top-up on mobile data). */
-    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean } = {},
+    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean; includeUnofficial?: boolean } = {},
   ): Promise<{ cands: Dict[]; related: Map<string, Set<string>> }> {
     const n = Math.max(1, seeds.length);
     const perSeed = Math.max(6, Math.ceil(cfg.perSourceCap / n));
@@ -260,6 +261,29 @@ export class Pipeline {
         add('deezer-related-artists', s, () => this.relatedArtistTracks(dzArtist, k, job));
         add('deezer-recent', s, () => this.recent(dzArtist, fresh ? 6 : 3, cfg, job));
         add('deezer-collaborators', s, () => this.collaborators(dzArtist, job, collabShared));
+      }
+    }
+
+    // UNOFFICIAL-SONGS-001: only when the listener turns on "Include unreleased songs, remixes and
+    // mashups" do we ask YouTube's videos listing for uploads related to their starting songs. The
+    // work is bounded (a few seeds, two questions each, a small page) and, off, adds no task at all,
+    // so a default run makes exactly the requests it made before. The filter keeps only uploads that
+    // are recognisably one of the starting songs, so no unrelated video joins the queue.
+    if (opts.includeUnofficial) {
+      for (const s of seeds.slice(0, UNOFFICIAL_SEED_BUDGET)) {
+        for (const q of unofficialQueries(s as never)) {
+          add('ytmusic-unofficial', s, async () => {
+            job.token.check();
+            const found = (await this.ytm.searchVideos(q, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+            // A user upload is not the catalogue's song, so it is asked for as a song deliberately:
+            // the queue and the player would drop a `video`. Its own id is kept, so selecting it
+            // plays that exact upload and never the original it was made from.
+            const keep = found
+              .filter((t) => isUnofficialCandidate(t, seeds as never))
+              .map((t) => ({ ...t, kind: 'song', unofficial: true }));
+            return rel(keep, 'unofficial', q);
+          });
+        }
       }
     }
 

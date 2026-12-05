@@ -316,3 +316,12 @@ def test_run_job_ranks_with_the_chosen_batch_size(client, monkeypatch):
     appmod.run_job(job, s.store.seeds(), s.settings())
     assert got["queue_size"] == 7
     assert job.result["asked"] == 7  # and the number the UI reads back agrees
+
+
+def test_include_unofficial_defaults_off_and_persists(client):
+    """UNOFFICIAL-SONGS-001: the switch is off until the listener turns it on, and it sticks."""
+    assert client.get("/api/settings").json()["include_unofficial"] is False
+    assert client.put("/api/settings", json={"include_unofficial": True}).json()["include_unofficial"] is True
+    assert client.get("/api/settings").json()["include_unofficial"] is True
+    assert client.put("/api/settings", json={"include_unofficial": False}).json()["include_unofficial"] is False
+    assert client.get("/api/settings").json()["include_unofficial"] is False

@@ -1284,6 +1284,20 @@ a.push {
   border-radius: 14px;
   overflow: hidden;
 }
+/* TRANSPORT-FAST-001 (owner, 2026-12-05: "player controls have a bit a lag on them and they dont work
+   immediately when pressed ... like on youtube and spotify"). A real queue holds hundreds of rows, and
+   the player redraws its progress three times a second. Without paint isolation, anything that repaints
+   made the browser reconsider every row: measured on the packaged app with an isolated 300-row queue at
+   4x CPU throttle, a tap reached the audio in 195 ms (Pause) and up to 474 ms (Previous), with a 60 ms
+   frame gap; the same taps on a 30-row queue were 22-102 ms with 16.7 ms frames, and the tap itself
+   reaches the native bridge in about 3 ms, so the cost was all in the list. `contain: layout paint`
+   gives the list its own layout and paint box — a row's mark or the player's tick can no longer dirty
+   the whole page: 195 -> 82 ms and 60 -> 16.7 ms. Both lists already clip (overflow hidden/auto), so
+   nothing that was visible is cut off. */
+.recs,
+.tracks {
+  contain: layout paint;
+}
 .rec {
   /* SONG-CARD-001. Three bands, after Fable's .card/.card__top:
      1. the rank and artwork, with the title and artist levelled against them;

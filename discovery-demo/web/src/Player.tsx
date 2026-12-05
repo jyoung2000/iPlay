@@ -176,6 +176,34 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const meter = useRef(new ListenMeter());
   const [paused, setPaused] = useState(true);
   useEffect(() => { onPausedChange?.(paused); }, [paused]);
+  /**
+   * TRANSPORT-INTENT-001: what the listener last asked for, from the tap to the moment the engine
+   * confirms it. A native report is a snapshot the engine sampled BEFORE the command reached it; the
+   * page used to draw the pause flag from every one of them, so the button bounced back to "Pause"
+   * after a Pause tap and the next tap sent Play — a second tap that looked ignored. The listener's
+   * intent wins until a report agrees with it (or a beat passes, so a failed command still shows).
+   */
+  const transportIntent = useRef<{ play: boolean; at: number } | null>(null);
+  const told = (play: boolean) => { transportIntent.current = { play, at: performance.now() }; };
+  /**
+   * The press still waiting on the engine, or null once it has spoken (or a beat passed, so a command
+   * that never lands cannot wedge the button). A command the engine answered is forgotten, which is
+   * what lets the car's own play/pause take over afterwards.
+   */
+  const pendingPlay = () => {
+    const i = transportIntent.current;
+    if (!i) return null;
+    if (performance.now() - i.at >= 3000) { transportIntent.current = null; return null; }
+    return i.play;
+  };
+  const settled = (play: boolean) => { if (transportIntent.current?.play === play) transportIntent.current = null; };
+  /** What the listener wants now: their outstanding press, else what the engine last reported. */
+  const wantsPlay = () => { const p = pendingPlay(); return p === null ? !paused : p; };
+  /**
+   * For an answer that arrives after a lookup the listener did not start (a source being fetched, a
+   * download landing): play, unless a Pause was pressed while it was on its way.
+   */
+  const stillWanted = () => pendingPlay() !== false;
   const [cur, setCur] = useState(0);
   const [scrub, setScrub] = useState<{ key: string | null; value: number } | null>(null);
   const drag = useRef<{ pointer: number; key: string | null; changed: boolean } | null>(null);
@@ -222,6 +250,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   repeatRef.current = repeat;
   const onEndRef = useRef<(engineHeard?: number) => void | Promise<void>>(() => undefined);
   const key = playing?.track.key ?? null;
+  // A new song is a fresh play request: a pause left waiting on the previous one must not hold it back.
+  useEffect(() => { transportIntent.current = null; }, [key]);
   const keyRef = useRef(key);
   keyRef.current = key;
   /**
@@ -469,8 +499,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       setStreamOf(null);
       if (url && !dead.has(url)) {
         setErr(null);
-        recoveryPlay.current = explicit ? true : null;
-        if (native) engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play: true, rev: engineRev() });
+        // TRANSPORT-INTENT-001: the lookup can take seconds; a Pause pressed while it ran must not be
+        // overwritten by the found song starting itself.
+        const play = stillWanted();
+        recoveryPlay.current = explicit ? play : null;
+        if (native) engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play, rev: engineRev() });
       }
       // PREVIEW-FALLBACK-001: no platform holds this recording in full. Play its public preview clip
       // rather than dead-ending, so the song is heard (and is never confused with a full recording).
@@ -480,10 +513,13 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         if (videoId) setBadVideo(videoId);
         setRecoveryPreview({ key: track.key, url: preview.url, provider: preview.provider });
         setLoading(false);
-        setPaused(false);
+        // TRANSPORT-INTENT-001: this pass answers a lookup that can take seconds; a Pause pressed
+        // while it ran must not be undone by the clip starting itself.
+        const play = stillWanted();
+        setPaused(!play);
         setErr(null);
-        if (native) engineSend({ op: 'load', song: engineSong(track, true, preview.url), positionMs: 0, play: true, rev: engineRev() });
-        else engineSend({ op: 'play' });
+        if (native) engineSend({ op: 'load', song: engineSong(track, true, preview.url), positionMs: 0, play, rev: engineRev() });
+        else if (play) engineSend({ op: 'play' });
       }
       if (!url && !preview) {
         setLoading(false);
@@ -648,7 +684,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         // The engine already plays this song: it advanced or blended into it itself, or the app
         // reopened on it. Mirror it; reloading would restart it and throw away the overlap.
         resumeAtRef.current = null;
-        setPaused(!st.playWhenReady);
+        const pending = pendingPlay();
+        setPaused(pending !== null ? !pending : !st.playWhenReady);
         setLoading(st.buffering);
         setCur(st.positionMs / 1000);
         if (st.durationMs > 0) setDur(st.durationMs / 1000);
@@ -702,6 +739,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
           if (a.readyState >= 1) seekOnce();
           else a.addEventListener('loadedmetadata', seekOnce, { once: true });
         }
+        // TRANSPORT-INTENT-001: opening the source (a lookup of seconds) must not restart a song the
+        // listener paused while it ran. Only a press still waiting on the engine can hold it back; a
+        // fresh selection (which clears the press) always starts.
+        if (pendingPlay() === false) { setLoading(false); return; }
         a.play().catch(() => {
           // Autoplay can be refused; the user presses play. Not an error and not a skip.
           setLoading(false);
@@ -871,25 +912,29 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     const avoidYouTube = Boolean(ageRejectedSources.current.get(track.key)?.size);
     setLoading(true);
     setErr(null);
+    // TRANSPORT-INTENT-001: every answer here can arrive after the listener pressed Pause; the press
+    // governs, so a slow lookup never starts a song over a pause.
     const resumePreview = () => {
-      if (native) engineSend({ op: 'play' });
-      else {
+      const play = stillWanted();
+      if (native) { if (play) engineSend({ op: 'play' }); }
+      else if (play) {
         resumeEngine();
         void audio.current?.play().catch(() => setErr('This preview could not start.'));
       }
       setLoading(false);
-      setPaused(false);
+      setPaused(!play);
     };
     void resolveQueueSourceDetailed(track, true, dead, avoidYouTube).then(({ url }) => {
       if (!mounted.current || selectedRequest.current !== token) return;
       if (!url || dead.includes(url)) { resumePreview(); return; }
-      recoveryPlay.current = true;
+      const play = stillWanted();
+      recoveryPlay.current = play;
       if (native) {
-        engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play: true, rev: engineRev() });
+        engineSend({ op: 'load', song: engineSong(track, false, url), positionMs: 0, play, rev: engineRev() });
       }
       setReplacement({ key: track.key, url });
       setRecoveryPreview(null);
-      setPaused(false);
+      setPaused(!play);
     }).catch(() => {
       if (mounted.current && selectedRequest.current === token) resumePreview();
     }).finally(() => { if (recovering.current === token) recovering.current = null; });
@@ -907,10 +952,17 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         recoverSelected(localError ?? 'Source failed', true);
         return;
       }
-      recoveryPlay.current = shownPaused;
-      engineSend({ op: shownPaused ? 'play' : 'pause' });
-      setPaused(!shownPaused);
-      setHeld((h) => h ? { ...h, paused: !shownPaused } : h);
+      // TRANSPORT-INTENT-001: a press still on its way decides — not the last snapshot of the engine
+      // (which may have been taken before the previous press reached it, and made two taps send the
+      // same command). With none in flight, the tap flips what the listener can see, so Pause still
+      // stops the song that is actually sounding while the next one opens (PLAYER-TRUTH-001).
+      const pending = pendingPlay();
+      const play = pending !== null ? !pending : shownPaused;
+      told(play);
+      recoveryPlay.current = play;
+      engineSend({ op: play ? 'play' : 'pause' });
+      setPaused(!play);
+      setHeld((h) => h ? { ...h, paused: !play } : h);
       return;
     }
     if (canLocal && mode === 'preview' && audio.current?.paused) {
@@ -932,6 +984,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     if (!a || !src) return;
     // A browser only lets an AudioContext run from a gesture, and this is one.
     resumeEngine();
+    told(a.paused);
     if (a.paused) void a.play().catch(() => setErr('This preview could not start.'));
     else a.pause();
   };
@@ -1316,7 +1369,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     const tag = key + '|' + previewPick;
     if (previewSent.current === tag) return;
     previewSent.current = tag;
-    engineSend({ op: 'load', song: engineSong(playing.track, true, previewPick), positionMs: 0, play: true, rev: engineRev() });
+    engineSend({ op: 'load', song: engineSong(playing.track, true, previewPick), positionMs: 0, play: stillWanted(), rev: engineRev() });
   }, [native, playing, mode, previewPick, localSource, replacement, recoveryResolved, key]);
   // The engine's sound follows this app's controls: the EQ, the mixer, how much of each song plays
   // before it blends, and the volume.
@@ -1419,9 +1472,13 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       if (!st.id || st.id !== key) return;
       // PLAYER-TRUTH-001: until the chosen song sounds, show the song the listener is actually hearing.
       const before = soundingTrackRef.current;
+      const pending = pendingPlay();
       const h = heldOverKey(st, key, before?.key ?? null);
       if (h && before) {
-        setHeld({ track: before, cur: (st.soundingMs ?? 0) / 1000, dur: (st.soundingDurMs ?? 0) > 0 ? st.soundingDurMs! / 1000 : before.duration ?? 0, paused: !st.soundingPlaying });
+        // TRANSPORT-INTENT-001: the outgoing song's flag is the button's flag too, so a snapshot taken
+        // before the press reached the engine must not flip it back while that press is in flight.
+        const stale = pending !== null && st.soundingPlaying !== pending;
+        setHeld((prev) => ({ track: before, cur: (st.soundingMs ?? 0) / 1000, dur: (st.soundingDurMs ?? 0) > 0 ? st.soundingDurMs! / 1000 : before.duration ?? 0, paused: stale ? prev?.paused ?? !st.soundingPlaying : !st.soundingPlaying }));
         return;
       }
       setHeld((x) => (x ? null : x));
@@ -1430,7 +1487,12 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       const d = st.durationMs > 0 ? st.durationMs / 1000 : 0;
       // A song that played out shows Play, as the <audio> deck does; pressing it starts it again.
       const recoveryExhausted = exhaustedRecovery.current === selectedRequest.current;
-      setPaused(recoveryExhausted || !st.playWhenReady || st.ended);
+      // TRANSPORT-INTENT-001: a report the engine sampled before the press reached it must not redraw
+      // the button as the state the listener just left. The first report that agrees settles it.
+      if (pending === null || st.playWhenReady === pending) {
+        if (pending !== null) settled(pending);
+        setPaused(recoveryExhausted || !st.playWhenReady || st.ended);
+      }
       setLoading(st.buffering);
       if (!recoveryExhausted) setErr(st.error);
       if (d > 0) setDur(d);
