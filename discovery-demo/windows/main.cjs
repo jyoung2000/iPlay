@@ -3,7 +3,7 @@
 // No server, no Python, no uv. The page is served from the app's own files over an https origin (so
 // wasm, ES modules and YouTube's embed behave as in the APK); music-service requests go through the
 // guarded bridge in bridge.cjs; storage is IndexedDB in the app's profile.
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, protocol, net, shell, session, dialog, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, protocol, net, shell, session, dialog, powerSaveBlocker, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -13,6 +13,9 @@ const { createFolderImport } = require('./folder-import.cjs');
 const brandFolders = require('./brand-folders.cjs');
 const { createStreams } = require('./streams.cjs');
 const { createHls } = require('./hls.cjs');
+const { createCookieStore } = require('./yt-cookies.cjs');
+const { createYtdlp, jsRuntime } = require('./ytdlp-tools.cjs');
+const { openSignIn, clearSignInWindow } = require('./yt-sign-in.cjs');
 
 const APP_HOST = 'appassets.androidplatform.net';
 const ROOT = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'web', 'dist');
@@ -76,11 +79,34 @@ let downloads = null;
 // STREAM-DL-001: a chosen song plays from its source while its download runs.
 let streams = null;
 let hls = null;
-const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS }));
-const stream = () => (streams ||= createStreams({ toolsDir: TOOLS }));
+// YT-COOKIES-001: the listener's YouTube sign-in, sealed with Windows DPAPI (safeStorage) in the app's profile.
+let ytCookies = null;
+const cookieStore = () => {
+  if (ytCookies) return ytCookies;
+  if (!app.isReady() || !safeStorage.isEncryptionAvailable()) return null;
+  return (ytCookies = createCookieStore({
+    dir: path.join(app.getPath('userData'), 'youtube-sign-in'),
+    seal: { encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) },
+  }));
+};
+// YT-COOKIES-RUNTIME-001: a kept-current yt-dlp in the profile, and jPlay itself as signed-in runs' JavaScript runtime.
+let ytdlpTool = null;
+const ytdlp = () => (ytdlpTool ||= createYtdlp({
+  bundled: path.join(TOOLS, 'yt-dlp.exe'),
+  dir: path.join(app.getPath('userData'), 'tools'),
+  log: (m) => console.log(`[yt-dlp] ${m}`),
+})).path();
+// YT-SIGNIN-FAST-001: signed-in runs keep yt-dlp's cache of solved player challenges here.
+const JS = { ...jsRuntime(), cacheDir: path.join(app.getPath('userData'), 'yt-dlp-cache') };
+app.whenReady().then(() => { ytdlp(); setTimeout(() => void ytdlpTool.prepare(), 15_000); });
+const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
+const stream = () => (streams ||= createStreams({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
 const dl = () =>
   (downloads ||= createDownloads({
     toolsDir: TOOLS,
+    cookies: cookieStore,
+    ytdlp,
+    js: JS,
     streams: true,
     saveDir: savedMusicFolder(),
     libraryDir: musicHome(),
@@ -108,6 +134,14 @@ ipcMain.handle('aw:dl', async (event, json) => {
   if (!trusted(event)) return { error: 'Untrusted frame.' };
   try {
     const req = JSON.parse(json);
+    // YT-SIGNIN-001: YouTube's own sign-in in a private window; answers like a saved paste (status, never cookies).
+    if (req.op === 'yt-sign-in') {
+      const store = cookieStore();
+      if (!store) return { error: 'This PC cannot keep a YouTube sign-in (Windows encryption is unavailable).' };
+      const out = await openSignIn({ electron: require('electron'), parent: win, store });
+      return out.status ?? out;
+    }
+    if (req.op === 'yt-cookies-clear') await clearSignInWindow(require('electron'));
     // FOLDER-IMPORT-001: imported songs answer from their own folder; the downloader never sees them.
     const imported = folderImport.dlAnswer(req);
     if (imported) return imported;

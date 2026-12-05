@@ -201,12 +201,12 @@ class CarSkipTest {
     return last
   }
 
-  /** Each queue song once; an explicit Next at exhaustion opens a fresh round (2026-11-28 owner rule). */
+  /** Each queue song once; an explicit Next at exhaustion finds new songs and never replays (AA-SHUFFLE-NO-REPEAT-001). */
   @Test fun shuffledCarQueueDoesNotReplaySongsAlreadyPlayedInThatQueue() {
     carTaps("q1")
     instr.runOnMainSync { controller!!.pause(); controller!!.shuffleModeEnabled = true }
     // Every fixture song's audio is on the phone (storeTone), so one press moves exactly one song:
-    // no song may come back until all three are reached; only an explicit Next then opens a new round.
+    // no song may come back, and an explicit Next at the end asks for new songs instead of replaying one.
     val seen = mutableListOf(settled())
     repeat(2) {
       val before = seen.last()
@@ -219,9 +219,9 @@ class CarSkipTest {
     assertEquals("each queue song plays once per round", setOf("q1", "q2", "q3"), seen.toSet())
     val exhausted = settled()
     instr.runOnMainSync { controller!!.seekToNextMediaItem() }
-    val restarted = settled(changedFrom = exhausted)
-    assertTrue("an explicit Next at round end opens a new round, not a dead control", restarted != exhausted)
-    assertTrue("the next round stays in this queue", restarted in seen)
+    val after = settled(changedFrom = exhausted)
+    // The fixture has no catalogue, so the top-up finds nothing and the song playing stays; a replay is the failure.
+    assertTrue("an explicit Next at round end replayed $after", after == exhausted || after !in seen)
   }
 
   @Test fun aPlaylistTapKeepsThatPlaylistAsTheQueue() {

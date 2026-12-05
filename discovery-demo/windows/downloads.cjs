@@ -17,6 +17,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { testSignIn, withCookies } = require('./yt-cookies.cjs');
 
 const YTDLP_HOSTS = ['youtu.be', 'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com', 'audius.co'];
 const YTDLP_SUFFIXES = ['.bandcamp.com'];
@@ -226,7 +227,8 @@ function createDownloads(cfg) {
     if (Date.now() - entry.at > 30_000) { entry.at = Date.now(); persistCache(); }
     return file;
   }
-  const exe = (n) => path.join(cfg.toolsDir, `${n}.exe`);
+  // YT-COOKIES-RUNTIME-001: yt-dlp is the kept-current copy when main supplies one.
+  const exe = (n) => (n === 'yt-dlp' && cfg.ytdlp ? cfg.ytdlp() : path.join(cfg.toolsDir, `${n}.exe`));
   const run = cfg.spawnImpl || spawn;
   /** @type {Map<string, any>} */
   const jobs = new Map();
@@ -313,7 +315,10 @@ function createDownloads(cfg) {
     j.stage = 'fetching';
     const args = buildArgs(tool, j.url, j.format, j.dir, exe('ffmpeg'));
     if (j.cache) args.splice(args.indexOf('--'), 0, '--max-filesize', String(limitBytes));
-    const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1' };
+    // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (YouTube links only).
+    const signIn = tool === 'yt-dlp' ? cfg.cookies?.()?.openFor(j.url) ?? null : null;
+    if (signIn) args.splice(0, args.length, ...withCookies(args, signIn.path, cfg.js ? cfg.js.arg : null, cfg.js?.cacheDir));
+    const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1', ...(signIn && cfg.js ? cfg.js.env : {}) };
     const code = await new Promise((resolve) => {
       let child;
       try {
@@ -347,6 +352,7 @@ function createDownloads(cfg) {
       });
     });
     j.child = null;
+    cfg.cookies?.()?.close(signIn, code === 0);
     if (j.cancelled) return fail(j, 'cancelled');
     if (code !== 0) return fail(j, lastMeaningfulLine(j.errText) || `${tool} exited with code ${code}.`);
 
@@ -471,6 +477,31 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     switch (req.op) {
       case 'health':
         return health();
+      // YT-COOKIES-001: whether a YouTube sign-in is saved (never a cookie), save a pasted one, or remove it.
+      case 'yt-cookies':
+      case 'yt-cookies-save':
+      case 'yt-cookies-test':
+      case 'yt-cookies-clear': {
+        const store = cfg.cookies?.();
+        if (!store) return { error: 'This build cannot keep a YouTube sign-in.' };
+        // YT-COOKIES-TEST-001: one yt-dlp run on an age-restricted video with the saved sign-in.
+        if (req.op === 'yt-cookies-test') {
+          const exe = cfg.ytdlp ? cfg.ytdlp() : path.join(cfg.toolsDir, 'yt-dlp.exe');
+          if (!fs.existsSync(exe)) return { ok: false, verdict: 'setup', message: 'jPlay is still setting up its YouTube tools. Test again in a minute.', tested_at: Date.now() };
+          return testSignIn(store, (args) => new Promise((resolve) => {
+            let output = '';
+            const child = (cfg.spawnImpl || spawn)(exe, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1', ...(cfg.js ? cfg.js.env : {}) } });
+            const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 90_000);
+            child.stdout?.on('data', (d) => { output += d; });
+            child.stderr?.on('data', (d) => { output += d; });
+            child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, output: `${output}\n${e.message}` }); });
+            child.on('close', (code) => { clearTimeout(timer); resolve({ code, output }); });
+          }), Date.now, cfg.js ? cfg.js.arg : null);
+        }
+        if (req.op === 'yt-cookies') return store.status();
+        if (req.op === 'yt-cookies-clear') return store.clear();
+        return store.save(String(req.text ?? ''));
+      }
       case 'spotify-search':
         return searchSpotify(req.query, req.limit);
       case 'start':

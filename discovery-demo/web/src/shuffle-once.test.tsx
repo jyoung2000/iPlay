@@ -25,6 +25,7 @@ vi.mock('./api', async orig => {
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn().mockResolvedValue({ state: {}, events: 0, taste: null }), last: vi.fn(),
     playlists: vi.fn(), saved: vi.fn(), impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    queueRecommend: vi.fn().mockResolvedValue({ job: null, reason: 'The list does not need more songs yet.' }),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
 });
@@ -65,16 +66,19 @@ describe('SHUFFLE-ONCE-001: the queue shuffle plays a song once', () => {
     click('Queue b'); expect(current()).toBe('b');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Fixture Next' }).hasAttribute('disabled')).toBe(false));
     click('Fixture Next'); expect(current()).toBe('d');
-    // Everything has been heard now: automatic advance stops here (no song comes round by itself), but an explicit
-    // Next opens a new round (owner 2026-11-28), so the button stays enabled.
+    // Everything has been heard now: automatic advance stops here (no song comes round by itself). The Next button
+    // stays enabled: a press is answered by new songs.
     expect(current()).toBe('d');
     expect(screen.getByRole('button', { name: 'Fixture Next' }).hasAttribute('disabled')).toBe(false);
-    // Automatic advance does not start a new round by itself.
     await new Promise((r) => setTimeout(r, 50));
     expect(current()).toBe('d');
-    // An explicit Next does: playback moves on to a song from a new round.
+    // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): an
+    // explicit Next does not start the queue over; it asks discovery for more songs, and no played song comes back.
+    vi.mocked(api.queueRecommend).mockClear();
     click('Fixture Next');
-    await waitFor(() => expect(current()).not.toBe('d'));
+    await waitFor(() => expect(api.queueRecommend).toHaveBeenCalledWith(expect.objectContaining({ current_key: 'd', dry: true })));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(current()).toBe('d');
   });
   it('a song started and left mid-way (the app closed) is not shuffled to again after a restart', async () => {
     const first = render(<App />);

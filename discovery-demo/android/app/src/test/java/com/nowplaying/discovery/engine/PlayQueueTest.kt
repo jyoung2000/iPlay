@@ -238,9 +238,9 @@ class PlayQueueTest {
     q.repeat = PlayQueue.Repeat.OFF
     assertNull(q.peekAfterEnd())
     assertNull(q.advance(false))
-    // Owner reversal (2026-11-28): an explicit Next press at the end of an exhausted round opens a new one;
-    // automatic advance (checked above) still stops there.
-    assertNotNull("Next opens a new shuffled round with repeat off", q.advance(true))
+    // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"):
+    // an explicit Next at an exhausted round no longer opens a new one; the engine finds more songs instead.
+    assertNull("Next does not replay a shuffled round with repeat off", q.advance(true))
   }
 
   @Test fun noReadySongsStopAndASingleReadySongCanRepeat() {
@@ -396,14 +396,13 @@ class PlayQueueTest {
     assertEquals(listOf("a", "c"), played.sorted())
   }
 
-  // SHUFFLE-STAY-001, amended by the owner (2026-11-28): with Repeat off, a Next press after the round's last song
-  // starts a new round. Automatic advance still stops at the end of an exhausted round.
-  @Test fun manualNextStartsANewRoundWhenTheShuffledRoundIsUsedUp() {
+  // Discover now tops up rather than replaying a finished round; saved lists still allow explicit Next to wrap.
+  @Test fun manualNextWaitsForFreshDiscoverSongsWhenTheShuffledRoundIsUsedUp() {
     val q = onceQueue(H("a"), H("b"))
     assertEquals(1, q.advance(pressed = false))
     assertNull("automatic advance stops at the end of the round", q.advance(pressed = false))
     assertNull(q.peekAfterEnd())
-    assertEquals("Next opens a new round with the song not playing", 0, q.advance(pressed = true))
+    assertNull("Next requests a top-up instead of repeating a played song", q.advance(pressed = true))
   }
 
   @Test fun aNewSongArrivingAfterTheEndIsTheNextOne() {
@@ -425,7 +424,7 @@ class PlayQueueTest {
       }
       assertEquals(setOf("a", "b", "c"), played)
       assertNull("automatic advance waits when this round is exhausted", q.advance(pressed = false))
-      assertTrue("Next opens a new round", q.advance(pressed = true) != null)
+      assertNull("AA-SHUFFLE-NO-REPEAT-001: Next does not replay either", q.advance(pressed = true))
     }
   }
 
@@ -547,7 +546,7 @@ class PlayQueueTest {
     val q = onceQueue(H("a"), H("b"), H("c", heard = true))
     assertEquals("b", q.advance(pressed = false)?.let { q.items[it].key })
     assertNull("automatic advance waits at the end of the round", q.advance(pressed = false))
-    assertTrue("Next starts a new round", q.advance(pressed = true) != null)
+    assertNull("Next waits for fresh Discover songs", q.advance(pressed = true))
     assertEquals("nothing is taken out of the queue", listOf("a", "b", "c"), q.items.map { it.key })
   }
 

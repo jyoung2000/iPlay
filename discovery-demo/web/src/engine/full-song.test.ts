@@ -329,3 +329,28 @@ it('resolves an imported local song to its own file without searching, whatever 
   }
   expect(asked).toEqual([]);
 });
+
+// EXPLICIT-PREFER-001 (owner, 2026-12-05): prefer the explicit version when one exists; clean only when none does.
+it('a clean YouTube Music song keeps its own id, and with explicit preferred looks for the explicit version first', async () => {
+  const store = await Store.open(new MemoryBackend());
+  const asked: string[] = [];
+  const api = new LocalApi({ store, encoder: null, spotifySearch: () => async () => [], port: {
+    request: async (req: { url: string }) => { asked.push(req.url); return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode('{}') }; },
+  } });
+  const track = { key: 'clean-own', provider: 'ytmusic', platform_id: 'cleanOwnId1', title: 'Song', artists: ['Artist'], duration: 200, explicit: false };
+  expect((await api.handle('GET', '/api/settings', undefined)).body).toMatchObject({ prefer_explicit: false });
+  expect((await api.handle('POST', '/api/full-song', { track })).body).toEqual({ id: 'cleanOwnId1', source: 'own' });
+  expect(asked).toEqual([]); // off: no search at all, exactly as before
+
+  expect((await api.handle('PUT', '/api/settings', { prefer_explicit: true })).body).toMatchObject({ prefer_explicit: true });
+  expect((await api.handle('POST', '/api/full-song', { track })).body).toEqual({ id: 'cleanOwnId1', source: 'own' });
+  expect(asked.length).toBeGreaterThan(0); // on: it asked YouTube for an explicit version, found none, kept the clean one
+  expect(asked.every((u) => new URL(u).hostname === 'music.youtube.com')).toBe(true);
+  const n = asked.length;
+  expect((await api.handle('POST', '/api/full-song', { track })).body).toEqual({ id: 'cleanOwnId1', source: 'own' });
+  expect(asked.length).toBe(n); // the answer is remembered, not asked again on every play
+
+  // An explicit (or unrated) own id needs no search either way.
+  expect((await api.handle('POST', '/api/full-song', { track: { ...track, key: 'e', platform_id: 'explicitId1', explicit: true } })).body).toEqual({ id: 'explicitId1', source: 'own' });
+  expect(asked.length).toBe(n);
+});

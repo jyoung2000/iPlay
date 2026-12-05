@@ -14,6 +14,10 @@ import './downloads-settings.css';
  * through the same local-audio path downloaded songs use. The folder list lives with the Windows
  * shell (userData/imported-folders.json), so it survives restarts; the playlists live in the
  * engine's own store like any other saved list.
+ *
+ * FOLDER-IMPORT-ANDROID-001: the Android app answers the same `folders` bridge. A folder is chosen
+ * with the system folder picker (its id is a content:// tree link, so the shell supplies the
+ * folder's `name` and a readable `label`), and its songs play from `imported:<document link>`.
  */
 
 /** What the Windows shell reports for one audio file found in an imported folder. */
@@ -32,6 +36,8 @@ export interface ImportedSong {
 export interface ImportedFolder {
   folder: string;
   name: string;
+  /** Where the folder is, when its id is not readable (Android: "Phone storage › Music › Rap"). */
+  label?: string;
   /** False when the folder has since vanished from disk; its songs cannot play until it is back. */
   present: boolean;
 }
@@ -64,8 +70,8 @@ export function importedTrack(song: ImportedSong): Track {
 }
 
 /** FOLDER-IMPORT-001: one folder of files -> one saved playlist named after the folder. */
-export function folderPlaylist(folder: string, songs: readonly ImportedSong[]): { name: string; tracks: Track[] } {
-  return { name: folderPlaylistName(folder), tracks: songs.map(importedTrack) };
+export function folderPlaylist(folder: string, songs: readonly ImportedSong[], name?: string): { name: string; tracks: Track[] } {
+  return { name: name?.trim() || folderPlaylistName(folder), tracks: songs.map(importedTrack) };
 }
 
 // ---- the Windows shell's folders bridge ------------------------------------------------------
@@ -81,10 +87,7 @@ declare global {
 const native = (): FoldersNative | undefined =>
   typeof window === 'undefined' ? undefined : (window as unknown as { AirwaveNative?: FoldersNative }).AirwaveNative;
 
-/**
- * True only in the Windows app. Android's WebView has the downloads bridge but no folders bridge,
- * so the section says so honestly instead of pretending a picker exists.
- */
+/** True in the Windows and Android apps (FOLDER-IMPORT-ANDROID-001); a plain browser has no folders bridge. */
 export const foldersAvailable = (): boolean => typeof native()?.folders === 'function';
 
 const waiting = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -108,7 +111,7 @@ function install(): void {
 
 function call<T>(payload: Record<string, unknown>, waitMs = 120_000): Promise<T> {
   const n = native();
-  if (!n?.folders) return Promise.reject(new Error('Folder import is only available in the Windows app.'));
+  if (!n?.folders) return Promise.reject(new Error('Folder import is only available in the jPlay app.'));
   if (!window.__awFolders) install();
   return new Promise<T>((resolve, reject) => {
     const id = seq++;
@@ -121,11 +124,17 @@ function call<T>(payload: Record<string, unknown>, waitMs = 120_000): Promise<T>
   });
 }
 
+/**
+ * `register: false` (Android): the shell's engine answers an imported song from its own link
+ * (FOLDER-IMPORT-PLAY-001), so the page must not open an engine of its own to register them.
+ */
+type Scan = { folder: string; name: string; songs: ImportedSong[]; register?: boolean };
+
 export const folderBridge = {
   pick: () => call<{ folders: string[] }>({ op: 'pick' }, 300_000),
-  importFolder: (folder: string) => call<{ folder: string; name: string; songs: ImportedSong[] }>({ op: 'import', folder }, 300_000),
-  rescan: (folder: string) => call<{ folder: string; name: string; songs: ImportedSong[] }>({ op: 'rescan', folder }, 300_000),
-  list: () => call<{ folders: ImportedFolder[] }>({ op: 'list' }),
+  importFolder: (folder: string) => call<Scan>({ op: 'import', folder }, 300_000),
+  rescan: (folder: string) => call<Scan>({ op: 'rescan', folder }, 300_000),
+  list: () => call<{ folders: ImportedFolder[]; register?: boolean }>({ op: 'list' }),
   remove: (folder: string) => call<{ ok: boolean; folders: string[] }>({ op: 'remove', folder }),
 };
 
@@ -161,6 +170,7 @@ export function DownloadsSettings({ downloads }: { downloads: Downloads }) {
         const r = await folderBridge.list();
         if (!live) return;
         setFolders(r.folders);
+        if (r.register === false) return;
         // Quietly re-register every folder's songs: playback answers live in an LRU cache, so a
         // long-lived install re-primes them whenever Settings opens. Failures stay silent here —
         // playing a song that lost its registration reports its own honest error.
@@ -168,7 +178,7 @@ export function DownloadsSettings({ downloads }: { downloads: Downloads }) {
           if (!f.present) continue;
           try {
             const scan = await folderBridge.rescan(f.folder);
-            await registerImported(folderPlaylist(scan.folder, scan.songs).tracks);
+            await registerImported(folderPlaylist(scan.folder, scan.songs, scan.name).tracks);
           } catch {
             /* re-registration is best-effort */
           }
@@ -189,13 +199,13 @@ export function DownloadsSettings({ downloads }: { downloads: Downloads }) {
       const picked = await folderBridge.pick();
       for (const folder of picked.folders) {
         const r = await folderBridge.importFolder(folder);
-        const { name, tracks } = folderPlaylist(r.folder, r.songs);
+        const { name, tracks } = folderPlaylist(r.folder, r.songs, r.name);
         if (!tracks.length) {
           await folderBridge.remove(r.folder).catch(() => undefined);
           said.push(`“${name}” holds no audio files this app can play; it was not imported.`);
           continue;
         }
-        await registerImported(tracks);
+        if (r.register !== false) await registerImported(tracks);
         try {
           await api.playlistEdit('create', { name, tracks });
           said.push(`Imported “${name}”: ${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'} as a saved playlist.${tracks.length > 500 ? ' The playlist keeps the first 500.' : ''}`);
@@ -255,7 +265,7 @@ export function DownloadsSettings({ downloads }: { downloads: Downloads }) {
                   <li key={f.folder} className="dlf__row">
                     <span className="dlf__text">
                       <span className="dlf__name">{f.name}</span>
-                      <span className="dlf__path" title={f.folder}>{f.folder}</span>
+                      <span className="dlf__path" title={f.label ?? f.folder}>{f.label ?? f.folder}</span>
                       {!f.present && <span className="dlf__warn" role="status">This folder is missing from disk; its songs cannot play until it is back.</span>}
                     </span>
                     <button className="push" type="button" onClick={() => void removeFolder(f)} aria-label={`Stop importing ${f.name}`}>
@@ -269,8 +279,8 @@ export function DownloadsSettings({ downloads }: { downloads: Downloads }) {
         ) : (
           <p className="note">
             {inShell
-              ? 'Importing local music folders is available in the Windows app for now. This Android build will get it in a later update.'
-              : 'Importing local music folders needs the Windows app. This page is running in a browser.'}
+              ? 'Importing local music folders needs a newer version of jPlay. Update the app to import them.'
+              : 'Importing local music folders needs the jPlay app for Windows or Android. This page is running in a browser.'}
           </p>
         )}
         {notes.map((n) => (

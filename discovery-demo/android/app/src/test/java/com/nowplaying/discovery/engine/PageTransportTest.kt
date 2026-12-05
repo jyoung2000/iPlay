@@ -33,6 +33,35 @@ class PageTransportTest {
     assertEquals(emptyList<Boolean>(), native)
   }
 
+  // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a slow page's answer to a press the queue already answered itself
+  // played the song the queue had just left. Only the press still waiting may be answered; a tap (no token) always may.
+  @Test fun onlyThePressStillWaitingMayBeAnswered() {
+    transport.press(true)
+    val first = transport.activePress
+    assertEquals(true, first != null && transport.accepts(first))
+    advance(1300) // the page did not answer: the queue moved on by itself
+    assertEquals(listOf(true), native)
+    assertEquals(false, transport.accepts(first))
+    transport.press(true)
+    val second = transport.activePress
+    assertEquals(true, second != first && transport.accepts(second))
+    assertEquals(false, transport.accepts(first))
+    assertEquals(true, transport.accepts(null))
+  }
+
+  @Test fun aRefusedAnswerFallsBackAtOnceAndOnlyOnce() {
+    transport.press(true)
+    val p = transport.activePress!!
+    assertEquals(true, transport.isForward(p))
+    transport.refuse(p)
+    assertEquals(listOf(true), native)
+    assertEquals(false, transport.accepts(p))
+    advance(5000) // its deadline passes: no second fallback
+    assertEquals(listOf(true), native)
+    transport.press(false)
+    assertEquals(false, transport.isForward(transport.activePress!!))
+  }
+
   @Test fun unansweredPressesEachFallBackExactlyOnce() {
     transport.press(true); transport.press(false); transport.press(true)
     advance(5000)

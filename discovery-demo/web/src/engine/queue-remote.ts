@@ -116,7 +116,7 @@ export class RemoteQueue implements QueueAudioPort {
   update(tracks: readonly Track[]): void { this.remember(tracks, true); void this.send('update', { tracks }).catch(() => undefined); }
   protect(gb: number, urls: string[]): Promise<unknown> { return this.send('protect', { gb, urls }); }
   limits(o: Parameters<QueuePreloader['limits']>[0]): Promise<unknown> { return this.send('limits', o); }
-  retryFailed(): void { void this.send('retry', {}).catch(() => undefined); }
+  retryFailed(opts: { signIn?: boolean } = {}): void { void this.send('retry', opts.signIn ? { sign_in: true } : {}).catch(() => undefined); }
 
   cardOf(key: string, o: { kept: boolean; percent: number | null }): CardCache {
     const facts = this.dtos.get(key)?.facts ?? { status: 'unknown', blocked: false, inTarget: false, error: null, givenUp: false };

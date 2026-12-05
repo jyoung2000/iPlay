@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findFullSong, searchVariants, type ChainSources } from './full-song-chain';
+import { explicitness, findFullSong, searchVariants, type ChainSources } from './full-song-chain';
 import type { Track } from '../api';
 
 /**
@@ -449,5 +449,92 @@ describe('preview fallback when no full recording exists', () => {
   it('never lets a preview outrank a real full recording', async () => {
     const s: ChainSources = { ytm: { search: async () => [cand()] }, sc: null, apple: { search: async () => [apple()] } };
     expect(await findFullSong(track(), s, {})).toMatchObject({ source: 'match' });
+  });
+});
+
+/**
+ * EXPLICIT-PREFER-001 (owner, 2026-12-05): "a check box to prefer explicit version of song ... so the user can get
+ * explicit version of songs if an explicit version of the song exist when enabled, its okay to fallback to non
+ * explicit but only when an explict doesnt exist".
+ */
+/** Catalogues without a rating report null (Deezer `explicit_lyrics ?? null`); the page type only says boolean. */
+const UNKNOWN = null as unknown as boolean;
+describe('prefer the explicit version', () => {
+  const clean = cand({ platform_id: 'cleanclean1', explicit: false });
+  const dirty = cand({ platform_id: 'dirtydirty1', explicit: true });
+
+  it('reads explicitness from the catalogue flag, else from the title', () => {
+    expect(explicitness(cand({ explicit: true }))).toBe(true);
+    expect(explicitness(cand({ explicit: false, title: 'Wallpaper (Explicit)' }))).toBe(false);
+    expect(explicitness(cand({ explicit: UNKNOWN, title: 'Wallpaper (Explicit)' }))).toBe(true);
+    expect(explicitness(cand({ explicit: UNKNOWN, title: 'Wallpaper [Dirty]' }))).toBe(true);
+    expect(explicitness(cand({ explicit: UNKNOWN, title: 'Wallpaper (Uncensored)' }))).toBe(true);
+    expect(explicitness(cand({ explicit: UNKNOWN, title: 'Wallpaper (Clean Version)' }))).toBe(false);
+    expect(explicitness(cand({ explicit: UNKNOWN, title: 'Wallpaper (Censored)' }))).toBe(false);
+    expect(explicitness(cand({ explicit: undefined, title: 'Wallpaper' }))).toBe(null);
+  });
+
+  it('off: the first matching recording wins, clean or not (unchanged)', async () => {
+    const { s, asked } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean, dirty] } });
+    expect(await findFullSong(track(), s)).toEqual({ id: 'cleanclean1', source: 'match' });
+    expect(asked.ytm).toHaveLength(1);
+  });
+
+  it('on: the explicit recording wins over a clean one listed first', async () => {
+    const { s, asked } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean, dirty] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'dirtydirty1', source: 'match' });
+    expect(asked.ytm).toContain('Kevin MacLeod Wallpaper');
+  });
+
+  it('on: only clean found, so it asks once more for the explicit version and takes it', async () => {
+    const { s, asked } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean], 'Kevin MacLeod Wallpaper explicit': [clean, dirty] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'dirtydirty1', source: 'match' });
+    expect([...asked.ytm].sort()).toEqual(['Kevin MacLeod Wallpaper', 'Kevin MacLeod Wallpaper explicit']);
+  });
+
+  it('on: an explicit official video counts when the songs catalogue only has the clean one', async () => {
+    const video = cand({ platform_id: 'videovideo1', title: 'Wallpaper (Explicit)', explicit: UNKNOWN });
+    const { s } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean] }, videos: { 'Kevin MacLeod Wallpaper explicit': [video] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'videovideo1', source: 'video' });
+  });
+
+  it('on: falls back to the clean recording only when no explicit one exists, within two extra questions', async () => {
+    const { s, asked } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'cleanclean1', source: 'match' });
+    expect([...asked.ytm].sort()).toEqual(['Kevin MacLeod Wallpaper', 'Kevin MacLeod Wallpaper explicit']);
+    expect(asked.videos).toEqual(['Kevin MacLeod Wallpaper explicit']);
+  });
+
+  it('on: an explicit-titled upload of a different recording still never counts', async () => {
+    const wrong = cand({ platform_id: 'wrongwrong1', title: 'Wallpaper (Explicit) slowed + reverb', explicit: true });
+    const { s } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean], 'Kevin MacLeod Wallpaper explicit': [wrong] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'cleanclean1', source: 'match' });
+  });
+
+  it('on: an unknown-rating recording is preferred over a known clean one', async () => {
+    const unknown = cand({ platform_id: 'unknownunk1', explicit: UNKNOWN });
+    const { s } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean, unknown] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true })).toEqual({ id: 'unknownunk1', source: 'match' });
+  });
+
+  it('on: a known-clean pick of its own (the song row) is replaced only by a real explicit match', async () => {
+    const { s } = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean, dirty] } });
+    expect(await findFullSong(track(), s, { preferExplicit: true, explicitOnly: true })).toEqual({ id: 'dirtydirty1', source: 'match' });
+    const none = sources({ ytm: { 'Kevin MacLeod Wallpaper': [clean] } });
+    expect(await findFullSong(track(), none.s, { preferExplicit: true, explicitOnly: true })).toEqual({ id: null, source: 'none' });
+    expect(none.asked.sc).toEqual([]);
+  });
+
+  it('on: costs no extra wait — the explicit question runs alongside the plain one', async () => {
+    const slow = (rows: Record<string, Track[]>) => ({ search: async (q: string) => { await new Promise((r) => setTimeout(r, 60)); return rows[q] ?? []; } });
+    const make = (): ChainSources => ({
+      ytm: slow({ 'Kevin MacLeod Wallpaper': [clean], 'Kevin MacLeod Wallpaper explicit': [dirty] }), sc: null, videos: slow({}),
+    });
+    const t0 = performance.now(); await findFullSong(track(), make()); const off = performance.now() - t0;
+    const t1 = performance.now(); const r = await findFullSong(track(), make(), { preferExplicit: true }); const on = performance.now() - t1;
+    expect(r).toEqual({ id: 'dirtydirty1', source: 'match' });
+    expect(on).toBeLessThan(off + 40); // one 60 ms round trip, not two
+    const t2 = performance.now(); await findFullSong(track(), make(), { preferExplicit: true, explicitOnly: true }); const own = performance.now() - t2;
+    expect(own).toBeLessThan(off + 40);
   });
 });

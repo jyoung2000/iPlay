@@ -246,6 +246,8 @@ class PlaybackService : MediaLibraryService() {
     super.onCreate()
     // JPLAY-BRAND-002: a car may start the app with no activity; move earlier folders here too.
     BrandFolders.moveOnce(this)
+    // YT-COOKIES-001: the car may play with the phone app closed; the saved YouTube sign-in must be there too.
+    YtCookies.init(this)
     // DL-COLD-READY-001: a car session may be the only thing running; unpack yt-dlp now, in the background.
     Downloads.warmUp(this)
     // Playlist rows carry their list in the media id; the player resolves them as the browse tree does.
@@ -1386,7 +1388,7 @@ class PlaybackService : MediaLibraryService() {
       // is the queue as it is, the song where it is.
       if (listPick) { setPickFor(null); currentSongId()?.let { return Futures.immediateFuture(stayOnCurrent(it)) } }
       NativeLibraryState.init(this@PlaybackService)
-      val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::urlAllowed)
+      val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::sourceAllowed)
         ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing has been played yet."))
       player.offerResumed(plan.entries)
       android.util.Log.i("AirwaveCar", "resuming ${plan.entries.size} songs at ${plan.index} (${if (isForPlayback) "play" else "show"} for ${controller.packageName})")

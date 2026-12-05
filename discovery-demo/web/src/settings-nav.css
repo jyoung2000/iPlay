@@ -1,0 +1,110 @@
+/* SETTINGS-NAV-001: the search field and section menu at the top of Settings. */
+.snav { display: grid; gap: 10px; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--hair, #dcdad4); }
+
+.snav__search { position: relative; display: flex; align-items: center; min-width: 0; }
+.snav__glass { position: absolute; left: 14px; display: grid; place-items: center; color: var(--ink-3, #6b6f76); pointer-events: none; }
+.snav__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 44px 0 40px;
+  border: 1px solid var(--hair, #dcdad4);
+  border-radius: 999px;
+  background: var(--panel, #fff);
+  color: var(--ink, #1a1a1a);
+  font: inherit;
+  font-size: 16px; /* 16px: a phone does not zoom the page when the field takes focus */
+  appearance: none;
+}
+.snav__input::placeholder { color: var(--ink-3, #6b6f76); }
+.snav__input::-webkit-search-cancel-button { display: none; }
+.snav__input:focus-visible { outline: 2px solid var(--focus, #0071e3); outline-offset: 1px; border-color: transparent; }
+.snav__clear {
+  position: absolute;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2, #4a4a4a);
+  cursor: pointer;
+}
+.snav__clear:focus-visible, .snav__tile:focus-visible, .snav__result:focus-visible { outline: 2px solid var(--focus, #0071e3); outline-offset: -2px; }
+
+/* The icon menu: a row of labelled icons that wraps; four across on a phone with the name under the icon. */
+.snav__menu ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px; list-style: none; margin: 0; padding: 0; }
+.snav__tile {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--hair-2, #e9e7e2);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  color: var(--ink, #1a1a1a);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+.snav__tile svg { flex: none; color: var(--accent, #1f6fd1); }
+.snav__tile span { min-width: 0; overflow-wrap: anywhere; }
+.snav__tile:active { background: var(--accent-soft, #e6effb); }
+
+.snav__results { display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; }
+.snav__result {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink, #1a1a1a);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.snav__ricon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--accent-soft, #e6effb); color: var(--accent, #1f6fd1); }
+.snav__rtext { display: grid; gap: 1px; min-width: 0; }
+.snav__rlabel { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.snav__rpath { color: var(--ink-3, #6b6f76); font-size: 12px; overflow-wrap: anywhere; }
+.snav__result:active { background: var(--accent-soft, #e6effb); }
+.snav__none { margin: 0; padding: 12px 10px; color: var(--ink-3, #6b6f76); font-size: 13px; }
+
+@media (hover: hover) {
+  .snav__tile:hover, .snav__result:hover, .snav__clear:hover { background: var(--pearl-2, #efeee9); }
+}
+
+@media (max-width: 899px), (pointer: coarse) {
+  .snav__menu ul { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .snav__tile { flex-direction: column; justify-content: center; gap: 4px; height: 64px; padding: 6px 2px; font-size: 11px; font-weight: 600; text-align: center; }
+}
+@media (max-width: 340px) {
+  .snav__menu ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Where a jump lands: the heading clears the top edge, and the place is marked for a moment. */
+.settings :is(h2, h3, h4, .k, summary, label) { scroll-margin-top: 16px; }
+.snav-found { outline: 2px solid var(--focus, #0071e3); outline-offset: 4px; border-radius: 6px; animation: snav-found 2.2s ease-out both; }
+@keyframes snav-found {
+  0%, 60% { outline-color: var(--focus, #0071e3); background-color: var(--accent-soft, #e6effb); }
+  100% { outline-color: transparent; background-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .snav-found { animation: none; }
+}

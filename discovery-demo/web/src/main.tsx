@@ -12,6 +12,9 @@ import { App } from './App';
 // BTN-UNIFORM-001: the shared button contract goes in after every component's own sheet.
 // TYPING-CLEAR-001: the docked player steps aside while a text field has the phone's keyboard (it brings typing.css).
 import { watchTyping } from './typing-hides-player';
+// PRESS-FEEL-001: every press is seen (and, on the phone's player, felt). It brings press-feel.css.
+import { installPressFeel, nativeHaptic } from './press-feel';
+import { bootMark } from './engine/boot-marks';
 import './button-contract.css';
 
 const container = document.getElementById('root');
@@ -21,9 +24,12 @@ if (!container) throw new Error('jPlay needs a #root element');
 if (isDesktopShell(navigator.userAgent)) document.documentElement.classList.add('is-desktop-shell');
 
 watchTyping();
+installPressFeel(document, { haptic: nativeHaptic() });
+bootMark('script');
 
 createRoot(container).render(
   <StrictMode>
     <App />
   </StrictMode>,
 );
+requestAnimationFrame(() => bootMark('first-frame'));

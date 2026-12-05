@@ -1,0 +1,60 @@
+/* MOOD-SET-001: the Listening mood row on Discover, and the sheet that sets it (custom-discovery.css gives the sheet). */
+.moodset {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hair-2, #e9e7e2);
+  border-radius: 12px;
+  background: var(--panel, #fff);
+  min-width: 0;
+}
+.moodset[data-mode='locked'] { border-color: color-mix(in srgb, #0071e3 45%, var(--hair-2, #e9e7e2)); }
+.moodset__head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 24px; }
+.moodset__head h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.moodset__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--pearl-2, #efeee9);
+  color: var(--ink-2, #4a4a4a);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.moodset__badge--locked, .moodset__badge--blank { background: var(--accent-soft, #e6effb); color: #0058b0; }
+.moodset__badge--set { background: #eef6ea; color: #2c6a1e; }
+.moodset__chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.moodset__note { margin: 0; color: var(--ink-3, #6b6f76); font-size: 12px; line-height: 1.4; min-height: 17px; }
+.moodset__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.moodset__actions .push { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 14px; }
+.moodset__auto { min-height: 36px; padding: 0 6px; }
+
+.moodpick__chosen-head { margin-top: 6px; }
+.moodpick__count { margin: 0; color: var(--ink-2, #4a4a4a); font-size: 13px; font-weight: 600; }
+.moodpick__chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 4px 0 10px; padding: 0; }
+/* A chosen genre is one button: press it to take it off. */
+.moodpick__chip { position: relative; gap: 6px; font-family: inherit; cursor: pointer; }
+.moodpick__chip:focus-visible, .moodpick__clear:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+.moodpick__clear { min-height: 32px; padding: 0 4px; }
+.moodpick__foot { gap: 10px; }
+.moodpick__lock span { font-weight: 600; font-size: 14px; }
+.moodpick__lock small { display: block; color: var(--ink-3, #6b6f76); font-weight: 400; font-size: 12px; }
+.moodpick__buttons { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; }
+.moodpick__buttons .push { min-height: 48px; width: 100%; }
+.moodpick .gchip button:focus-visible,
+.moodset .push:focus-visible,
+.moodset .linkbtn:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+
+/* A finger gets the full 44 px; a mouse keeps the compact row. */
+@media (pointer: coarse) {
+  .moodpick__chips { gap: 12px 8px; margin-bottom: 14px; }
+  .moodpick__chip { min-height: 34px; padding: 4px 14px; font-size: 13px; }
+  /* 44px to press without a taller chip: the target reaches 5px past the chip above and below. */
+  .moodpick__chip::after { content: ''; position: absolute; inset: -5px 0; }
+  .moodpick__clear { min-height: 44px; min-width: 44px; padding: 0 8px; }
+  .moodset__actions .push, .moodset__auto { min-height: 44px; }
+  .moodset__actions .push { flex: 1 1 140px; }
+}

@@ -21,6 +21,8 @@ export interface Backend {
   /** One durable transaction for related keys; older test/custom backends may write them serially. */
   putMany?(table: Table, entries: [string, unknown][]): Promise<void>;
   del(table: Table, key: string): Promise<void>;
+  /** One transaction for many keys; a backend without it deletes them one at a time. */
+  delMany?(table: Table, keys: string[]): Promise<void>;
   clear(table: Table): Promise<void>;
 }
 
@@ -38,6 +40,9 @@ export class MemoryBackend implements Backend {
   }
   async del(t: Table, k: string) {
     this.data[t].delete(k);
+  }
+  async delMany(t: Table, keys: string[]) {
+    for (const k of keys) this.data[t].delete(k);
   }
   async clear(t: Table) {
     this.data[t].clear();
@@ -195,6 +200,14 @@ export class Store {
   get<T = unknown>(k: string, dflt?: T): T | undefined {
     return this.kv.has(k) ? (structuredClone(this.kv.get(k)) as T) : dflt;
   }
+  /**
+   * The stored value itself, for reading only (START-FAST-001). `get` hands out a fresh copy, which
+   * for a large map read once per row was most of the time a list took to send. A caller of `peek`
+   * must not change what it is given, nor hand any part of it on to something that might.
+   */
+  peek<T = unknown>(k: string): Readonly<T> | undefined {
+    return this.kv.get(k) as Readonly<T> | undefined;
+  }
   async put(k: string, v: unknown): Promise<void> {
     await this.guard();
     const c = structuredClone(v);
@@ -346,6 +359,44 @@ export class Store {
     this.cache.set(k, row);
     this.write(() => this.be.put('cache', k, row));
     this.evict();
+  }
+  /**
+   * START-FAST-001: what every start has to read back. `expired` rows are out of date (still kept as a
+   * last resort for a failed request); `old` ones have been so for longer than `oldAfter` seconds.
+   */
+  cacheCensus(oldAfter = 30 * 24 * 3600): { rows: number; bytes: number; expired: number; old: number; kinds: string } {
+    const now = this.now();
+    const kinds = new Map<string, [rows: number, bytes: number]>();
+    let bytes = 0, expired = 0, old = 0;
+    for (const r of this.cache.values()) {
+      bytes += r.size;
+      const k = kinds.get(r.kind) ?? [0, 0];
+      kinds.set(r.kind, [k[0] + 1, k[1] + r.size]);
+      if (r.expires < now) expired++;
+      if (r.expires < now - oldAfter) old++;
+    }
+    const top = [...kinds].sort((a, b) => b[1][0] - a[1][0]).slice(0, 5).map(([k, [n, b]]) => `${k} ${n} ${(b / 1e6).toFixed(1)}MB`).join(', ');
+    return { rows: this.cache.size, bytes, expired, old, kinds: top };
+  }
+  /**
+   * START-FAST-001: forget rows of these kinds that ran out more than `grace` seconds ago. Only for a
+   * kind whose out-of-date rows are a last resort (a search answer, good for 15 minutes, re-used only
+   * when the same search fails): other kinds are read on purpose after they run out. Every start reads
+   * the whole table back, so what is never used again should not stay in it.
+   */
+  pruneCache(kinds: readonly string[], grace: number): number {
+    const cut = this.now() - grace;
+    const gone: string[] = [];
+    for (const [k, r] of this.cache) if (kinds.includes(r.kind) && typeof r.expires === 'number' && r.expires < cut) gone.push(k);
+    for (const k of gone) this.cache.delete(k);
+    for (let i = 0; i < gone.length; i += 2000) {
+      const part = gone.slice(i, i + 2000);
+      this.write(async () => {
+        if (this.be.delMany) await this.be.delMany('cache', part);
+        else for (const k of part) await this.be.del('cache', k);
+      });
+    }
+    return gone.length;
   }
   cacheBytes(): number {
     let n = 0;

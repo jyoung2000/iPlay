@@ -30,6 +30,13 @@
     android:networkSecurityConfig="@xml/network_security_config"
     android:usesCleartextTraffic="false">
 
+    <!-- YT-SIGNIN-001: YouTube's own Google sign-in, opened from Settings; not reachable from other apps. -->
+    <activity
+      android:name=".YouTubeSignInActivity"
+      android:exported="false"
+      android:label="Sign in to YouTube"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+      android:windowSoftInputMode="adjustResize" />
     <activity
       android:name=".MainActivity"
       android:exported="true"

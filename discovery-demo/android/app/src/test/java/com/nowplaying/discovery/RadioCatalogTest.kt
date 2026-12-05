@@ -138,6 +138,16 @@ class RadioCatalogTest {
     assertEquals(1, duplicate.stations("", 0).size)
   }
 
+  @Test fun shuffleDirectoryDoesNotDrawStationsTheDirectoryAlreadyMarkedBroken() {
+    val urls = mutableListOf<String>()
+    val directory = RadioDirectory { url ->
+      urls += url
+      JSONArray().put(row("playable", "Playable")).toString()
+    }
+    assertEquals(listOf("playable"), directory.worldPage(100).map { it.id })
+    assertTrue(urls.single().contains("hidebroken=true"))
+  }
+
   @Test fun unrelatedBrowsesDoNotChangeTheTunedSkipContext() {
     RadioCatalog.rememberStations(JSONArray().put(row("c", "Charlie")).put(row("d", "Delta")).put(row("e", "Echo")))
     RadioCatalog.selectContext("d")

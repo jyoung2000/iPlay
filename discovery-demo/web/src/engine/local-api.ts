@@ -8,14 +8,15 @@ import * as A from './audio';
 import { isSimilarityPercent, selectSimilar, soundMatch, SIMILAR_DEFAULT, SIMILAR_FLOOR, SIMILAR_LIMIT, type SoundHit, type SoundTrack } from './similar-sound';
 import { customOutcome, normaliseCriteria, runCustomDiscovery, songIdOf, type CandidateTrack, type CustomCriteria, type CustomPorts } from './custom-discovery';
 import { genreIdentity } from './genre-identity';
-import { MOOD, buildMood, moodFit, moodOrder, moodTags, type MoodCandidate, type MoodKind, type MoodPlanVersion, type MoodSignal } from './mood-queue';
+import { MOOD, buildMood, moodFit, moodMatch, moodOrder, moodTags, type Mood, type MoodCandidate, type MoodKind, type MoodPlanVersion, type MoodSignal } from './mood-queue';
+import { MOOD_MANUAL_KEY, applyMoodPatch, lockedMood, manualColours, moodState, readMoodManual, signalsWithManual, standingManual, type MoodManual } from './mood-manual';
 /** CAR-MOOD-001: the presses the car may send with a mood question. */
 const CAR_MOOD_KINDS = new Set(['like', 'dislike', 'similar', 'complete', 'skip']);
 import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, needsListeningDiscovery, newDiscoveryTracks } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -38,8 +39,11 @@ import { buildTaste, tasteSummary, tasteFit, type TasteProfile } from './taste';
 import { type Colour } from './taste-gather';
 import { buildTasteBlend, liveSession, type TasteBlend } from './taste2';
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
+import { bootNow, bootRequest } from './boot-marks';
 import { fold, matchRecordings } from './identity';
-import { findFullSong, type FullSongResult } from './full-song-chain';
+import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
+import { setPreferExplicit } from './explicit-pref';
+import { ytSignedIn } from './yt-signed-in';
 
 /**
  * How long "no source has this song" stands before the engine asks again (SOURCE-CHAIN-001).
@@ -158,10 +162,12 @@ const MOOD_DISCOVERY_AT = 'mood_discovery_at';
 const MOOD_DISCOVERY_EVERY_S = 600;
 /** AA-TOPUP-60-001: the distinct-first-play count at the last 60% top-up; a top-up needs a new first play after it. */
 const TOPUP_HEARD_AT = 'topup_heard_at';
+/** AA-TOPUP-60-002: the queue's size at that top-up. A queue only grows by top-ups, so a smaller one is a new queue. */
+const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, prefer_explicit: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 60;
@@ -442,6 +448,7 @@ export class LocalApi {
     const path = u.pathname;
     const q = u.searchParams;
     const m = method.toUpperCase();
+    const began = bootNow();
     try {
       if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true'));
       if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12)));
@@ -487,7 +494,7 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/recommend') {
         // ALLOWANCE-ARCH-001: a top-up decides on the connection as it is now (the phone may have joined Wi-Fi since).
-        if (body?.['trigger'] === 'listening') await this.syncNetwork();
+        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue') await this.syncNetwork();
         return this.recommend(body ?? {});
       }
       if (m === 'POST' && path === '/api/recommend/active') {
@@ -542,10 +549,12 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/model/selftest') return await this.selftest();
       if (m === 'POST' && path === '/api/rerank') return await this.rerank(body ?? {});
       if (m === 'POST' && path === '/api/mood') return this.mood(body ?? {});
+      if (m === 'GET' && path === '/api/mood/manual') return ok(this.moodManualState());
+      if (m === 'POST' && path === '/api/mood/manual') return await this.setMoodManual(body ?? {});
       if (m === 'GET' && path === '/api/profile') return ok(this.profile());
       if (m === 'GET' && path === '/api/last') {
-        const r = this.store.get<Dict>('last_result');
-        return r ? ok(this.completed(this.withKnownGenres(r))) : fail(404, 'No earlier recommendations yet.');
+        const last = this.lastQueue();
+        return last ? ok(last) : fail(404, 'No earlier recommendations yet.');
       }
       const pv = /^\/api\/preview-url\/deezer\/(\d{1,20})$/.exec(path);
       if (m === 'GET' && pv) return await this.previewUrl(pv[1]!);
@@ -553,6 +562,8 @@ export class LocalApi {
     } catch (e) {
       if (e instanceof BlockedUrl) return ok({ kind: 'error', error: 'blocked', message: e.message, detail: e.message }, 400);
       return fail(500, `${(e as Error).name}: ${(e as Error).message}`);
+    } finally {
+      bootRequest(path, began);
     }
   }
 
@@ -632,11 +643,19 @@ export class LocalApi {
 
   // ---- search / resolve ----------------------------------------------------------------
   private dedupe(lists: Dict[][]): Dict[] {
+    const prefer = this.settings()['prefer_explicit'] === true;
     const out: Dict[] = [];
     for (const lst of lists) {
       for (const t of lst) {
         const dup = out.find((o) => o['key'] === t['key'] && matchRecordings(o as never, t as never).verdict === 'same');
         if (dup) {
+          // EXPLICIT-PREFER-001: with explicit preferred, the explicit row of the same recording is the one shown.
+          if (prefer && dup['provider'] === t['provider'] && explicitness(t as never) === true && explicitness(dup as never) === false) {
+            const also = dup['also_on'];
+            Object.keys(dup).forEach((k) => delete dup[k]);
+            Object.assign(dup, t, also ? { also_on: also } : {});
+            continue;
+          }
           (dup['also_on'] ??= []).push({ provider: t['provider'], url: t['url'], id: t['platform_id'] });
           continue;
         }
@@ -1133,8 +1152,8 @@ export class LocalApi {
     return (t: Dict): Tag[] => {
       const got = own(t);
       if (got.some((g) => !g.inferred)) return got;
-      const artist = (this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[fold(artistName(t))]?.tags ?? [];
-      return artist.length ? artist : got;
+      const artist = (this.store.peek<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[fold(artistName(t))]?.tags ?? [];
+      return artist.length ? structuredClone(artist) : got;
     };
   }
 
@@ -1176,7 +1195,7 @@ export class LocalApi {
     const name = artistName(track);
     const k = fold(name);
     if (!k || name.length > 80) return false;
-    const known = (this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[k];
+    const known = (this.store.peek<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[k];
     if (subLabels(tags).length || stylesFor(tags, known?.styles).length) return false;
     if (known?.styles !== undefined) return needsSub(tags) && known.tags.length > 0;
     return !this.store.cacheGet(`styletry:${k}`)?.value;
@@ -1186,7 +1205,7 @@ export class LocalApi {
   private wantsYear(track: Dict): boolean {
     const tags = (track['tags'] as Tag[] | undefined) ?? [];
     if (!mainGenre(tags) || LocalApi.yearOf(track) || typeof track['year_hint'] === 'number') return false;
-    const known = (this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[fold(artistName(track))];
+    const known = (this.store.peek<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {})[fold(artistName(track))];
     if (subLabels(tags).length || stylesFor(tags, known?.styles).length) return false;
     return !this.store.cacheGet(`yeartry:${String(track['key'] ?? '')}`)?.value;
   }
@@ -1198,8 +1217,9 @@ export class LocalApi {
    * always reflects what is known now. `genre_pending` tells the page a lookup can still improve it.
    */
   private genreFiller(items: Dict[], seeds: Dict[] = this.store.seeds() as Dict[]): (track: Dict, chars: Dict) => Dict {
-    const subs = this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {};
-    const artistGenres = this.store.get<Record<string, Record<string, number>>>('artist_genres') ?? {};
+    // Read in place (START-FAST-001): only strings and numbers are taken from these two maps.
+    const subs = this.store.peek<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {};
+    const artistGenres = this.store.peek<Record<string, Record<string, number>>>('artist_genres') ?? {};
     const tagsOf = (t: Dict): Tag[] => [...currentTags((t['tags'] as Tag[] | undefined) ?? [])];
     const stylesOf = (t: Dict): string[] => stylesFor(tagsOf(t), subs[fold(artistName(t))]?.styles);
     const list = [...seeds, ...items.map((x) => x['track'] as Dict)].filter(Boolean).map((t) => ({ tags: tagsOf(t), styles: stylesOf(t), year: LocalApi.yearOf(t) }));
@@ -1569,7 +1589,7 @@ export class LocalApi {
    * mix can say honestly how much of a list or album it could place.
    */
   private genresOfTrack(): (t: Dict) => Tag[] {
-    const artists = this.store.get<Record<string, Record<string, number>>>('artist_genres') ?? {};
+    const artists = this.store.peek<Record<string, Record<string, number>>>('artist_genres') ?? {};
     return (t: Dict): Tag[] => {
       const own = ((t['tags'] as Tag[] | undefined) ?? []).filter((g) => g && typeof g.name === 'string');
       if (own.length) return own;
@@ -1607,7 +1627,8 @@ export class LocalApi {
       if (typeof value !== 'number' || !Number.isFinite(value)) return fail(400, `${key} must be a finite number`);
       cur[key] = Math.min(max, Math.max(min, value));
     }
-    for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue']) if (k in body) cur[k] = Boolean(body[k]);
+    for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue', 'prefer_explicit']) if (k in body) cur[k] = Boolean(body[k]);
+    if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
     // WP6: the mood plan's rollback switch ('v1' = the old order).
     if ('mood_plan' in body) cur['mood_plan'] = body['mood_plan'] === 'v1' ? 'v1' : 'v2';
     // 0.20.19: mood lead (on by default) and the same-genre run limit from row 13 on (0 = off; 3, 5 or 8).
@@ -1785,12 +1806,14 @@ export class LocalApi {
   private recommend(body: Dict = {}): LocalResponse {
     let seeds = this.store.seeds() as Dict[];
     const settings = this.settings();
-    const listening = body['trigger'] === 'listening';
+    // AA-TOPUP-60-002: 'queue' is the share-of-the-queue top-up; it runs as a listening top-up.
+    const queueShare = body['trigger'] === 'queue';
+    const listening = body['trigger'] === 'listening' || queueShare;
     let moodLead: string[] | undefined;
     let moodStarts = false;
     let lane: Lane = 'interactive';
     if (listening) {
-      const guard = this.listeningGuard(body, settings);
+      const guard = queueShare ? this.queueShareGuard(body, settings) : this.listeningGuard(body, settings);
       if (guard.skip) return ok({ job: null, reason: guard.reason, ...(guard.resumes_at ? { resumes_at: guard.resumes_at } : {}) });
       seeds = guard.seeds;
       moodLead = guard.mood;
@@ -2176,7 +2199,10 @@ export class LocalApi {
     const enabled = settings['discover_while_listening'] !== false;
     const lowWater = needsListeningDiscovery(enabled, String(event['kind'] ?? ''), inList, remaining);
     // AA-TOPUP-60-001 (owner, 2026-11-25): 60% of the queue's songs played for the first time tops it up too.
-    const share = !listId ? this.topUpShare(items, event, inList, enabled) : null;
+    // AA-TOPUP-60-002 (owner, 2026-12-04): any song that has been in the player counts, a 0-second skip included.
+    // A replay is not a song new to the player; the queue path (queueShareGuard) asks on every change of song instead.
+    const listened = ['complete', 'skip', 'partial'].includes(String(event['kind'] ?? ''));
+    const share = !listId && listened ? this.topUpShare(items, played, inList, enabled) : null;
     const low = lowWater || share !== null;
     const want = !lowWater && !listId && enabled && inList && event['kind'] === 'complete' ? this.moodWantsMore(items, played, settings) : null;
     if (!low && !want) return { skip: true, reason: 'The list does not need more songs yet.' };
@@ -2192,7 +2218,7 @@ export class LocalApi {
     const handled = (this.store.get<string[]>('discovery_events') ?? []) as string[];
     if (handled.includes(eventId)) return { skip: true, reason: 'Already discovered for this listen.' };
     void this.store.put('discovery_events', [...handled.slice(-99), eventId]);
-    if (share !== null) void this.store.put(TOPUP_HEARD_AT, share);
+    if (share !== null) this.markToppedUp(share, items.length);
     // Follow what was actually heard as well as the original starting songs, without editing them:
     // the listener owns that list.
     const heard = (event['track'] ?? null) as Dict | null;
@@ -2206,20 +2232,68 @@ export class LocalApi {
   }
 
   /**
-   * AA-TOPUP-60-001: the number of distinct queue songs played for the first time (a complete or partial play; a skip
-   * is not a first play) when that reaches 60% of the queue and has moved past the last top-up's count. Null otherwise.
-   * A top-up that adds nothing waits for the next new first play, so it cannot repeat on replays.
+   * AA-TOPUP-60-001 / AA-TOPUP-60-002: the number of distinct queue songs that have been in the player ([played]: every
+   * listen on record — complete, partial or skip — plus the songs the caller saw played, a 0-second skip included) when
+   * that reaches 60% of the queue (only 40% still unplayed) and has moved past the last top-up's count. Null otherwise.
+   * A top-up that adds nothing waits for the next song new to the player, so it cannot repeat on replays.
    */
-  private topUpShare(items: { track: Dict }[], event: Dict, inList: boolean, enabled: boolean): number | null {
+  private topUpShare(items: { track: Dict }[], played: ReadonlySet<string>, inList: boolean, enabled: boolean): number | null {
     if (!enabled || !inList) return null;
-    const kind = String(event['kind'] ?? '');
-    if (kind !== 'complete' && kind !== 'partial') return null;
     const queue = new Set(items.map((x) => String(x?.track?.['key'] ?? '')).filter(Boolean));
     if (!queue.size) return null;
-    const firstPlayed = new Set(this.store.feedback().filter((r) => (r.kind === 'complete' || r.kind === 'partial') && queue.has(r.key)).map((r) => r.key));
-    const heard = firstPlayed.size;
-    const askedAt = Number(this.store.get(TOPUP_HEARD_AT) ?? 0);
+    let heard = 0;
+    for (const k of queue) if (played.has(k)) heard++;
+    const askedAt = this.toppedUpAt(queue.size);
     return heard > askedAt && heard * 100 >= queue.size * 60 ? heard : null;
+  }
+
+  /** AA-TOPUP-60-002: the in-player count at the last top-up of this queue; 0 for a queue started since. */
+  private toppedUpAt(size: number): number {
+    const at = Number(this.store.get(TOPUP_HEARD_AT) ?? 0);
+    const was = Number(this.store.get(TOPUP_QUEUE_AT) ?? 0);
+    return was > size ? 0 : Number.isFinite(at) ? at : 0;
+  }
+
+  private markToppedUp(count: number, size: number): void {
+    void this.store.put(TOPUP_HEARD_AT, count);
+    void this.store.put(TOPUP_QUEUE_AT, size);
+  }
+
+  /**
+   * AA-TOPUP-60-002 (owner, 2026-12-04): "Once the current amount of songs in queue reach 60% played, even if a song was
+   * played for a second or 0 seconds if 60% of the current songs in the queue have been in the player or if the queue
+   * only has 40% un played songs then the discovery engine should find more songs based on the users mood, taste map,
+   * and listening algorithim". Asked on every change of song in the Discover queue (`trigger: 'queue'`), with the songs
+   * the player has had ([body.played]) — no listen needs to be on record. `dry: true` is a queue with nothing unplayed
+   * left at all (a Next press found nothing): that one is never refused for having asked at this count before.
+   * The run is the listening top-up (taste map, starred and learned artists; never a song already heard), led by the
+   * listening mood's songs when the mood is clear.
+   */
+  private queueShareGuard(body: Dict, settings: Dict): { skip: true; reason: string; resumes_at?: number } | { skip: false; seeds: Dict[]; mood?: string[]; lane: Lane } {
+    if (settings['discover_while_listening'] === false) return { skip: true, reason: 'Finding songs while listening is switched off.' };
+    const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+    const queue = new Set(items.map((x) => String(x?.track?.['key'] ?? '')).filter(Boolean));
+    if (!queue.size) return { skip: true, reason: 'The queue is empty.' };
+    const current = String(body['current_key'] ?? '');
+    const played = new Set<string>([...(Array.isArray(body['played']) ? body['played'] : []).map(String), ...this.heardKeys()]);
+    if (current) played.add(current);
+    let inPlayer = 0;
+    for (const k of queue) if (played.has(k)) inPlayer++;
+    const remaining = queue.size - inPlayer;
+    const dry = body['dry'] === true && remaining === 0;
+    const askedAt = this.toppedUpAt(queue.size);
+    const due = inPlayer * 100 >= queue.size * 60 || remaining <= LISTENING_LOW_WATER;
+    if (!dry && !(due && inPlayer > askedAt)) return { skip: true, reason: 'The list does not need more songs yet.' };
+    const active = this.currentJob ? this.jobs.get(this.currentJob) : null;
+    if (active && !active.done) return { skip: true, reason: 'Discovery is already running.' };
+    this.markToppedUp(inPlayer, queue.size);
+    const seeds = this.store.seeds() as Dict[];
+    const now = items.find((x) => String(x.track['key']) === current)?.track ?? null;
+    const mood = this.moodStartSeeds(settings);
+    const first = [...(mood?.seeds ?? []), ...(now ? [now] : [])];
+    const firstKeys = new Set(first.map((t) => String(t['key'])));
+    const lead = first.filter((t, i) => first.findIndex((u) => u['key'] === t['key']) === i);
+    return { skip: false, seeds: [...lead, ...seeds.filter((sd) => !firstKeys.has(String(sd['key'])))], ...(mood ? { mood: mood.leading } : {}), lane: 'playback' };
   }
 
   /**
@@ -2231,28 +2305,35 @@ export class LocalApi {
     const now = unixNow();
     if (now - Number(this.store.get(MOOD_DISCOVERY_AT) ?? 0) < MOOD_DISCOVERY_EVERY_S) return null;
     const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
-    const mood = buildMood(this.moodSignals(now, tagsOf), now);
+    const mood = this.moodInForce(this.moodSignals(now, tagsOf), now);
     if (mood.confidence < 0.5) return null;
     const left = items.filter((x) => x?.track?.['key'] && !played.has(String(x.track['key'])));
     const { fit } = moodFit(left.map((x) => ({ key: String(x.track['key']), tags: tagsOf(x.track), vector: this.moodVector(x.track) })), mood);
     const a = Number(settings['adventurous'] ?? 1.0);
     const bar = 0.65 - 0.3 * Math.max(0, Math.min(1, Number.isFinite(a) ? a : 0.5));
     if (left.filter((x) => (fit[String(x.track['key'])] ?? 0) >= bar).length >= MOOD.lead) return null;
-    const seeds = this.moodSeedRows(now);
+    const seeds = this.moodSeedRows(now, mood);
     return seeds.length ? { seeds, leading: mood.leading } : null;
   }
 
-  /** The songs the mood rests on: starred, Find similar, finished and replayed, newest first (at most 3). */
-  private moodSeedRows(now: number): Dict[] {
+  /**
+   * The songs the mood rests on: starred, Find similar, finished and replayed, newest first (at most 3).
+   * MOOD-SET-001: with a mood the listener set, only songs heard since it was set and that fit it count; a mood
+   * locked to genres nothing heard fits has no songs, and discovery goes by its genres alone (manualColours).
+   */
+  private moodSeedRows(now: number, mood?: Mood): Dict[] {
     const strong = new Set(['like', 'save', 'similar', 'complete', 'replay']);
     const seeds: Dict[] = [];
+    const manual = this.moodManual(now);
+    const from = manual ? manual.since : 0;
+    const fits = (t: Dict) => !manual || !mood || (moodMatch({ key: String(t['key']), tags: moodTags(characteristicsOf(t, null) as never), vector: null }, mood).m ?? 0) > 0;
     const rows = [
-      ...this.store.feedback().filter((r) => strong.has(r.kind) && now - r.ts <= MOOD.maxAgeS && r.track).map((r) => ({ ts: r.ts, track: r.track as Dict, w: r.kind === 'like' || r.kind === 'save' ? 2 : 1 })),
-      ...this.moodLog().filter((r) => r['kind'] === 'similar' && now - Number(r['ts']) <= MOOD.maxAgeS && r['track']).map((r) => ({ ts: Number(r['ts']), track: r['track'] as Dict, w: 3 })),
+      ...this.store.feedback().filter((r) => strong.has(r.kind) && now - r.ts <= MOOD.maxAgeS && r.ts >= from && r.track).map((r) => ({ ts: r.ts, track: r.track as Dict, w: r.kind === 'like' || r.kind === 'save' ? 2 : 1 })),
+      ...this.moodLog().filter((r) => r['kind'] === 'similar' && now - Number(r['ts']) <= MOOD.maxAgeS && Number(r['ts']) >= from && r['track']).map((r) => ({ ts: Number(r['ts']), track: r['track'] as Dict, w: 3 })),
     ].sort((x, y) => y.w - x.w || y.ts - x.ts);
     for (const r of rows) {
       if (seeds.length >= 3) break;
-      if (!seeds.some((t) => t['key'] === r.track['key'])) seeds.push(r.track);
+      if (!seeds.some((t) => t['key'] === r.track['key']) && fits(r.track)) seeds.push(r.track);
     }
     return seeds;
   }
@@ -2266,9 +2347,9 @@ export class LocalApi {
     if (settings['mood_queue'] === false) return null;
     const now = unixNow();
     const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
-    const mood = buildMood(this.moodSignals(now, tagsOf), now);
+    const mood = this.moodInForce(this.moodSignals(now, tagsOf), now);
     if (mood.confidence < 0.5) return null;
-    const seeds = this.moodSeedRows(now);
+    const seeds = this.moodSeedRows(now, mood);
     return seeds.length ? { seeds, leading: mood.leading } : null;
   }
 
@@ -2530,10 +2611,10 @@ export class LocalApi {
       // source of their own, and the cursor moves on, so the next run asks for music this one did
       // not. This is what lets discovery keep going once every starting song's sources are spent.
       const colourCursor = Math.max(0, Math.trunc(Number(this.store.get(TASTE_CURSOR_KEY) ?? 0)));
-      const colours = this.colourList(taste);
+      const colours = this.moodColours(this.colourList(taste));
       if (colours.length) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, es.fresh, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered });
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, es.fresh, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).
@@ -2841,6 +2922,52 @@ export class LocalApi {
     return signals;
   }
 
+  private moodManualNow: MoodManual | null | undefined;
+  /** MOOD-SET-001: the mood the listener set by hand, while it stands (a lock until unlocked; a set mood 90 minutes). */
+  private moodManual(now: number): MoodManual | null {
+    if (this.moodManualNow === undefined) this.moodManualNow = readMoodManual(this.store.get<unknown>(MOOD_MANUAL_KEY));
+    return standingManual(this.moodManualNow, now);
+  }
+
+  /**
+   * MOOD-SET-001: the listening mood in force. Locked: exactly what the listener locked (chosen genres, the mood as
+   * it stood, or blank) — listening does not move it. Set: the chosen genres and the listening since. Otherwise the
+   * mood listening gives.
+   */
+  private moodInForce(signals: MoodSignal[], now: number, opts: { plan?: MoodPlanVersion; moved?: ReadonlySet<string> } = {}): Mood {
+    const manual = this.moodManual(now);
+    if (!manual) return buildMood(signals, now, opts);
+    if (manual.locked) return lockedMood(manual, buildMood(signals.filter((s) => s.kind === 'dislike'), now, opts), opts.plan ?? 'v2');
+    return buildMood(signalsWithManual(signals, manual), now, opts);
+  }
+
+  /** MOOD-SET-001: genres the listener chose lead the colours discovery asks the services for. */
+  private moodColours(colours: Colour[]): Colour[] {
+    const manual = this.moodManual(unixNow());
+    if (!manual?.genres.length || this.settings()['mood_queue'] === false) return colours;
+    const mine = manualColours(manual.genres, Math.max(0, ...colours.map((c) => c.score)));
+    const names = new Set(mine.map((c) => c.name));
+    return [...mine, ...colours.filter((c) => !names.has(c.name))];
+  }
+
+  private moodManualState(): Dict {
+    const now = unixNow();
+    const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
+    const version: MoodPlanVersion = this.settings()['mood_plan'] === 'v1' ? 'v1' : 'v2';
+    return { ...moodState(this.moodManual(now), this.moodInForce(this.moodSignals(now, tagsOf), now, { plan: version })), following: this.settings()['mood_queue'] !== false } as unknown as Dict;
+  }
+
+  /** MOOD-SET-001: set, lock, unlock or blank the mood. Body: { genres?, locked?, blank?, auto? }. */
+  private async setMoodManual(body: Dict): Promise<LocalResponse> {
+    const now = unixNow();
+    const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
+    const live = this.moodInForce(this.moodSignals(now, tagsOf), now);
+    const next = applyMoodPatch(this.moodManual(now), body, live, now);
+    this.moodManualNow = next;
+    await this.store.put(MOOD_MANUAL_KEY, next);
+    return ok(this.moodManualState());
+  }
+
   /** For tests: the signals the mood is built from right now. */
   moodSignalsForTest(): { key: string; kind: string }[] {
     return this.moodSignals(unixNow(), (t) => moodTags(characteristicsOf(t, null) as never)).map((s) => ({ key: s.key, kind: s.kind }));
@@ -2880,7 +3007,7 @@ export class LocalApi {
     if (curTrack?.['key']) signals.push({ key: String(curTrack['key']), kind: 'current', ts: now, tags: tagsOf(curTrack, cur?.['characteristics'] as Dict | undefined), vector: this.moodVector(curTrack), listened: Number.isFinite(heard) ? heard : 0 });
     // WP6 (setting mood_plan, default 'v2'): 'v1' is the old order, one switch away.
     const version: MoodPlanVersion = settings['mood_plan'] === 'v1' ? 'v1' : 'v2';
-    const mood = buildMood(signals, now, { plan: version, moved: new Set(this.moodMoved) });
+    const mood = this.moodInForce(signals, now, { plan: version, moved: new Set(this.moodMoved) });
     const cands: MoodCandidate[] = list.map((u) => {
       const t = u['track'] as Dict;
       const score = Number(u['score']);
@@ -2904,7 +3031,7 @@ export class LocalApi {
       .filter((u) => !keys.includes(String((u['track'] as Dict)['key'])))
       .map((u) => { const t = u['track'] as Dict; return { key: String(t['key']), tags: tagsOf(t, u['characteristics'] as Dict | undefined), vector: this.moodVector(t) }; });
     const { fit } = moodFit([...cands, ...extra], mood);
-    return ok({ ...plan, fit, leading: mood.leading, confidence: round(mood.confidence, 2) });
+    return ok({ ...plan, fit, leading: mood.leading, confidence: round(mood.confidence, 2), manual: moodState(this.moodManual(now), mood) });
   }
 
   /** Songs the catalogue gave no tempo for get the one measured from their preview, when there is one. */
@@ -3133,7 +3260,7 @@ export class LocalApi {
     return coldStarters({
       starred: this.favArtists().map((a) => a.name),
       rows: this.historyRows().map((r) => ({ kind: r.kind, ts: r.ts, track: (r.track as Dict | null) ?? null })),
-      colours: this.colourList(this.taste()),
+      colours: this.moodColours(this.colourList(this.taste())),
       now: unixNow(),
       cursor: Math.max(0, Math.trunc(Number(this.store.get(TASTE_CURSOR_KEY) ?? 0))),
     }, want);
@@ -3390,6 +3517,26 @@ export class LocalApi {
    * The lists, each with the songs it holds resolved back to tracks. A song whose track was never
    * recorded still counts towards the list's length, so the discovery gate cannot be fooled by it.
    */
+  /** START-FAST-001: the saved queue as last worked out, good until anything kept in the store changes. */
+  private lastMemo: { at: number; made: number; out: Dict } | null = null;
+
+  /**
+   * The saved queue as it is sent. The page and the car side all ask for it as the app opens, one
+   * after the other on this one thread, so it is worked out once and each caller is given its own
+   * copy. A minute at most, as for the lists: a look-up due to be tried again changes the answer
+   * without changing the store.
+   */
+  private lastQueue(): Dict | null {
+    const at = this.store.version;
+    const made = unixNow();
+    if (this.lastMemo?.at === at && made - this.lastMemo.made < 60) return structuredClone(this.lastMemo.out);
+    const r = this.store.get<Dict>('last_result');
+    if (!r) { this.lastMemo = null; return null; }
+    const out = this.completed(this.withKnownGenres(r));
+    this.lastMemo = { at, made, out };
+    return structuredClone(out);
+  }
+
   /** PLAYLIST-DELTA-001: the lists as last worked out, good until anything kept in the store changes. */
   private listsMemo: { at: number; made: number; lists: (Dict & { id: string; items: unknown[] })[] } | null = null;
 
@@ -3670,7 +3817,9 @@ export class LocalApi {
       return ok({ id: null, url: t['url'], source: 'imported' });
     }
     const own = t['provider'] === 'ytmusic' && t['platform_id'] ? String(t['platform_id']) : null;
-    const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}`;
+    // EXPLICIT-PREFER-001: the preference picks a different recording, so it keeps answers of its own.
+    const preferExplicit = this.settings()['prefer_explicit'] === true;
+    const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}${preferExplicit ? '|explicit' : ''}`;
     const hit = this.store.cacheGet(key);
     const ctx = { meter: this.playbackMeter(), refresh: body['retry'] === true };
     // A selected SoundCloud upload is already a source, not a request to substitute a YouTube recording.
@@ -3715,8 +3864,24 @@ export class LocalApi {
     // SOURCE-SWAP-001: a caller naming dead links already knows the cached answer does not work,
     // so the cache is skipped entirely rather than handing back the link that just failed.
     if (!avoidYouTube && own && !exclude.includes(`https://music.youtube.com/watch?v=${own}`)) {
-      // Keep the working alternate learned after a terminal refusal across app restarts.
-      if (cachedPlayable && !exclude.length && hit && (cached?.['id'] || cached?.['url'])) return ok(hit.value);
+      // Keep the working alternate learned after a terminal refusal across app restarts — unless a YouTube sign-in now
+      // opens the song itself (YT-SIGNIN-FAST-001): then its own link streams at once, with no public copy to download.
+      const ageAlternate = cached?.['source'] !== 'match' && cached?.['source'] !== 'video' && cached?.['source'] !== 'own';
+      if (cachedPlayable && !exclude.length && hit && (cached?.['id'] || cached?.['url']) && !(ageAlternate && ytSignedIn())) return ok(hit.value);
+      // EXPLICIT-PREFER-001: YouTube Music marks this very song clean. Look for its explicit version once; keep the
+      // song's own id only when none exists (remembered for a day, so the question is not asked on every play).
+      if (preferExplicit && explicitness(t as never) === false) {
+        const none = `${key}|no-explicit`;
+        if (this.store.cacheGet(none)) return ok({ id: own, source: 'own' });
+        let found: FullSongResult = { id: null, source: 'none' };
+        try {
+          found = await findFullSong(t as never, { ytm: this.ytm as never, sc: null, videos: { search: (q: string, limit: number, c: unknown) => this.ytm.searchVideos(q, limit, c as never) } as never },
+            { ctx, exclude, preferExplicit: true, explicitOnly: true });
+        } catch (e) { if (e instanceof Cancelled || e instanceof BudgetExceeded) throw e; }
+        if (found.id || found.url) { await this.store.cachePut(key, 'meta', found, 7 * 86400); return ok(found); }
+        await this.store.cachePut(none, 'meta', { own }, 86400);
+        return ok({ id: own, source: 'own' });
+      }
       return ok({ id: own, source: 'own' });
     }
     const cachedIsYouTube = cached?.['source'] === 'ytmusic' || cached?.['source'] === 'video';
@@ -3738,7 +3903,7 @@ export class LocalApi {
         // platform holds the full recording (Apple iTunes first — it answers with no key at all).
         apple: this.apple as never,
         deezer: this.dz as never,
-      }, { ctx, exclude, avoidYouTube });
+      }, { ctx, exclude, avoidYouTube, preferExplicit });
     } catch (e) {
       if (e instanceof FetchError || e instanceof ProviderError) return fail(502, `No source answered: ${e.message}`);
       throw e;

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openIdbBackend } from './idb';
 import { DiskFull, MemoryBackend, Store } from './store';
 
@@ -89,6 +89,61 @@ describe('Store (port of test_store_net.py)', () => {
     await expect(s.put('k', 1)).rejects.toBeInstanceOf(DiskFull);
   });
 
+  // START-FAST-001: what a start has to read, so a phone's log says whether old rows are what makes it slow.
+  it('counts what the cache holds: rows, size, how many are out of date and how many long so', async () => {
+    let t = 1_000_000;
+    const s = await Store.open(new MemoryBackend(), { now: () => t });
+    await s.cachePut('fresh', 'search', 'abcd', 3600);
+    await s.cachePut('gone', 'search', 'ab', 60);
+    await s.cachePut('long-gone', 'metadata', 'abcdef', 60);
+    t += 500; // both short rows ran out 440 s ago
+    expect(s.cacheCensus(100)).toEqual({ rows: 3, bytes: 6 + 4 + 8, expired: 2, old: 2, kinds: 'search 2 0.0MB, metadata 1 0.0MB' });
+    expect(s.cacheCensus(1000)).toMatchObject({ expired: 2, old: 0 });
+  });
+
+  /**
+   * START-FAST-001. Measured on the owner's phone: every start read back 24,754 cache rows (84 MB), and
+   * 17,386 of them were out of date. A search answer is good for 15 minutes and was then kept for ever,
+   * only to answer the same search again should the request for it fail.
+   */
+  it('drops search answers that ran out more than a day ago, in one write, and keeps everything else', async () => {
+    let t = 1_000_000;
+    const be = new MemoryBackend();
+    const s = await Store.open(be, { now: () => t });
+    await s.cachePut('old-search', 'search', [1], 900);
+    await s.cachePut('old-meta', 'metadata', [2], 900); // other kinds are read on purpose after they run out
+    t += 2 * 86400;
+    await s.cachePut('new-search', 'search', [3], 900);
+    t += 3600; // ran out 45 minutes ago: still the answer when the request for it fails
+    await s.flush();
+    const many = vi.spyOn(be, 'delMany');
+    const one = vi.spyOn(be, 'del');
+
+    expect(s.pruneCache(['search'], 86400)).toBe(1);
+    await s.flush();
+
+    expect(s.cacheGet('old-search', true)).toBeNull();
+    expect(s.cacheGet('new-search', true)!.value).toEqual([3]);
+    expect(s.cacheGet('old-meta', true)!.value).toEqual([2]);
+    expect([...be.data.cache.keys()].sort()).toEqual(['new-search', 'old-meta']);
+    expect(many).toHaveBeenCalledTimes(1);
+    expect(one).not.toHaveBeenCalled();
+    expect(s.pruneCache(['search'], 86400)).toBe(0);
+  });
+
+  it('prunes through a backend that can only delete one row at a time', async () => {
+    let t = 1_000_000;
+    const be = new MemoryBackend();
+    (be as { delMany?: unknown }).delMany = undefined;
+    const s = await Store.open(be, { now: () => t });
+    await s.cachePut('a', 'search', 1, 60);
+    await s.cachePut('b', 'search', 2, 60);
+    t += 3 * 86400;
+    expect(s.pruneCache(['search'], 86400)).toBe(2);
+    await s.flush();
+    expect(be.data.cache.size).toBe(0);
+  });
+
   it('reset clears user data and optionally the cache', async () => {
     const s = await mk();
     await s.put('settings', 1);
@@ -102,6 +157,22 @@ describe('Store (port of test_store_net.py)', () => {
 });
 
 describe('Store on IndexedDB', () => {
+  // START-FAST-001: the pruned rows must be gone from the database itself, or the next start reads them again.
+  it('forgets pruned rows for good', async () => {
+    const name = `t-${Math.random()}`;
+    let t = 1_000_000;
+    const a = await Store.open(await openIdbBackend(name), { now: () => t });
+    for (let i = 0; i < 5; i++) await a.cachePut(`s${i}`, 'search', [i], 900);
+    await a.cachePut('m', 'metadata', ['kept'], 900);
+    t += 2 * 86400;
+    expect(a.pruneCache(['search'], 86400)).toBe(5);
+    await a.flush();
+
+    const b = await Store.open(await openIdbBackend(name), { now: () => t });
+    expect(b.cacheCensus().rows).toBe(1);
+    expect(b.cacheGet('m', true)!.value).toEqual(['kept']);
+  });
+
   it('survives a restart', async () => {
     const name = `t-${Math.random()}`;
     const a = await Store.open(await openIdbBackend(name));

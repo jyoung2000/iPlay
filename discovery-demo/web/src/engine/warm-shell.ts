@@ -10,6 +10,7 @@
  * gate the stream endpoint applies, so warming can never widen what the app will fetch.
  */
 import { api, type Track } from '../api';
+import { ownVideoId } from './explicit-pref';
 import { urlAllowedFor } from './downloads';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import { PlayWarmer } from './warm-play';
@@ -35,7 +36,7 @@ let instance: PlayWarmer | null = null;
 /** The page's warmer. One per page, so a row hovered on two screens is still warmed once. */
 export function warmer(): PlayWarmer {
   instance ??= new PlayWarmer({
-    known: (track: Track) => (track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null),
+    known: (track: Track) => (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null),
     find: async (track: Track) => {
       const r = await api.fullSong(track);
       return r.url ?? sourceUrlFor(r.id);

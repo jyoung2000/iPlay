@@ -306,7 +306,7 @@ object MediaHub {
       val key = u.optStringOrNull("key") ?: continue
       val song = knownSong(id) ?: continue
       if (trackKeyOf(id, song) != key) continue
-      val url = u.optStringOrNull("source")?.takeIf { u.optBoolean("ready", false) && it.length <= 2048 && Downloads.urlAllowed(it) }
+      val url = u.optStringOrNull("source")?.takeIf { u.optBoolean("ready", false) && it.length <= 2048 && Downloads.sourceAllowed(it) }
       synchronized(catalogLock) {
         if (url == null) { if (sourceOverrides.remove(song.id) != null) changed++ }
         else {
@@ -373,6 +373,7 @@ object MediaHub {
           ?: catalogAlbums.values.firstNotNullOfOrNull { a -> a.songs.firstOrNull { it.id == id } }
           ?: identified.firstOrNull { it.id == id }
           ?: similarFound.firstOrNull { it.id == id }
+          ?: queueFound.firstOrNull { it.id == id }
       }
       ?: radioSong?.takeIf { it.id == id }
     )?.let(::sourced)
@@ -630,6 +631,17 @@ object MediaHub {
 
   /** CAR-SIMILAR-001: the songs Find similar added from the car, so the queue can find and play them. */
   @Volatile var similarFound: List<Song> = emptyList(); private set
+  /**
+   * AA-TOPUP-FETCH-001: songs a queue top-up or a mood discovery added with the phone app closed. They are known here
+   * so the service cache's download patches ([applySourceUpdates]) reach them; otherwise they never became playable
+   * and the car's Next at the end of the queue had nothing to move to.
+   */
+  @Volatile var queueFound: List<Song> = emptyList(); private set
+  fun rememberQueueFound(songs: List<Song>) {
+    if (songs.isEmpty()) return
+    synchronized(catalogLock) { queueFound = (songs + queueFound).distinctBy { it.id }.take(MAX_QUEUE_FOUND) }
+  }
+  private const val MAX_QUEUE_FOUND = 500
   private val pendingSimilar = LinkedHashMap<String, SettableFuture<SimilarAnswer>>()
 
   /**
@@ -892,7 +904,7 @@ object MediaHub {
           artwork = o.optStringOrNull("artwork"),
           durationMs = o.optLong("durationMs", -1).let { if (it > 0) it else C_TIME_UNSET },
           ready = o.optBoolean("ready", false),
-          source = o.optStringOrNull("source")?.takeIf { o.optBoolean("ready", false) && Downloads.urlAllowed(it) },
+          source = o.optStringOrNull("source")?.takeIf { o.optBoolean("ready", false) && Downloads.sourceAllowed(it) },
           kinds = o.optJSONArray("kinds")?.let { k -> (0 until k.length()).mapNotNull { k.optString(it).takeIf { s -> s in CarSearch.KINDS } }.toSet() } ?: emptySet(),
           heard = o.optBoolean("heard", false),
         ),

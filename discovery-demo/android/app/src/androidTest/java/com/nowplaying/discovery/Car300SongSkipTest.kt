@@ -191,9 +191,10 @@ class Car300SongSkipTest {
     )
     val last = seen.last()
     carPressesNext()
-    // Explicit Next opens a new shuffled round; automatic advance still stops (PlayQueueSessionPlayedTest).
-    val nextRound = settled(changedFrom = last, waitMs = 2500)
-    assertTrue("the end-round Next must change the song", nextRound != last)
-    assertTrue("the new round stays in the same 300-song queue", nextRound in seen)
+    // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): the
+    // end-of-round press starts a mood top-up (onQueueDry) and moves on to the first song it finds. It never replays
+    // one of the 300. This fixture has no catalogue to find songs with, so the song playing simply stays.
+    val after = settled(changedFrom = last, waitMs = 2500)
+    assertTrue("the end-round Next replayed $after, already played this session", after == last || after !in seen)
   }
 }

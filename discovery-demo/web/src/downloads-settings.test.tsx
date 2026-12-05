@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // FOLDER-IMPORT-001: pure logic of the Settings Downloads section — folder-to-playlist mapping,
 // and the honest fallbacks when the Electron folders bridge is absent (browser, Android WebView).
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   DownloadsSettings,
   folderPlaylist,
@@ -73,15 +73,15 @@ describe('bridge-absent fallback', () => {
   it('reports no folders bridge in a plain browser and says the section needs the Windows app', () => {
     expect(foldersAvailable()).toBe(false);
     render(<DownloadsSettings downloads={noDownloads} />);
-    expect(screen.getByText(/needs the Windows app/i)).toBeTruthy();
+    expect(screen.getByText(/needs the jPlay app for Windows or Android/i)).toBeTruthy();
     expect(screen.queryByText(/Import music folders/)).toBeNull();
   });
 
-  it('on Android (downloads bridge, no folders bridge) says folder import is Windows-only for now', () => {
+  it('an older app (downloads bridge, no folders bridge) says to update it', () => {
     win.AirwaveNative = { downloads: () => {} };
     expect(foldersAvailable()).toBe(false);
     render(<DownloadsSettings downloads={{ ...noDownloads, on: true } as unknown as Downloads} />);
-    expect(screen.getByText(/available in the Windows app for now/i)).toBeTruthy();
+    expect(screen.getByText(/needs a newer version of jPlay/i)).toBeTruthy();
     expect(screen.queryByText(/Import music folders/)).toBeNull();
   });
 
@@ -99,5 +99,42 @@ describe('bridge-absent fallback', () => {
     expect(screen.getByRole('button', { name: /Import music folders/ })).toBeTruthy();
     expect(await screen.findByText('Road Trip')).toBeTruthy();
     expect(screen.getByText('C:\\Music\\Road Trip')).toBeTruthy();
+  });
+
+  // FOLDER-IMPORT-ANDROID-001: the Android app's picker gives a content:// tree; the shell names the
+  // folder, the list shows where it is, and the page never opens an engine of its own to register songs.
+  it('imports an Android folder as a playlist named by the phone', async () => {
+    const tree = 'content://com.android.externalstorage.documents/tree/primary%3AMusic%2FRap';
+    const doc = `${tree}/document/primary%3AMusic%2FRap%2FKen%20Carson%20-%20Yale.mp3`;
+    let imported = false;
+    const seen: string[] = [];
+    win.AirwaveNative = {
+      downloads: () => {},
+      folders: (id: number, json: string) => {
+        const req = JSON.parse(json) as { op: string; folder?: string };
+        seen.push(req.op);
+        const folder = { folder: tree, name: 'Rap', label: 'Phone storage › Music › Rap', present: true };
+        const out = req.op === 'list' ? { folders: imported ? [folder] : [], register: false }
+          : req.op === 'pick' ? { folders: [tree] }
+          : req.op === 'import' ? (imported = true, { folder: tree, name: 'Rap', register: false, songs: [{ url: `imported:${doc}`, path: doc, name: 'Ken Carson - Yale.mp3', title: 'Yale', artist: 'Ken Carson', bytes: 9 }] })
+          : { error: 'unexpected' };
+        setTimeout(() => win.__awFolders?.(id, JSON.stringify(out)), 0);
+      },
+    };
+    const created: { name?: string; tracks?: unknown[] }[] = [];
+    const apiMod = await import('./api');
+    const spy = vi.spyOn(apiMod.api, 'playlistEdit').mockImplementation(async (_a, opts) => { created.push(opts as never); return {} as never; });
+    const runtime = await import('./engine/runtime');
+    const local = vi.spyOn(runtime, 'startLocal');
+    render(<DownloadsSettings downloads={noDownloads} />);
+    await screen.findByText('No folders imported yet.');
+    fireEvent.click(screen.getByRole('button', { name: /Import music folders/ }));
+    expect(await screen.findByText(/Imported “Rap”: 1 song as a saved playlist/)).toBeTruthy();
+    expect(created[0]?.name).toBe('Rap');
+    expect((created[0]?.tracks?.[0] as { url?: string })?.url).toBe(`imported:${doc}`);
+    expect(await screen.findByText('Phone storage › Music › Rap')).toBeTruthy();
+    expect(local).not.toHaveBeenCalled();
+    expect(seen).not.toContain('rescan');
+    spy.mockRestore(); local.mockRestore();
   });
 });

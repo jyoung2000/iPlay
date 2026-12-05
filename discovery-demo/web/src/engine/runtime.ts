@@ -12,6 +12,7 @@ import { searchSpotify } from './spotify-search';
 import { SpotifySearch } from './spotify-anon';
 import type { Http } from './net';
 import { Store } from './store';
+import { bootMark } from './boot-marks';
 
 let started: Promise<LocalApi> | null = null;
 
@@ -31,10 +32,12 @@ async function makeEncoder(): Promise<Analyser | null> {
   } catch {
     return null;
   }
+  bootMark('model-check');
   const [{ default: wasm }, { default: mjs }] = await Promise.all([
     import('onnxruntime-web/ort-wasm-simd-threaded.wasm?url'),
     import('onnxruntime-web/ort-wasm-simd-threaded.mjs?url'),
   ]);
+  bootMark('model-urls');
   // The model and the maths run in a worker so the page stays responsive during a search. If a worker
   // cannot start, the same code runs on the page's own thread instead.
   if (typeof Worker !== 'undefined') {
@@ -57,7 +60,9 @@ async function makeEncoder(): Promise<Analyser | null> {
 
 export function startLocal(): Promise<LocalApi> {
   started ??= (async () => {
-    const store = await Store.open(await openIdbBackend(), {
+    const idb = await openIdbBackend();
+    bootMark('idb');
+    const store = await Store.open(idb, {
       cacheBudget: 150_000_000,
       freeBytes: async () => {
         const e = await navigator.storage?.estimate?.();
@@ -65,8 +70,19 @@ export function startLocal(): Promise<LocalApi> {
       },
       freeFloor: 50_000_000,
     });
+    const c = store.cacheCensus(24 * 3600);
+    bootMark(`store[cache ${Math.round(c.bytes / 1e6)} MB; ${c.expired} out of date, ${c.old} for over a day; ${c.kinds}]`);
+    // START-FAST-001: every start reads the whole cache back. A search answer is good for 15 minutes and
+    // is kept afterwards only to answer the same search should it fail; a day on, it is let go. Done
+    // well after the first screen, so it never competes with it.
+    setTimeout(() => {
+      const n = store.pruneCache(['search'], 24 * 3600);
+      if (n) console.info(`[boot] cache: let go of ${n} search answers more than a day out of date`);
+    }, 30_000);
     void navigator.storage?.persist?.();
-    return new LocalApi({ store, port: defaultHttpPort(), encoder: await makeEncoder(), loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
+    const encoder = await makeEncoder();
+    bootMark('encoder');
+    return new LocalApi({ store, port: defaultHttpPort(), encoder, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
   })();
   return started;
 }

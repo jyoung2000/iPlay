@@ -77,7 +77,30 @@ export interface ChainOptions {
   exclude?: readonly string[];
   /** A public YouTube refusal: do not spend the remaining recovery budget on more YouTube IDs. */
   avoidYouTube?: boolean;
+  /**
+   * EXPLICIT-PREFER-001: the listener prefers the explicit version. Among recordings the matcher calls the same, an
+   * explicit one wins; a found clean one is used only after a short search for the explicit version comes up empty.
+   */
+  preferExplicit?: boolean;
+  /** With `preferExplicit`: the caller already holds a clean version, so answer only with an explicit one (else none). */
+  explicitOnly?: boolean;
 }
+
+/**
+ * EXPLICIT-PREFER-001: true for an explicit recording, false for a clean (edited) one, null when unknown. The
+ * catalogue's own flag decides when it has one (YouTube Music's E badge, Deezer, Apple); otherwise the title's words.
+ */
+const EXPLICIT_WORDS = /[([]\s*(?:explicit(?: version)?|dirty(?: version)?|uncensored|uncut)\s*[)\]]|\s[-–—]\s(?:explicit|dirty)(?: version)?\s*$/i;
+const CLEAN_WORDS = /[([]\s*(?:clean(?: version| edit)?|censored|edited(?: version)?|radio edit)\s*[)\]]|\s[-–—]\s(?:clean|censored)(?: version)?\s*$/i;
+export function explicitness(t: Pick<Track, 'title'> & { explicit?: boolean | null }): boolean | null {
+  if (typeof t.explicit === 'boolean') return t.explicit;
+  const title = String(t.title ?? '');
+  if (EXPLICIT_WORDS.test(title)) return true;
+  if (CLEAN_WORDS.test(title)) return false;
+  return null;
+}
+/** Explicit first, then unknown, then known clean. */
+const explicitRank = (t: Track): number => ({ true: 0, null: 1, false: 2 } as const)[String(explicitness(t)) as 'true' | 'null' | 'false'];
 
 const DEFAULT_MAX_QUERIES = 4;
 const DEFAULT_LIMIT = 8;
@@ -130,7 +153,7 @@ const resultFor = (t: Track, source: 'match' | 'video' | 'soundcloud' | 'bandcam
  */
 async function ask(
   src: SearchSource, t: Track, variants: string[], limit: number, ctx: unknown,
-  dead: (c: Track) => boolean,
+  dead: (c: Track) => boolean, preferExplicit = false,
 ): Promise<Track | null> {
   for (const q of variants) {
     let results: Track[];
@@ -139,13 +162,33 @@ async function ask(
     } catch {
       return null; // this provider is not answering; the chain moves on
     }
+    const same: Track[] = [];
     for (const r of results) {
       if (dead(r) || !downloadable(r)) continue; // already failed, or no link the downloader can fetch
       const v = matchRecordings(t as never, r as never);
-      if (v.verdict === 'same') return r;
+      if (v.verdict !== 'same') continue;
+      if (!preferExplicit) return r;
+      same.push(r);
     }
+    // EXPLICIT-PREFER-001: the same recording in its explicit version beats one listed above it.
+    if (same.length) return [...same].sort((a, b) => explicitRank(a) - explicitRank(b))[0]!;
   }
   return null;
+}
+
+/**
+ * EXPLICIT-PREFER-001: one question to YouTube Music and one to YouTube's videos, both naming the explicit version and
+ * asked AT THE SAME TIME (owner, 2026-12-05: "ensure the explict prefer doesnt take anymore time"). Only a recording the
+ * matcher calls the same AND that is explicit counts; the songs catalogue wins over a video.
+ */
+function askExplicit(s: ChainSources, t: Track, variants: string[], limit: number, ctx: unknown,
+  dead: (c: Track) => boolean, avoidYouTube: boolean): Promise<FullSongResult | null> {
+  if (avoidYouTube || !variants[0]) return Promise.resolve(null);
+  const q = [`${variants[0]} explicit`];
+  const notExplicit = (c: Track) => dead(c) || explicitness(c) !== true;
+  const song = ask(s.ytm, t, q, limit, ctx, notExplicit, true);
+  const video = s.videos ? ask(s.videos, t, q, limit, ctx, notExplicit, true) : Promise.resolve(null);
+  return Promise.all([song, video]).then(([sg, vd]) => (sg ? resultFor(sg, 'match') : vd ? resultFor(vd, 'video') : null), () => null);
 }
 
 /**
@@ -187,15 +230,31 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   // the one URL. Every YouTube ID here is subject to the same gate; try the remaining public
   // platforms under the same strict recording matcher instead of serially spending a retry per ID.
   const avoidYouTube = o.avoidYouTube === true;
-  const exact = avoidYouTube ? null : await ask(s.ytm, t, variants, limit, o.ctx, dead);
-  if (exact) return resultFor(exact, 'match');
+  const prefer = o.preferExplicit === true;
+  // EXPLICIT-PREFER-001 (owner, 2026-12-05): "prefer explicit version of song ... its okay to fallback to non
+  // explicit but only when an explict doesnt exist". A clean match found here is held back while one more question
+  // looks for the explicit version; it is returned only when that finds nothing.
+  // The explicit question starts with the plain one, so waiting on it never adds a round trip.
+  const probe = prefer ? askExplicit(s, t, variants, limit, o.ctx, dead, avoidYouTube) : null;
+  if (prefer && o.explicitOnly) {
+    const firstQ = avoidYouTube ? Promise.resolve(null) : ask(s.ytm, t, variants.slice(0, 1), limit, o.ctx, dead, true);
+    const [first, extra] = await Promise.all([firstQ, probe]);
+    if (first && explicitness(first) === true) return resultFor(first, 'match');
+    return extra ?? { id: null, source: 'none' };
+  }
+  const settle = async (found: Track, source: Parameters<typeof resultFor>[1]): Promise<FullSongResult> => {
+    if (!prefer || explicitness(found) === true) return resultFor(found, source);
+    return (await probe) ?? resultFor(found, source);
+  };
+  const exact = avoidYouTube ? null : await ask(s.ytm, t, variants, limit, o.ctx, dead, prefer);
+  if (exact) return settle(exact, 'match');
 
   // A user upload is held to the strict bar: confident matches only, never a near miss. The
   // matcher's own version tokens (slowed, reverb, remix, cover) reject the re-uploads that make up
   // most of what a video search returns.
   if (s.videos && !avoidYouTube) {
-    const onVideo = await ask(s.videos, t, variants, limit, o.ctx, dead);
-    if (onVideo) return resultFor(onVideo, 'video');
+    const onVideo = await ask(s.videos, t, variants, limit, o.ctx, dead, prefer);
+    if (onVideo) return settle(onVideo, 'video');
   }
 
   if (s.sc && !scFirst) {

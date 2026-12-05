@@ -324,9 +324,21 @@ export class QueuePreloader {
   private recomputeTarget(): void {
     this.wantedKeys = new Set([...preloadPlan([...this.automaticKeys], this.preload), ...this.manualKeys]);
   }
-  retryFailed(): void {
-    for (const e of this.entries.values()) if (e.phase === 'failed' && !quotaError(e.url ? this.backend.library.error(e.url) : null)) {
-      e.phase = 'waiting'; e.attempts = Math.max(1, e.attempts); e.after = 0;
+  /**
+   * Failed songs try again. YT-COOKIES-001: with `signIn` (a YouTube sign-in was saved or removed), songs that YouTube
+   * refused for age ask YouTube again too, including ones parked waiting for another source.
+   */
+  retryFailed(opts: { signIn?: boolean } = {}): void {
+    for (const e of this.entries.values()) {
+      const refusedForAge = opts.signIn === true && e.avoidYouTube === true;
+      if (refusedForAge) { e.avoidYouTube = false; e.dead = undefined; }
+      if ((e.phase === 'failed' || (refusedForAge && e.phase === 'waiting')) && !quotaError(e.url ? this.backend.library.error(e.url) : null)) {
+        e.phase = 'waiting'; e.attempts = Math.max(1, e.attempts); e.after = 0;
+        if (refusedForAge) { e.firstTry = undefined; this.setExpired(e.track.key, false); }
+      }
+      // YT-SIGNIN-FAST-001: a sign-in can open a song given up on earlier (an age gate looks like "no source"), so every
+      // song the list stopped showing gets one more try, not only the ones this session saw refused.
+      if (opts.signIn === true && e.phase === 'expired') { e.phase = 'waiting'; e.attempts = 1; e.after = 0; e.firstTry = undefined; e.dead = undefined; this.setExpired(e.track.key, false); }
     }
     this.schedule();
   }

@@ -263,16 +263,39 @@ class EnginePlayer(
    * is a no-op, which is what makes the page's adoption of a service-made change safe. [pageRev] is
    * the newest [rev] the page had seen; a load from before a change the service made is stale.
    */
-  fun pageLoad(song: MediaHub.Song, mediaId: String?, positionMs: Long, play: Boolean, pageRev: Int) {
-    leaveRadio()
+  fun pageLoad(song: MediaHub.Song, mediaId: String?, positionMs: Long, play: Boolean, pageRev: Int, press: Long? = null) {
     val id = mediaId ?: song.id
     val current = queue.current
-    Log.i(TAG, "page load ${song.id.take(60)} link=${song.source != null} play=$play rev=$pageRev/$rev")
+    Log.i(TAG, "page load ${song.id.take(60)} link=${song.source != null} play=$play rev=$pageRev/$rev" + (press?.let { " press=$it" } ?: ""))
     if (pageRev < rev) {
       Log.i(TAG, "ignoring a stale page load of ${song.id} (page rev $pageRev < $rev)")
       emit(null)
       return
     }
+    // AA-SHUFFLE-NO-REPEAT-001: the answer to a press the queue already answered itself (the page was too slow).
+    if (!pageTransport.accepts(press)) {
+      // AA-NEXT-DRY-001: unless the queue's own answer found nothing and that Next is still owed (phone, 2026-12-04: a
+      // late answer naming a song never played was dropped, and the car's Next then waited minutes for discovery while
+      // the phone page held unplayed songs). An answer that has not played is the owed answer.
+      val owedHere = owedNextFrom != null && owedNextFrom == current?.song?.id && song.id != current?.song?.id &&
+        !queue.alreadyPlayed(song.id)
+      if (!owedHere) {
+        Log.i(TAG, "ignoring a late page answer ${song.id.take(60)} to press $press")
+        emit(null)
+        return
+      }
+      Log.i(TAG, "late page answer ${song.id.take(60)} takes the owed Next")
+      owedNextFrom = null
+    }
+    // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a page a few songs behind answered a car's Next in time with a song
+    // the queue had already played. Under shuffle a Next never replays one; the queue picks the next song itself.
+    if (press != null && pageTransport.isForward(press) && queue.alreadyPlayed(song.id)) {
+      Log.i(TAG, "refusing a page answer that already played: ${song.id.take(60)} (press $press)")
+      pageTransport.refuse(press)
+      emit(null)
+      return
+    }
+    leaveRadio()
     if (current != null && current.song.id == song.id) {
       // Same song: keep it playing where it is; only pick up a file that arrived for it.
       if (loadedKey != song.id) replaceCurrent(Entry(song, id))
@@ -309,7 +332,8 @@ class EnginePlayer(
   fun pageCue(song: MediaHub.Song?) {
     if (radioLive) return
     val now = queue.current?.song?.id
-    val wanted = song?.takeIf { it.source != null && it.id != now }
+    // AA-SHUFFLE-NO-REPEAT-001: a page that is behind may cue a song the engine already played; shuffle never replays it.
+    val wanted = song?.takeIf { it.source != null && it.id != now && !queue.alreadyPlayed(it.id) }
     if (wanted?.id == cue?.id && wanted?.source == cue?.source && cueFor == now) return
     cue = wanted
     cueFor = now
@@ -368,16 +392,21 @@ class EnginePlayer(
       if (chosen != null) { if (chosen != repeatMode()) applyRepeat(chosen, fromPage = true) }
       else resendRepeatToPage() // it still shows a value the service has since changed: say so again
       invalidateState()
+      // AA-NEXT-DRY-001: a car's Next still owed (nothing unplayed was left) moves on once the page's list brings new songs.
+      if (answerOwed()) return
     } else if (queue.items.isNotEmpty()) {
       // Carrying on alone (or with no page list at all: a car cold start): keep the native order and
       // context, but take newer copies of its own songs (a file that just landed), from the page's
       // list first, else the library. The playing song is only re-described here, never reopened.
       val byId = list.associateBy { it.id }
       val items = queue.items.map { e ->
+        // AA-TOPUP-FETCH-001: a file the service cache now holds (applySourceUpdates) is applied here too.
         (byId[e.song.id] ?: lookup(e.mediaId)?.takeIf { it.id == e.song.id } ?: lookup(e.song.id)?.takeIf { it.id == e.song.id })
-          ?.let { Entry(it, e.mediaId) } ?: e
+          ?.let { Entry(MediaHub.sourced(it), e.mediaId) } ?: e
       }
       if (items != queue.items) queue.refresh(items)
+      // AA-TOPUP-FETCH-001: a Next press (or a song's end) still owed an answer moves on once a found song can play.
+      if (answerOwed()) return
     }
     val waiting = waitingFor ?: return
     val fresh = lookup(waiting) ?: return
@@ -420,6 +449,8 @@ class EnginePlayer(
 
   /** The full state for a page that just woke up: where things are, and what it missed. */
   fun snapshotForPage(): JSONObject = stateJson(null).put("pending", pending())
+    // AA-SHUFFLE-NO-REPEAT-001: a page that wakes learns every song the engine played meanwhile, so it never replays one.
+    .put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT)))
 
   /** NATIVE-COLD-STATE-001: the queue, its shuffle round and the native millisecond position, to save. */
   fun nativeState(): JSONObject = NativeStateCodec.nativeJson(
@@ -431,7 +462,7 @@ class EnginePlayer(
    * unopened: nothing is decoded, streamed or downloaded until an explicit prepare or play, which
    * opens the remembered position through [loadCurrent]. Only into a player with no queue yet.
    */
-  fun restoreNativeState(saved: JSONObject, sourceAllowed: (String) -> Boolean = Downloads::urlAllowed): Boolean {
+  fun restoreNativeState(saved: JSONObject, sourceAllowed: (String) -> Boolean = Downloads::sourceAllowed): Boolean {
     if (queue.items.isNotEmpty() || loadedKey != null || waitingFor != null) return false
     val q = NativeStateCodec.nativeOf(saved, sourceAllowed)?.takeIf { it.entries.isNotEmpty() } ?: return false
     queue.restore(q.entries.map { (m, s) -> Entry(s, m) }, q.control)
@@ -618,6 +649,8 @@ class EnginePlayer(
     // CAR-SKIP-003: a press the page did not answer became the queue's own (it owes a Next), so the songs found for it
     // must reach the queue even with the page live — otherwise that press is dropped after all.
     if (pageLive && owedNextFrom == null) return 0
+    // AA-TOPUP-FETCH-001: known to the hub, so the files the service downloads for them reach this queue.
+    MediaHub.rememberQueueFound(songs)
     val have = queue.items.map { it.mediaId }.toSet()
     val add = songs.filter { it.id !in have }.map { Entry(MediaHub.sourced(it)) }
     if (add.isEmpty()) return 0
@@ -625,17 +658,7 @@ class EnginePlayer(
     queue.insertSpaced(add)
     nativeChange()
     // AA-NEXT-DRY-001: a Next press (or a song's end) that found nothing is answered by the first new song.
-    val owed = owedNextFrom
-    if (owed != null && queue.current?.song?.id == owed && !radioLive &&
-      (queue.advance(pressed = true) != null || queue.advanceFetchable(::canFetch) != null)) {
-      Log.i(TAG, "next (owed): ${owed.take(60)} -> ${queue.current?.song?.id?.take(60)} at ${queue.index}")
-      owedNextFrom = null
-      nativeChange()
-      loadCurrent(0, chosen = true)
-      holdWake(playWhenReady)
-      invalidateState(); emitSoon()
-      return add.size
-    }
+    if (answerOwed()) return add.size
     prepareNext()
     invalidateState(); emitSoon()
     return add.size
@@ -834,9 +857,12 @@ class EnginePlayer(
   private val pageTransport = PageTransport(
     later = { delay, run -> main.postDelayed(Runnable(run), delay); Unit },
     pageLive = { pageLive },
-    send = { forward -> page?.command(JSONObject().put("type", if (forward) "next" else "prev")) },
+    // AA-SHUFFLE-NO-REPEAT-001: the press token goes with the command; the page's load that answers it echoes it.
+    send = { forward -> page?.command(JSONObject().put("type", if (forward) "next" else "prev").also { c -> pageTransportRef?.activePress?.let { c.put("press", it) } }) },
     fallback = { forward -> queueSkip(forward) },
   )
+
+  private val pageTransportRef: PageTransport? get() = pageTransport
 
   /** Serialize page choices; every unanswered press, not only the last one, gets its own fallback. */
   private fun skip(forward: Boolean) = pageTransport.press(forward)
@@ -845,7 +871,7 @@ class EnginePlayer(
   private fun queueSkip(forward: Boolean) {
     val from = queue.current?.song?.id
     val heard = heardNow()
-    val cued = cue?.takeIf { forward && cueFor == from }
+    val cued = cue?.takeIf { forward && cueFor == from && !queue.alreadyPlayed(it.id) }
     var moved = when {
       cued != null -> moveTo(cued)
       forward -> queue.advance(pressed = true) != null
@@ -869,6 +895,24 @@ class EnginePlayer(
     nativeChange()
     log(if (forward) "next" else "prev", heard)
     loadCurrent(0, chosen = fetching)
+  }
+
+  /**
+   * AA-NEXT-DRY-001 / AA-TOPUP-FETCH-001: answer the press still owed (the queue had nothing unplayed) with the first
+   * song that can now be had. Called when songs are appended and again when their files arrive, because found songs
+   * are usually not on the phone yet when they join the queue. True when it moved on.
+   */
+  private fun answerOwed(): Boolean {
+    val owed = owedNextFrom ?: return false
+    if (queue.current?.song?.id != owed || radioLive) return false
+    if (queue.advance(pressed = true) == null && queue.advanceFetchable(::canFetch) == null) return false
+    Log.i(TAG, "next (owed): ${owed.take(60)} -> ${queue.current?.song?.id?.take(60)} at ${queue.index}")
+    owedNextFrom = null
+    nativeChange()
+    loadCurrent(0, chosen = true)
+    holdWake(playWhenReady)
+    invalidateState(); emitSoon()
+    return true
   }
 
   /** AA-NEXT-DRY-001: a song can still be had (streamed while its file downloads), not only one already on the phone. */
@@ -1077,7 +1121,7 @@ class EnginePlayer(
   private fun upcoming(): MediaHub.Song? {
     val now = queue.current?.song?.id ?: return null
     if (queue.repeatsSong) return null
-    if (cueFor == now) return cue
+    if (cueFor == now) return cue?.takeUnless { queue.alreadyPlayed(it.id) }
     if (pageLive) return null // the page has not decided yet; never guess ahead of it
     return queue.peekAfterEnd()?.let { queue.items[it].song }?.takeIf { it.id != now }
   }
@@ -1165,7 +1209,7 @@ class EnginePlayer(
   private fun songFailed(key: String, cause: Throwable) {
     Log.w(TAG, "playback failed for $key", cause)
     if (queue.current?.song?.id != key) return
-    error = PlaybackException("Could not play this song", cause, PlaybackException.ERROR_CODE_DECODING_FAILED)
+    error = PlaybackException(if (radioLive) "Could not play this station" else "Could not play this song", cause, PlaybackException.ERROR_CODE_DECODING_FAILED)
     // A stream/decoder failure clears waitingFor, so a download that lands afterwards used to be
     // ignored and the chosen song never played. Re-arm the file wait when there is a link to fetch:
     // the completed file (or the page's replacement link) then revives this song by itself.
@@ -1309,7 +1353,9 @@ class EnginePlayer(
       .put("at", SystemClock.elapsedRealtime())
       // QUEUE-HEARD-001: with no phone page open the service page records listens and tops the queue up.
       .put("pageLive", pageLive)
-      .apply { if (event != null) put("event", event) }
+      // AA-TOPUP-60-002: every song that has been in the player this session, however briefly, so the service page can
+      // top the queue up at 60% of it (a 0-second skip leaves no listen on record).
+      .apply { if (event != null) { put("event", event); put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT))) } }
   }
 
   private fun emit(event: JSONObject?) {
@@ -1409,6 +1455,8 @@ class EnginePlayer(
     private const val FILE_WATCH_MS = 1000L
     private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
+    /** AA-TOPUP-60-002: the newest songs in the player sent with an event; a Discover queue holds at most 500. */
+    private const val MAX_PLAYED_SENT = 500
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
     private val COMMANDS = Player.Commands.Builder()

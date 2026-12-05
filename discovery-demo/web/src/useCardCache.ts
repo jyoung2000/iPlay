@@ -3,6 +3,7 @@ import type { Track } from './api';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
+import { ownVideoId } from './engine/explicit-pref';
 import { songSources } from './engine/song-sources';
 import type { CardCache } from './engine/queue-controls';
 
@@ -112,7 +113,7 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
   const urls = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of tracks) {
-      const u = t.provider === 'ytmusic' ? sourceUrlFor(t.platform_id) : null;
+      const u = (ownVideoId(t) ? sourceUrlFor(ownVideoId(t)) : null);
       if (u) m.set(t.key, u);
     }
     return m;

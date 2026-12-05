@@ -282,9 +282,16 @@ class PlayQueue<T>(
     val oldNext = nextRound.map { identityOf(old[it]) }
     version++
     this.items = items
-    // A different queue starts its own history; the same list keeps what it played across rounds.
-    if (items.isEmpty() || old.isEmpty() || !sameList(old, items)) sessionPlayed.clear()
     index = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.size - 1)
+    // AA-SHUFFLE-NO-REPEAT-001: a push that keeps the song playing (the page waking with its own copy of the queue) is
+    // the same listening, however much the list differs: what has played stays played. Only a list chosen with another
+    // song (a different playlist) starts its own history and round.
+    val carriesOn = oldKey != null && items.isNotEmpty() && identityOf(items[index]) == oldKey
+    val keepPlayed = if (carriesOn) items.mapTo(HashSet(), identityOf) else emptySet()
+    val keptSession = sessionPlayed.filter { it in keepPlayed }
+    val keptHeard = heard.filter { it in keepPlayed }
+    // A different queue starts its own history; the same list keeps what it played across rounds.
+    if (items.isEmpty() || old.isEmpty() || !sameList(old, items)) { sessionPlayed.clear(); sessionPlayed += keptSession }
     if (index >= 0) played(index)
     if (oldKey != null && current?.let(identityOf) != oldKey && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     if (items.isEmpty()) {
@@ -297,6 +304,7 @@ class PlayQueue<T>(
     // Library pushes, page loads, adds and removals of the same list keep what was heard.
     if (old.isEmpty() || !sameList(old, items)) {
       startRound()
+      heard += keptHeard
       return
     }
     if (!shuffle || listOrdered) {
@@ -378,6 +386,13 @@ class PlayQueue<T>(
   }
 
   /** On a natural end, repeat this song while extra plays remain; then move to the next. */
+  /**
+   * AA-SHUFFLE-NO-REPEAT-001: under shuffle, the song with this identity has already had its turn (this round, or this
+   * session). A cue from a page that is behind (it planned its next song before the engine moved on) must not bring
+   * such a song back: on the owner's phone a backgrounded page re-sent one stale cue and Next replayed it three times.
+   */
+  fun alreadyPlayed(identity: String): Boolean = shuffle && (identity in heard || identity in sessionPlayed)
+
   fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else findNext(repeat == Repeat.ALL)?.first
 
   /** The listener pressed Next: always moves on, including under song repeat. */
@@ -518,10 +533,11 @@ class PlayQueue<T>(
       val open = preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) })
       (open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull())?.let { return it to false }
       if (!wrap) return null
-      // SHUFFLE-STAY-001 (owner, 2026-11-24): automatic advance waits at the end of an exhausted play-once round, so it
-      // does not start itself again. Owner reversal (2026-11-28): an explicit Next press (manual) opens the next round.
-      // Repeat all always opens one. The new round never opens with the song just played while another can go first.
-      if (once && repeat != Repeat.ALL && !manual) return null
+      // SHUFFLE-STAY-001: automatic advance waits at an exhausted round. AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04:
+      // "Ensure no songs repeat on android auto while shuffle is on"): an explicit Next does not open a new round
+      // either. EnginePlayer.onQueueDry finds more songs (mood, taste map, listening) and advances to the first one.
+      // Repeat all is an explicit choice to replay, so it may still open another round.
+      if (once && repeat != Repeat.ALL) return null
       // Readiness and explicit selection can change which song really closes the round.
       val next = nextRound.filter { it != index && isPlayable(items[it]) && fresh(it) }.firstOrNull()
         ?: nextRound.firstOrNull { it != index && isPlayable(items[it]) }

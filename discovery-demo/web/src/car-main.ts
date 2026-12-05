@@ -26,6 +26,7 @@ import { defaultHttpPort, phoneWait } from './engine/native-http';
 import { provideLocal, spotifySearchFor, startLocal } from './engine/runtime';
 import { CarSources, ChainedContexts, LibraryContexts, parseLibrary, ServiceActor, type LibrarySnapshot } from './engine/service-actor';
 import { Store } from './engine/store';
+import { bootMark, bootReport } from './engine/boot-marks';
 
 /** Not the phone page's `airwave-discovery`: this engine must never be a second writer there. */
 export const CAR_CATALOG_DB = 'airwave-car-catalog';
@@ -96,9 +97,12 @@ async function startService(n: FullBridge): Promise<void> {
   try {
     opened = true;
     // The original engine, exactly as the phone page used to open it; `api` in this page reaches it too.
+    bootMark('script');
     const local = await startLocal();
+    bootMark('engine');
     const { localQueueAudio } = await import('./engine/queue-audio');
     const queue = localQueueAudio();
+    bootMark('queue');
     if (!queue) throw new Error('The service page must own the queue cache.');
     const catalog = catalogFor((t) => queue.isReady(t));
     // Car-found songs first, then the saved queue and playlists by their original Tracks.
@@ -113,7 +117,9 @@ async function startService(n: FullBridge): Promise<void> {
       },
     });
     local.onPlaylistsChanged(() => { void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); });
+    bootMark('library');
     await savedLists.refresh();
+    bootMark('lists');
     // Held-file changes also reach the car when no phone component is mounted. Coalesce download ticks.
     let libraryTick: ReturnType<typeof setTimeout> | null = null;
     queue.subscribe(() => {
@@ -126,12 +132,18 @@ async function startService(n: FullBridge): Promise<void> {
     const w = window as unknown as ServiceWindow;
     w.__awServiceApi = (json) => { void actor.onRequest(json); };
     const carSong = (t: Track) => { const ready = queue.isReady(t); return songFromTrack(t, ready, ready ? queue.readyUrl(t) : null); };
+    // AA-TOPUP-FETCH-001: songs found with the phone closed join the queue's car context, so the queue cache downloads
+    // them; before, nothing fetched them and the car's Next at the end of the queue had nothing playable to move to.
+    const queueGrew = (tracks: Track[]) => { if (savedContexts.appendQueue(tracks)) cars.refresh(); };
+    // The saved Discover queue already holds every earlier top-up (the page may not have sent them): fetch those too.
+    void api.last().then((r) => { if (r?.items?.length) queueGrew(r.items.map((x) => x.track)); }).catch(() => undefined);
     // QUEUE-HEARD-001: with the phone app closed, songs the engine finishes are recorded and the Discover queue is
     // topped up here, as the phone page does when it is open.
     const listening = new ServiceListening({
       findTrack: async (key) => (await api.last().catch(() => null))?.items.find((it) => it.track.key === key)?.track ?? null,
       feedback: (kind, t, extra) => api.feedback(kind, t, extra),
       recommend: (o) => api.recommend(o),
+      queueRecommend: (o) => api.queueRecommend(o),
       job: (id) => api.job(id),
       pendingJob: async () => {
         return api.pendingDiscovery();
@@ -143,6 +155,7 @@ async function startService(n: FullBridge): Promise<void> {
       last: () => api.last().catch(() => null),
       song: carSong,
       append: pushQueueTopUp,
+      onAppended: queueGrew,
       wait: phoneWait,
     });
     w.__awServiceState = (json) => { cars.onState(json); listening.onState(json); };
@@ -194,7 +207,8 @@ async function startService(n: FullBridge): Promise<void> {
         if (moodDiscoverBusy) throw new Error('Already discovering for your mood. Try again when that finishes.');
         moodDiscoverBusy = true;
         try {
-          return await runCarMoodDiscover({ recommend: () => api.recommend(), job: api.job, last: () => api.last().catch(() => null), song: carSong, wait: phoneWait });
+          return await runCarMoodDiscover({ recommend: () => api.recommend(), job: api.job, last: () => api.last().catch(() => null), song: carSong, wait: phoneWait,
+            onQueue: (q) => queueGrew(((q as { items?: { track: Track }[] }).items ?? []).map((x) => x.track)) });
         } finally { moodDiscoverBusy = false; }
       },
       // CAR-MOOD-001: with the phone closed, the car's queue follows the listening mood from this engine.
@@ -207,6 +221,7 @@ async function startService(n: FullBridge): Promise<void> {
       },
     });
     n.apiReady();
+    bootReport('engine');
     // RADIO-001: the service page remains alive with the phone closed, naming broadcasts and
     // crediting only unique, recognised music actually consumed by the same native engine.
     void radioSession.restore();

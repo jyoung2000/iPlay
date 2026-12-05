@@ -7,6 +7,8 @@ import { RemoteQueue, type QueueAudioPort, type ServiceQueue } from './queue-rem
 import { DiscoveryExpiryMap, ReadySourceMap } from './ready-source';
 import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
+import { ownVideoId } from './explicit-pref';
+import { rememberedSource } from './yt-signed-in';
 export { youtubeAgeRefusal } from './source-failure';
 
 export interface QueueSource {
@@ -22,7 +24,8 @@ export interface QueueSource {
 export async function resolveQueueSourceDetailed(track: Track, retry = false, exclude: readonly string[] = [], avoidYouTube = false): Promise<QueueSource> {
   // A song the app already knows a YouTube id for needs no search at all — unless that very link
   // is the one that keeps failing, in which case it has to go looking like any other (SOURCE-SWAP-001).
-  const direct = track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
+  // EXPLICIT-PREFER-001: a clean own id is not used directly while the listener prefers explicit versions.
+  const direct = (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
   if (direct && !exclude.includes(direct)) return { url: direct };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
@@ -47,7 +50,8 @@ function localQueue(): QueuePreloader {
   const unavailable = new DiscoveryExpiryMap(storage);
   return new QueuePreloader({
     library: localLibrary,
-    known: track => sources.get(track.key) ?? (track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null),
+    // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
+    known: track => rememberedSource(sources.get(track.key), ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null, (u) => localLibrary.status(u) === 'ready'),
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),
@@ -106,7 +110,7 @@ export class SwitchingQueue implements QueueAudioPort {
   protect(...a: Parameters<QueueAudioPort['protect']>) { return this.target.protect(...a); }
   limits(...a: Parameters<QueueAudioPort['limits']>) { return this.target.limits(...a); }
   cardOf(...a: Parameters<QueueAudioPort['cardOf']>) { return this.target.cardOf(...a); }
-  retryFailed() { return this.target.retryFailed(); }
+  retryFailed(opts?: { signIn?: boolean }) { return this.target.retryFailed(opts); }
   dispose() { this.off(); this.target.dispose(); this.listeners.clear(); }
 }
 

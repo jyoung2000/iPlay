@@ -161,10 +161,23 @@ export const spotifySearchAvailable = (): boolean => downloadsAvailable();
 export const spotifySearchRaw = (query: string, limit: number) =>
   call<{ songs: unknown[] }>({ op: 'spotify-search', query, limit }, 60_000);
 
+/** YT-COOKIES-001: what the shell says about the saved YouTube sign-in. Times are epoch milliseconds. */
+export interface YtCookieStatus { saved: boolean; count: number; saved_at: number | null; expires_at: number | null; problem: string | null }
+/** YT-COOKIES-TEST-001: what "Test sign-in" found. `verdict`: works, none, rotated, age_unverified, bot, gone, network, setup, other. */
+export interface YtCookieTest { ok: boolean; verdict: string; message: string; tested_at: number }
+
 export const dl = {
   health: () => call<DlHealth>({ op: 'health' }),
   start: (url: string, tool: DlTool, format: DlFormat, label: string, cache = false, background = false) => call<{ job: DlJob }>({ op: 'start', url, tool, format, label, cache, background }),
   keep: (url: string) => call<{ ok?: boolean; job?: DlJob | null; alreadyKept?: boolean; file?: DlFile | null; saved_to?: string | null }>({ op: 'keep', url }),
+  /** YT-COOKIES-001: whether a YouTube sign-in is saved (never the cookies), save pasted cookies, or remove them. */
+  ytCookies: () => call<YtCookieStatus>({ op: 'yt-cookies' }),
+  ytCookiesSave: (text: string) => call<YtCookieStatus>({ op: 'yt-cookies-save', text }, 60_000),
+  ytCookiesClear: () => call<YtCookieStatus>({ op: 'yt-cookies-clear' }),
+  /** YT-SIGNIN-001: YouTube's own sign-in in the app's private window; waits until the listener finishes or closes it. */
+  ytSignIn: () => call<YtCookieStatus | { cancelled: true }>({ op: 'yt-sign-in' }, 30 * 60_000),
+  /** YT-COOKIES-TEST-001: one yt-dlp run on an age-restricted video with the saved sign-in (up to ~3 minutes). */
+  ytCookiesTest: () => call<YtCookieTest>({ op: 'yt-cookies-test' }, 240_000),
   /** RESET-APP-001: empty the evictable audio cache. Kept copies in the Music folder are untouched. */
   cacheClear: () => call<{ removed: number; bytes: number }>({ op: 'cache-clear' }, 120_000),
   /** REMOVE-FOREVER-001: drop one song's cached copy (a copy kept in the Music folder stays). */

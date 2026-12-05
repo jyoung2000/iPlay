@@ -36,7 +36,21 @@
 .artist-heart__disc { display:grid; place-items:center; width:36px; height:36px; border-radius:999px; }
 .artist-heart[aria-pressed='true'] .artist-heart__disc { background:var(--accent); color:#fff; }
 .artist-heart:disabled { opacity:.45; cursor:default; }
+/* ARTIST-HEART-RING-001 (owner, 2026-12-05: "hearting an artist causes the blue outline not to follow the blue circle").
+   The button is also a .quiet-control, whose pressed look is a 1px blue edge and a tint on the whole 44px rounded
+   square; around the 36px blue disc that read as a second, square outline. The disc is this button's only face: the
+   button itself draws nothing, and the keyboard ring goes round the disc. */
+.artist-heart.artist-heart,
+.artist-heart.artist-heart[aria-pressed='true'],
+.artist-heart.artist-heart:active:not(:disabled) { background:transparent; border-color:transparent; border-radius:999px; box-shadow:none; }
+:root .artist-heart.artist-heart:focus-visible { outline:none; box-shadow:none; }
+.artist-heart.artist-heart:focus-visible .artist-heart__disc { outline:2px solid var(--focus, #0071e3); outline-offset:2px; }
+/* Measured on a 390px phone: the docked player squeezes this button to 29px wide while the disc stayed 36px, so the
+   disc stuck out of its own button. The disc now never grows past the button and stays a circle. */
+.artist-heart.artist-heart { grid-template-columns:minmax(0, 1fr); }
+.artist-heart .artist-heart__disc { width:min(36px, 100%); height:auto; aspect-ratio:1; }
 @media (hover:hover) {
+ .artist-heart.artist-heart:hover:not(:disabled) { background:transparent; }
  .artist-heart:hover:not(:disabled) .artist-heart__disc { background:#f4f3ef; }
  .artist-heart[aria-pressed='true']:hover:not(:disabled) .artist-heart__disc { background:#1a62bb; }
 }

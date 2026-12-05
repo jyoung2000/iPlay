@@ -25,7 +25,8 @@ class PlayQueueShuffleReproTest {
       }
       assertEquals("seed $seed", setOf("q1", "q2", "q3"), seen.toSet())
       assertNull("seed $seed: automatic advance ends a played-once round", q.advance(pressed = false))
-      assertNotNull("seed $seed: Next opens a new round", q.advance(pressed = true))
+      // AA-SHUFFLE-NO-REPEAT-001: and so does Next; the engine finds more songs instead of replaying.
+      assertNull("seed $seed: Next does not replay a song", q.advance(pressed = true))
     }
   }
 

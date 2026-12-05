@@ -103,6 +103,12 @@ class StreamCache(
     return entry.reason ?: FailReason.OTHER
   }
 
+  /** YT-COOKIES-001: drop every remembered age refusal (the YouTube sign-in changed). */
+  @Synchronized
+  fun forgetAgeFailures() {
+    entries.entries.removeAll { it.value.failed && it.value.reason == FailReason.AGE_VERIFICATION }
+  }
+
   @Synchronized
   fun forget(url: String) {
     entries.remove(url)

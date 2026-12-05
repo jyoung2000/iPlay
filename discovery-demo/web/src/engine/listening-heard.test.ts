@@ -87,13 +87,22 @@ describe('AA-TOPUP-60-001: the queue tops up at 60% of its songs played for the 
     expect(r.reason).toBeUndefined();
     expect(r.job).toBeTruthy();
   });
-  it('skips are not first plays: 11 skipped songs and one finished song is 1 of 20, refused', async () => {
+  // AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
+  // songs in the queue have been in the player ... the discovery engine should find more songs". A skip counts.
+  it('skips count: 11 skipped songs and one finished song is 12 of 20, admitted', async () => {
     const { api } = await open(20);
     for (let i = 0; i < 11; i++) await listen(api, 'skip', i, `skip:k${i}:a`);
     await listen(api, 'complete', 11, 'complete:k11:a');
     const r = await topUp(api, 'complete:k11:a');
-    expect(r.job).toBeNull();
-    expect(r.reason).toMatch(/does not need more/);
+    expect(r.reason).toBeUndefined();
+    expect(r.job).toBeTruthy();
+  });
+  it('songs the page played for under two seconds (sent as exclude, no listen on record) count too', async () => {
+    const { api } = await open(20);
+    await listen(api, 'skip', 0, 'skip:k0:a');
+    const r = await topUp(api, 'skip:k0:a', Array.from({ length: 11 }, (_, i) => `k${i + 1}`));
+    expect(r.reason).toBeUndefined();
+    expect(r.job).toBeTruthy();
   });
   it('replays of one song are one first play, refused', async () => {
     const { api } = await open(20);
@@ -118,6 +127,65 @@ describe('AA-TOPUP-60-001: the queue tops up at 60% of its songs played for the 
     expect((await topUp(api, 'complete:k22:grown')).job).toBeNull(); // 23 of 40 = 57.5%
     await listen(api, 'complete', 23, 'complete:k23:grown');
     const r = await topUp(api, 'complete:k23:grown'); // 24 of 40 = 60%, a new first play since the last top-up
+    expect(r.job).toBeTruthy();
+  });
+});
+
+// AA-TOPUP-60-002 (owner, 2026-12-04): the queue tops up once 60% of its songs have been in the player, however briefly
+// (a 0-second skip in the car leaves no listen on record), or equally once only 40% of it is still unplayed.
+const queueTopUp = async (api: LocalApi, played: string[], current = played[played.length - 1] ?? '') =>
+  (await api.handle('POST', '/api/recommend', { trigger: 'queue', played, current_key: current })).body as { job: string | null; reason?: string };
+const keys = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `k${from + i}`);
+
+describe('AA-TOPUP-60-002: songs that have been in the player count, however briefly', () => {
+  it('11 of 20 songs in the player (55%) is refused; 12 (60%) is admitted with no listen on record at all', async () => {
+    const { api } = await open(20);
+    const low = await queueTopUp(api, keys(0, 11));
+    expect(low.job).toBeNull();
+    expect(low.reason).toMatch(/does not need more/);
+    const r = await queueTopUp(api, keys(0, 12));
+    expect(r.reason).toBeUndefined();
+    expect(r.job).toBeTruthy();
+  });
+  it('songs heard before (any kind of listen on record) join the songs in the player', async () => {
+    const { api } = await open(20);
+    for (let i = 0; i < 6; i++) await listen(api, 'skip', i, `skip:k${i}:earlier`);
+    expect((await queueTopUp(api, keys(6, 12))).job).toBeTruthy();
+  });
+  it('keys that are not in the queue do not count', async () => {
+    const { api } = await open(20);
+    expect((await queueTopUp(api, [...keys(0, 11), 'elsewhere-1', 'elsewhere-2'])).job).toBeNull();
+  });
+  it('one top-up per new song in the player: the same count is not asked twice', async () => {
+    const { api } = await open(20);
+    expect((await queueTopUp(api, keys(0, 12))).job).toBeTruthy();
+    await settleJobs(api);
+    expect((await queueTopUp(api, keys(0, 12))).job).toBeNull();
+    expect((await queueTopUp(api, keys(0, 13))).job).toBeTruthy();
+  });
+  it('never while a discovery run is already going, and never with discovery while listening switched off', async () => {
+    const { api } = await open(20);
+    expect((await queueTopUp(api, keys(0, 12))).job).toBeTruthy();
+    const busy = await queueTopUp(api, keys(0, 13));
+    expect(busy.job).toBeNull();
+    expect(busy.reason).toMatch(/already running/);
+    await settleJobs(api);
+    await api.handle('PUT', '/api/settings', { discover_while_listening: false });
+    expect((await queueTopUp(api, keys(0, 14))).job).toBeNull();
+  });
+  it('a new, smaller queue is not held back by the last queue\'s top-up count', async () => {
+    const { api, store } = await open(40);
+    expect((await queueTopUp(api, keys(0, 30))).job).toBeTruthy();
+    await settleJobs(api);
+    await store.put('last_result', { phase: 'final', items: Array.from({ length: 20 }, (_, i) => row(100 + i)), count: 20 });
+    expect((await queueTopUp(api, Array.from({ length: 12 }, (_, i) => `k${100 + i}`))).job).toBeTruthy();
+  });
+  it('a Next press with nothing unplayed left asks again even at the same count', async () => {
+    const { api } = await open(10);
+    expect((await queueTopUp(api, keys(0, 10))).job).toBeTruthy();
+    await settleJobs(api);
+    expect((await queueTopUp(api, keys(0, 10))).job).toBeNull();
+    const r = (await api.handle('POST', '/api/recommend', { trigger: 'queue', played: keys(0, 10), current_key: 'k9', dry: true })).body as { job: string | null };
     expect(r.job).toBeTruthy();
   });
 });

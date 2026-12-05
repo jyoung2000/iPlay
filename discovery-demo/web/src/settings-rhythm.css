@@ -1,0 +1,55 @@
+/* SETTINGS-RHYTHM-001 (owner, 2026-12-05: "recheck the spacing, sliders, and buttons & checkboxes in settings menu").
+   Measured in the packaged app at 1280x800 and 390x844 before and after; what was uneven is evened here, once, for
+   the whole Settings page. Loaded last so it settles the differences between the cards' own stylesheets. */
+
+/* Headings: a card's title is the largest thing in it (it was 14px over 15.2px section headings). */
+.settings > .card > h2,
+.settings > .card > .card__head h2 { font-size: 17px; line-height: 1.25; }
+
+/* Spacing: a card's 12px gap is its rhythm. Paragraphs, empty states and button rows that brought their own outer
+   margin made the gaps 18, 22, 24, 35 and 41px. */
+.settings > .card > :is(p, .note, .empty, .localfolder, .dlf__actions, .panefoot) { margin-top: 0; margin-bottom: 0; }
+.settings > .card > .empty { padding-block: 12px; }
+/* The algorithm form's sub-headings carried the browser's own 20px margins (30 and 40px gaps beside 10px ones). */
+.settings .algo__subhead { margin: 10px 0 0; }
+
+/* Buttons: one height everywhere in Settings — 36px with a mouse, 44px under a finger (SETTINGS-UI-001). The
+   algorithm form and the YouTube card were 44px with a mouse too, beside 36px neighbours. */
+@media (pointer: fine) {
+  .settings .algo .algo__buttons .push,
+  .settings .card.ytsign .ytsign__btn { min-height: 36px; }
+  /* The two-way switch stands as tall as a button: 32px keys in its 2px frame. */
+  .settings .seg__btn { min-height: 32px; }
+}
+
+/* Fields: selects and number boxes are as tall as the buttons beside them (they were 24, 25, 27 and 44px). */
+.settings select.field,
+.settings .field--num,
+.settings .algo .algo__select,
+.settings .algo .algo__num,
+.settings .audio-settings .audio-settings__preset {
+  box-sizing: border-box;
+  min-height: 36px;
+  height: auto;
+}
+.settings select.field { padding: 0 8px; max-width: 100%; }
+.settings .discovery-settings__field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 36px; }
+.settings .discovery-settings__field select.field { flex: 0 0 auto; width: auto; min-width: 88px; }
+@media (pointer: coarse) {
+  .settings select.field,
+  .settings .field--num,
+  .settings .algo .algo__select,
+  .settings .algo .algo__num,
+  .settings .audio-settings .audio-settings__preset,
+  .settings .discovery-settings__field { min-height: 44px; }
+  .settings select.field { font-size: 16px; }
+}
+
+/* Checkboxes: on a one-line 44px row the box is centred on its words (it sat 2px low: the 2px top margin is for
+   boxes that lead a paragraph). */
+.settings :is(.discovery-settings__toggle, .audio-settings__toggle, .ytsign__explicit) > .box { margin-top: 0; }
+.settings .ytsign__explicit { margin-top: 0; }
+/* The older two-column rows, with a mouse: the target is 24px, not only the 20px line of text (a finger already gets 44px). */
+@media (pointer: fine) {
+  .settings .pref > .chk { min-height: 24px; }
+}

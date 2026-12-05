@@ -34,6 +34,32 @@ function deps(over: Partial<ListeningDeps> = {}) {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe('with the phone app closed, a song the engine finished', () => {
+  it('hands a 60%-heard Discover queue to the car while preserving the twenty original songs', async () => {
+    const queue = Array.from({ length: 20 }, (_, i) => `k${i}`);
+    const listened = new Set<string>();
+    const appended: string[][] = [];
+    let found = false;
+    const d = deps({
+      findTrack: async (key) => queue.includes(key) ? track(key) : null,
+      feedback: async (_kind, t) => { listened.add(t.key); return {} as never; },
+      recommend: vi.fn(async () => listened.size >= 12 ? { job: 'sixty' } : { job: null }),
+      job: async () => { found = true; return { done: true, error: null, result: { discovery: { added: 2 } } } as never; },
+      last: async () => ({ items: [...queue, ...(found ? ['fresh-a', 'fresh-b'] : [])].map((key) => ({ track: track(key) })) }) as never,
+      append: (songs) => { appended.push(songs.map((song) => song.id)); },
+    });
+    const s = new ServiceListening(d);
+    for (let i = 0; i < 11; i++) {
+      s.onState(state({ id: `k${i + 1}`, mediaId: `k${i + 1}`, event: end(100 + i, `k${i}`) }));
+      await s.idle();
+    }
+    expect(appended).toEqual([]);
+    s.onState(state({ id: 'k12', mediaId: 'k12', event: end(111, 'k11') }));
+    await s.idle();
+    expect(appended).toEqual([['fresh-a', 'fresh-b']]);
+    expect(queue).toHaveLength(20);
+    s.dispose();
+  });
+
   it('is recorded as a listen, starts a top-up, and the new songs join the end of the car\u2019s queue', async () => {
     const d = deps();
     const s = new ServiceListening(d);
@@ -67,6 +93,56 @@ describe('with the phone app closed, a song the engine finished', () => {
     await s.idle();
     expect(d.job).not.toHaveBeenCalled();
     expect(d.appended).toEqual([]);
+  });
+});
+
+describe('AA-TOPUP-60-002: every change of song asks whether 60% of the queue has been in the player', () => {
+  it('a 0-second skip records no listen but still asks, with every song the engine has had', async () => {
+    const queueRecommend = vi.fn(async () => ({ job: 'j9' }));
+    const d = deps({ queueRecommend });
+    const s = new ServiceListening(d);
+    s.onState(state({ id: 'k2', mediaId: 'k2', played: ['k0', 'k1', 'k2'], event: { ...end(30), cause: 'next', from: { id: 'k1', heardMs: 0, durationMs: 210_000 } } }));
+    await s.idle();
+    expect(d.feedback).not.toHaveBeenCalled();
+    expect(queueRecommend).toHaveBeenCalledWith({ played: ['k0', 'k1', 'k2'], current_key: 'k2' });
+    expect(d.appended).toEqual([['n1', 'n2', 'n3']]);
+  });
+  it('rapid skipping through 12 of 20 songs tops up exactly when 60% have been in the player', async () => {
+    const queue = Array.from({ length: 20 }, (_, i) => `k${i}`);
+    let found = false;
+    const asked: number[] = [];
+    const queueRecommend = vi.fn(async (o: { played: string[] }) => {
+      asked.push(o.played.length);
+      return o.played.length >= 12 && !found ? { job: 'sixty' } : { job: null };
+    });
+    const onAppended = vi.fn();
+    const d = deps({
+      findTrack: async (key) => queue.includes(key) ? track(key) : null,
+      queueRecommend,
+      onAppended,
+      job: async () => { found = true; return { done: true, error: null, result: { discovery: { added: 2 } } } as never; },
+      last: async () => ({ items: [...queue, ...(found ? ['fresh-a', 'fresh-b'] : [])].map((key) => ({ track: track(key) })) }) as never,
+    });
+    const s = new ServiceListening(d);
+    for (let i = 1; i < 12; i++) {
+      s.onState(state({ id: `k${i}`, mediaId: `k${i}`, played: queue.slice(0, i + 1), event: { ...end(200 + i), cause: 'next', from: { id: `k${i - 1}`, heardMs: 300, durationMs: 210_000 } } }));
+      await s.idle();
+    }
+    expect(d.appended).toEqual([['fresh-a', 'fresh-b']]);
+    // AA-TOPUP-FETCH-001: the same tracks go to the queue cache so they can be downloaded and played.
+    expect(onAppended.mock.calls.map(([ts]) => (ts as { key: string }[]).map((x) => x.key))).toEqual([['fresh-a', 'fresh-b']]);
+    expect(asked).toContain(12);
+    expect(d.feedback).not.toHaveBeenCalled();
+    s.dispose();
+  });
+  it('a listen that already started a top-up does not ask twice', async () => {
+    const queueRecommend = vi.fn(async () => ({ job: 'other' }));
+    const d = deps({ queueRecommend });
+    const s = new ServiceListening(d);
+    s.onState(state({ played: ['k0', 'k1'], event: end(40) }));
+    await s.idle();
+    expect(d.recommend).toHaveBeenCalledTimes(1);
+    expect(queueRecommend).not.toHaveBeenCalled();
   });
 });
 

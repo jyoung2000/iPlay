@@ -121,3 +121,16 @@ export function SimilarGlyph({ size = 16 }: Props) {
     </svg>
   );
 }
+
+/** MOOD-SET-001: a padlock, shut or (open) with its shackle swung free. Stroked, on the same 24 grid. */
+export const LOCK_BODY = 'M6 11h12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 18 20H6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 6 11z';
+export const LOCK_SHUT = 'M8 11V8a4 4 0 0 1 8 0v3';
+export const LOCK_OPEN = 'M8 11V8a4 4 0 0 1 7.6-1.7';
+export function LockGlyph({ size = 16, open = false }: Props & { open?: boolean }) {
+  return (
+    <svg className="glyph glyph--stroke" {...svg(size)}>
+      <path d={LOCK_BODY} />
+      <path d={open ? LOCK_OPEN : LOCK_SHUT} />
+    </svg>
+  );
+}

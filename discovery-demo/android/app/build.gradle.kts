@@ -46,8 +46,8 @@ android {
     applicationId = "com.nowplaying.discovery"
     minSdk = 26
     targetSdk = 35
-    versionCode = 105
-    versionName = "0.20.42"
+    versionCode = 123
+    versionName = "0.20.60"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // The embedded Python, yt-dlp and ffmpeg ship per CPU. Phones are arm64; the emulator is x86_64.
     ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -105,6 +105,8 @@ dependencies {
   // The library asks for older androidx; pin the versions the rest of the Airwave apps build with.
   implementation("androidx.core:core-ktx:1.13.1")
   implementation("androidx.appcompat:appcompat:1.7.0")
+  // YT-SIGNIN-001: lets the YouTube sign-in WebView stop announcing the app in X-Requested-With.
+  implementation("androidx.webkit:webkit:1.12.1")
   // Media3 session and ExoPlayer native playback. NativePlayback is the first verified local-file
   // slice; the service still uses the old WebPlayer proxy until the controller/UI migration is done.
   // Never advertise a native playback path as complete before DSP and background parity tests pass.

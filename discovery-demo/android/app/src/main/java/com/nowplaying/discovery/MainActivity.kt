@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -64,6 +65,10 @@ class MainActivity : Activity() {
   private var pendingMic: PermissionRequest? = null
   private var pendingFile: ValueCallback<Array<Uri>>? = null
   private var pendingFolderId: Int? = null
+  /** FOLDER-IMPORT-ANDROID-001: the page's `folders` pick request waiting on the system folder picker. */
+  private var pendingImportId: Int? = null
+  /** YT-SIGNIN-001: the page's `yt-sign-in` request waiting on the YouTube sign-in screen. */
+  private var pendingSignInId: Int? = null
   private data class JsonExport(val id: Int, val fileName: String)
   private var pendingJsonExport: JsonExport? = null
   private var jsonExportPreparing = false
@@ -131,6 +136,7 @@ class MainActivity : Activity() {
     super.onCreate(savedInstanceState)
     NativeHttp.attach(this) // ALLOWANCE-ARCH-001: answers say whether the connection is metered
     BrandFolders.moveOnce(this)
+    YtCookies.init(this) // YT-COOKIES-001: the saved YouTube sign-in, for age-restricted songs
     root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#f7f6f3")) }
     setContentView(root)
     edgeToEdge()
@@ -391,6 +397,19 @@ class MainActivity : Activity() {
     @JavascriptInterface
     fun version(): String = BuildConfig.VERSION_NAME
 
+    /**
+     * PRESS-FEEL-001: the phone's own touch tick, for a press on a player control. It follows the system's touch
+     * feedback setting (no VIBRATE permission, silent when the owner has touch vibration off).
+     */
+    @JavascriptInterface
+    fun haptic() {
+      view.post { if (web === view) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    }
+
+    /** MIC-WAIT-001: whether Android has already granted the microphone, so the page only says it is waiting when it is. */
+    @JavascriptInterface
+    fun micGranted(): Boolean = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     /** Pacing/backoff waits that a hidden page's suspended DOM timers would stall. False = refused. */
     @JavascriptInterface
     fun delay(id: Int, ms: Int): Boolean = clock.schedule(id, ms.toLong()) { fired ->
@@ -455,11 +474,59 @@ class MainActivity : Activity() {
       }
     }
 
+    /**
+     * FOLDER-IMPORT-ANDROID-001: the Settings "Local music folders" requests (the Windows app's `folders` bridge);
+     * the answer comes back through `window.__awFolders(id, json)`. `pick` opens the system folder picker.
+     */
+    @JavascriptInterface
+    fun folders(id: Int, json: String) {
+      val req = runCatching { JSONObject(json) }.getOrElse {
+        view.post { replyFolders(view, id, JSONObject().put("error", "Invalid folders request.")) }
+        return
+      }
+      if (req.optString("op") == "pick") {
+        view.post {
+          if (web !== view) return@post
+          if (pendingImportId != null) { replyFolders(view, id, JSONObject().put("error", "A folder picker is already open.")); return@post }
+          pendingImportId = id
+          try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+              Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            ), REQ_IMPORT)
+          } catch (e: Exception) {
+            pendingImportId = null
+            replyFolders(view, id, JSONObject().put("error", e.message ?: "No folder picker available."))
+          }
+        }
+        return
+      }
+      pool.execute {
+        val out = try { FolderImport.handle(applicationContext, req) } catch (e: Exception) { JSONObject().put("error", e.message ?: e.javaClass.simpleName) }
+        view.post { replyFolders(view, id, out) }
+      }
+    }
+
     /** Fire-and-forget requests, except choose-folder: it resolves after the system picker returns. */
     @JavascriptInterface
     fun downloads(id: Int, json: String) {
       val req = runCatching { JSONObject(json) }.getOrElse {
         view.post { replyDownload(view, id, JSONObject().put("error", "Invalid download request.")) }
+        return
+      }
+      if (req.optString("op") == "yt-sign-in") {
+        view.post {
+          if (web !== view) return@post
+          if (pendingSignInId != null) { replyDownload(view, id, JSONObject().put("error", "The YouTube sign-in is already open.")); return@post }
+          pendingSignInId = id
+          try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(this@MainActivity, YouTubeSignInActivity::class.java), REQ_YT_SIGNIN)
+          } catch (e: Exception) {
+            pendingSignInId = null
+            replyDownload(view, id, JSONObject().put("error", e.message ?: "Could not open the YouTube sign-in."))
+          }
+        }
         return
       }
       if (req.optString("op") == "export-json") {
@@ -602,6 +669,10 @@ class MainActivity : Activity() {
     }
   }
 
+  private fun replyFolders(view: WebView, id: Int, result: JSONObject) {
+    if (web === view) view.evaluateJavascript("window.__awFolders && window.__awFolders($id, ${JSONObject.quote(result.toString())})", null)
+  }
+
   private fun replyDownload(view: WebView, id: Int, result: JSONObject) {
     if (web === view) view.evaluateJavascript("window.__awDl && window.__awDl($id, ${JSONObject.quote(result.toString())})", null)
   }
@@ -636,6 +707,33 @@ class MainActivity : Activity() {
         jsonExports.discard(pending.fileName)
         web?.let { view -> view.post { replyDownload(view, pending.id, out) } }
       }
+      return
+    }
+    if (requestCode == REQ_YT_SIGNIN) {
+      val id = pendingSignInId ?: return
+      pendingSignInId = null
+      val error = data?.getStringExtra(YouTubeSignInActivity.EXTRA_ERROR)
+      pool.execute {
+        val out = when (resultCode) {
+          RESULT_OK -> runCatching { Downloads.handle(applicationContext, JSONObject().put("op", "yt-cookies")) }.getOrElse { JSONObject().put("error", it.message) }
+          RESULT_CANCELED -> JSONObject().put("cancelled", true)
+          else -> JSONObject().put("error", error ?: "YouTube did not finish signing in.")
+        }
+        web?.let { w -> w.post { replyDownload(w, id, out) } }
+      }
+      return
+    }
+    if (requestCode == REQ_IMPORT) {
+      val id = pendingImportId ?: return
+      pendingImportId = null
+      val uri = if (resultCode == RESULT_OK) data?.data else null
+      val out = try {
+        if (uri == null) JSONObject().put("folders", org.json.JSONArray()) // cancelled: "No folder was chosen."
+        else { FolderImport.picked(applicationContext, uri); JSONObject().put("folders", org.json.JSONArray().put(uri.toString())) }
+      } catch (e: Exception) {
+        JSONObject().put("error", e.message ?: "Could not open that folder.")
+      }
+      web?.let { replyFolders(it, id, out) }
       return
     }
     if (requestCode == REQ_FOLDER) {
@@ -704,5 +802,7 @@ class MainActivity : Activity() {
     const val REQ_FOLDER = 43
     const val REQ_NOTIFY = 44
     const val REQ_EXPORT = 45
+    const val REQ_IMPORT = 46
+    const val REQ_YT_SIGNIN = 47
   }
 }

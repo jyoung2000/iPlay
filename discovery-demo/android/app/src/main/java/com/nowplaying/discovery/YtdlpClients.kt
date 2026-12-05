@@ -17,9 +17,12 @@ object YtdlpClients {
   const val FAST = "youtube:player_client=visionos"
   private val YOUTUBE = setOf("youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
 
-  /** One entry per attempt: the `--extractor-args` value, or null for yt-dlp's defaults. */
-  fun attempts(url: String): List<String?> {
+  /**
+   * One entry per attempt: the `--extractor-args` value, or null for yt-dlp's defaults. YT-SIGNIN-FAST-001: a video known
+   * to be age-gated, with a sign-in to open it, skips the fast client, which cannot carry a sign-in and would only refuse.
+   */
+  fun attempts(url: String, gatedAndSignedIn: Boolean = false): List<String?> {
     val host = runCatching { URI(url).host?.lowercase() }.getOrNull()
-    return if (host in YOUTUBE) listOf(FAST, null) else listOf(null)
+    return if (host in YOUTUBE && !gatedAndSignedIn) listOf(FAST, null) else listOf(null)
   }
 }

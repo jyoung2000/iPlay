@@ -198,7 +198,7 @@ object Downloads {
         val value = arr.get(it)
         require(value is String) { "$name must contain only URL strings." }
         value
-      }
+      }.filterNot { it.startsWith(FolderImportText.PREFIX) } // imported songs live in their own folder, not the cache
     }
     val next = DownloadSelection(urls("protected", 3), urls("wanted", 10000, optional = true))
     // Validate before anything is written: a bad parallel must not half-apply the new selection.
@@ -290,6 +290,12 @@ object Downloads {
   private fun chosenFolder(context: Context): Uri? = context.getSharedPreferences(DESTINATION, Context.MODE_PRIVATE)
     .getString(TREE, null)?.let(Uri::parse)
 
+  /** FOLDER-IMPORT-ANDROID-001: the folder Downloads saves to, when the listener picked one. */
+  fun savesTo(context: Context): Uri? = chosenFolder(context)
+
+  /** The MIME type for an audio file extension. */
+  fun mimeFor(ext: String): String = mime[ext] ?: "application/octet-stream"
+
   private fun destinationName(context: Context): String {
     val tree = chosenFolder(context) ?: return BrandFolders.MUSIC_PATH
     val label = runCatching { DocumentsContract.getTreeDocumentId(tree).substringAfterLast(':') }.getOrDefault("folder")
@@ -332,6 +338,8 @@ object Downloads {
 
   /** The held file for a link (its URI, size and MIME type), for the activity to serve at the app origin. */
   fun localFile(context: Context, url: String): Triple<Uri, Long, String>? {
+    // FOLDER-IMPORT-ANDROID-001: a song from an imported folder is its own file, while the folder stays imported.
+    if (url.startsWith(FolderImportText.PREFIX)) return FolderImport.localFile(context, url)
     if (!urlAllowed(url)) return null
     val uri = libraryGet(context, url) ?: cachedGet(context, url)?.let(Uri::fromFile) ?: return null
     val size = runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: return null
@@ -347,6 +355,14 @@ object Downloads {
   @Volatile private var ready = false
   @Volatile private var failure: String? = null
   @Volatile private var version: String? = null
+
+  /** YT-COOKIES-TEST-001: starts setup if needed and waits for it (up to [waitMs]); false when not ready in time. */
+  fun awaitReady(context: Context, waitMs: Long): Boolean {
+    warmUp(context)
+    val until = android.os.SystemClock.elapsedRealtime() + waitMs
+    while (!ready && failure == null && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(250)
+    return ready
+  }
 
   /** First-run setup: unpacks Python, yt-dlp and ffmpeg on a background thread. Safe to call repeatedly. */
   fun warmUp(context: Context) {
@@ -384,6 +400,12 @@ object Downloads {
       (host in PREVIEW_HOSTS || PREVIEW_SUFFIXES.any(host::endsWith)) &&
       (u.path ?: "").lowercase().let { it.endsWith(".m4a") || it.endsWith(".mp3") || it.endsWith(".aac") }
   }
+
+  /**
+   * FOLDER-IMPORT-ANDROID-001: a link a song may play from: a download link, or an imported folder's song (opened only
+   * through [localFile], which checks its folder is still imported). Never handed to yt-dlp.
+   */
+  fun sourceAllowed(raw: String): Boolean = urlAllowed(raw) || FolderImportText.isLink(raw)
 
   fun urlAllowed(raw: String): Boolean {
     if (raw.length > 500 || raw.any { it.isWhitespace() || it.code < 32 }) return false
@@ -423,7 +445,23 @@ object Downloads {
       .put("cache_bytes", cacheBytes(context)).put("cache_limit_bytes", cacheLimit(context))
   }
 
-  fun handle(context: Context, req: JSONObject): JSONObject = when (val op = req.optString("op")) {
+  /**
+   * YT-COOKIES-001: what Settings may know about the saved YouTube sign-in: whether one is saved, how many cookies,
+   * when, and when its sign-in cookie expires. Never a cookie name's value.
+   */
+  private fun cookieView(s: YtCookieStore.Status): JSONObject = JSONObject().put("saved", s.saved).put("count", s.count)
+    .put("saved_at", s.savedAt ?: JSONObject.NULL).put("expires_at", s.expiresAt ?: JSONObject.NULL).put("problem", s.problem ?: JSONObject.NULL)
+
+  fun handle(context: Context, req: JSONObject): JSONObject = FolderImport.dlAnswer(context, req) ?: when (val op = req.optString("op")) {
+    "yt-cookies" -> { YtCookies.init(context); cookieView(YtCookies.status()) }
+    "yt-cookies-save" -> {
+      YtCookies.init(context)
+      val (status, error) = YtCookies.save(req.optString("text"))
+      if (status != null) Streams.forgetAgeFailures()
+      if (error != null) JSONObject().put("error", error) else cookieView(status!!)
+    }
+    "yt-cookies-test" -> YtCookies.test(context).json(System.currentTimeMillis())
+    "yt-cookies-clear" -> { YtCookies.init(context); YtCookies.clear(); Streams.forgetAgeFailures(); cookieView(YtCookies.status()) }
     "health" -> health(context)
     "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false))))
     "cache-config" -> configureCache(context, req)
@@ -502,9 +540,12 @@ object Downloads {
     val began = android.os.SystemClock.elapsedRealtime()
     Log.i(TAG, "$tag start ${if (job.queueTask?.background == true) "background" else "foreground"} waited ${began - job.created} ms")
     Log.i(TAG, "$tag wait breakdown: queue ${dequeued - job.created} ms, setup ${began - dequeued} ms")
-    val attempts = YtdlpClients.attempts(job.url)
     var problem: String? = null
-    for ((i, clients) in attempts.withIndex()) {
+    // YT-COOKIES-001: the listener's YouTube sign-in for this job's runs (null when none or not a YouTube link).
+    val signIn = YtCookies.openFor(job.url)
+    // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
+    val attempts = YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
+    try { for ((i, clients) in attempts.withIndex()) {
       if (i > 0) {
         // A failed attempt can leave a partial file behind; the next one starts from an empty folder.
         job.dir.listFiles()?.forEach { it.deleteRecursively() }
@@ -515,7 +556,7 @@ object Downloads {
       val attemptBegan = android.os.SystemClock.elapsedRealtime()
       var terminalAge = false
       val exit = try {
-        YoutubeDL.getInstance().execute(request(context, job, clients), job.id) { progress, _, line ->
+        YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path)), job.id) { progress, _, line ->
           if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
           val t = line.trim()
           if (t.isNotEmpty()) {
@@ -530,10 +571,11 @@ object Downloads {
         lastLine(e.message ?: "") ?: e.javaClass.simpleName
       }
       if (job.cancelled) return
+      if (terminalAge) AgeGated.add(job.url)
       problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
       Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
-      if (problem == null || terminalAge) break
-    }
+      if (problem == null || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break
+    } } finally { YtCookies.close(signIn, keep = problem == null) }
     if (problem != null) return fail(job, problem)
     job.stage = "finalizing"
     val found = audioFiles(job)
@@ -566,13 +608,15 @@ object Downloads {
     job.dir.walkTopDown().maxDepth(4).filter { it.isFile && it.extension.lowercase() in audioExtensions }.sortedBy { it.name }.toList()
 
   /** Every option is written here; nothing from the page but the URL and format reaches yt-dlp. */
-  private fun request(context: Context, job: Job, clients: String?): YoutubeDLRequest {
+  private fun request(context: Context, job: Job, clients: String?, cookies: String? = null): YoutubeDLRequest {
     val r = YoutubeDLRequest(job.url)
     r.addOption("--ignore-config")
     r.addOption("--no-colors")
     r.addOption("--newline")
     r.addOption("--no-mtime")
-    r.addOption("--no-cache-dir")
+    // YT-SIGNIN-FAST-001: signed-in runs keep yt-dlp's cache of solved player challenges (see Streams.options).
+    val cache = YtCookies.cacheDir
+    if (cookies != null && cache != null) r.addOption("--cache-dir", cache) else r.addOption("--no-cache-dir")
     r.addOption("--no-playlist")
     // DL-MOBILE-FRAGMENTS-001: measured uncached HLS 9-10s -> 5-6s on the LTE-shaped AVD.
     // Bound concurrency within explicit downloads; keep background jobs and full-quality formats unchanged.
@@ -584,6 +628,10 @@ object Downloads {
     r.addOption("--embed-metadata")
     if (job.format != "original") r.addOption("--audio-format", job.format)
     if (clients != null) r.addOption("--extractor-args", clients)
+    // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (age-restricted songs).
+    if (cookies != null) r.addOption("--cookies", cookies)
+    // YT-COOKIES-RUNTIME-001: signed in, YouTube's stream links need a JavaScript challenge solved.
+    if (cookies != null) YtCookies.js?.let { r.addOption("--js-runtimes", it) }
     // Debug builds only: extra yt-dlp options from files/ytdlp-extra-args (one per line), for timing
     // experiments on a device without a rebuild. Release builds never read it.
     if (BuildConfig.DEBUG) File(context.filesDir, "ytdlp-extra-args").takeIf { it.isFile }?.readLines()

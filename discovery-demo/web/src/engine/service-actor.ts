@@ -9,6 +9,7 @@
  * from it: a hidden UI page's automatic prefetch can no longer replace that list, and source patches
  * are only what the queue cache actually holds.
  */
+import { bootNow, bootRequest } from './boot-marks';
 import type { Track } from '../api';
 import { QUEUE_PATH, type CacheSnapshot, type ServiceQueue, type TrackCacheDto } from './queue-remote';
 import type { ServiceResponse } from './service-client';
@@ -118,6 +119,20 @@ export class LibraryContexts implements ContextSource {
     this.byKey = new Map(lib.tracks.map(t => [t.key, t]));
   }
 
+  /**
+   * AA-TOPUP-FETCH-001: songs this engine added to the Discover queue with the phone app closed (a listening top-up,
+   * a mood discovery) join the queue's context, so the queue cache downloads them and they can play in the car.
+   * Returns how many were new.
+   */
+  appendQueue(tracks: readonly Track[]): number {
+    const have = new Set(this.lib.songs.map(s => s.id));
+    const add = tracks.filter(t => t?.key && typeof t.title === 'string' && !have.has(t.key) && have.add(t.key) !== undefined);
+    if (!add.length) return 0;
+    for (const t of add) this.byKey.set(t.key, t);
+    this.lib = { ...this.lib, songs: [...this.lib.songs, ...add.map(t => ({ id: t.key }))].slice(-MAX_LIB_SONGS), tracks: [...this.lib.tracks, ...add] };
+    return add.length;
+  }
+
   contextOf(id: string): CarContext | null {
     const scoped = /^playlist\/([^/]+)\/track\/([^/]+)$/.exec(id);
     if (scoped) {
@@ -167,6 +182,13 @@ export class CarSources {
   }
 
   owned(): boolean { return this.owner !== null; }
+  /** AA-TOPUP-FETCH-001: the list behind the car changed (songs appended); the next state looks its context up again. */
+  refresh(): void {
+    if (!this.owner) return;
+    this.owner = null;
+    this.order = '';
+    this.lastState = '';
+  }
   context(id: string): CarContext | null { return this.d.contexts.contextOf(id); }
   setGb(gb: number): void { this.gb = gb; }
   defer(tracks: Track[]): void { this.deferred = tracks; }
@@ -252,11 +274,13 @@ export class ServiceActor {
     if (typeof req.method !== 'string' || !METHODS.has(req.method) || typeof req.path !== 'string' || !req.path.startsWith('/') || req.path.length > 4096) {
       res = bad();
     } else {
+      const began = bootNow();
       try {
         res = await this.route(req.method, req.path, req.body ?? null);
       } catch (e) {
         res = { status: 500, body: { message: e instanceof Error ? e.message : String(e) } };
       }
+      if (req.path.startsWith('/_native/')) bootRequest(req.path, began);
     }
     let out: string;
     try { out = JSON.stringify(res); } catch { out = JSON.stringify({ status: 500, body: { message: 'Unencodable engine reply.' } }); }
@@ -319,7 +343,8 @@ export class ServiceActor {
         return reply({});
       }
       case 'retry':
-        q.retryFailed();
+        // YT-COOKIES-001: a YouTube sign-in was saved or removed; age-refused songs ask YouTube again.
+        q.retryFailed({ signIn: b.sign_in === true });
         return reply({});
       default:
         return { status: 404, body: { message: 'Not found.' } };

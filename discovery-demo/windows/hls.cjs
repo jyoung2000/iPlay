@@ -8,6 +8,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { urlAllowedFor } = require('./downloads.cjs');
+const { withCookies } = require('./yt-cookies.cjs');
 const LIMIT = 8 * 1024 * 1024;
 const TTL = 20 * 60 * 1000;
 const blocked = new net.BlockList();
@@ -36,7 +37,7 @@ function parse(stdout) {
   for (const k of ['User-Agent', 'Referer', 'Origin', 'Accept', 'Accept-Language']) if (typeof o.http_headers?.[k] === 'string' && o.http_headers[k].length < 1024) headers[k] = o.http_headers[k];
   return { url: u.href, headers };
 }
-function createHls({ toolsDir, spawnImpl = spawn, lookupImpl = dns.lookup, requestImpl = https.request, now = Date.now } = {}) {
+function createHls({ toolsDir, spawnImpl = spawn, lookupImpl = dns.lookup, requestImpl = https.request, now = Date.now, cookies, ytdlp, js } = {}) {
   const sessions = new Map();
   function collect() {
     for (const [k, s] of sessions) if (now() - s.at > TTL) sessions.delete(k);
@@ -45,9 +46,11 @@ function createHls({ toolsDir, spawnImpl = spawn, lookupImpl = dns.lookup, reque
   function resolve(source) {
     if (!urlAllowedFor('yt-dlp', source)) return Promise.reject(new Error('Not a downloader-approved song.'));
     return new Promise((resolve, reject) => {
-      const child = spawnImpl(path.join(toolsDir, 'yt-dlp.exe'), args(source), { windowsHide: true });
+      // YT-COOKIES-001: the YouTube sign-in, for a YouTube link only (openFor refuses every other host).
+      const signIn = cookies?.()?.openFor(source) ?? null;
+      const child = spawnImpl(ytdlp ? ytdlp() : path.join(toolsDir, 'yt-dlp.exe'), withCookies(args(source), signIn?.path, js?.arg, js?.cacheDir), { windowsHide: true, ...(signIn && js ? { env: { ...process.env, ...js.env } } : {}) });
       let out = '', err = '', done = false;
-      const finish = (error, result) => { if (done) return; done = true; clearTimeout(timer); if (error) reject(error); else resolve(result); };
+      const finish = (error, result) => { if (done) return; done = true; clearTimeout(timer); cookies?.()?.close(signIn, !error); if (error) reject(error); else resolve(result); };
       const timer = setTimeout(() => { child.kill(); finish(new Error('HLS lookup timed out.')); }, 25000);
       child.stdout?.on('data', (x) => { out += x; if (out.length > 65536) { child.kill(); finish(new Error('HLS lookup too large.')); } });
       child.stderr?.on('data', (x) => { err += x; if (err.length > 65536) err = err.slice(-65536); });

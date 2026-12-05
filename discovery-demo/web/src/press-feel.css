@@ -1,0 +1,32 @@
+/* PRESS-FEEL-001: what a pressed control looks like. `data-press` is set by press-feel.ts for at least 140 ms, so a
+   quick tap is seen; `:active` alone lasted one frame or less on a phone. Each rule outranks the `:active` look it
+   stands in for by its own weight, so it does not depend on where this sheet loads. */
+
+/* The transport: the round keys take a tint and dip; they spring back over 160 ms. */
+.tbtn { transition: background-color 160ms ease, opacity 150ms ease, transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2), box-shadow 160ms ease; }
+.tbtn[data-press]:not(:disabled) { background: rgb(0 0 0 / 14%); transform: scale(0.88); transition-duration: 40ms; }
+.tbtn--mode.is-on[data-press]:not(:disabled) { background: rgb(0 113 227 / 28%); }
+/* Play/pause: darker, smaller, and a ring that shows it took the press. */
+.tbtn.tbtn--main[data-press]:not(:disabled) { background: #0058b0; transform: scale(0.9); box-shadow: 0 0 0 6px rgb(0 113 227 / 22%); }
+
+/* The small flat buttons beside the transport and in lists. */
+.quiet-control[data-press]:not(:disabled) { background: var(--tint-2, rgb(0 0 0 / 10%)); transform: scale(0.9); transition-duration: 40ms; }
+.iconbtn { transition: background-color 160ms ease, transform 160ms ease; }
+.iconbtn[data-press]:not(:disabled) { background: rgb(0 0 0 / 12%); transform: scale(0.9); transition-duration: 40ms; }
+.push[data-press]:not([disabled]) { filter: brightness(0.92); transform: scale(0.97); }
+.side__item[data-press] { background: rgb(0 0 0 / 8%); }
+
+/* The artist heart's face is its disc (ARTIST-HEART-RING-001), so the disc is what dips. */
+.artist-heart.artist-heart[data-press]:not(:disabled) { background: transparent; transform: none; }
+.artist-heart__disc { transition: background-color 160ms ease, transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+.artist-heart[data-press]:not(:disabled) .artist-heart__disc { background: rgb(0 0 0 / 12%); transform: scale(0.86); transition-duration: 40ms; }
+.artist-heart[aria-pressed='true'][data-press]:not(:disabled) .artist-heart__disc { background: #0058b0; }
+
+/* The progress bar's thumb grows under the finger. */
+.np .prog__bar:active::-webkit-slider-thumb { transform: scale(1.25); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tbtn, .iconbtn, .artist-heart__disc { transition: background-color 120ms ease; }
+  .tbtn[data-press]:not(:disabled), .tbtn.tbtn--main[data-press]:not(:disabled), .quiet-control[data-press]:not(:disabled),
+  .iconbtn[data-press]:not(:disabled), .push[data-press]:not([disabled]), .artist-heart[data-press]:not(:disabled) .artist-heart__disc { transform: none; }
+}

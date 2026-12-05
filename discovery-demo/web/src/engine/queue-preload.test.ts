@@ -588,6 +588,29 @@ it('asks for a different source on the first age-verification failure', async ()
   r.loader.dispose();
 });
 
+// YT-COOKIES-001: once the listener saves a YouTube sign-in, a song YouTube refused for age asks YouTube again (the
+// signed-in run can now play it) instead of staying on the other upload or waiting for one that does not exist.
+it('a saved YouTube sign-in lets an age-refused song ask YouTube again', async () => {
+  const r = rig(undefined, new Set<string>(), true);
+  const gated = 'https://music.youtube.com/watch?v=t0123456789';
+  r.resolve.mockReset();
+  r.resolve.mockImplementation(async (_t, _retry, _exclude, avoid) => (avoid ? null : gated));
+  r.loader.update(tracks(1)); await tick();
+  r.fail(gated, 'ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.');
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(r.resolve.mock.calls.at(-1)?.[3]).toBe(true); // signed out: only other providers are asked
+  r.resolve.mockClear();
+  r.loader.retryFailed(); await vi.advanceTimersByTimeAsync(3000);
+  expect(r.resolve.mock.calls.every(c => c[3] === true)).toBe(true); // an ordinary retry still avoids YouTube
+  r.resolve.mockClear();
+  r.loader.retryFailed({ signIn: true }); await vi.advanceTimersByTimeAsync(3000);
+  expect(r.resolve.mock.calls.length).toBeGreaterThan(0);
+  const first = r.resolve.mock.calls[0]!;
+  expect(first[3]).not.toBe(true);
+  expect(first[2] ?? []).not.toContain(gated);
+  r.loader.dispose();
+});
+
 it('keeps using a link that works and never asks for an alternative', async () => {
   const r = rig();
   r.loader.update(tracks(1)); await tick();

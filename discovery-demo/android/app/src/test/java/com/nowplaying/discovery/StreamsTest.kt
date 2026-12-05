@@ -11,6 +11,26 @@ class StreamsTest {
   // The shape yt-dlp printed for a YouTube Music song on 2026-11-10 (link shortened).
   private val printed = """{"url": "https://rr7---sn-x.googlevideo.com/videoplayback?expire=1794371146&itag=251&mime=audio%2Fwebm", "http_headers": {"User-Agent": "Mozilla/5.0 Chrome/151", "Accept": "text/html", "Bad Header": "x"}, "protocol": "https"}"""
 
+  // YT-COOKIES-001: the fast client stays anonymous; the saved sign-in goes with the default clients, and only their
+  // refusal of an age-restricted song is final. Without a sign-in, nothing changes.
+  @Test fun theSignInGoesWithTheDefaultClientsOnly() {
+    val path = "/data/no_backup/ytc-run/x.txt"
+    assertEquals(null, Streams.cookiesFor(YtdlpClients.FAST, path))
+    assertEquals(path, Streams.cookiesFor(null, path))
+    assertTrue(Streams.options(null, path).contains("--cookies" to path))
+    assertFalse(Streams.options(YtdlpClients.FAST, null).any { it.first == "--cookies" })
+    assertTrue("signed in, yt-dlp gets the JavaScript runtime", Streams.options(null, path, "quickjs:/q").contains("--js-runtimes" to "quickjs:/q"))
+    assertFalse("signed out, no runtime", Streams.options(YtdlpClients.FAST, null, "quickjs:/q").any { it.first == "--js-runtimes" })
+    assertFalse("signed in, the fast client's age refusal is not final", Streams.ageIsFinal(YtdlpClients.FAST, path))
+    assertTrue(Streams.ageIsFinal(null, path))
+    assertTrue("signed out, an age refusal is final at once (as before)", Streams.ageIsFinal(YtdlpClients.FAST, null))
+  }
+
+  @Test fun aCookieHeaderNeverTravelsWithTheStream() {
+    val s = Streams.parse("""{"url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=251", "protocol": "https", "http_headers": {"User-Agent": "UA", "Cookie": "SAPISID=secret", "authorization": "SAPISIDHASH x"}}""")!!
+    assertEquals(mapOf("User-Agent" to "UA"), s.headers)
+  }
+
   @Test fun streamsOnlyDownloaderApprovedSourcesOverHttps() {
     for (link in listOf(
       "https://music.youtube.com/watch?v=KavaUJxnNVU",

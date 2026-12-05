@@ -232,7 +232,8 @@ object EngineHub {
       "load" -> {
         val song = songFrom(cmd.optJSONObject("song")) ?: run { Log.w(TAG, "load without a usable song"); return }
         val mediaId = cmd.optString("mediaId").takeIf { it.isNotEmpty() && it.length <= 1024 && !cmd.isNull("mediaId") }
-        p.pageLoad(song, mediaId, cmd.optLong("positionMs", 0), cmd.optBoolean("play", true), cmd.optInt("rev", Int.MAX_VALUE))
+        val press = if (cmd.has("press") && !cmd.isNull("press")) cmd.optLong("press", -1).takeIf { it >= 0 } else null
+        p.pageLoad(song, mediaId, cmd.optLong("positionMs", 0), cmd.optBoolean("play", true), cmd.optInt("rev", Int.MAX_VALUE), press)
       }
       "cue" -> p.pageCue(songFrom(cmd.optJSONObject("song")))
       "play" -> p.pagePlay(true)
@@ -263,7 +264,7 @@ object EngineHub {
     val ready = o.optBoolean("ready", false)
     // The link may come before its file: it is only ever looked up among files the app downloaded
     // (Downloads.localFile), so a chosen song can wait on it and start when the file lands.
-    val source = if (o.isNull("source")) null else o.optString("source").takeIf { it.isNotEmpty() && it.length <= 2048 && Downloads.urlAllowed(it) }
+    val source = if (o.isNull("source")) null else o.optString("source").takeIf { it.isNotEmpty() && it.length <= 2048 && Downloads.sourceAllowed(it) }
     val known = MediaHub.findSong(id)
     return MediaHub.Song(
       id = id,

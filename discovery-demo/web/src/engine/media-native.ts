@@ -12,6 +12,7 @@
  */
 import type { Track } from '../api';
 import { parseEq, type EqConfig } from './eq';
+import { answeringEnginePress } from './engine-press';
 
 export interface NativeSong {
   id: string;
@@ -393,7 +394,7 @@ export function samplesFromPcm16(b64: string): Float32Array {
 export function installMediaCommands(): void {
   if (typeof window === 'undefined') return;
   (window as unknown as { __awMediaCmd?: (json: string) => void }).__awMediaCmd = (json: string) => {
-    let cmd: { type?: string; requestId?: string; positionMs?: number; index?: number; id?: string; query?: string; on?: boolean; mode?: number | string; album?: boolean; kind?: string; pcm?: string; list?: string; track?: unknown; current?: unknown; upcoming?: unknown; signal?: unknown; value?: unknown; artist?: unknown };
+    let cmd: { type?: string; press?: unknown; requestId?: string; positionMs?: number; index?: number; id?: string; query?: string; on?: boolean; mode?: number | string; album?: boolean; kind?: string; pcm?: string; list?: string; track?: unknown; current?: unknown; upcoming?: unknown; signal?: unknown; value?: unknown; artist?: unknown };
     try {
       cmd = JSON.parse(json);
     } catch {
@@ -402,8 +403,8 @@ export function installMediaCommands(): void {
     switch (cmd.type) {
       case 'play': handlers.play?.(); break;
       case 'pause': handlers.pause?.(); break;
-      case 'next': handlers.next?.(); break;
-      case 'prev': handlers.prev?.(); break;
+      case 'next': answeringEnginePress(cmd.press); handlers.next?.(); break;
+      case 'prev': answeringEnginePress(cmd.press); handlers.prev?.(); break;
       case 'seek': handlers.seek?.(Math.max(0, Number(cmd.positionMs) || 0)); break;
       case 'playId': if (cmd.id) handlers.playId?.(String(cmd.id)); break;
       case 'leave': if (typeof cmd.id === 'string' && cmd.id && cmd.id.length <= 500) handlers.leave?.(cmd.id); break;

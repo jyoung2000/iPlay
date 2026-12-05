@@ -12,6 +12,7 @@ import { decodeToMono48k } from './decode';
 import { type Ctx, type Deezer, ProviderError, cached } from './deezer';
 import { albumKeyOf } from './album-key';
 import { fold, matchRecordings } from './identity';
+import { preferExplicitRow } from './explicit-pref';
 import { artistTagsFit, needsSub, tagsFromMusicBrainz } from './infer';
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, artistsToAsk, lookupArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { BudgetExceeded, CancelToken, Cancelled, type Http, Meter } from './net';
@@ -203,7 +204,7 @@ export class Pipeline {
     colour: { colours: Colour[]; cursor: number } = { colours: [], cursor: 0 },
     /** ARTIST-SIZE-001: an underground listener's run skips the genre charts, which list the biggest acts. */
     /** QUEUE-DATA-FLOW-001: `cheapFirst` asks the small sources before YouTube Music (a top-up on mobile data). */
-    opts: { skipCharts?: boolean; cheapFirst?: boolean } = {},
+    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean } = {},
   ): Promise<{ cands: Dict[]; related: Map<string, Set<string>> }> {
     const n = Math.max(1, seeds.length);
     const perSeed = Math.max(6, Math.ceil(cfg.perSourceCap / n));
@@ -393,7 +394,7 @@ export class Pipeline {
           const r = s.rows[i];
           if (!r || kept >= cfg.mergedCap) continue;
           const before = order.length;
-          this.merge(merged, order, r.t, r.prov);
+          this.merge(merged, order, r.t, r.prov, opts.preferExplicit === true);
           if (order.length > before && r.t['kind'] !== 'video') kept += 1;
         }
       }
@@ -473,7 +474,7 @@ export class Pipeline {
     return out;
   }
 
-  private merge(merged: Map<string, Dict>, order: string[], t: Dict, prov: Dict): void {
+  private merge(merged: Map<string, Dict>, order: string[], t: Dict, prov: Dict, preferExplicit = false): void {
     let key = String(t['key']);
     let existing = merged.get(key);
     if (existing && matchRecordings(existing as never, t as never).verdict === 'different') {
@@ -485,6 +486,7 @@ export class Pipeline {
       order.push(key);
       return;
     }
+    if (preferExplicit) preferExplicitRow(existing, t);
     const provs = existing['provenance'] as Dict[];
     if (!provs.some((p) => p['seed'] === prov['seed'] && p['relation'] === prov['relation'])) provs.push(prov);
     const links = existing['links'] as Dict;

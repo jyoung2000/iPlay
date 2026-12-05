@@ -364,14 +364,14 @@ object RadioCatalog {
     }
   }
 
-  /** Advance past an immediate dead-directory 404 only while the same station is still selected. */
+  /** Advance past an immediately unplayable station only while that station is still selected. */
   internal fun skipAfterFailure(ctx: Context, failedSessionId: String, failedStation: String, attempts: Int): ListenableFuture<JSONObject> = async {
     synchronized(tuning) {
       val live = RadioNative.session
       if (live?.id != failedSessionId || live.station != failedStation) return@synchronized JSONObject().put("skipped", false)
       val next = (if (RadioNative.shuffle) shuffleTarget(failedStation) else null) ?: adjacent(failedStation, 1)
         ?: return@synchronized JSONObject().put("skipped", false)
-      android.util.Log.i("AirwaveRadio", "automatic skip after HTTP 404: ${next.id} ${next.name}")
+      android.util.Log.i("AirwaveRadio", "automatic skip after station failed before audio: ${next.id} ${next.name}")
       start(ctx, next, attempts)
     }
   }
@@ -476,10 +476,10 @@ internal class RadioDirectory(private val fetch: (String) -> String) {
     }
     return 40_000
   }
-  /** A page of every station in the world by name, with no filter (RADIO-AZ-ALL-001's whole directory). */
+  /** A worldwide page for shuffle, excluding stations the directory already knows are broken. */
   fun worldPage(offset: Int): List<RadioCatalog.Station> {
     require(offset in 0..1_000_000) { "Invalid station offset" }
-    return RadioCatalog.rows(readRaw("/json/stations/search?order=name&reverse=false&limit=100&offset=$offset"))
+    return RadioCatalog.rows(readRaw("/json/stations/search?hidebroken=true&order=name&reverse=false&limit=100&offset=$offset"))
   }
   fun byId(id: String): RadioCatalog.Station? {
     RadioIheart.byIdUrl(id)?.let { url -> return RadioIheart.parse(fetch(url)).firstOrNull { it.id == id } }

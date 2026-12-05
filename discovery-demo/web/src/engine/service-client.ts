@@ -9,6 +9,7 @@
  * existing in-page engine is used unchanged. The service's own page never exposes `api()` (its bridge
  * carries `serviceApiVersion` instead), so routing can never recurse into itself.
  */
+import { bootMark, bootReportSoon } from './boot-marks';
 
 export interface ApiBridge { api(id: number, json: string): void }
 
@@ -44,6 +45,7 @@ const MAX_REQUEST_CHARS = 2_000_000;
 
 export class ServiceClient {
   private nextId = 1;
+  private answered = false;
   private readonly pending = new Map<number, Pending>();
   private readonly timeoutMs: number;
   private readonly maxPending: number;
@@ -103,6 +105,8 @@ export class ServiceClient {
     const p = this.pending.get(id);
     if (!p) return false;
     p.done();
+    // START-FAST-001: the first answer from the engine is when the page can begin to show the listener's own music.
+    if (!this.answered) { this.answered = true; bootMark('first-answer'); bootReportSoon('page'); }
     let parsed: unknown;
     try {
       parsed = typeof json === 'string' ? JSON.parse(json) : json;

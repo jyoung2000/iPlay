@@ -10,10 +10,12 @@
  * Elsewhere (the Windows app, a browser) `engineAvailable()` is false and none of this runs.
  */
 import { COMPLETE_S, classifyNext, qualifiesCompletion } from '../util';
+import { ownVideoId } from './explicit-pref';
 import { songFromTrack, type NativeSong } from './media-native';
 import { sourceUrlFor } from './local-audio';
 import { streamableSource } from './stream-pick';
 import { isPublicPreviewAudio } from './public-preview';
+import { answeringEnginePress, takeEnginePress } from './engine-press';
 import type { Track } from '../api';
 
 /** A song as the engine needs it (`songFromTrack`). `source` is the download link of the complete local file. */
@@ -36,7 +38,7 @@ export function engineSong(track: Track, ready: boolean, link: string | null): E
  */
 function engineSource(track: Track, link: string | null): string | null {
   if (link && (streamableSource(link) || isPublicPreviewAudio(link))) return link;
-  return track.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : null;
+  return (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
 }
 
 /** Something the engine did by itself, with how much of the song it left was heard. */
@@ -79,6 +81,8 @@ export interface EngineState {
   event?: EngineEvent;
   /** After `hello`: what the engine did while the page was away, oldest first. */
   pending?: EngineEvent[];
+  /** AA-TOPUP-60-002 / AA-SHUFFLE-NO-REPEAT-001: every song the engine has had this session, however briefly. */
+  played?: string[];
 }
 
 type Bridge = { engine?: (json: string) => void };
@@ -89,7 +93,7 @@ const bridge = (): Bridge | undefined =>
 export const engineAvailable = (): boolean => typeof bridge()?.engine === 'function';
 
 type Command =
-  | { op: 'load'; song: EngineSong; mediaId?: string | null; positionMs: number; play: boolean; rev: number }
+  | { op: 'load'; song: EngineSong; mediaId?: string | null; positionMs: number; play: boolean; rev: number; press?: number }
   | { op: 'cue'; song: EngineSong | null }
   | { op: 'play' }
   | { op: 'pause' }
@@ -101,6 +105,18 @@ type Command =
 export function engineSend(cmd: Command): void {
   const b = bridge();
   if (typeof b?.engine !== 'function') return;
+  // AA-SHUFFLE-NO-REPEAT-001: the page adopting a song the engine chose loads it with the rev of the report that named
+  // it, not the newest one: a page that woke late (a car's Next it did not answer) must not pull the engine back.
+  if (cmd.op === 'load' && adopted) {
+    if (adopted.id === cmd.song.id) cmd = { ...cmd, rev: Math.min(cmd.rev, adopted.rev) };
+    adopted = null;
+  }
+  // AA-SHUFFLE-NO-REPEAT-001: the first load after the engine asked this page to answer a car's Next/Previous is that
+  // answer, and says so; the engine drops it if it already moved on itself while this page was slow.
+  if (cmd.op === 'load') {
+    const press = takeEnginePress();
+    if (press !== undefined) cmd = { ...cmd, press };
+  }
   try {
     b.engine(JSON.stringify(cmd));
   } catch {
@@ -109,6 +125,15 @@ export function engineSend(cmd: Command): void {
 }
 
 let latest: EngineState | null = null;
+let adopted: { id: string; rev: number } | null = null;
+
+
+/**
+ * AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the page is about to load [id] only because the engine's report at
+ * [rev] said the engine plays it. The load that follows carries that rev, so the engine drops it as stale once it has
+ * moved on; with the newest rev it took a song from seconds ago back.
+ */
+export function adoptEngineSong(id: string, rev: number): void { adopted = { id, rev }; }
 const listeners = new Set<(s: EngineState) => void>();
 
 /** The engine's last reported state (null until it has reported). */
@@ -142,6 +167,8 @@ installEngineHook();
 /** For tests: forget the last state and every listener. */
 export function resetEngineForTests(): void {
   latest = null;
+  adopted = null;
+  answeringEnginePress(null);
   listeners.clear();
   handled.clear();
 }

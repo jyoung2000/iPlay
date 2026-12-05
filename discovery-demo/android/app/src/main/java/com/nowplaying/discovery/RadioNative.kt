@@ -3,6 +3,7 @@ package com.nowplaying.discovery
 import android.content.Context
 import android.util.Base64
 import android.webkit.WebResourceResponse
+import com.google.common.util.concurrent.MoreExecutors
 import com.nowplaying.discovery.engine.EngineHub
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -13,12 +14,15 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URI
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /** RADIO-001 native network/decoder boundary. The renderer never receives remote audio URLs to
  * play directly; redirects and HLS segments are individually checked against private destinations. */
 object RadioNative {
   data class Session(val id: String, val station: String, val ring: RadioRing, val data: JSONObject, var paused: Boolean = false, @Volatile var stopped: Boolean = false, var process: Process? = null, var connection: HttpURLConnection? = null, val autoSkipAttempts: Int = 0) {
+    /** Both the stream and decoder thread may report the same failed tune; only one may replace it. */
+    val switching = AtomicBoolean(false)
     /** RADIO-ICY-CLOCK-001 / RADIO-TITLE-INBAND-001: in-band titles of earlier connections, each on the ring clock. */
     val icy: MutableList<RadioIcy.Mark> = java.util.Collections.synchronizedList(mutableListOf())
     /** The playing connection's titles and how many audio bytes it has delivered. */
@@ -115,6 +119,23 @@ object RadioNative {
     } finally { c.disconnect() }
   }
   private val hlsSeen = java.util.concurrent.ConcurrentHashMap<String, LinkedHashSet<String>>()
+  private fun failOrSkip(ctx: Context, s: Session, error: Throwable) {
+    if (s.stopped || session !== s) return
+    if (!RadioAutoSkip.shouldAdvance(error, s.ring.end, s.autoSkipAttempts)) {
+      if (!s.switching.get()) s.ring.fail(error)
+      return
+    }
+    if (!s.switching.compareAndSet(false, true)) return
+    android.util.Log.i("AirwaveRadio", "station ${s.station} failed before audio; trying the next station")
+    val switched = RadioCatalog.skipAfterFailure(ctx, s.id, s.station, s.autoSkipAttempts + 1)
+    switched.addListener({
+      runCatching { switched.get() }
+      // The replacement stopped the old session if it took over. A decoder exit during the
+      // handoff is not a terminal error; only a failed replacement publishes one.
+      if (session === s && !s.stopped) s.ring.fail(error)
+    }, MoreExecutors.directExecutor())
+  }
+
   private fun start(ctx: Context, cmd: JSONObject): Session {
     stop()
     // Radio may be the very first thing played. FFmpeg.init unpacks only its own package;
@@ -135,7 +156,7 @@ object RadioNative {
     pb.environment()["LD_LIBRARY_PATH"] = listOf(File(packages, "ffmpeg/usr/lib"), File(packages, "python/usr/lib"))
       .joinToString(":") { it.path } + ":" + ctx.applicationInfo.nativeLibraryDir
     val p = pb.start(); s.process = p
-    Thread({ try { val b = ByteArray(32768); var held = 0; while (!s.stopped) { val n = p.inputStream.read(b, held, b.size - held); if (n < 0) break; val size = n + held; val whole = size - size % 4; s.ring.write(b, whole); held = size % 4; if (held > 0) System.arraycopy(b, whole, b, 0, held) }; if (!s.stopped) s.ring.fail(IllegalStateException("Radio decoder stopped")) } catch (e: Throwable) { if (!s.stopped) s.ring.fail(e) } }, "AirwaveRadioPCM").start()
+    Thread({ try { val b = ByteArray(32768); var held = 0; while (!s.stopped) { val n = p.inputStream.read(b, held, b.size - held); if (n < 0) break; val size = n + held; val whole = size - size % 4; s.ring.write(b, whole); held = size % 4; if (held > 0) System.arraycopy(b, whole, b, 0, held) }; if (!s.stopped) failOrSkip(ctx, s, IllegalStateException("Radio decoder stopped")) } catch (e: Throwable) { if (!s.stopped) failOrSkip(ctx, s, e) } }, "AirwaveRadioPCM").start()
     // Stopping a station destroys ffmpeg, which interrupts this reader. An uncaught exception on a
     // background thread takes the whole app down, so every stream reader ends quietly.
     Thread({ runCatching { p.errorStream.bufferedReader().useLines { lines -> lines.forEach { if (!s.stopped) android.util.Log.d("AirwaveRadio", it.take(300)) } } } }, "AirwaveRadioLog").start()
@@ -149,18 +170,14 @@ object RadioNative {
             if (s.stopped) break
             val next = RadioReconnect.next(s.ring.end > 0, s.ring.end - mark, tries)
             if (next == null) {
-              s.ring.fail(e)
-              if (RadioAutoSkip.shouldAdvance(e, s.ring.end, s.autoSkipAttempts)) {
-                android.util.Log.i("AirwaveRadio", "station ${s.station} returned HTTP 404 before audio; trying the next station")
-                RadioCatalog.skipAfterFailure(ctx, s.id, s.station, s.autoSkipAttempts + 1)
-              }
+              failOrSkip(ctx, s, e)
               break
             }
             tries = next; android.util.Log.d("AirwaveRadio", "reconnect $tries after ${e.message}")
             Thread.sleep(RadioReconnect.delayMs(tries))
           }
         }
-      } catch (e: Throwable) { if (!s.stopped) s.ring.fail(e) } finally { if (!s.stopped) p.destroy(); hlsSeen.remove(s.id) }
+      } catch (e: Throwable) { if (!s.stopped) failOrSkip(ctx, s, e) } finally { if (!s.stopped) p.destroy(); hlsSeen.remove(s.id) }
     }, "AirwaveRadioStream").start()
     EngineHub.fromPage(JSONObject().put("op", "radio").put("id", s.id).put("title", cmd.optString("title", "Live radio")).put("station", cmd.optString("name", "Radio")).toString())
     return s

@@ -268,6 +268,24 @@ export interface MoodAnswer {
   off?: boolean;
   /** MOOD-SHUFFLE-001: song key -> 0..1 fit to the mood, for the shuffle's weighted pick. */
   fit?: Record<string, number>;
+  /** MOOD-SET-001: what the listener set by hand, and the mood in force. */
+  manual?: MoodManualState;
+}
+
+/** MOOD-SET-001: the listening mood as the Discover page shows it. */
+export interface MoodManualState {
+  /** auto: follows listening. set: the listener chose it and listening may move it on. locked: listening does not change it. */
+  mode: 'auto' | 'set' | 'locked';
+  locked: boolean;
+  /** The listener chose no mood. */
+  blank: boolean;
+  /** What the listener chose: 'family:<slug>' or 'sub:<key>'. */
+  genres: { key: string; label: string; color: string | null }[];
+  /** The genres the mood leans on now, strongest first. */
+  leading: string[];
+  confidence: number;
+  /** Settings > Follow my listening mood. */
+  following?: boolean;
 }
 
 export interface RecItem {
@@ -453,6 +471,8 @@ export interface Settings {
   discover_while_listening?: boolean;
   /** MOOD-QUEUE-001: the now playing queue follows the listening mood (default on). */
   mood_queue?: boolean;
+  /** EXPLICIT-PREFER-001: play a song's explicit version when one exists (default off); clean only when none does. */
+  prefer_explicit?: boolean;
   /** WP6: the mood plan ('v2' default: follows without locking in; 'v1': the old order, the rollback switch). */
   mood_plan?: 'v1' | 'v2';
   /** 0.20.19: mood lead (option 1). On by default; false = off. */
@@ -761,6 +781,9 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
+  /** AA-TOPUP-60-002: tops the Discover queue up once 60% of it has been in the player, however briefly. */
+  queueRecommend: (o: { played: string[]; current_key: string; dry?: boolean }) =>
+    call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json({ trigger: 'queue', ...o }) }),
   /** Keep a button-started Discover job alive for the Android playback service if its page closes. */
   handoffDiscovery: (job: string) => call<{ job: string }>('/api/jobs/pending', { method: 'POST', body: json({ job }) }),
   pendingDiscoveries: () => call<{ jobs: string[] }>('/api/jobs/pending'),
@@ -827,6 +850,11 @@ export const api = {
   // WP6: `upcoming[].score` is the engine's score (v2's base term); `current.heard` the seconds of it heard (D2 ramp).
   mood: (body: { upcoming: { track: Track; characteristics?: Characteristics | null; score?: number | null }[]; score?: { track: Track; characteristics?: Characteristics | null }[]; shown?: string[]; current?: { track: Track; characteristics?: Characteristics | null; heard?: number }; signal?: { track: Track; kind: 'like' | 'dislike' | 'similar' | 'complete' | 'skip' } }) =>
     call<MoodAnswer>('/api/mood', { method: 'POST', body: json(body) }),
+  /** MOOD-SET-001: the mood the listener set (or not), and the mood in force. */
+  moodManual: () => call<MoodManualState>('/api/mood/manual'),
+  /** MOOD-SET-001: set genres, lock or unlock, blank, or hand the mood back to listening (auto). */
+  setMoodManual: (body: { genres?: string[]; locked?: boolean; blank?: boolean; auto?: boolean }) =>
+    call<MoodManualState>('/api/mood/manual', { method: 'POST', body: json(body) }),
   profile: () => call<Profile>('/api/profile'),
 };
 

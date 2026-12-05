@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Track } from '../api';
 import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, WATCH_BUSY_MS, WATCH_IDLE_MS, type WatchTimer } from './queue-remote';
-import { CarSources, ServiceActor, type CarContext } from './service-actor';
+import { CarSources, LibraryContexts, ServiceActor, type CarContext } from './service-actor';
 import { nativeApiBridge, ServiceClient, ServiceError, type Scheduler } from './service-client';
 
 const track = (key: string): Track => ({ key, title: `T ${key}`, artist: 'A', provider: 'deezer', platform_id: key } as unknown as Track);
@@ -198,6 +198,28 @@ describe('ServiceActor', () => {
     t.cars.flush();
     expect(t.emit).toHaveBeenLastCalledWith([{ id: 'y2', key: 'y2', ready: false, source: null }]);
     t.q.dispose();
+  });
+
+  // AA-TOPUP-FETCH-001 (phone, 2026-12-04): with the phone app closed a top-up appended 82 songs to the car's queue,
+  // but the queue cache only followed the list the phone page last sent, so none was ever downloaded: playable stayed
+  // 120 of 202 and the car's Next at the end of the queue had nothing to move to.
+  it('songs appended to the Discover queue join the cache\'s list and are patched once their files land', () => {
+    const lib = new LibraryContexts({ songs: [{ id: 'q1' }, { id: 'q2' }], playlists: [], tracks: [track('q1'), track('q2')] });
+    const { q, status } = realQueue();
+    const emit = vi.fn();
+    const cars = new CarSources({ contexts: lib, queue: q, emit });
+    const update = vi.spyOn(q, 'update');
+    cars.onState({ rev: 1, mediaId: 'q2', playing: true });
+    expect(update).toHaveBeenLastCalledWith([track('q2'), track('q1')]);
+    expect(lib.appendQueue([track('q1'), track('f1'), track('f2'), track('f1')])).toBe(2);
+    expect(lib.appendQueue([track('f2')])).toBe(0);
+    cars.refresh();
+    cars.onState({ rev: 1, mediaId: 'q2', playing: true });
+    expect(update).toHaveBeenLastCalledWith([track('q2'), track('f1'), track('f2'), track('q1')]);
+    status.set('https://src/f1', 'ready');
+    cars.flush();
+    expect(emit).toHaveBeenLastCalledWith([{ id: 'f1', key: 'f1', ready: true, source: 'https://src/f1' }]);
+    q.dispose();
   });
 
   it('refuses unknown or forged car ids for ownership and context lookup', async () => {

@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { micPermission } from './mic-permission';
 import { CardCacheContext } from './card-cache-context';
 import { RowDownloadButton, RowPlayButton, playOnDoubleClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
@@ -74,7 +75,8 @@ interface Props extends LikeProps {
 
 type Origin = 'lyrics' | 'audio';
 type HelpCode = 'denied' | 'no_mic' | 'mic_failed' | 'no_capture' | 'unsupported' | 'unreadable' | 'too_long' | 'short' | 'busy' | 'offline' | 'budget' | 'refused' | 'failed';
-type AudioPhase = 'permission' | 'listening' | 'reading' | 'analysing';
+/** MIC-WAIT-001: `starting` is the phone opening the microphone; `permission` only while the permission is really being asked. */
+type AudioPhase = 'starting' | 'permission' | 'listening' | 'reading' | 'analysing';
 /** The lyric half of a plain-text search, which arrives after (and independently of) the title half. */
 type LyricPart = { state: 'pending' } | { state: 'ok'; tracks: Track[]; named: number; unplayable: number } | { state: 'failed'; code: string };
 /** ALBUM-SEARCH-001: the album part of a plain-text search; it never holds up or hides the songs. */
@@ -182,7 +184,8 @@ export function mergeSongs(a: SearchResponse | null, b: SearchResponse): SearchR
 
 export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, onQueueNext, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
   const [saving, setSaving] = useState<string | null>(null);
-  const onOpenAlbum = onOpenAlbumTarget ? (t: Track) => onOpenAlbumTarget({ track: t }) : undefined;
+  const onOpenAlbum = useMemo(() => (onOpenAlbumTarget ? (t: Track) => onOpenAlbumTarget({ track: t }) : undefined), [onOpenAlbumTarget]);
+  const onOpenAlbumId = useMemo(() => (onOpenAlbumTarget ? (a: { id: string }) => onOpenAlbumTarget({ id: a.id }) : undefined), [onOpenAlbumTarget]);
   const likeProps: LikeProps = { onLike, onRemoveSeed, lists, onLists, saving, onSaving: setSaving, onQueueAdd, onQueueNext, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey };
   const [q, setQ] = useState('');
   const [view, setView] = useState<View>({ kind: 'idle' });
@@ -206,7 +209,9 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
   const panel = useRef<HTMLDivElement>(null);
   const bars = useRef<HTMLSpanElement>(null);
   const initiator = useRef<'mic' | 'file' | null>(null);
-  const seedKeys = new Set(seeds.map((s) => s.key));
+  // SEARCH-TYPE-FAST-001: a keystroke changes only the field. Everything the result list is given keeps its identity
+  // between keystrokes, so the memoised list (and every row, marquee and tag strip in it) is not drawn again per key.
+  const seedKeys = useMemo(() => new Set(seeds.map((s) => s.key)), [seeds]);
   const busyAudio = view.kind === 'audio';
   const phase: AudioPhase | null = view.kind === 'audio' ? view.phase : null;
   kind.current = view.kind;
@@ -293,11 +298,17 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
       const show = (final: boolean) => {
         if (c.signal.aborted) return;
         const v: View = { kind: 'results', tracks: songs?.results ?? [], sources: songs?.sources ?? {}, query: s, ms: songs?.ms ?? 0, lyrics, albums, artist };
-        if (final && lyrics?.state !== 'failed') land(key, v);
-        else {
-          setView(v);
-          setRefreshing(false);
-        }
+        const put = () => {
+          if (final && lyrics?.state !== 'failed') land(key, v);
+          else {
+            setView(v);
+            setRefreshing(false);
+          }
+        };
+        // SEARCH-TYPE-FAST-001: an answer that lands while the listener is still typing is drawn between keystrokes,
+        // never in front of one (measured: drawing a full list took 112-199 ms, and a key typed then waited for it).
+        if (live) startTransition(put);
+        else put();
       };
       // SPEED-DATA-001: the quick services' rows show as soon as they answer; SoundCloud and Spotify, which may first
       // fetch megabytes of script for their keys, join the same list when they do.
@@ -495,10 +506,13 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
   const startMic = async () => {
     const c = fresh();
     initiator.current = 'mic';
-    setView({ kind: 'audio', phase: 'permission' });
+    setView({ kind: 'audio', phase: 'starting' });
+    // MIC-WAIT-001: only a permission that is still to be given is called a wait for permission.
+    void micPermission().then((p) => {
+      if (p === 'prompt' && !c.signal.aborted) setView((v) => (v.kind === 'audio' && v.phase === 'starting' ? { ...v, phase: 'permission' } : v));
+    });
     try {
       const L = await listen();
-      void speech().then((S) => S.prepareSpeech());
       let loudest = 0;
       const r = await L.recordMic((elapsed, level) => {
         loudest = Math.max(loudest, level);
@@ -519,6 +533,8 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
       if (c.signal.aborted) return r.cancel();
       rec.current = r;
       setView({ kind: 'audio', phase: 'listening', elapsed: 0, level: 0, device: r.device });
+      // The speech model loads once the microphone is open: loading it first competed with opening it (MIC-WAIT-001).
+      void speech().then((S) => S.prepareSpeech());
       const samples = await r.done;
       rec.current = null;
       await listenAndSearch(samples, c);
@@ -559,6 +575,17 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
       timer.current = window.setTimeout(() => void run(t, true), narrow ? AUTOCOMPLETE_PHONE_MS : AUTOCOMPLETE_MS);
     }
   };
+
+  // Stable handles for the memoised result list: they read the latest search through refs.
+  const runRef = useRef(run);
+  runRef.current = run;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const onToggleType = useCallback((t: ResultType) => setTypes((s) => toggleType(s, t)), []);
+  const onRefreshResults = useCallback(() => {
+    const v = viewRef.current;
+    if (v.kind === 'results') void runRef.current(v.query, false, true);
+  }, []);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -718,7 +745,9 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
             </span>
             <div className="listen__now">
               <p className="listen__label">
-                {view.phase === 'permission'
+                {view.phase === 'starting'
+                  ? 'Starting the microphone…'
+                  : view.phase === 'permission'
                   ? 'Waiting for microphone permission…'
                   : view.phase === 'listening'
                     ? 'Listening. Say a song name or lyrics, or let it hear the song. Stops after 12 seconds.'
@@ -797,12 +826,12 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
         {view.kind === 'results' && (
           /* SKELETON-001: fresh results develop into focus where the skeleton stood; a new query re-runs it. */
           <Develop key={`results:${view.query}`}>
-            <ResultsView view={view} types={types} onToggleType={(t) => setTypes((s) => toggleType(s, t))} seedKeys={seedKeys} onAdd={onAdd} onPreview={onPreview} onDownload={onDownload} {...likeProps} onRefresh={() => void run(view.query, false, true)} refreshing={refreshing} onOpenSettings={onOpenSettings} onOpenAlbumId={onOpenAlbumTarget ? (a) => onOpenAlbumTarget({ id: a.id }) : undefined} />
+            <ResultsViewMemo view={view} types={types} onToggleType={onToggleType} seedKeys={seedKeys} onAdd={onAdd} onPreview={onPreview} onDownload={onDownload} {...likeProps} onRefresh={onRefreshResults} refreshing={refreshing} onOpenSettings={onOpenSettings} onOpenAlbumId={onOpenAlbumId} />
           </Develop>
         )}
         {view.kind === 'identified' && (
           <Develop key={`identified:${view.query}`}>
-            <IdentifiedView view={view} seedKeys={seedKeys} onAdd={onAdd} onPreview={onPreview} onDownload={onDownload} {...likeProps} />
+            <IdentifiedViewMemo view={view} seedKeys={seedKeys} onAdd={onAdd} onPreview={onPreview} onDownload={onDownload} {...likeProps} />
           </Develop>
         )}
       </div>
@@ -816,6 +845,10 @@ const LYRIC_NOTE: Record<string, string> = {
   budget: 'Today’s download allowance is all used up, so lyrics were not searched.',
   refused: 'Genius refused the lyric search.',
 };
+
+// SEARCH-TYPE-FAST-001: drawn again only when what they show changes, never for a keystroke in the field.
+const ResultsViewMemo = memo(ResultsView);
+const IdentifiedViewMemo = memo(IdentifiedView);
 
 /** Title results and lyric matches for one plain-text query, in the order that suits the query. */
 function ResultsView({

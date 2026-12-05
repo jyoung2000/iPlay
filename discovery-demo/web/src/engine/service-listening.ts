@@ -17,10 +17,17 @@ export interface ListeningDeps<S extends { id: string } = { id: string; [k: stri
   findTrack(key: string): Promise<Track | null> | Track | null;
   feedback(kind: 'complete' | 'skip' | 'partial', track: Track, extra: { event_id: string; listened: number; duration?: number; coverage: number; medium: string; origin: string; at?: number }): Promise<unknown>;
   recommend(o: { event_id: string; exclude: string[] }): Promise<{ job: string | null; reason?: string }>;
+  /**
+   * AA-TOPUP-60-002: asked on every change of song, a 0-second skip included: tops the queue up once 60% of it has
+   * been in the player ([played]: every song the engine has had this session).
+   */
+  queueRecommend?: (o: { played: string[]; current_key: string }) => Promise<{ job: string | null; reason?: string }>;
   job(id: string): Promise<{ done: boolean; error?: string | null; result?: { discovery?: { added?: number } } | null }>;
   last(): Promise<{ items: { track: Track }[] } | null>;
   song(t: Track): S;
   append(songs: S[]): void;
+  /** AA-TOPUP-FETCH-001: the tracks just appended, so the queue cache downloads them. */
+  onAppended?: (tracks: Track[]) => void;
   /** Append results from a job the page started before it closed. */
   pendingJob?: () => Promise<{ job: string | null; done: boolean; reason?: string; error?: string | null; result?: { items?: { track: Track }[]; discovery?: { added?: number } } | null }>;
   resumePending?: () => Promise<{ job: string | null; done?: boolean; reason?: string; error?: string | null; result?: { items?: { track: Track }[]; discovery?: { added?: number } } | null }>;
@@ -79,7 +86,9 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     if (this.seen.has(mark)) return;
     this.seen.add(mark);
     if (this.seen.size > 256) this.seen.delete(this.seen.values().next().value as string);
-    this.chain = this.chain.then(() => this.handle(ev)).catch(() => undefined);
+    const played = Array.isArray(o['played']) ? (o['played'] as unknown[]).filter((k): k is string => typeof k === 'string') : [];
+    const current = typeof o['id'] === 'string' ? (o['id'] as string) : '';
+    this.chain = this.chain.then(() => this.handle(ev, played, current)).catch(() => undefined);
   }
 
   /** Resolves once every event seen so far has been handled (tests, and nothing else waits on it). */
@@ -89,13 +98,11 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
 
   dispose(): void { this.ticker.dispose(); }
 
-  private async handle(ev: Event): Promise<void> {
+  private async handle(ev: Event, played: string[], current: string): Promise<void> {
     const listen = listenFromEvent(ev);
-    if (!listen) return;
-    const track = await this.d.findTrack(ev.from.id);
-    if (!track) return;
-    const eventId = engineEventId(listen.kind, track.key, ev);
-    await this.d.feedback(listen.kind, track, {
+    const track = listen ? await this.d.findTrack(ev.from.id) : null;
+    const eventId = listen && track ? engineEventId(listen.kind, track.key, ev) : null;
+    if (listen && track && eventId) await this.d.feedback(listen.kind, track, {
       event_id: eventId,
       listened: Math.round(listen.listened * 10) / 10,
       ...(listen.duration !== null ? { duration: listen.duration } : {}),
@@ -110,7 +117,11 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     this.topping = true;
     try {
       const before = new Set(((await this.d.last())?.items ?? []).map((x) => x.track.key));
-      const { job } = await this.d.recommend({ event_id: eventId, exclude: [] });
+      let job = eventId ? (await this.d.recommend({ event_id: eventId, exclude: [] })).job : null;
+      // AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
+      // songs in the queue have been in the player ... the discovery engine should find more songs". A skip under
+      // two seconds is no listen, so it was never asked; every change of song asks now.
+      if (!job && this.d.queueRecommend && played.length) job = (await this.d.queueRecommend({ played, current_key: current })).job;
       if (!job) return;
       const until = Date.now() + JOB_WAIT_MS;
       for (;;) {
@@ -123,7 +134,7 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
         await this.d.wait(POLL_MS);
       }
       const fresh = ((await this.d.last())?.items ?? []).map((x) => x.track).filter((t) => t?.key && !before.has(t.key));
-      if (fresh.length) this.d.append(fresh.map((t) => this.d.song(t)));
+      if (fresh.length) { this.d.onAppended?.(fresh); this.d.append(fresh.map((t) => this.d.song(t))); }
     } finally {
       this.topping = false;
     }
@@ -148,7 +159,7 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
         const addedRaw = Number(current.result.discovery?.added);
         const added = Number.isFinite(addedRaw) ? Math.max(0, Math.min(current.result.items.length, Math.trunc(addedRaw))) : 0;
         const fresh = current.result.items.slice(-added).map((item) => item.track).filter((track) => track?.key);
-        if (fresh.length && this.isLiveDiscover()) this.d.append(fresh.map((track) => this.d.song(track)));
+        if (fresh.length && this.isLiveDiscover()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
       } finally {
         await this.d.acknowledgePending?.();
       }
@@ -192,7 +203,7 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
           const last = await this.d.last();
           const added = Math.max(0, Math.min(last?.items.length ?? 0, Math.trunc(Number(status.result?.discovery?.added ?? 0))));
           const fresh = (last?.items ?? []).slice(-added).map((item) => item.track).filter((track) => track?.key && !before.has(track.key));
-          if (fresh.length && isCurrent() && this.isLiveDiscover()) this.d.append(fresh.map((track) => this.d.song(track)));
+          if (fresh.length && isCurrent() && this.isLiveDiscover()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
           return;
         }
         if (Date.now() > until) return;

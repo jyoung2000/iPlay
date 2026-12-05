@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  adoptEngineSong,
   engineAvailable,
   engineRev,
   engineSend,
@@ -11,6 +12,7 @@ import {
   subscribeEngineState,
   type EngineEvent,
 } from './native-engine';
+import { answeringEnginePress } from './engine-press';
 
 type Win = { AirwaveNative?: { engine?: (json: string) => void }; __awEngine?: (json: string) => void };
 const win = () => window as unknown as Win;
@@ -54,6 +56,36 @@ describe('native engine bridge (Android)', () => {
     expect(seen).toEqual([4200]);
     expect(engineState()?.id).toBe('a');
     expect(engineRev()).toBe(3);
+  });
+
+  // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a page that woke late adopted "Tribes at War" from an old report but
+  // loaded it with the newest rev, so the engine went back to a song it had left 4 s before.
+  it('loads an adopted song with the rev of the report that named it, once', () => {
+    const song = { id: 'b', title: 'B', artist: '', album: '', art: null, source: 'file:///b', durationMs: 1, ready: true };
+    win().__awEngine!(JSON.stringify(state({ rev: 40, id: 'b', mediaId: 'b' })));
+    win().__awEngine!(JSON.stringify(state({ rev: 41, id: 'c', mediaId: 'c' })));
+    adoptEngineSong('b', 40);
+    engineSend({ op: 'load', song, positionMs: 0, play: true, rev: engineRev() });
+    expect(JSON.parse(sent[0]!).rev).toBe(40);
+    engineSend({ op: 'load', song, positionMs: 0, play: true, rev: engineRev() }); // a later choice: the newest rev
+    expect(JSON.parse(sent[1]!).rev).toBe(41);
+    adoptEngineSong('b', 40);
+    engineSend({ op: 'load', song: { ...song, id: 'z' }, positionMs: 0, play: true, rev: engineRev() }); // another song
+    expect(JSON.parse(sent[2]!).rev).toBe(41);
+  });
+
+  // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a slow page answered a car's Next after the engine had moved on
+  // itself; the answer must say which press it answers so the engine can drop it.
+  it('tags the one load that answers an engine press with that press', () => {
+    const song = { id: 'b', title: 'B', artist: '', album: '', art: null, source: 'file:///b', durationMs: 1, ready: true };
+    answeringEnginePress(12);
+    engineSend({ op: 'load', song, positionMs: 0, play: true, rev: 3 });
+    engineSend({ op: 'load', song, positionMs: 0, play: true, rev: 3 });
+    expect(JSON.parse(sent[0]!).press).toBe(12);
+    expect(JSON.parse(sent[1]!).press).toBeUndefined();
+    answeringEnginePress('x');
+    engineSend({ op: 'load', song, positionMs: 0, play: true, rev: 3 });
+    expect(JSON.parse(sent[2]!).press).toBeUndefined();
   });
 
   it('ignores a malformed report rather than breaking the page', () => {

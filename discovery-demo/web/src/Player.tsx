@@ -24,17 +24,21 @@ import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
 import { pickStream } from './engine/stream-pick';
 import { startHls } from './engine/hls';
+import * as downloadsModule from './engine/downloads';
 import { downloadsAvailable, playbackActive } from './engine/downloads';
+import { setYtSignedIn } from './engine/yt-signed-in';
 import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineRev, engineSend, engineSong, engineState, markEngineEvent, subscribeEngineState, type EngineState } from './engine/native-engine';
 import { heardForNext } from './engine/play-state';
 import { queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSource } from './engine/queue-audio';
+import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
 import { PreviewMixer } from './engine/preview-mixer';
+import { onYtSignInChanged } from './engine/yt-sign-in';
 import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
 
 export interface Playing {
@@ -112,6 +116,8 @@ export interface ListenTelemetry {
 /** The YouTube video id a song plays from, when it already has one. */
 function knownVideoId(p: Playing | null): string | null {
   if (!p) return null;
+  // EXPLICIT-PREFER-001: a song known to be clean asks the source chain for its explicit version first.
+  if (p.track.provider === 'ytmusic' && !ownVideoId(p.track)) return null;
   const e = p.playback.embed;
   if (e?.provider === 'ytmusic') return /\/embed\/([\w-]{11})/.exec(e.url)?.[1] ?? null;
   return p.track.provider === 'ytmusic' ? p.track.platform_id : null;
@@ -256,6 +262,22 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const rejectedSources = useRef(new Map<string, Set<string>>());
   const ageRejectedSources = useRef(new Map<string, Set<string>>());
+  // YT-COOKIES-001: a saved (or removed) YouTube sign-in changes what an age-restricted link can play: ask again.
+  useEffect(() => onYtSignInChanged(() => {
+    for (const [key, urls] of ageRejectedSources.current) {
+      const rejected = rejectedSources.current.get(key);
+      if (rejected) for (const u of urls) rejected.delete(u);
+    }
+    ageRejectedSources.current.clear();
+  }), []);
+  // YT-SIGNIN-FAST-001: learn once at start whether a sign-in is saved (yes/no only), for the source choices.
+  useEffect(() => {
+    try {
+      const d = (downloadsModule as { dl?: { ytCookies?: () => Promise<{ saved: boolean }> } }).dl;
+      if (!downloadsAvailable() || typeof d?.ytCookies !== 'function') return;
+      void d.ytCookies().then((s) => setYtSignedIn(s?.saved === true), () => undefined);
+    } catch { /* a shell without the sign-in */ }
+  }, []);
   const sourceAttempts = useRef(new Map<string, number>());
   const recovering = useRef<object | null>(null);
   const exhaustedRecovery = useRef<object | null>(null);
@@ -355,7 +377,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const previewPick = previewBrowser ?? (canLocal && recoveryFallback ? previewSrc :
     canLocal && !localSource && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
   const nextTrackForCache = upNext[0]?.track;
-  const upcomingSource = nextTrackForCache?.provider === 'ytmusic' ? sourceUrlFor(nextTrackForCache.platform_id) : null;
+  const upcomingSource = nextTrackForCache ? (ownVideoId(nextTrackForCache) ? sourceUrlFor(ownVideoId(nextTrackForCache)) : null) : null;
   const localStatus = localSource ? localLibrary.status(localSource) : 'missing';
   // In the Android app the engine reads the file itself, so the page only needs to know it is held;
   // fetching it into a Blob as the <audio> deck needs would read every song twice.
@@ -748,7 +770,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // A held full song is cued as the next deck (LOCAL-AUDIO-001): the blend lands on the whole
   // song. One the shell does not hold yet is downloaded now, so it is there by the time this song
   // ends — and if it is not, that song plays whole in YouTube's player, with no blend.
-  const nextKnownId = nextTrack?.provider === 'ytmusic' && /^[A-Za-z0-9_-]{11}$/.test(nextTrack.platform_id ?? '') ? nextTrack.platform_id : null;
+  const nextOwn = nextTrack ? ownVideoId(nextTrack) : null;
+  const nextKnownId = nextOwn && /^[A-Za-z0-9_-]{11}$/.test(nextOwn) ? nextOwn : null;
   // One song of lookahead regardless of the crossfader position. Never fetch the entire discovery
   // list: the private disk cache is bounded and a changing queue cancels this intent naturally.
   useEffect(() => {

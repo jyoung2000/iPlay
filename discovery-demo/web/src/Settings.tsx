@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import './settings-buttons.css';
+import './settings-rhythm.css';
+import { SettingsNav } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
 import { api, type Health, type Settings as S, type Status } from './api';
@@ -8,6 +10,7 @@ import { saveJsonFile } from './engine/save-json';
 import { MicSettings } from './MicSettings';
 import { QueueDownloadSettings } from './QueueDownloadSettings';
 import { DownloadsSettings } from './DownloadsSettings';
+import { YouTubeSignIn } from './YouTubeSignIn';
 import type { Downloads } from './Downloads';
 import { AudioSettings } from './AudioSettings';
 import { RankingFormulaSettings } from './RankingFormulaSettings';
@@ -202,6 +205,8 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
     <div className="settings">
       <section className="card" aria-labelledby="set-h">
         <h2 id="set-h">Settings</h2>
+        {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
+        <SettingsNav />
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
         <section className="discovery-settings" aria-labelledby="discovery-h">
@@ -305,6 +310,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
           <label className="discovery-settings__field">
             <span>Longest run of one genre</span>
             <select
+              className="field"
               value={settings?.genre_run_limit ?? 8}
               disabled={settings?.mood_queue === false}
               aria-describedby="genre-run-help"
@@ -503,8 +509,8 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
           {confirm ? (
             <>
               <span className="note">
-                Put everything back to default? Your now playing queue, starting songs, likes, dislikes, settings and
-                downloaded songs in the app cache are cleared. Songs kept in your Music folder stay.
+                Put everything back to default? Your now playing queue, starting songs, likes, dislikes, settings, saved
+                YouTube sign-in and downloaded songs in the app cache are cleared. Songs kept in your Music folder stay.
               </span>
               <button
                 className="push push--danger"
@@ -532,6 +538,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
 
       {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
       {downloads && <DownloadsSettings downloads={downloads} />}
+
+      {/* YT-COOKIES-001: the YouTube sign-in for age-restricted songs; Windows and Android apps only. */}
+      <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />
 
       {/* CAR-KEEP-001: Android only; renders nothing where the phone bridge is absent. */}
       <CarKeep />

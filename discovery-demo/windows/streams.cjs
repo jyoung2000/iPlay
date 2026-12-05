@@ -22,6 +22,7 @@ const { Readable } = require('node:stream');
 const path = require('node:path');
 const { urlAllowedFor } = require('./downloads.cjs');
 const { publicUrl, publicAddress } = require('./hls.cjs');
+const { withCookies } = require('./yt-cookies.cjs');
 
 /** A resolved link is reused this long at most, and never past the source's own expiry. */
 const STREAM_TTL_MS = 20 * 60 * 1000;
@@ -133,15 +134,22 @@ function createStreams(cfg) {
 
   function lookUp(url) {
     return new Promise((resolve, reject) => {
-      const child = run(path.join(cfg.toolsDir, 'yt-dlp.exe'), streamArgs(url), { windowsHide: true });
+      // YT-COOKIES-001: the listener's YouTube sign-in for an age-restricted song (a private per-run file).
+      const signIn = cfg.cookies?.()?.openFor(url) ?? null;
+      const done = (ok) => cfg.cookies?.()?.close(signIn, ok);
+      let child;
+      const exe = cfg.ytdlp ? cfg.ytdlp() : path.join(cfg.toolsDir, 'yt-dlp.exe');
+      const env = signIn && cfg.js ? { ...process.env, ...cfg.js.env } : process.env;
+      try { child = run(exe, withCookies(streamArgs(url), signIn?.path, cfg.js?.arg, cfg.js?.cacheDir), { windowsHide: true, env }); } catch (e) { done(false); throw e; }
       let out = '';
       let err = '';
       const timer = setTimeout(() => { child.kill(); reject(new Error('The source took too long to answer.')); }, RESOLVE_TIMEOUT_MS);
       child.stdout?.on('data', (d) => { out += d; });
       child.stderr?.on('data', (d) => { err += d; });
-      child.on('error', (e) => { clearTimeout(timer); reject(e); });
+      child.on('error', (e) => { clearTimeout(timer); done(false); reject(e); });
       child.on('close', (code) => {
         clearTimeout(timer);
+        done(code === 0);
         if (code !== 0) {
           const failure = new Error(String(err).split(/\r?\n/).reverse().find((l) => /error/i.test(l))?.slice(0, 300) || `yt-dlp stopped (${code}).`);
           if (isYouTubeAgeFailure(url, String(err))) failure.reason = 'age-verification';

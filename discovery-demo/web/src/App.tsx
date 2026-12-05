@@ -6,9 +6,10 @@ import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { Glyph } from '@now-playing/aqua-ui/icons';
-import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
+import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type MoodManualState, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
 import { Art } from './Art';
 import { CustomDiscovery, CUSTOM_KEY, readCustom, type CustomStatus } from './CustomDiscovery';
+import { MoodPanel, type MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { TasteSpinner } from './TasteSpinner';
 import { Player, type ListenTelemetry, type Playing } from './Player';
@@ -39,7 +40,7 @@ import { ActiveDiscoveryTicker } from './engine/active-discovery';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
-import { engineAvailable, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
+import { adoptEngineSong, engineAvailable, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
 import { serviceClient } from './engine/service-client';
@@ -55,6 +56,7 @@ import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
 import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
+import { setPreferExplicit } from './engine/explicit-pref';
 import { CarCatalog } from './engine/car-catalog';
 import { BrandLogo } from './BrandLogo';
 import { GearGlyph } from './GearGlyph';
@@ -145,6 +147,8 @@ export function App() {
   const pendingSettings = useRef(new Set<Partial<Settings>>());
   const setSettings = (st: Settings) => {
     savedSettings.current = st;
+    // EXPLICIT-PREFER-001: the mirror the own-id shortcuts read (engine/explicit-pref.ts).
+    setPreferExplicit(st?.prefer_explicit === true);
     paintSettings(Object.assign({}, st, ...pendingSettings.current));
   };
   const [notice, setNotice] = useState<string | null>(null);
@@ -246,6 +250,8 @@ export function App() {
   const jobRef = useRef<string | null>(null);
   const shownRef = useRef<Set<string>>(new Set());
   const playedRef = useRef<Set<string>>(new Set());
+  /** AA-SHUFFLE-NO-REPEAT-001: the song a Next press found nothing after; the first song found then plays. */
+  const owedNextRef = useRef<string | null>(null);
   const rerankSeq = useRef(0);
   // MOOD-QUEUE-001: the listening mood's last order of the songs still to come, and its animation.
   const moodSeq = useRef(0);
@@ -292,6 +298,20 @@ export function App() {
   const nudgeMood = () => setMoodTrigger((n) => n + 1);
   // JPLAY-BRAND-001: the listening mood's leading genres, for the logo's colour.
   const [moodLead, setMoodLead] = useState<MoodLead | null>(null);
+  // MOOD-SET-001: what the listener set the mood to (or not), for the Listening mood panel on Discover.
+  const [moodSet, setMoodSet] = useState<MoodManualState | null>(null);
+  useEffect(() => {
+    let live = true;
+    void api.moodManual?.()?.then((s) => { if (live && s) setMoodSet(s); }, () => undefined);
+    return () => { live = false; };
+  }, []);
+  const patchMood = async (body: MoodPatchBody) => {
+    const s = await api.setMoodManual(body);
+    setMoodSet(s);
+    // The logo and the queue follow at once: the tint from this answer, the order from the next mood answer.
+    setMoodLead({ leading: s.leading ?? [], confidence: s.confidence ?? 0 });
+    nudgeMood();
+  };
   // One id per app session: groups this sitting's events for the session taste horizon.
   const sessionRef = useRef(`s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
   const [taste, setTaste] = useState<TasteSummary | null>(null);
@@ -846,6 +866,7 @@ export function App() {
         .then((plan) => {
           if (seq !== moodSeq.current || plan.off) return;
           setMoodLead({ leading: plan.leading ?? [], confidence: plan.confidence ?? 0 });
+          if (plan.manual) setMoodSet((prev) => ({ ...plan.manual!, following: prev?.following ?? true }));
           moodPreferRef.current = new Map(plan.order.map((k, i) => [k, i] as const));
           if (plan.fit) setMoodFitState({ fit: new Map(Object.entries(plan.fit)), confidence: plan.confidence ?? 0 });
           if (!moodQueueScope || discoverShuffleRef.current) return;
@@ -921,6 +942,14 @@ export function App() {
     const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
     const held = live && (!stepReady || stepReady(live.item.track)) ? live : null;
     const chosen = manual === true ? pressStep(held, false) : held;
+    // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): a
+    // Next press with every song of the shuffled Discover queue already played does not start the queue over. It finds
+    // more songs (mood, taste map, listening) and plays the first one when it arrives, as the Android engine does.
+    if (chosen?.wrapped && discoverShuffle && playingKey) {
+      owedNextRef.current = playingKey;
+      askQueueTopUp(playingKey, true);
+      return;
+    }
     if (chosen) play(chosen.item, { newRound: chosen.wrapped, keepList: true });
   };
   const goPrev = () => {
@@ -928,6 +957,29 @@ export function App() {
     if (back) historyRef.current = historyRef.current.slice(0, back.keep);
     play(prevStep.item, { back: Boolean(back), keepList: true });
   };
+  /**
+   * AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
+   * songs in the queue have been in the player or if the queue only has 40% un played songs then the discovery engine
+   * should find more songs". Asked on every change of song in the Discover queue; the engine answers job:null until
+   * the queue needs more. [dry]: a Next press found nothing unplayed at all.
+   */
+  const askQueueTopUp = (current: string, dry = false) => {
+    if (result?.sample || customActive.current || discoveryStarting.current || similarRef.current) return;
+    const played = [...new Set([...playedRef.current, ...heardOnRecord])];
+    void api.queueRecommend({ played, current_key: current, ...(dry ? { dry: true } : {}) })
+      .then(({ job: id, mood }) => (id ? follow(id).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
+      .catch(() => undefined);
+  };
+  useEffect(() => {
+    if (playingKey && playingContext === null && inQueue) askQueueTopUp(playingKey);
+  }, [playingKey]);
+  // AA-SHUFFLE-NO-REPEAT-001: the press that found nothing is answered by the first song found for it.
+  useEffect(() => {
+    const owed = owedNextRef.current;
+    if (!owed) return;
+    if (owed !== playingKey) { owedNextRef.current = null; return; }
+    if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
+  }, [activeItems, playingKey, cacheRevision]);
   const toggleShuffle = () =>
     setShuffle((s) => {
       const on = !s;
@@ -1467,6 +1519,10 @@ export function App() {
   const engineSync = useRef<(st: Parameters<Parameters<typeof subscribeEngineState>[0]>[0]) => void>(() => undefined);
   useEffect(() => {
     engineSync.current = (st) => {
+      // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's
+      // Next it did not answer in time). A 0-second skip is no listen, so the page never learned those songs played and
+      // its shuffle chose them again once it woke. Every song the engine has had counts as played this round here too.
+      if (Array.isArray(st.played)) for (const k of st.played) if (typeof k === 'string' && k) { heardRef.current.add(k); playedRef.current.add(k); }
       for (const ev of st.pending ?? []) {
         if (!markEngineEvent(ev.seq)) continue;
         const listen = listenFromEvent(ev);
@@ -1484,7 +1540,7 @@ export function App() {
       if (st.pending && st.id && st.id !== playingKey) {
         // COLD-RESTORE-001: a queue the service put back paused is SHOWN, never played: no load, no count.
         if (!st.playWhenReady && !playing) { restoreRef.current = { id: st.id, mediaId: st.mediaId ?? st.id }; adoptRestored(); }
-        else playById(st.mediaId ?? st.id);
+        else { adoptEngineSong(st.id, st.rev); playById(st.mediaId ?? st.id); }
       }
     };
   });
@@ -1886,6 +1942,11 @@ export function App() {
                   <span className="go__freshnote go__gone" aria-hidden="true">songs from the last 60 days, when the source gives a date</span>
                 </label>
               </div>
+              <MoodPanel
+                state={moodSet ? { ...moodSet, following: settings ? settings.mood_queue !== false : moodSet.following } : null}
+                onPatch={patchMood}
+                onTurnOn={() => { void patchSettings({ mood_queue: true }); }}
+              />
               <div className="go__row">
                 {/* DISCOVER-TIDY-001 (owner): one row, Find my next favorite 75% and Customize discovery 25% as an icon. */}
                 <div className="go__pair">
@@ -2206,6 +2267,8 @@ export function App() {
                 } catch {
                   // A shell that cannot clear its cache must not strand the rest of the reset.
                 }
+                // YT-COOKIES-001: back to how it shipped includes no saved YouTube sign-in.
+                if (downloadsAvailable()) await dl.ytCookiesClear().catch(() => undefined);
                 setSettings(await api.settings());
                 flash(songs > 0
                   ? `Reset to defaults. Now playing queue, starting songs, feedback, settings and ${songs} downloaded songs cleared. Songs kept in your Music folder stay.`

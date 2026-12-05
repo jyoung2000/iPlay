@@ -95,13 +95,83 @@ class PlayQueueSessionPlayedTest {
     }
   }
 
-  @Test fun automaticAdvanceStopsAtTheEndOfAShuffledRoundButNextOpensTheNextOne() {
+  @Test fun neitherAutomaticAdvanceNorNextReplaysAShuffledRoundButRepeatAllDoes() {
     for (seed in 1..60) {
       val q = queue(seed)
       q.set(listOf("a", "b", "c"), 0)
       repeat(2) { assertNotNull("seed $seed: a song of the round", q.advance(pressed = false)) }
       assertNull("seed $seed: automatic advance waits at the end of the round", q.advance(pressed = false))
-      assertNotNull("seed $seed: Next opens the next round", q.advance(pressed = true))
+      // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04): Next asks for new songs rather than replaying, any list.
+      assertNull("seed $seed: Next does not replay", q.advance(pressed = true))
+      q.repeat = PlayQueue.Repeat.ALL
+      assertNotNull("seed $seed: Repeat all opens the next round", q.advance(pressed = true))
+    }
+  }
+
+  // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a page cue planned before the engine moved on brought one song back three
+  // times. EnginePlayer refuses any cue for which alreadyPlayed is true.
+  // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the phone app opened mid-drive and its page pushed its own copy of
+  // the queue, which shared under half of the engine's songs (the engine had appended top-ups). set() took it for
+  // another playlist, forgot every song played, and the car's Next replayed 13 songs heard minutes before.
+  @Test fun aPushThatKeepsTheSongPlayingKeepsWhatHasPlayed() {
+    for (seed in 1..40) {
+      val q = queue(seed)
+      val engine = (1..300).map { "s$it" }
+      q.set(engine, 0)
+      val played = mutableSetOf(q.current!!)
+      repeat(100) { played += engine[q.advance(pressed = true)!!] }
+      val now = q.current!!
+      // The page's copy: the song playing, 39 songs the engine also has (some played), 80 the engine never had.
+      val shared = engine.filter { it != now }.shuffled(Random(seed)).take(39)
+      val page = listOf(now) + shared + (1..80).map { "p$it" }
+      q.set(page, 0)
+      assertEquals("seed $seed: the song playing carries on", now, q.current)
+      val unplayed = page.count { it !in played }
+      repeat(unplayed) { n ->
+        val i = q.advance(pressed = true)
+        assertNotNull("seed $seed: Next $n found nothing with ${unplayed - n} unplayed", i)
+        val k = page[i!!]
+        assertTrue("seed $seed: Next $n replayed $k", k !in played)
+        played += k
+      }
+    }
+  }
+
+  @Test fun anotherPlaylistChosenStartsItsOwnRound() {
+    val q = queue(7)
+    q.set(listOf("a", "b", "c", "d"), 0)
+    repeat(3) { q.advance(pressed = true) }
+    q.set(listOf("w", "x", "y", "a"), 0) // the listener picked another list, starting on w
+    val seen = mutableSetOf(q.current!!)
+    repeat(3) { seen += listOf("w", "x", "y", "a")[q.advance(pressed = true)!!] }
+    assertEquals("a new list plays all its songs, a included", setOf("w", "x", "y", "a"), seen)
+  }
+
+  @Test fun aSongPlayedThisSessionIsAlreadyPlayedUnderShuffleOnly() {
+    for (seed in 1..20) {
+      val q = queue(seed)
+      q.set(listOf("a", "b", "c", "d"), 0)
+      val second = q.items[q.advance(pressed = true)!!]
+      assertTrue("seed $seed: the first song has played", q.alreadyPlayed("a"))
+      assertTrue("seed $seed: the current song has played", q.alreadyPlayed(second))
+      val unplayed = listOf("a", "b", "c", "d").filter { it != "a" && it != second }
+      unplayed.forEach { assertTrue("seed $seed: $it has not played", !q.alreadyPlayed(it)) }
+      q.shuffle = false
+      assertTrue("seed $seed: in list order a cue is the page's to choose", !q.alreadyPlayed("a"))
+    }
+  }
+
+  @Test fun discoverNextWaitsForFreshSongsInsteadOfReplayingAnExhaustedQueue() {
+    for (seed in 1..60) {
+      val q = queue(seed).apply { playsOnce = true }
+      q.set(listOf("a", "b", "c"), 0)
+      repeat(2) { assertNotNull(q.advance(pressed = true)) }
+      assertNull("seed $seed: discover asks for more rather than repeating a played song", q.advance(pressed = true))
+      assertEquals(3, q.items.size)
+      q.insertSpaced(listOf("fresh"))
+      val next = q.advance(pressed = true)
+      assertNotNull("seed $seed: the new song must answer that press", next)
+      assertEquals("fresh", q.items[next!!])
     }
   }
 }

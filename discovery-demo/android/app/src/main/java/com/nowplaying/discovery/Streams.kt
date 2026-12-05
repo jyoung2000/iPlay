@@ -5,9 +5,12 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Why a source gave no audio file. Only an explicit YouTube age-verification failure is told apart. */
 enum class FailReason { AGE_VERIFICATION, OTHER }
@@ -96,16 +99,32 @@ object Streams {
   fun streamable(raw: String?): Boolean = raw != null && Downloads.urlAllowed(raw)
 
   /** yt-dlp's options: name the best progressive audio file and print it; download nothing. */
-  fun options(clients: String?): List<Pair<String, String?>> = buildList {
+  fun options(clients: String?, cookies: String? = null, js: String? = YtCookies.js, cache: String? = YtCookies.cacheDir): List<Pair<String, String?>> = buildList {
     add("--ignore-config" to null)
     add("--no-colors" to null)
-    add("--no-cache-dir" to null)
+    // YT-SIGNIN-FAST-001: a signed-in run keeps yt-dlp's cache of solved player challenges, so the next song skips
+    // solving it again (measured on the PC: 5.2 s -> 4.3 s per song); anonymous runs stay as they were.
+    if (cookies != null && cache != null) add("--cache-dir" to cache) else add("--no-cache-dir" to null)
     add("--no-playlist" to null)
     add("--no-warnings" to null)
     add("-f" to "bestaudio[protocol=https]/bestaudio[protocol=http]/best[protocol=https]/best[protocol=http]")
     add("--print" to "%(.{url,http_headers,ext,acodec,vcodec,protocol})j")
     if (clients != null) add("--extractor-args" to clients)
+    // YT-COOKIES-001: the listener's YouTube sign-in, for age-restricted songs (a private per-run file).
+    if (cookies != null) add("--cookies" to cookies)
+    // YT-COOKIES-RUNTIME-001: signed in, the stream links need a JavaScript challenge solved (QuickJS ships with the app).
+    if (cookies != null && js != null) add("--js-runtimes" to js)
   }
+
+  /**
+   * YT-COOKIES-001: the fast client stays anonymous (no slower for ordinary songs); the sign-in goes with yt-dlp's
+   * default clients, which accept cookies. Signed in, an age refusal is final only once the signed-in attempt refused.
+   */
+  fun cookiesFor(clients: String?, cookies: String?): String? = if (clients == null) cookies else null
+  fun ageIsFinal(clients: String?, cookies: String?): Boolean = cookies == null || clients == null
+
+  /** YT-COOKIES-001: a new or removed sign-in changes what an age-restricted link can give; ask again. */
+  fun forgetAgeFailures() = cache.forgetAgeFailures()
 
   /** The printed JSON, checked: a web file, with the headers yt-dlp would send; null otherwise. */
   fun parse(out: String?): Stream? {
@@ -123,7 +142,8 @@ object Streams {
     if (scheme != "https" && scheme != "http") return null
     val headers = mutableMapOf<String, String>()
     o.optJSONObject("http_headers")?.let { h ->
-      for (k in h.keys()) { val v = h.opt(k); if (v is String && HEADER_NAME.matches(k)) headers[k] = v }
+      // YT-COOKIES-001: a signed-in run's cookies never travel with the stream (to the player, the page or a log).
+      for (k in h.keys()) { val v = h.opt(k); if (v is String && HEADER_NAME.matches(k) && !k.equals("Cookie", true) && !k.equals("Authorization", true)) headers[k] = v }
     }
     return Stream(url, headers)
   }
@@ -161,29 +181,82 @@ object Streams {
     cache.get(url, System.currentTimeMillis())?.let { return it }
     // A recent age-verification failure is answered without starting another yt-dlp run.
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
-    val outcomes = mutableListOf<AttemptOutcome>()
-    for (clients in YtdlpClients.attempts(url)) {
-      // Re-consulted before every attempt: an age failure another resolver stores mid-loop stops this one.
-      if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
-      val t0 = System.nanoTime()
-      var age = false
-      val found = runCatching {
-        val r = YoutubeDLRequest(url)
-        for ((k, v) in options(clients)) if (v == null) r.addOption(k) else r.addOption(k, v)
-        parse(YoutubeDL.getInstance().execute(r).out)
-      }.onFailure {
-        age = isYouTubeAgeFailure(url, it.message)
-        Log.w(TAG, "no stream (${clients ?: "defaults"}): ${it.message?.take(200)}")
-      }.getOrNull()
-      Log.i(TAG, "resolve ${if (found != null) "ok" else "failed"} in ${(System.nanoTime() - t0) / 1_000_000} ms (${clients ?: "defaults"})")
-      // A terminal age refusal belongs to this URL: another client is not a fallback recording.
-      outcomes += when {
-        found != null -> AttemptOutcome.Success(found)
-        age -> AttemptOutcome.Age
-        else -> AttemptOutcome.Other
+    val signIn = YtCookies.openFor(url)
+    val cookies = signIn?.path
+    // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
+    val clients = YtdlpClients.attempts(url, gatedAndSignedIn = cookies != null && AgeGated.has(url))
+    // YT-SIGNIN-STREAM-001: signed in, the fast way and the signed-in way start together; the first file wins.
+    val race = cookies != null && clients.size > 1
+    val began = System.nanoTime()
+    val run = "s${runSeq.incrementAndGet()}"
+    val stopped = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    val alreadyRefused = AtomicBoolean(false)
+    val signInOpen = AtomicBoolean(signIn != null)
+    fun closeSignIn(keep: Boolean) { if (signInOpen.compareAndSet(true, false)) YtCookies.close(signIn, keep) }
+
+    fun attempt(client: String?): AttemptOutcome {
+      val name = client ?: "defaults"
+      val id = "$run-$name"
+      val signedIn = cookiesFor(client, cookies) != null
+      var ok = false
+      try {
+        // Re-consulted before every attempt: an age failure another resolver stores meanwhile stops this one.
+        if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) { alreadyRefused.set(true); return AttemptOutcome.Age }
+        if (id in stopped) return AttemptOutcome.Other
+        val t0 = System.nanoTime()
+        var age = false
+        val found = runCatching {
+          val r = YoutubeDLRequest(url)
+          for ((k, v) in options(client, cookiesFor(client, cookies))) if (v == null) r.addOption(k) else r.addOption(k, v)
+          parse(YoutubeDL.getInstance().execute(r, id).out)
+        }.onFailure {
+          if (id in stopped) return@onFailure
+          age = isYouTubeAgeFailure(url, it.message)
+          if (age) AgeGated.add(url)
+          Log.w(TAG, "no stream ($name): ${it.message?.take(200)}")
+        }.getOrNull()
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        if (id in stopped) Log.i(TAG, "resolve stopped after $ms ms ($name): the other way answered first")
+        else Log.i(TAG, "resolve ${if (found != null) "ok" else "failed"} in $ms ms ($name)${if (signedIn) " signed in" else ""}")
+        ok = found != null
+        return when {
+          found != null -> AttemptOutcome.Success(found)
+          // A terminal age refusal belongs to this URL: another client is not a fallback recording. Signed in, the
+          // anonymous client's refusal is not terminal; only the signed-in run's is.
+          age && ageIsFinal(client, cookies) -> AttemptOutcome.Age
+          else -> AttemptOutcome.Other
+        }
+      } finally {
+        // The signed-in way owns the sign-in's file: it is put away when that run ends, however it ends.
+        if (client == null) {
+          if (signedIn) { if (ok) solverWarm.set(WARM) else solverWarm.compareAndSet(WARMING, COLD) }
+          closeSignIn(keep = ok)
+        }
       }
-      if (found != null || age) break
     }
+
+    val outcomes = if (race) {
+      val lanes = clients.map { c -> AttemptRace.Lane(c ?: "defaults", final = ageIsFinal(c, cookies)) { attempt(c) } }
+      AttemptRace.run(
+        lanes, racers,
+        stop = { lane -> val id = "$run-${lane.name}"; stopped += id; runCatching { YoutubeDL.getInstance().destroyProcessById(id) } },
+        // Once per start of the app the signed-in run is left to finish, so yt-dlp keeps the solved player and the
+        // next restricted song starts from it (measured on the phone: about 9 s to solve a new player from nothing).
+        letFinish = { lane -> lane.final && solverWarm.compareAndSet(COLD, WARMING) },
+      ).also { Log.i(TAG, "race of ${lanes.size} answered in ${(System.nanoTime() - began) / 1_000_000} ms") }
+    } else {
+      try {
+        val got = mutableListOf<AttemptOutcome>()
+        for (c in clients) {
+          val o = attempt(c)
+          got += o
+          if (o !is AttemptOutcome.Other) break
+        }
+        got
+      } finally { closeSignIn(keep = false) }
+    }
+    // The refusal was already on record: it is not recorded a second time.
+    if (alreadyRefused.get() && outcomes.none { it is AttemptOutcome.Success }) return null
     return when (val result = decide(outcomes)) {
       is StreamResult.Ok -> {
         cache.put(url, result.stream, System.currentTimeMillis())
@@ -195,6 +268,14 @@ object Streams {
       }
     }
   }
+
+  private val runSeq = AtomicInteger(0)
+  private const val COLD = 0
+  private const val WARMING = 1
+  private const val WARM = 2
+  /** Whether a signed-in run has finished since the app started (yt-dlp then holds the solved player on disk). */
+  private val solverWarm = AtomicInteger(COLD)
+  private val racers = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "airwave-resolve").apply { isDaemon = true } }
 
   /**
    * Name this song's file now, so a tap does not wait for it. Does nothing when the answer is

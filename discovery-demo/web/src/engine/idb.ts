@@ -1,6 +1,7 @@
 /** IndexedDB backend for the Store (one object store per table). Used in the WebView; tests use MemoryBackend. */
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Backend, Table } from './store';
+import { bootMark } from './boot-marks';
 
 const TABLES: Table[] = ['kv', 'seeds', 'feedback', 'impressions', 'cache', 'vectors', 'transfer'];
 
@@ -17,6 +18,7 @@ export async function openIdbBackend(name = 'airwave-discovery'): Promise<Backen
         const keys = await db.getAllKeys(t);
         const vals = await db.getAll(t);
         out[t] = keys.map((k, i) => [String(k), vals[i]]);
+        bootMark(`${t}(${keys.length})`);
       }
       return out;
     },
@@ -30,6 +32,11 @@ export async function openIdbBackend(name = 'airwave-discovery'): Promise<Backen
     },
     async del(t, k) {
       await db.delete(t, k);
+    },
+    async delMany(t, keys) {
+      const tx = db.transaction(t, 'readwrite');
+      for (const k of keys) void tx.store.delete(k);
+      await tx.done;
     },
     async clear(t) {
       await db.clear(t);

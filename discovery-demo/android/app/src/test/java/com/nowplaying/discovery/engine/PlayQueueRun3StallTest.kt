@@ -60,7 +60,7 @@ class PlayQueueRun3StallTest {
 
   // Device evidence: the dry-line flags for songs 1-117 read h=false, so heardBefore alone is not the device state.
   // This variant checks the mechanism on its own.
-  @Test fun heardBeforeFirst80RoundStopsAt220ThenNextOpensAFullRound() {
+  @Test fun heardBeforeFirst80RoundStopsAt220ThenRepeatAllOpensAFullRound() {
     for (seed in 1..50) {
       val q = PlayQueue<S>(keyOf = { it.key }, isPlayable = { true }, random = Random(seed),
         heardBefore = { it.key in first80 }, artistOf = { it.artist }, identityOf = { it.key })
@@ -70,7 +70,10 @@ class PlayQueueRun3StallTest {
       assertEquals("seed $seed: distinct songs in the first round", 220, first.toSet().size)
       assertEquals("seed $seed: held songs wait for the next round", emptyList<String>(), first.filter { it in first80 })
       assertNull("seed $seed: automatic advance stops at the end of the round", q.advance(pressed = false))
-      assertNotNull("seed $seed: Next opens a new round", q.advance(pressed = true))
+      // AA-SHUFFLE-NO-REPEAT-001: Next replays nothing; only the listener's Repeat all opens another round.
+      assertNull("seed $seed: Next does not open a new round", q.advance(pressed = true))
+      q.repeat = PlayQueue.Repeat.ALL
+      assertNotNull("seed $seed: Repeat all opens a new round", q.advance(pressed = true))
       val second = round(q)
       assertEquals("seed $seed: the new round reaches every song", 300, second.toSet().size)
     }
@@ -121,7 +124,7 @@ class PlayQueueRun3StallTest {
 
   // Real-setup model: run2 walked shuffle-off and wrapped, then played 1..81 in order. Run3 turned Shuffle on at
   // song 81 without a new round, so the round's heard set still holds 1..81.
-  @Test fun shuffleOnAfterSequentialPassRoundStopsAt220ThenNextOpensANewRound() {
+  @Test fun shuffleOnAfterSequentialPassRoundStopsAt220AndNextAsksForMore() {
     for (seed in 1..50) {
       val q = queue(seed)
       q.set(items(), 0)
@@ -131,7 +134,8 @@ class PlayQueueRun3StallTest {
       q.shuffle = true
       val seen = round(q)
       assertEquals("seed $seed: distinct songs incl. 81 in the round", 220, seen.toSet().size)
-      assertNotNull("seed $seed: Next opens a new round", q.advance(pressed = true))
+      // AA-SHUFFLE-NO-REPEAT-001: Next replays nothing; the engine finds more songs instead (onQueueDry).
+      assertNull("seed $seed: Next does not open a new round", q.advance(pressed = true))
     }
   }
 
