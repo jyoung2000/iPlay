@@ -3,6 +3,7 @@ package com.nowplaying.discovery.engine
 import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -29,8 +30,16 @@ import kotlin.math.roundToLong
  * Only mono and stereo are expected (the downloader writes music files); a file with more channels
  * plays its first two (front left/right in every standard layout) rather than failing.
  */
-/** [headers]: sent with a network [uri] (STREAM-DL-001: a song played from its source while it downloads). */
-class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = null) : PcmSource {
+/**
+ * [headers]: sent with a network [uri] (STREAM-DL-001: a song played from its source while it downloads).
+ * [data]: SC-STREAM-001, the song's bytes come from this instead of [uri] (a SoundCloud HLS song joined piece by
+ * piece); [uri] then only names the song in errors and picks the network buffering plan. Closed with this source.
+ */
+class DecodedSource(
+  context: Context, uri: Uri, headers: Map<String, String>? = null, private val data: MediaDataSource? = null,
+  /** SC-STREAM-001: the length when the container cannot say it (fragmented HLS reports one piece). */
+  knownDurationFrames: Long = PcmSource.UNKNOWN,
+) : PcmSource {
   private val extractor = MediaExtractor()
   private val codec: MediaCodec
   private val trackFormat: MediaFormat
@@ -60,18 +69,21 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
   private var position = 0L
 
   override val durationFrames: Long
+  /** SC-STREAM-001: the first sample's time stamp (a later HLS piece may start at its own time, or at 0). */
+  val firstSampleUs: Long
   private val thread: Thread
 
   init {
     try {
-      extractor.setDataSource(context, uri, headers)
+      if (data != null) extractor.setDataSource(data) else extractor.setDataSource(context, uri, headers)
       val track = (0 until extractor.trackCount).firstOrNull {
         extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
       } ?: throw IllegalArgumentException("No audio track in $uri")
       extractor.selectTrack(track)
+      firstSampleUs = extractor.sampleTime.coerceAtLeast(0)
       trackFormat = extractor.getTrackFormat(track)
       val us = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) trackFormat.getLong(MediaFormat.KEY_DURATION) else -1L
-      durationFrames = if (us > 0) (us * PcmSource.SAMPLE_RATE / 1_000_000.0).roundToLong() else PcmSource.UNKNOWN
+      durationFrames = if (knownDurationFrames > 0) knownDurationFrames else if (us > 0) (us * PcmSource.SAMPLE_RATE / 1_000_000.0).roundToLong() else PcmSource.UNKNOWN
       val mime = trackFormat.getString(MediaFormat.KEY_MIME)!!
       // For a compressed codec this asks for float output (no 16-bit rounding before the EQ, as in
       // Chromium). For audio/raw the same key describes the INPUT, so it must keep the file's own
@@ -84,6 +96,7 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
       codec.start()
     } catch (e: Throwable) {
       extractor.release()
+      runCatching { data?.close() }
       throw e
     }
     thread = Thread({ decodeLoop() }, "AirwaveDecode").apply { isDaemon = true; start() }
@@ -151,6 +164,7 @@ class DecodedSource(context: Context, uri: Uri, headers: Map<String, String>? = 
     runCatching { codec.stop() }
     runCatching { codec.release() }
     runCatching { extractor.release() }
+    runCatching { data?.close() }
   }
 
   /* ------------------------------------------------------------------ decode thread */

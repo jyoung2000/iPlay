@@ -7,7 +7,9 @@ import java.text.Normalizer
  * The service's queue: the songs it was asked to play, which one is current, and what comes next
  * under repeat and shuffle. Pure Kotlin so the rules are tested on the JVM.
  *
- * Automatic choices only use [isPlayable] songs (their complete audio is on the phone).
+ * Automatic choices only use [isPlayable] songs (their complete audio is on the phone), except in order:
+ * PLAY-IN-ORDER-001 (owner, 2026-12-05: "let the song play in order while it downloads from the selected
+ * platform") also takes a [canStream] song in its turn, which the service streams while its file downloads.
  * Explicit selection can choose an unready song, which the service waits for.
  *
  * Shuffle plays every ready song once per round. Heard keys survive library pushes, metadata
@@ -33,6 +35,8 @@ class PlayQueue<T>(
   private val heardBefore: (T) -> Boolean = { false },
   /** ARTIST-RUN-001: the artist credit of a song, for the four-in-a-row limit of the now playing queue's shuffle. */
   private val artistOf: (T) -> String = { "" },
+  /** PLAY-IN-ORDER-001: a song not on the phone yet that can play from its source while it downloads. */
+  private val canStream: (T) -> Boolean = { false },
   /**
    * AA-SHUFFLE-ONCE-001: the song itself, apart from the id it was chosen under. The same song reaches the
    * queue under different ids - scoped `list|song` from a car browse, plain `song.id` from a page push - and a
@@ -398,10 +402,13 @@ class PlayQueue<T>(
   /** The listener pressed Next: always moves on, including under song repeat. */
   fun peekNextPressed(): Int? = findNext(wrap = true, manual = true)?.first
 
+  /** PLAY-IN-ORDER-001: in order, a song that can stream takes its turn too; shuffle keeps to songs on the phone. */
+  private fun inOrderPlayable(i: Int): Boolean = isPlayable(items[i]) || (!shuffle && canStream(items[i]))
+
   /** The previous playable song of this round, or null at its start. */
   fun peekPrevious(): Int? {
     val pos = order.indexOf(index)
-    for (p in pos - 1 downTo 0) if (isPlayable(items[order[p]])) return order[p]
+    for (p in pos - 1 downTo 0) if (inOrderPlayable(order[p])) return order[p]
     return null
   }
 
@@ -545,9 +552,9 @@ class PlayQueue<T>(
       return next?.let { it to true }
     }
     val pos = order.indexOf(index)
-    for (p in pos + 1 until order.size) if (isPlayable(items[order[p]])) return order[p] to false
+    for (p in pos + 1 until order.size) if (inOrderPlayable(order[p])) return order[p] to false
     if (!wrap) return null
-    for (i in nextRound) if (isPlayable(items[i])) return i to true
+    for (i in nextRound) if (inOrderPlayable(i)) return i to true
     return null
   }
 

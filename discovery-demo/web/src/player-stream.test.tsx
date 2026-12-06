@@ -222,7 +222,8 @@ it('falls back to waiting for the download, without an error, when the stream fa
 });
 
 it('tries HLS on the same deck after progressive fails, then waits for download on fatal HLS error', async () => {
-  const SRC = 'https://soundcloud.com/someone/a-song';
+  // A YouTube link offers a single file, so it is tried first; HLS is only the fallback.
+  const SRC = 'https://music.youtube.com/watch?v=KavaUJxnNVU';
   sourceHints.set('five', SRC);
   render(createElement(Player, { ...props, playing: song('five') }));
   await settle();
@@ -238,4 +239,47 @@ it('tries HLS on the same deck after progressive fails, then waits for download 
   expect(hlsStarts[0]!.stopped).toBe(true);
   expect(deckSrc()).toBeNull();
   expect(note()).toContain('Downloading the full song');
+});
+
+it('SC-STREAM-001: starts a SoundCloud song on HLS straight away, and waits for download on fatal HLS error', async () => {
+  // SoundCloud offers only HLS now, so the single-file attempt (4-5 s wasted, measured) is skipped.
+  const SRC = 'https://soundcloud.com/someone/a-song';
+  sourceHints.set('five', SRC);
+  render(createElement(Player, { ...props, playing: song('five') }));
+  await settle();
+  await settle();
+  expect(deckSrc()).not.toBe(streamAudioUrl(SRC));
+  expect(hlsStarts).toHaveLength(1);
+  expect(hlsStarts[0]!.source).toBe(SRC);
+  expect(hlsStarts[0]!.media).toBe(document.querySelector('audio'));
+  await act(async () => { hlsStarts[0]!.failed(); });
+  await settle();
+  expect(hlsStarts[0]!.stopped).toBe(true);
+  expect(deckSrc()).toBeNull();
+  expect(note()).toContain('Downloading the full song');
+});
+
+// RESUME-PAUSED-001 (owner, 2026-12-05: "opening the app on a fresh listening session didnt start with the song paused").
+it('a song the app reopened on is loaded paused at its place and starts only on Play (Windows deck)', async () => {
+  const SRC = 'https://music.youtube.com/watch?v=restored001';
+  sourceHints.set('back', SRC);
+  held.add(SRC);
+  const restored: Playing = { ...song('back'), resumeAt: 42, restored: true };
+  const view = render(createElement(Player, { ...props, playing: restored }));
+  await settle(); await settle();
+  const deck = view.container.querySelector('audio')!;
+  expect(deckSrc(), 'the restored song is on the deck, ready').toBeTruthy();
+  expect(deck.paused, 'reopening the app must not start the song by itself').toBe(true);
+  expect(deck.currentTime, 'it waits at the place the listener left it').toBe(42);
+  await act(async () => { view.container.querySelector<HTMLButtonElement>('.tbtn--main')!.click(); });
+  expect(deck.paused, 'Play starts it').toBe(false);
+});
+
+it('a song chosen now (not restored) still starts at once', async () => {
+  const SRC = 'https://music.youtube.com/watch?v=chosennow01';
+  sourceHints.set('pick', SRC);
+  held.add(SRC);
+  const view = render(createElement(Player, { ...props, playing: song('pick') }));
+  await settle(); await settle();
+  expect(view.container.querySelector('audio')!.paused).toBe(false);
 });

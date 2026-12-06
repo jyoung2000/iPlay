@@ -54,7 +54,7 @@ import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
 import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
-import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
+import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { setPreferExplicit } from './engine/explicit-pref';
 import { CarCatalog } from './engine/car-catalog';
@@ -347,11 +347,11 @@ export function App() {
         writeStoppedAt(localStorage, Date.now());
         // Where the listener was when the app last stopped (RESUME-001). Restored only in the
         // installed shells, where the song is a local file: the place is useless without the audio.
+        // SESSION-RESET-001 / RESUME-PAUSED-001: the app opens on the last song, PAUSED — at its place within the same
+        // session, at 0:00 in a new one — and it starts only on Play.
+        const point = downloadsAvailable() ? readResume() : null;
         if (launchFresh) clearResume();
-        if (downloadsAvailable() && !launchFresh) {
-          const point = readResume();
-          if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t });
-        }
+        if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: launchFresh ? undefined : point.t, restored: true });
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
         api.last().then(
           (r) => {
@@ -901,7 +901,12 @@ export function App() {
   const readySignature = useMemo(() => ready ? activeItems.filter(x => ready(x.track)).map(x => x.track.key).join('\0') : '', [activeItems, cacheRevision]);
   // SEARCH-QUEUE-001: sequential search Next may fetch its selected full song. Shuffle, however,
   // must obey local readiness even in a search list (SHUFFLE-ROUND-001).
-  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : ready;
+  // PLAY-IN-ORDER-001 (owner, 2026-12-05): in order, the next and previous songs are the list's own, even while their
+  // download runs; the player streams them from their platform meanwhile. Shuffle still steps between held files.
+  // `ready` is a fresh closure every render but asks the preloader live, so only whether it exists matters here.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const orderReady = useMemo(() => inOrderReady(ready, activeItems, (t) => (queueAudio as { sourceHint?: (x: Track) => string | null }).sourceHint?.(t) ?? null), [ready !== undefined, activeItems]);
+  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, orderReady);
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
   // SHUFFLE-ORDER-001: in the Discover queue the shuffled order is in the list itself, and playback walks it.
@@ -1133,11 +1138,13 @@ export function App() {
     const heard = heardNow();
     const rest = shuffle ? activeItems.filter((x) => x.track.key !== playingKey && !heard.has(x.track.key) && !hidden.has(x.track.key)) : activeItems.slice(i + 1).filter(x => !hidden.has(x.track.key));
     const ordered = nextKey ? [...rest.filter((x) => x.track.key === nextKey), ...rest.filter((x) => x.track.key !== nextKey)] : rest;
+    // PLAY-IN-ORDER-001: the same test as Next, so the cued and blended song is the list's own next song.
+    const follow = followReady(shuffle, ready, orderReady);
     return ordered
-      .filter(x => playable(x) && (!ready || ready(x.track)))
+      .filter(x => playable(x) && (!follow || follow(x.track)))
       .slice(0, 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord]);
+  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   const cacheTracks = useMemo(() => preparationTracks(playing?.track ?? null, upNext.flatMap(x => x.track ? [x.track] : []),
     activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),

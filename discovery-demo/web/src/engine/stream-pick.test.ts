@@ -1,6 +1,6 @@
 /** STREAM-DL-001: when the player streams a song while its download runs. */
 import { describe, expect, it } from 'vitest';
-import { pickStream, streamAudioUrl, streamableSource, type StreamInputs } from './stream-pick';
+import { hlsFirst, hlsInfoUrl, pickStream, streamAudioUrl, streamableSource, type StreamInputs } from './stream-pick';
 
 const YT = 'https://music.youtube.com/watch?v=KavaUJxnNVU';
 const base: StreamInputs = { canStream: true, source: YT, localStatus: 'running', localSrc: null, current: null };
@@ -58,5 +58,19 @@ describe('streamableSource', () => {
     expect(streamableSource('http://www.youtube.com/watch?v=jfKfPfyJRdk')).toBe(false);
     expect(streamableSource('https://evil.youtube.com.example/watch')).toBe(false);
     expect(streamableSource('not a url')).toBe(false);
+  });
+});
+
+describe('SC-STREAM-001: a SoundCloud song starts on HLS', () => {
+  it('starts SoundCloud song pages on HLS, because SoundCloud offers no single audio file', () => {
+    expect(hlsFirst('https://soundcloud.com/user-290523936/stayed-together')).toBe(true);
+    expect(hlsFirst('https://m.soundcloud.com/blaccmass/some-mashup')).toBe(true);
+    expect(hlsInfoUrl('https://soundcloud.com/a/b')).toBe('/hls-info?u=https%3A%2F%2Fsoundcloud.com%2Fa%2Fb');
+  });
+  it('leaves YouTube, profiles and unapproved hosts on the single-file stream', () => {
+    expect(hlsFirst(YT)).toBe(false);
+    expect(hlsFirst('https://soundcloud.com/blaccmass')).toBe(false);
+    expect(hlsFirst('https://soundcloud.com.evil.example/a/b')).toBe(false);
+    expect(hlsFirst(null)).toBe(false);
   });
 });

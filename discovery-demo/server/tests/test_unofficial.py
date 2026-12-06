@@ -4,7 +4,9 @@ remixes and mashups, and the gather gate that asks for them only when the settin
 from airwave_discovery.candidates import Job, Pipeline
 from airwave_discovery.config import DEFAULT_ENGINE
 from airwave_discovery.unofficial import (
+    UNOFFICIAL_ARTIST_BUDGET,
     is_unofficial_candidate,
+    unofficial_artist_queries,
     unofficial_queries,
     unofficial_relation,
 )
@@ -31,14 +33,16 @@ def test_queries_empty_without_a_song():
 
 
 def test_relation_keeps_a_remix_and_drops_the_seed():
-    assert unofficial_relation({"title": "Song (DJ X Remix)", "artists": ["A"], "duration": 200}, SEED) == "artist"
+    assert unofficial_relation({"title": "Song (DJ X Remix)", "artists": ["A"], "duration": 200}, SEED) == "variant"
     assert unofficial_relation({"title": "Song (DJ X Remix)", "artists": ["DJ X"], "duration": 200}, SEED) == "variant"
     assert unofficial_relation(SEED, SEED) is None
 
 
 def test_keeps_related_uploads_drops_the_rest():
     assert is_unofficial_candidate(vid(platform_id="r1", title="Song (DJ X Remix)", artists=["A"]), [SEED])
-    assert is_unofficial_candidate(vid(platform_id="n1", title="Brand New", artists=["A"]), [SEED])
+    assert is_unofficial_candidate(vid(platform_id="n1", title="Brand New (Unreleased)", artists=["A"]), [SEED])
+    # Unmarked, it is most likely the artist's own official release: not unofficial music.
+    assert not is_unofficial_candidate(vid(platform_id="n2", title="Brand New", artists=["A"]), [SEED])
     assert is_unofficial_candidate(vid(platform_id="m1", title="Song (Mashup)", artists=["DJ Q"], duration=180), [SEED])
     assert not is_unofficial_candidate(vid(platform_id="s1", title="Song", artists=["A"]), [SEED])
     assert not is_unofficial_candidate(vid(platform_id="x1", title="Other Track", artists=["Z"], duration=180), [SEED])
@@ -135,10 +139,91 @@ def test_a_mashup_of_the_song_and_another_act_is_kept():
 
 
 def test_an_upload_of_another_song_that_merely_names_the_artist_is_dropped():
-    assert unofficial_relation(_up("Kendrick Lamar - Not Like Us (Remix)", ["Some Channel"], 260), HUMBLE) is None
+    # Owner, 2026-12-05: remix is one of the terms, so another song's remix by a starting artist is found.
+    assert unofficial_relation(_up("Kendrick Lamar - Not Like Us (Remix)", ["Some Channel"], 260), HUMBLE) == "remix"
+    assert unofficial_relation(_up("Not Like Us (Remix)", ["Some Channel"], 260), HUMBLE) is None
 
 
 def test_a_common_word_title_needs_the_artist_named():
     intro = {"key": "i|intro", "title": "Intro", "artists": ["The Band"], "provider": "deezer", "platform_id": "2", "duration": 90}
     assert unofficial_relation(_up("The Other Band - Intro (Remix)", ["The Other Band"], 95), intro) is None
-    assert unofficial_relation(_up("The Band - Intro (Remix)", ["The Band"], 95), intro) == "artist"
+    assert unofficial_relation(_up("The Band - Intro (Remix)", ["The Band"], 95), intro) == "variant"
+
+
+# UNOFFICIAL-SONGS-001 (rule A): the extra "<artist> unreleased" question, once per distinct lead
+# artist across the run and bounded, so the request count stays small.
+def test_artist_queries_once_per_artist_and_bounded():
+    qs = unofficial_artist_queries([
+        {"title": "Song", "artists": ["Playboi Carti"]},
+        {"title": "Other", "artists": ["playboi carti"]},
+        {"title": "X", "artists": ["Lil Uzi Vert"]},
+    ])
+    assert [q["query"] for q in qs] == [
+        "Playboi Carti unreleased", "Playboi Carti remix", "Playboi Carti mashup", "Playboi Carti leak",
+        "Lil Uzi Vert unreleased", "Lil Uzi Vert remix", "Lil Uzi Vert mashup", "Lil Uzi Vert leak",
+    ]
+    assert qs[0]["seed"]["title"] == "Song"
+
+
+def test_artist_queries_are_bounded():
+    seeds = [{"title": f"S{i}", "artists": [a]} for i, a in enumerate("ABCDEF")]
+    assert UNOFFICIAL_ARTIST_BUDGET == 4
+    qs = unofficial_artist_queries(seeds)
+    # Four artists, four terms each (unreleased, remix, mashup, leak): 16 small searches at most.
+    assert {q["artist"] for q in qs} == {"A", "B", "C", "D"}
+    assert len(qs) == 16
+
+
+def test_artist_queries_empty_without_an_artist():
+    assert unofficial_artist_queries([{"title": "Song", "artists": []}]) == []
+    assert unofficial_artist_queries([]) == []
+
+
+# UNOFFICIAL-SONGS-001 (rule B): the owner's real rows (measured 2026-12-05), as YouTube's videos
+# search returns them. Rows kept today keep the relation they had.
+CARTI = {"key": "c|sky", "title": "Sky", "artists": ["Playboi Carti"], "provider": "ytmusic", "platform_id": "c1", "duration": 197}
+UZI = {"key": "u|xo", "title": "XO Tour Llif3", "artists": ["Lil Uzi Vert"], "provider": "ytmusic", "platform_id": "u1", "duration": 189}
+TRAVIS = {"key": "t|sicko", "title": "SICKO MODE", "artists": ["Travis Scott"], "provider": "ytmusic", "platform_id": "t1", "duration": 312}
+DON = {"key": "d|smoke", "title": "Smoke", "artists": ["Don Toliver"], "provider": "ytmusic", "platform_id": "d1", "duration": 200}
+
+
+def _row(title, channel, duration=180):
+    return {"provider": "ytmusic", "kind": "video", "platform_id": title[:11], "title": title, "artists": [channel], "duration": duration}
+
+
+def test_rule_b_keeps_leaks_and_unreleased_cuts():
+    assert unofficial_relation(_row("Playboi Carti - One Day (unreleased)", "VibeCupcake", 170), CARTI) == "leak"
+    assert unofficial_relation(_row('Playboi carti - "Slatt Family" (UNRELEASED). Visuals', "UndergroundWrld", 173), CARTI) == "leak"
+    assert unofficial_relation(_row("Playboi Carti - Push up (BBY BOI LEAK)", "Brayy", 120), CARTI) == "leak"
+    assert unofficial_relation(_row("Lil Uzi Vert - Chosen One (Unreleased)", "Bakin", 85), UZI) == "leak"
+    assert unofficial_relation(_row("Lil Uzi Vert - What You Doing (UNRELEASED)", "UNRELEASED FEED", 200), UZI) == "leak"
+
+
+def test_rule_b_keeps_a_mashup_by_the_x_marker():
+    sweet = _row("blaccmass - Sweet Wrap [Travis Scott x Don Toliver]", "MoneyUnderseas", 180)
+    assert unofficial_relation(sweet, TRAVIS) == "mashup"
+    assert unofficial_relation(sweet, DON) == "mashup"
+
+
+def test_rule_b_is_not_opened_by_a_title_with_no_marker():
+    assert unofficial_relation(_row("blaccmass - MEXIKODRO 2024 (Playboi Carti)", "MoneyUnderseas", 82), CARTI) is None
+    assert unofficial_relation(_row("Lil Uzi Vert - Bankteller (produced by blaccmass)", "blaccmass", 160), UZI) is None
+
+
+def test_the_rows_kept_today_stay_kept():
+    assert unofficial_relation(_row("Playboi Carti - Sky ft.Yeat (Mashup)", "Freitas", 259), CARTI) == "variant"
+    assert unofficial_relation(_row("Lil Uzi Vert - XO Tour Llif3 ft. 21 Savage (Mashup)", "Freitas", 180), UZI) == "variant"
+
+
+def test_version_tag_and_og_version_are_markers():
+    assert unofficial_relation(_row("Playboi Carti - Hellcat (V4)", "pluggcarti", 221), CARTI) == "leak"
+    assert unofficial_relation(_row("playboi carti - molly (not real) (og version)", "ynplugg", 158), CARTI) == "leak"
+
+
+def test_a_starting_artists_own_official_song_is_not_unofficial():
+    # Measured in the app, 2026-12-05: official songs credited to a starting artist joined the queue as
+    # "unreleased". Being credited counts as naming the artist; a marker is still required.
+    yachty = {"key": "y|free", "title": "free xone", "artists": ["Lil Yachty"], "provider": "soundcloud", "platform_id": "y1", "duration": 100}
+    assert unofficial_relation(_up("I LUV IT", ["Camila Cabello", "Playboi Carti"], 214), CARTI) is None
+    assert unofficial_relation(_up("Hate Me (feat. ian)", ["Lil Yachty"], 132), yachty) is None
+    assert unofficial_relation(_up("Kid Cudi (Unreleased)", ["Playboi Carti"], 150), CARTI) == "leak"

@@ -276,6 +276,56 @@ export function parseSearchSongs(resp: Json): YtItem[] {
 }
 
 /**
+ * UNOFFICIAL-SONGS-001: the uploads a mashup producer's channel holds, from one browse of it. The
+ * page is one column of shelves: a "Top songs" shelf of song rows and a "Videos" carousel of two-row
+ * items. Albums, playlists and artists sit in carousels too but carry a browse id, not a video, so
+ * they fall out; a video is taken once even when two shelves name it.
+ */
+export function parseYtChannelUploads(resp: Json): YtItem[] {
+  const sections: Json[] =
+    nav(resp, ['contents', 'singleColumnBrowseResultsRenderer', 'tabs', 0, 'tabRenderer', 'content', 'sectionListRenderer', 'contents']) ??
+    nav(resp, ['contents', 'twoColumnBrowseResultsRenderer', 'tabs', 0, 'tabRenderer', 'content', 'sectionListRenderer', 'contents']) ??
+    [];
+  const out: YtItem[] = [];
+  const seen = new Set<string>();
+  const push = (x: YtItem | null): void => {
+    if (x && x.videoId && !seen.has(x.videoId)) {
+      seen.add(x.videoId);
+      out.push(x);
+    }
+  };
+  for (const s of sections) {
+    for (const c of s.musicShelfRenderer?.contents ?? []) push(c.musicResponsiveListItemRenderer ? parseSongFlat(c.musicResponsiveListItemRenderer) : null);
+    for (const c of s.musicCarouselShelfRenderer?.contents ?? []) push(c.musicTwoRowItemRenderer ? parseTwoRowItem(c.musicTwoRowItemRenderer) : null);
+  }
+  return out;
+}
+
+/** musicTwoRowItemRenderer -> song (one item of a Videos shelf). Null when it is not a video. */
+function parseTwoRowItem(x: Json): YtItem | null {
+  const videoId: string | undefined = nav(x, ['navigationEndpoint', 'watchEndpoint', 'videoId']);
+  if (!videoId || !YT_ID.test(videoId)) return null;
+  const artists: Artist[] = [];
+  for (const r of (nav(x, ['subtitle', 'runs']) ?? []) as Run[]) {
+    // The runs after the " • " separator are the view count or the year, not who made it.
+    if (!r.text || r.text === ' • ') break;
+    if (/^(single|album|ep|playlist|song)$/i.test(r.text)) continue;
+    artists.push({ name: r.text, id: nav(r, ['navigationEndpoint', 'browseEndpoint', 'browseId']) ?? null });
+  }
+  return {
+    videoId,
+    title: nav(x, ['title', 'runs', 0, 'text']) ?? '',
+    artists,
+    album: null,
+    duration_seconds: null,
+    year: null,
+    thumbnails: nav(x, ['thumbnailRenderer', 'musicThumbnailRenderer', 'thumbnail', 'thumbnails']) ?? [],
+    videoType: nav(x, ['navigationEndpoint', ...VIDEO_TYPE]) ?? '',
+    isExplicit: null,
+  };
+}
+
+/**
  * FEATURES-ALL-002: one page of a songs search, first or later, with the token of the page after it.
  * A first page holds its rows in the search tab's shelf; a later one in a shelf continuation. Each
  * row keeps every artist it links, which is how a song another artist leads is told from a namesake.
@@ -474,6 +524,19 @@ export class YouTubeMusic {
     return cached(c.refresh ? undefined : this.store, `yt:videos:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const r = await this.lean('search', { query: q, params: VIDEOS_FILTER }, c, SONG_PAGE_PARTS);
       return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x));
+    });
+  }
+
+  /**
+   * UNOFFICIAL-SONGS-001: the uploads a mashup producer's channel holds, read from one browse of the
+   * channel — its songs shelf and its Videos carousel. Only asked when "Include unreleased songs,
+   * remixes and mashups" is on, so off adds no request; cached like every other read, so a run that
+   * names the same channel twice browses it once.
+   */
+  channelUploads(uc: string, c: Ctx = {}): Promise<Track[]> {
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(uc)) return Promise.reject(new ProviderError('That is not a YouTube Music channel.'));
+    return cached(c.refresh ? undefined : this.store, `yt:channel:${uc}`, 'artist', 6 * H, async () => {
+      return parseYtChannelUploads(await this.browse(uc, c)).map((x) => this.toTrack(x, 'song'));
     });
   }
 

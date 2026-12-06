@@ -28,6 +28,29 @@ class PlayQueueTest {
     assertEquals(0, q.peekPrevious())
   }
 
+  /** PLAY-IN-ORDER-001: `stream` marks a song that is not on the phone yet but can play from its source meanwhile. */
+  private data class T(val key: String, val ready: Boolean = true, val stream: Boolean = false)
+  private fun streamingQueue(vararg s: T) = PlayQueue<T>({ it.key }, { it.ready }, Random(7), canStream = { it.stream })
+    .apply { set(s.toList(), 0) }
+
+  @Test fun inOrderASongStillDownloadingPlaysInItsTurn() {
+    // Owner, 2026-12-05: "let the song play in order while it downloads from the selected platform".
+    val q = streamingQueue(T("a"), T("b", ready = false, stream = true), T("c", ready = false), T("d"))
+    assertEquals("the next song in the list, streamed while it downloads", 1, q.peekAfterEnd())
+    assertEquals(1, q.advance(pressed = false))
+    assertEquals("a song no platform can give is still passed over", 3, q.advance(pressed = false))
+    assertEquals("Previous goes back to the list's previous song too", 1, q.peekPrevious())
+  }
+
+  @Test fun shuffleStillTakesOnlySongsOnThePhone() {
+    val q = streamingQueue(T("a"), T("b", ready = false, stream = true), T("c"))
+    q.shuffle = true
+    repeat(5) {
+      val next = q.peekAfterEnd()
+      assertTrue("shuffle never picks the song still downloading: $next", next == null || next != 1)
+    }
+  }
+
   @Test fun repeatAllWrapsAndRepeatOneRepeatsButNextStillMovesOn() {
     val q = queue(S("a"), S("b"))
     q.repeat = PlayQueue.Repeat.ALL

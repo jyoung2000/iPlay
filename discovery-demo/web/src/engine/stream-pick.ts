@@ -41,3 +41,20 @@ export function pickStream(i: StreamInputs): string | null {
   if (i.localStatus !== 'running' && i.localStatus !== 'missing') return null;
   return streamAudioUrl(i.source);
 }
+
+/**
+ * SC-STREAM-001: a SoundCloud song page offers only HLS now (measured: no progressive file on any track), so the
+ * single-file attempt above always failed after 4-5 s before HLS was tried. Such a song starts on HLS.
+ */
+export function hlsFirst(source: string | null | undefined): boolean {
+  if (!source || !streamableSource(source)) return false;
+  try {
+    const u = new URL(source);
+    return ['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(u.hostname.toLowerCase()) && u.pathname.split('/').filter(Boolean).length >= 2;
+  } catch {
+    return false;
+  }
+}
+
+/** The HLS stream a song starts on (see [hlsFirst]); the page's deck attaches it with startHls. */
+export const hlsInfoUrl = (source: string): string => `/hls-info?u=${encodeURIComponent(source)}`;

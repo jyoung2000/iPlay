@@ -25,6 +25,12 @@ UNOFFICIAL_SEED_BUDGET = 6
 UNOFFICIAL_PER_QUERY = 8
 # Questions per starting song.
 UNOFFICIAL_QUERIES_PER_SEED = 2
+# UNOFFICIAL-SONGS-001: at most this many distinct lead artists get their own "unreleased" question.
+# The per-song questions never ask for an artist's unreleased material, so it is asked once per
+# artist and bounded, keeping the run's request count small.
+UNOFFICIAL_ARTIST_BUDGET = 4
+# Owner, 2026-12-05: "also add remix, mashup, leak to the list of terms" (beside "unreleased").
+UNOFFICIAL_ARTIST_TERMS = ("unreleased", "remix", "mashup", "leak")
 
 # Titles that name a container, a spoken word recording or a scam, not a song. A remix or a mashup
 # is wanted and is never listed here.
@@ -34,6 +40,19 @@ NOT_MUSIC = re.compile(
     r"free download|ringtone)\b",
     re.I,
 )
+
+# UNOFFICIAL-SONGS-001: the words that mark an upload as a leak, an edit or a blend rather than a
+# plain upload of some other song. A bare "remix" is deliberately NOT one: "Kendrick Lamar - Not
+# Like Us (Remix)" is a different song and must stay out even though it names the artist. Matched
+# against the upload's title and channel as words, so case and punctuation cannot hide a marker.
+# Owner, 2026-12-05: remix joins the list (a remix of another song by a starting artist is wanted).
+_MARKER_WORDS = re.compile(r"\b(unreleased|leak(?:ed|s)?|snippet|og version|mashup|remix(?:ed|es)?|rmx)\b", re.I)
+_REMIX_WORDS = re.compile(r"\b(remix(?:ed|es)?|rmx)\b", re.I)
+_LEAK_WORDS = re.compile(r"\b(unreleased|leak(?:ed|s)?|snippet|og version)\b", re.I)
+# A version tag such as V2, V3, V4 - how a leak producer labels the cut that follows the first.
+_VERSION_TAG = re.compile(r"\bv[2-9]\d*\b", re.I)
+# An "A x B" two-song blend: a lone x or multiplication sign between two words, or a "vs".
+_BLEND = re.compile(r"(?:\s[x\u00d7]\s)|(?:\bvs\b)", re.I)
 
 # Words that carry no identity on their own, so a title made only of them needs its artist named.
 GENERIC_TITLE_WORDS = {
@@ -80,38 +99,109 @@ def unofficial_queries(seed: dict) -> list[str]:
     return list(dict.fromkeys(wanted))[:UNOFFICIAL_QUERIES_PER_SEED]
 
 
+def unofficial_artist_queries(seeds: list[dict]) -> list[dict]:
+    """UNOFFICIAL-SONGS-001: the extra questions asked of YouTube's videos listing - one "<artist>
+    unreleased" per distinct lead artist across the run, at most UNOFFICIAL_ARTIST_BUDGET of them. Two
+    seeds by the same artist collapse to a single ask (the dedupe is by the artist's words, so "Playboi
+    Carti" and "playboi carti" do not ask twice), and the seed is carried so the caller can pin the
+    ask to a starting song."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for seed in seeds:
+        artists = seed.get("artists") or []
+        artist = str(artists[0]).strip() if artists else ""
+        if not artist:
+            continue
+        key = " ".join(_words(artist))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        for term in UNOFFICIAL_ARTIST_TERMS:
+            out.append({"artist": artist, "seed": seed, "query": f"{artist} {term}"})
+        if len(seen) >= UNOFFICIAL_ARTIST_BUDGET:
+            break
+    return out
+
+
+def _seed_artist_set(seed: dict) -> set[str]:
+    """Every name that credits the seed: its artists and the featured artists its own title names."""
+    names = set(split_artists(seed.get("artists") or []))
+    names |= set(parse_title(seed.get("title", ""), seed.get("version") or "").featured)
+    return names
+
+
+def _upload_hay(track: dict) -> tuple[list[str], str]:
+    """An upload's title and channel as words, plus the same joined into a padded phrase string. A fan
+    upload is titled after the song and credited to the uploader's channel, so both are searched."""
+    w = _words(track.get("title")) + _words(" ".join(str(a) for a in (track.get("artists") or [])))
+    return w, " " + " ".join(w) + " "
+
+
+def _names_artist(text: str, seed_artists: set[str]) -> bool:
+    """Whether the upload names one of the seed's artists as a phrase: "The Other Band" must not answer
+    for "The Band"."""
+    for a in seed_artists:
+        w = " ".join(_words(a))
+        if w and f" {w} " in text:
+            return True
+    return False
+
+
+def _marker_of(text: str) -> str | None:
+    """The unofficial marker an upload carries, if any: "mashup" for a blend, "leak" for a leak or a
+    version tag."""
+    if _MARKER_WORDS.search(text):
+        if re.search(r"\bmashup\b", text, re.I):
+            return "mashup"
+        return "remix" if _REMIX_WORDS.search(text) and not _LEAK_WORDS.search(text) else "leak"
+    if _VERSION_TAG.search(text):
+        return "leak"
+    if _BLEND.search(text):
+        return "mashup"
+    return None
+
+
 def unofficial_relation(track: dict, seed: dict) -> str | None:
     """How a video relates to one starting song, or None when it does not. "seed" marks the original
     recording again (drop it); "variant" a different rendition of the same song (a remix, mashup or
-    edit); "artist" other music by the same lead artist (an unreleased track).
+    edit); "leak" an upload that
+    names a starting artist and carries a leak-style marker; "mashup" the same but blended.
 
     A fan upload is titled after the song and credited to the uploader's channel, not to the artist, so
     the song is recognised by its words appearing anywhere in the upload's title or channel. A title of
     nothing but common words ("Intro", "Pt. 2") is only accepted when the starting artist is named too,
-    so a stranger's "Intro (Remix)" cannot join the queue. Measured 2026-12-05: the previous exact-core
-    comparison kept 0 of 16 real rows for a "HUMBLE." seed; this keeps 8.
+    so a stranger's "Intro (Remix)" cannot join the queue.
+
+    Rule B ("leak"/"mashup"): an upload that names a starting artist as a phrase AND carries an
+    unofficial marker is kept even when no starting song's title appears in it. This is what makes a
+    starred-artist seed and "Playboi Carti - One Day (unreleased)" uploaded by a stranger findable. It
+    is checked after the shared-artist and title-word paths so everything already kept keeps its
+    relation.
     """
     if match_recordings(seed, track).verdict != "different":
         # "same" is the starting song itself (another catalogue's copy); "uncertain" is too close to
         # tell apart from it, so neither is a find.
         return None
-    seed_artists = set(split_artists(seed.get("artists") or []))
-    seed_artists |= set(parse_title(seed.get("title", ""), seed.get("version") or "").featured)
-    shares_artist = any(a in seed_artists for a in split_artists(track.get("artists") or []))
-    if shares_artist:
-        return "artist"
+    seed_artists = _seed_artist_set(seed)
+    # An upload credited to a starting artist is usually their own official release (YouTube's videos
+    # listing credits the artist's channel): measured 2026-12-05, "I LUV IT" (Camila Cabello, Playboi
+    # Carti) and Lil Yachty's "Hate Me" joined the queue labelled unreleased. Being credited counts as
+    # naming the artist, so their upload needs a marker like anyone else's.
+    credited = any(a in seed_artists for a in split_artists(track.get("artists") or []))
+    hay, hay_text = _upload_hay(track)
+    names = credited or _names_artist(hay_text, seed_artists)
     wanted = title_words(seed.get("title", ""), seed.get("version") or "")
-    if not wanted:
-        return None
-    hay = _words(track.get("title")) + _words(" ".join(str(a) for a in (track.get("artists") or [])))
-    hay_text = " " + " ".join(hay) + " "
-    # The artist's name is looked for as a phrase: "The Other Band" must not answer for "The Band".
-    names_artist = any(_w and f" {_w} " in hay_text for _w in (" ".join(_words(a)) for a in seed_artists))
-    if not all(w in hay for w in wanted):
-        return None
-    if all(w in GENERIC_TITLE_WORDS for w in wanted) and not names_artist:
-        return None
-    return "variant"
+    if wanted and all(w in hay for w in wanted):
+        # Titled after the song: a remix, mashup or edit of it. Common-word titles need the artist too.
+        if all(w in GENERIC_TITLE_WORDS for w in wanted) and not names:
+            return None
+        return "variant"
+    # Rule B: named after a starting artist and marked as a leak, an edit or a blend.
+    if names:
+        marker = _marker_of(hay_text)
+        if marker:
+            return marker
+    return None
 
 
 def is_unofficial_candidate(track: dict, seeds: list[dict]) -> bool:

@@ -429,6 +429,33 @@ it('cancelling a scrub does not seek or get stuck in drag mode', async () => {
 });
 
 
+it('a Pause pressed on an earlier song does not pause the next song when its file lands (phone, 0.20.63)', async () => {
+  // Phone, 2026-12-05: "Ain't It Different" (a DRM SoundCloud upload, so no stream) waited for its YouTube copy; when
+  // that file landed the page loaded it with play=false and it sat silent. A Pause/Play intent belongs to one song.
+  readyUrls.set('one', SRC_ONE); held.add(SRC_ONE);
+  const SRC_LATE2 = 'https://music.youtube.com/watch?v=ddddddddddd';
+  sourceHints.set('two', SRC_LATE2);
+  const view = render(createElement(Player, { ...props, playing: song('one') }));
+  await settle();
+  await report({ id: 'one', sounding: 'one', soundingPlaying: true, playing: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+  expect(ops('pause')).toHaveLength(1);
+  await report({ id: 'one', sounding: 'one', playing: false, playWhenReady: false });
+  // The listener picks the next song, which is not on the phone yet.
+  view.rerender(createElement(Player, { ...props, playing: song('two') }));
+  await settle();
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'two', ready: false } });
+  await report({ id: 'two', playing: false, playWhenReady: true, waiting: true, buffering: true });
+  sent = [];
+  held.add(SRC_LATE2);
+  await localLibrary.refresh(SRC_LATE2);
+  await settle();
+  await settle();
+  expect(ops('load').at(-1), 'the earlier song\'s Pause must not carry over to this one').toMatchObject({
+    play: true, song: { id: 'two', source: SRC_LATE2, ready: true },
+  });
+});
+
 it('starts a completed full-song file after native stream lookup stopped waiting with an error', async () => {
   const url = 'https://music.youtube.com/watch?v=errorready1';
   sourceHints.set('one', url);
@@ -610,4 +637,38 @@ it('pressing Play on a paused fallback preview rechecks full sources before repl
   await settle(); await settle();
   expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, []);
   expect(ops('load').at(-1)?.['song']).toMatchObject({ source: 'https://music.youtube.com/watch?v=fullwake001' });
+});
+
+// RESUME-PAUSED-001 (owner, 2026-12-05: "opening the app on a fresh listening session didnt start with the song paused").
+// Phone log: the reopened page sent `load ya hit play=true` at 2:13 before the engine had reported, so the song started.
+it('a restored song waits for the engine\'s first report, then opens paused at its place (Android)', async () => {
+  readyUrls.set('back', SRC_ONE); held.add(SRC_ONE);
+  render(createElement(Player, { ...props, playing: { ...song('back'), resumeAt: 133, restored: true } }));
+  await settle();
+  expect(ops('load'), 'no guess before the engine has said what it holds').toHaveLength(0);
+  await report({ id: 'other', playing: false, playWhenReady: false });
+  await settle();
+  expect(ops('load').at(-1)).toMatchObject({ play: false, positionMs: 133000, song: { id: 'back' } });
+  expect(ops('play')).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  expect(ops('play'), 'the listener\'s Play starts it').toHaveLength(1);
+});
+
+it('a restored song the engine is still playing in the background keeps playing (never paused by the reopen)', async () => {
+  readyUrls.set('back', SRC_ONE); held.add(SRC_ONE);
+  render(createElement(Player, { ...props, playing: { ...song('back'), resumeAt: 60, restored: true } }));
+  await settle();
+  await report({ id: 'back', sounding: 'back', soundingPlaying: true, playing: true, playWhenReady: true, positionMs: 61000 });
+  await settle();
+  expect(ops('load'), 'following the engine, not reloading it').toHaveLength(0);
+  expect(ops('pause')).toHaveLength(0);
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+});
+
+it('a new session opens the restored song paused at 0:00 when the engine already reported (Android)', async () => {
+  readyUrls.set('back', SRC_ONE); held.add(SRC_ONE);
+  await report({ id: 'other', playing: false, playWhenReady: false });
+  render(createElement(Player, { ...props, playing: { ...song('back'), restored: true } }));
+  await settle();
+  expect(ops('load').at(-1)).toMatchObject({ play: false, positionMs: 0, song: { id: 'back' } });
 });

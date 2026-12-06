@@ -25,6 +25,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   'deezer-genre-chart': 'Deezer · genre chart (exploration)',
   'soundcloud-recommended': 'SoundCloud · recommended',
   'ytmusic-unofficial': 'YouTube · unreleased, remixes and mashups',
+  'ytmusic-mashup-channel': 'YouTube · mashup producers',
 };
 
 export const PREVIEW_ROUTE = '/api/preview/deezer/';

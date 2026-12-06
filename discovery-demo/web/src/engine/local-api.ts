@@ -44,6 +44,7 @@ import { fold, matchRecordings } from './identity';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
 import { ytSignedIn } from './yt-signed-in';
+import { reserveUnofficial } from './unofficial';
 
 /**
  * How long "no source has this song" stands before the engine asks again (SOURCE-CHAIN-001).
@@ -2781,6 +2782,10 @@ export class LocalApi {
       await p.subgenresFromMusicBrainz(job, shown, 12);
       scored = E.scoreAll(cands as never, ctx);
       chosen = choose(scored, ctx);
+      // UNOFFICIAL-SONGS-001: with the setting on, a run that found unofficial candidates but chose
+      // none reserves a place for the best one, so a leak or a mashup is not lost to a batch made
+      // entirely of catalogue songs. Off (the default) leaves the batch exactly as chosen.
+      if (settings['include_unofficial'] === true) chosen = reserveUnofficial(chosen, scored, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
       job.timings['total_ms'] = since();
       job.result = merge(this.serialise(chosen, ctx, 'final', job));
       // The pool keeps every song the list holds, so a later re-rank can reorder all of them.

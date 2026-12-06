@@ -1,4 +1,5 @@
 import { downloadsAvailable } from './engine/downloads';
+import { rescueSource } from './engine/rescue';
 import { rowArtist, runArtist } from './engine/artist-variety';
 import { familyIdentity, genreIdentity, subIdentity, type GenreIdentity } from './engine/genre-identity';
 import { styleCore } from './engine/genre-fill';
@@ -257,6 +258,51 @@ export interface ReadinessProbe {
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set<string>();
+
+/**
+ * PLAY-IN-ORDER-001 (owner, 2026-12-05: "let the song play in order while it downloads from the selected
+ * platform"). Whether a row can start now without its file: it carries a link the shells' downloader
+ * accepts, so the player streams it from that platform while the download runs (STREAM-DL-001,
+ * SC-STREAM-001). A row with no such link still waits for its file, so the queue never stops on a song no
+ * platform can give.
+ */
+export function streamableNow(track: Pick<Track, 'url'>, playback?: Pick<Playback, 'open'> | null): boolean {
+  const links = [...(playback?.open ?? []), ...(track.url ? [{ url: track.url }] : [])];
+  return rescueSource({ links, shell: true }) !== null;
+}
+
+/**
+ * PLAY-IN-ORDER-001: the readiness test for playing a list IN ORDER. A song already held, or one that can
+ * stream while it downloads, takes its turn; nothing in the list is skipped just because its download has
+ * not finished. Shuffle keeps the held-files-only test (SHUFFLE-START-001, SHUFFLE-STAY-001).
+ */
+export function inOrderReady(
+  ready: ((track: Track) => boolean) | undefined,
+  rows: readonly RecItem[],
+  /** The full-song link the queue preloader already found and verified for a song (a Deezer row's YouTube copy). */
+  sourceHint?: (track: Track) => string | null | undefined,
+): ((track: Track) => boolean) | undefined {
+  if (!ready) return undefined;
+  const byKey = new Map(rows.map((x) => [x.track.key, x] as const));
+  return (track: Track) => {
+    if (ready(track) || streamableNow(track, byKey.get(track.key)?.playback)) return true;
+    const hint = sourceHint?.(track);
+    return Boolean(hint) && streamableNow({ url: hint ?? undefined }, null);
+  };
+}
+
+/**
+ * PLAY-IN-ORDER-001: the ONE readiness test for what follows the playing song — Next, the song ending, and the Up Next
+ * rows whose first entry the player cues and blends into. Measured on the phone (0.20.63, 2026-12-05): with only Next
+ * relaxed, Up Next still skipped the song still downloading, so the engine blended past it before Next was asked.
+ */
+export function followReady(
+  shuffle: boolean,
+  ready: ((track: Track) => boolean) | undefined,
+  orderReady: ((track: Track) => boolean) | undefined,
+): ((track: Track) => boolean) | undefined {
+  return shuffle ? ready : orderReady ?? ready;
+}
 
 /** The readiness test automatic playback must obey, or undefined where every row is fair game. */
 export function readyFilter(probe: ReadinessProbe | null | undefined, native: boolean): ((track: Track) => boolean) | undefined {

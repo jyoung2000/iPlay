@@ -13,6 +13,7 @@ const { createFolderImport } = require('./folder-import.cjs');
 const brandFolders = require('./brand-folders.cjs');
 const { createStreams } = require('./streams.cjs');
 const { createHls } = require('./hls.cjs');
+const { createScResolver } = require('./sc-hls.cjs');
 const { createCookieStore } = require('./yt-cookies.cjs');
 const { createYtdlp, jsRuntime } = require('./ytdlp-tools.cjs');
 const { openSignIn, clearSignInWindow } = require('./yt-sign-in.cjs');
@@ -99,7 +100,9 @@ const ytdlp = () => (ytdlpTool ||= createYtdlp({
 // YT-SIGNIN-FAST-001: signed-in runs keep yt-dlp's cache of solved player challenges here.
 const JS = { ...jsRuntime(), cacheDir: path.join(app.getPath('userData'), 'yt-dlp-cache') };
 app.whenReady().then(() => { ytdlp(); setTimeout(() => void ytdlpTool.prepare(), 15_000); });
-const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
+// SC-STREAM-001: SoundCloud's public client id, kept between runs.
+const jsonStore = (file) => ({ load: () => JSON.parse(fs.readFileSync(file, 'utf8')), save: (v) => fs.writeFileSync(file, JSON.stringify(v)) });
+const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS, soundcloud: createScResolver({ store: jsonStore(path.join(app.getPath('userData'), 'soundcloud-client.json')) }) }));
 const stream = () => (streams ||= createStreams({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
 const dl = () =>
   (downloads ||= createDownloads({

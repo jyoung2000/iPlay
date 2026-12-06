@@ -22,7 +22,7 @@ import { loadYouTube, youtubeEmbedUrl, type YTPlayer } from './youtube';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
-import { pickStream } from './engine/stream-pick';
+import { pickStream, hlsFirst, hlsInfoUrl } from './engine/stream-pick';
 import { startHls } from './engine/hls';
 import * as downloadsModule from './engine/downloads';
 import { downloadsAvailable, playbackActive } from './engine/downloads';
@@ -50,6 +50,11 @@ export interface Playing {
    * ordinary plays of the same song start from zero.
    */
   resumeAt?: number;
+  /**
+   * SESSION-RESET-001 / RESUME-PAUSED-001: the app put this song back when it opened (it was not chosen now). It
+   * opens PAUSED — at 0:00 in a new session, at `resumeAt` in the same one — and starts only on the listener's Play.
+   */
+  restored?: boolean;
 }
 
 export interface UpNext {
@@ -242,6 +247,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     resumeKey.current = playing.track.key;
     resumeAtRef.current = playing.resumeAt;
   }
+  // RESUME-PAUSED-001 (owner, 2026-12-05: "opening the app on a fresh listening session didnt start with the song
+  // paused"): a restored song waits for Play. The listener's own Play on it is remembered here, by song.
+  const playedRestored = useRef<string | null>(null);
+  const holdRestored = () => Boolean(playing?.restored) && playedRestored.current !== (playing?.track.key ?? null);
   const instance = useRef('');
   const endsThisInstance = useRef(0);
   const volRef = useRef(vol);
@@ -552,7 +561,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // plays to the end, since moving to the file then would restart the song.
   // Only what the deck reported is kept (it started; it failed); the choice itself is worked out here.
   // YouTube's own player is never used where songs download, so a stream never meets it.
-  const streamNow = streamOf?.key === key ? streamOf : null;
+  // SC-STREAM-001: a SoundCloud song has no single file to stream, so it starts on HLS straight away.
+  const streamNow = streamOf?.key === key ? streamOf : !native && key && canLocal && localSource && localLibrary.canStream() && hlsFirst(localSource) ? { key, url: hlsInfoUrl(localSource), started: false, failed: false, hls: true } : null;
   const streamSrc = native || !key ? null : streamNow?.hls && !streamNow.failed ? (streamNow.started || !localSrc ? streamNow.url : null) : pickStream({ canStream: canLocal && localLibrary.canStream(), source: localSource, localStatus, localSrc, current: streamNow });
   // In the Android app the engine streams for itself and says so in its state.
   const [engineStreams, setEngineStreams] = useState<string | null>(null);
@@ -680,24 +690,46 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       // phone would sit silent while the page believed it was playing.
       const song = engineSong(playing.track, Boolean(src), mode === 'preview' && previewPick ? previewPick : localSource);
       const st = engineState();
-      if (st && st.id === key) {
+      const mirror = (s: EngineState) => {
         // The engine already plays this song: it advanced or blended into it itself, or the app
         // reopened on it. Mirror it; reloading would restart it and throw away the overlap.
         resumeAtRef.current = null;
         const pending = pendingPlay();
-        setPaused(pending !== null ? !pending : !st.playWhenReady);
-        setLoading(st.buffering);
-        setCur(st.positionMs / 1000);
-        if (st.durationMs > 0) setDur(st.durationMs / 1000);
-        meter.current.seeked(st.positionMs / 1000);
-        return;
+        setPaused(pending !== null ? !pending : !s.playWhenReady);
+        setLoading(s.buffering);
+        setCur(s.positionMs / 1000);
+        if (s.durationMs > 0) setDur(s.durationMs / 1000);
+        meter.current.seeked(s.positionMs / 1000);
+      };
+      if (st && st.id === key) { mirror(st); return; }
+      const restoredNow = holdRestored();
+      const open = () => {
+        const at = resumeAtRef.current;
+        resumeAtRef.current = null;
+        if (at && at > 0) savedAt.current = at;
+        // RESUME-PAUSED-001: a restored song is handed over paused; anything chosen now starts.
+        setLoading(!restoredNow);
+        if (restoredNow) setCur(Math.max(0, at ?? 0));
+        // No file yet: the engine shows this song as loading and starts it when the file is sent.
+        engineSend({ op: 'load', song, positionMs: Math.round(Math.max(0, at ?? 0) * 1000), play: !restoredNow, rev: engineRev() });
+      };
+      if (restoredNow && !st) {
+        // RESUME-PAUSED-001: the page opened before the engine's first report. That report says whether the engine is
+        // still playing this song in the background (follow it) or not (open it paused) — never guess play.
+        let done = false;
+        const settle = (s: EngineState | null) => {
+          if (done) return;
+          done = true;
+          off();
+          window.clearTimeout(timer);
+          if (s && s.id === key) mirror(s);
+          else open();
+        };
+        const off = subscribeEngineState((s) => settle(s));
+        const timer = window.setTimeout(() => settle(engineState()), 2500);
+        return () => { done = true; off(); window.clearTimeout(timer); };
       }
-      const at = resumeAtRef.current;
-      resumeAtRef.current = null;
-      if (at && at > 0) savedAt.current = at;
-      setLoading(true);
-      // No file yet: the engine shows this song as loading and starts it when the file is sent.
-      engineSend({ op: 'load', song, positionMs: Math.round(Math.max(0, at ?? 0) * 1000), play: true, rev: engineRev() });
+      open();
       return;
     }
     const a = audio.current;
@@ -743,6 +775,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         // listener paused while it ran. Only a press still waiting on the engine can hold it back; a
         // fresh selection (which clears the press) always starts.
         if (pendingPlay() === false) { setLoading(false); return; }
+        // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
+        if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         a.play().catch(() => {
           // Autoplay can be refused; the user presses play. Not an error and not a skip.
           setLoading(false);
@@ -960,6 +994,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       const play = pending !== null ? !pending : shownPaused;
       told(play);
       recoveryPlay.current = play;
+      if (play) playedRestored.current = key;
       engineSend({ op: play ? 'play' : 'pause' });
       setPaused(!play);
       setHeld((h) => h ? { ...h, paused: !play } : h);
@@ -985,6 +1020,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     // A browser only lets an AudioContext run from a gesture, and this is one.
     resumeEngine();
     told(a.paused);
+    if (a.paused) playedRestored.current = key;
     if (a.paused) void a.play().catch(() => setErr('This preview could not start.'));
     else a.pause();
   };
@@ -1340,6 +1376,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     if (!native) return;
     return subscribeEngineState((st) => onEngineRef.current(st));
   }, [native]);
+  // PLAY-IN-ORDER-001 (phone, 0.20.63): a Play/Pause intent belongs to the song it was pressed on. Left set, a Pause
+  // pressed on one song made the next song's late file load paused, and it sat silent (declared before the revive below
+  // so a change of song clears it first).
+  useEffect(() => { recoveryPlay.current = null; }, [key]);
   // The engine is waiting for this song: hand it the download link as soon as the page learns it
   // (a lookup can find it after the song was chosen), and again once the file is held. The service
   // also watches for the file itself, because this page may be asleep when it lands.
@@ -1569,7 +1609,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
             // that fails is an error the listener needs to hear about.
             if (id === deck && streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key) {
               // Only a progressive failure tries HLS. A fatal HLS error waits for the download.
-              setStreamOf(streamNow?.hls || !localSource ? { key, url: null, started: false, failed: true } : { key, url: `/hls-info?u=${encodeURIComponent(localSource)}`, started: false, failed: false, hls: true });
+              setStreamOf(streamNow?.hls || !localSource ? { key, url: null, started: false, failed: true } : { key, url: hlsInfoUrl(localSource), started: false, failed: false, hls: true });
               return;
             }
             if (id === deck && src) {

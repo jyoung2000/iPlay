@@ -31,6 +31,7 @@ import com.nowplaying.discovery.Downloads
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
+import com.nowplaying.discovery.ScHls
 import com.nowplaying.discovery.Streams
 import com.nowplaying.discovery.StreamResult
 import com.nowplaying.discovery.FailReason
@@ -84,6 +85,8 @@ class EnginePlayer(
   private val stream: ((MediaHub.Song) -> Streams.Stream?)? = null,
   /** Typed production resolver; the older nullable injection remains compatible with file/stream tests. */
   private val streamResult: ((MediaHub.Song) -> StreamResult)? = null,
+  /** SC-STREAM-001: opens a SoundCloud song page as a decoded network source. Null (tests): the old path only. */
+  private val scStream: ((String) -> PcmSource)? = null,
 ) : SimpleBasePlayer(looper) {
 
   /** The page, when there is one. All calls are made on the player's looper. */
@@ -171,7 +174,12 @@ class EnginePlayer(
 
   // AA-SHUFFLE-ONCE-001: addressed by mediaId (media3, page commands), counted as played by the song itself,
   // so the same song arriving scoped from a car browse and plain from a page push is one play, not two.
-  private val queue = PlayQueue<Entry>(keyOf = { it.mediaId }, isPlayable = { it.song.source != null && it.song.ready }, heardBefore = { it.song.heard }, artistOf = { it.song.artist }, identityOf = { it.song.id })
+  private val queue = PlayQueue<Entry>(
+    keyOf = { it.mediaId }, isPlayable = { it.song.source != null && it.song.ready }, heardBefore = { it.song.heard },
+    artistOf = { it.song.artist }, identityOf = { it.song.id },
+    // PLAY-IN-ORDER-001: in order, a song still downloading plays in its turn, streamed from its platform.
+    canStream = { Streams.streamable(it.song.source) },
+  )
   private val repeatSync = RepeatSync()
   private var repeatFromPage = false
   private var playWhenReady = false
@@ -1032,7 +1040,8 @@ class EnginePlayer(
       main.post {
         if (gen != loadGeneration) { source?.close(); return@post }
         if (source == null) {
-          if (chosen) {
+          // PLAY-IN-ORDER-001: in order, a song reached by advancing streams while its file downloads, like a chosen one.
+          if (chosen || (!queue.shuffle && Streams.streamable(song.source))) {
             // The listener picked it: wait for the file rather than skip away from their choice.
             waitingFor = song.id
             Log.i(TAG, "waiting for the file of ${song.id.take(60)} (link=${song.source != null})")
@@ -1080,6 +1089,21 @@ class EnginePlayer(
     // seconds, and the file opener must stay free for a download that lands first.
     streamer.execute {
       if (gen != loadGeneration) return@execute
+      // SC-STREAM-001: SoundCloud offers only HLS now, which the yt-dlp step below can never name (4-5 s wasted
+      // per song, then the full download). Ask SoundCloud directly and decode its pieces as they arrive. A
+      // failure falls through to the old path, so nothing that streamed before stops streaming.
+      val openSc = scStream
+      if (openSc != null && ScHls.handles(song.source)) {
+        val t0 = SystemClock.elapsedRealtime()
+        val opened = runCatching { openSc(song.source!!) }
+          .onFailure { Log.w(TAG, "no SoundCloud stream for ${song.id.take(60)}", it) }
+          .getOrNull()
+        if (opened != null) {
+          Log.i(TAG, "SoundCloud stream open ok in ${SystemClock.elapsedRealtime() - t0} ms")
+          startStream(song, gen, opened)
+          return@execute
+        }
+      }
       val outcome = runCatching {
         streamResult?.invoke(song) ?: if (stream != null) {
           stream.invoke(song)?.let { StreamResult.Ok(it) } ?: StreamResult.Failed(FailReason.OTHER)
@@ -1101,6 +1125,12 @@ class EnginePlayer(
         .onFailure { Log.w(TAG, "could not open the stream of ${song.id.take(60)}", it) }
         .getOrNull()
       Log.i(TAG, "stream open ${if (source != null) "ok" else "failed"} in ${SystemClock.elapsedRealtime() - t0} ms")
+      startStream(song, gen, source)
+    }
+  }
+
+  /** Play [source] (already open, or null when opening failed) for [song] if it is still the song waited for. */
+  private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?) {
       main.post {
         if (gen != loadGeneration || waitingFor != song.id) { source?.close(); return@post }
         if (source == null) return@post
@@ -1114,7 +1144,6 @@ class EnginePlayer(
         prepareNext()
         emitSoon()
       }
-    }
   }
 
   /** What comes after the current song: the page's cue when it gave one, else the queue's choice. */

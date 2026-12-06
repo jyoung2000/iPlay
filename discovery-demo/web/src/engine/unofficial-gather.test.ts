@@ -14,20 +14,27 @@ const profiles: Record<string, Dict> = { 'a|song': { ytm_vid: null, dz: null, dz
 
 const uploads = [
   { provider: 'ytmusic', platform_id: 'r1', title: 'Song (DJ X Remix)', artists: ['A'], url: 'u-r1', duration: 200, kind: 'video' },
-  { provider: 'ytmusic', platform_id: 'n1', title: 'Brand New', artists: ['A'], url: 'u-n1', duration: 190, kind: 'video' },
+  { provider: 'ytmusic', platform_id: 'n1', title: 'Brand New (Unreleased)', artists: ['A'], url: 'u-n1', duration: 190, kind: 'video' },
   { provider: 'ytmusic', platform_id: 's1', title: 'Song', artists: ['A'], url: 'u-s1', duration: 200, kind: 'video' },
   { provider: 'ytmusic', platform_id: 'x1', title: 'Other Track', artists: ['Z'], url: 'u-x1', duration: 180, kind: 'video' },
   { provider: 'ytmusic', platform_id: 'l1', title: 'Song (Live)', artists: ['A'], url: 'u-l1', duration: 260, kind: 'video' },
 ];
 
-async function gather(opts: { includeUnofficial?: boolean }, searchVideos = vi.fn(async () => uploads)) {
+/** UNOFFICIAL-SONGS-001: a mashup producer's own uploads. ch1 names the seed artist (no marker), so
+ * only the channel source keeps it; ch2 concerns nobody in the run, so it is dropped. */
+const channelUploads = [
+  { provider: 'ytmusic', platform_id: 'ch1', title: 'A - Cut 9', artists: ['Some Producer'], url: 'u-ch1', duration: 180, kind: 'song' },
+  { provider: 'ytmusic', platform_id: 'ch2', title: 'Nothing To Do With It', artists: ['Some Producer'], url: 'u-ch2', duration: 180, kind: 'song' },
+];
+
+async function gather(opts: { includeUnofficial?: boolean }, searchVideos = vi.fn(async () => uploads), channelFn = vi.fn(async () => channelUploads)) {
   const store = await Store.open(new MemoryBackend());
-  const ytm = { related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchVideos };
+  const ytm = { related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchVideos, channelUploads: channelFn };
   const apple = { search: vi.fn(async () => []) };
   const spotify = vi.fn(async () => []);
   const p = new Pipeline(store, null as never, {} as never, ytm as never, null as never, apple as never, spotify as never, null);
   const out = await p.gather(new Job('t'), [seed], profiles, { ...DEFAULT_ENGINE }, true, undefined, undefined, { colours: [], cursor: 0 }, opts);
-  return { out, searchVideos };
+  return { out, searchVideos, channelUploads: ytm.channelUploads };
 }
 
 describe('include_unofficial off (the default)', () => {
@@ -40,24 +47,33 @@ describe('include_unofficial off (the default)', () => {
 
 describe('include_unofficial on', () => {
   it('asks a bounded set of questions and keeps only related, non-live uploads as songs', async () => {
-    const { out, searchVideos } = await gather({ includeUnofficial: true });
+    const { out, searchVideos, channelUploads: channelFn } = await gather({ includeUnofficial: true });
     expect(searchVideos).toHaveBeenCalled();
-    expect(searchVideos.mock.calls.length).toBeLessThanOrEqual(2); // one seed, two questions
+    // One seed: two per-song questions ("remix", "mashup") plus four per-artist ones (unreleased, remix,
+    // mashup, leak).
+    expect(searchVideos.mock.calls.length).toBeLessThanOrEqual(6);
+    const asked = searchVideos.mock.calls.map((call) => (call as unknown[])[0]);
+    for (const term of ['unreleased', 'remix', 'mashup', 'leak']) expect(asked).toContain(`A ${term}`);
+    // One browse of each mashup channel, once.
+    expect(channelFn).toHaveBeenCalledTimes(1);
     const ids = out.cands.map((c) => c['platform_id']);
     expect(ids).toContain('r1'); // remix
     expect(ids).toContain('n1'); // unreleased by the same artist
+    expect(ids).toContain('ch1'); // the producer's upload that names a seed artist
     expect(ids).not.toContain('s1'); // the original again
     expect(ids).not.toContain('x1'); // unrelated
     expect(ids).not.toContain('l1'); // live
+    expect(ids).not.toContain('ch2'); // a producer's upload about nobody in the run
     const remix = out.cands.find((c) => c['platform_id'] === 'r1') as Dict;
     expect(remix['kind']).toBe('song'); // a `video` would be dropped downstream
     expect(remix['unofficial']).toBe(true);
     // The remix is its own recording: it did not collapse into the seed's key.
     expect(remix['key']).not.toBe(seed['key']);
+    expect((out.cands.find((c) => c['platform_id'] === 'ch1') as Dict)['unofficial']).toBe(true);
   });
 
   it('a videos-search failure is no finds, not an error', async () => {
-    const { out } = await gather({ includeUnofficial: true }, vi.fn(async () => { throw new Error('offline'); }));
+    const { out } = await gather({ includeUnofficial: true }, vi.fn(async () => { throw new Error('offline'); }), vi.fn(async () => { throw new Error('offline'); }));
     expect(out.cands).toEqual([]);
   });
 });

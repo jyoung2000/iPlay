@@ -253,7 +253,11 @@ class PlaybackService : MediaLibraryService() {
     // Playlist rows carry their list in the media id; the player resolves them as the browse tree does.
     // Debug builds can record what they play (TapOutput); release builds always get the plain track.
     val output = TapOutput.wrap(this, BuildConfig.DEBUG, TrackOutput())
-    player = EnginePlayer(this, mainLooper, lookup = { id -> scopedSong(id) ?: MediaHub.findSong(id) }, output = output)
+    player = EnginePlayer(
+      this, mainLooper, lookup = { id -> scopedSong(id) ?: MediaHub.findSong(id) }, output = output,
+      // SC-STREAM-001: SoundCloud songs stream from their HLS pieces instead of waiting for the download.
+      scStream = { page -> ScHls.open(this, page).let { opened -> runCatching { ScHlsSource(this, page, opened) }.onFailure { opened.close() }.getOrThrow() } },
+    )
     MediaHub.addListener(libraryListener)
     val open = PendingIntent.getActivity(
       this,

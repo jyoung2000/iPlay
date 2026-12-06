@@ -27,7 +27,7 @@ import * as G from './genres';
 import { cheapestFirst } from './queue-data-flow';
 
 import { walkCollaborators, collabSeedBudget, COLLAB_RUN_BUDGET } from './collab-walk';
-import { unofficialQueries, isUnofficialCandidate, UNOFFICIAL_SEED_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
+import { unofficialQueries, unofficialArtistQueries, isUnofficialCandidate, isUnofficialChannelUpload, MASHUP_CHANNELS, UNOFFICIAL_SEED_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
 export interface Embedder {
   /** Trim, tempo and optionally the embedding for one decoded clip; may run on another thread. */
   analyse(
@@ -282,6 +282,34 @@ export class Pipeline {
               .filter((t) => isUnofficialCandidate(t, seeds as never))
               .map((t) => ({ ...t, kind: 'song', unofficial: true }));
             return rel(keep, 'unofficial', q);
+          });
+        }
+      }
+      // UNOFFICIAL-SONGS-001 (rule A): one "<artist> unreleased" question per distinct lead artist,
+      // on top of the per-song ones — the ask that finds a leak titled after the artist but no
+      // starting song. Bounded by artist (not by seed) so the run's request count stays small.
+      for (const ask of unofficialArtistQueries(seeds as never)) {
+        add('ytmusic-unofficial', ask.seed as Dict, async () => {
+          job.token.check();
+          const found = (await this.ytm.searchVideos(ask.query, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+          const keep = found
+            .filter((t) => isUnofficialCandidate(t, seeds as never))
+            .map((t) => ({ ...t, kind: 'song', unofficial: true }));
+          return rel(keep, 'unofficial', ask.query);
+        });
+      }
+      // UNOFFICIAL-SONGS-001: the mashup producers' own channels, read one browse each. A producer
+      // names the acts they mix in the title, so their uploads are kept when they name a starting
+      // artist or repeat a starting song — even though no starting song names the producer.
+      if (seeds.length) {
+        for (const ch of MASHUP_CHANNELS) {
+          add('ytmusic-mashup-channel', seeds[0]!, async () => {
+            job.token.check();
+            const found = (await this.ytm.channelUploads(ch.id, c)) as unknown as Dict[];
+            const keep = found
+              .filter((t) => isUnofficialChannelUpload(t, seeds as never))
+              .map((t) => ({ ...t, kind: 'song', unofficial: true }));
+            return rel(keep, 'unofficial', ch.name);
           });
         }
       }
