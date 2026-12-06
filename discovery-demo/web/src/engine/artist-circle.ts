@@ -15,8 +15,12 @@ export const COLLAB_MIN_SONGS = 2;
 /** How many of each the page lists. */
 export const CIRCLE_MAX = 12;
 
-/** Credits that are not a person or group to collaborate with. */
-const NOT_AN_ARTIST = /^(various artists?|unknown artist|va|anonymous|traditional)$/i;
+/**
+ * Credits that are not a person or group to collaborate with. COLLAB-CREDIT-001 (owner, 2026-12-06, Blaccmass): Deezer
+ * files some small artists' own songs under catch-all names such as "Collab", so that name was counted as the artist's
+ * most frequent collaborator. A catch-all is never a collaborator.
+ */
+const NOT_AN_ARTIST = /^(various artists?|unknown( artist)?|va|anonymous|traditional|collab(oration|orations|s)?|collabo|feat(uring|\.)?|remix(es|ers?)?|mashup|prod(\.|uced by)?|dj|n\/?a|none|artist|other|misc(ellaneous)?|soundtrack|original soundtrack|ost)$/i;
 
 export interface Collaborator {
   name: string;

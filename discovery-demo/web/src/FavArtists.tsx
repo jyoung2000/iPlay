@@ -9,6 +9,7 @@ import { Art } from './Art';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { favArtistsStore } from './fav-artists-store';
 import { ArtistHeartGlyph } from './icons';
+import { CardIcon, matchesQuery } from './ProfileFilter';
 import './fav-artists.css';
 
 const useStarred = (name: string): boolean => useSyncExternalStore(favArtistsStore.subscribe, () => favArtistsStore.has(name));
@@ -77,8 +78,10 @@ export function PlayingArtistHeart({ artists, variant = 'quiet' }: { artists: re
  * Settings and on the Profile tab (ARTIST-FAV-ALGO-001: "ensure in the profile tab users can remove artist from there
  * artist list"); the two are the same list.
  */
-export function FavArtistsSettings({ where = 'settings' }: { where?: 'settings' | 'profile' }) {
-  const list = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
+export function FavArtistsSettings({ where = 'settings', query = '' }: { where?: 'settings' | 'profile'; query?: string }) {
+  const all = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
+  // PROFILE-FILTER-001: the Profile's search bar narrows this list to the artists named.
+  const list = query ? all.filter((a) => matchesQuery(query, a.name)) : all;
   const algName = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.algorithmName);
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -108,14 +111,16 @@ export function FavArtistsSettings({ where = 'settings' }: { where?: 'settings' 
   };
   const body = (
     <>
-      <p className="note">
-        Artists you star (the star on an artist page or an artist in search, or added here) are starting points for
-        Find my next favorite and your discovery: their songs, their related artists, and artists of a similar size.
-        {algName ? <> They belong to the algorithm <strong>“{algName}”</strong>: each algorithm has its own list, and it
-        is exported and imported with it.</> : null}
-      </p>
+      {where === 'settings' && (
+        <p className="note">
+          Artists you star (the star on an artist page or an artist in search, or added here) are starting points for
+          Find my next favorite and your discovery: their songs, their related artists, and artists of a similar size.
+          {algName ? <> They belong to the algorithm <strong>“{algName}”</strong>: each algorithm has its own list, and it
+          is exported and imported with it.</> : null}
+        </p>
+      )}
       {list.length === 0 ? (
-        <p className="note fav-artists__empty">No starred artists yet. Star one on its artist page, or add one below.</p>
+        <p className="note fav-artists__empty">{all.length ? 'No starred artist matches.' : 'No starred artists yet. Star one on its artist page, or add one below.'}</p>
       ) : (
         <ul className="fav-artists__list" aria-label="Your starred artists">
           {list.map((a) => (
@@ -168,7 +173,12 @@ export function FavArtistsSettings({ where = 'settings' }: { where?: 'settings' 
   );
   return where === 'profile' ? (
     <section className="card fav-artists" aria-labelledby={id('fav-artists-h')}>
-      <h2 id={id('fav-artists-h')}>Your artists</h2>
+      {/* PROFILE-UNIFORM-001: the same heading row as every Profile card; the long explanation stays in Settings. */}
+      <div className="card__head">
+        <CardIcon section="artists" />
+        <h2 id={id('fav-artists-h')}>Your artists</h2>
+        <span className="note">{algName ? `Starred for “${algName}”` : 'Starred artists'}{all.length ? ` · ${all.length}` : ''}</span>
+      </div>
       {body}
     </section>
   ) : (

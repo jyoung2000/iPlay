@@ -10,6 +10,7 @@ import {
   BUILT_IN_ALGORITHM, BUILT_IN_ID, MIGRATED_ID, PARAM_FIELDS, algorithmErrors, algorithmToEngine, applyAlgorithmPatch, createFrom,
   engineFromSettings, formulaLines, formulaNotes, migrateAlgorithmSettings, paramErrors, parseAlgorithm, serializeAlgorithm, setParam,
   settingsWithAlgorithms, validateAlgorithm, type Algorithm,
+  MAX_IMPORT_CHARS,
 } from './algorithms';
 
 const NOW = new Date(Date.UTC(2026, 9, 26));
@@ -148,7 +149,9 @@ describe('import and export', () => {
   it('round-trips through JSON with a schema version and a fresh id', () => {
     const mine = user({ name: 'Groove', params: setParam(BUILT_IN_ALGORITHM.params, 'globalWeights.novelty', 0.4), finalFormula: 'affinity * 0.9' });
     const text = serializeAlgorithm(mine);
-    expect(JSON.parse(text)).toMatchObject({ format: 'airwave-algorithm', version: 1, algorithm: { name: 'Groove' } });
+    // PROFILE-DATA-001: version 2 (the file may carry the listener's data); a bare algorithm has no data block.
+    expect(JSON.parse(text)).toMatchObject({ format: 'airwave-algorithm', version: 2, algorithm: { name: 'Groove' } });
+    expect(JSON.parse(text).data).toBeUndefined();
     expect(JSON.parse(text).algorithm.id).toBeUndefined();
     const back = parseAlgorithm(text, 'user-imported');
     expect(back).toEqual({ ...mine, id: 'user-imported' });
@@ -158,12 +161,14 @@ describe('import and export', () => {
     const ok = JSON.parse(serializeAlgorithm(user()));
     expect(() => parseAlgorithm('{nope')).toThrow('This is not valid JSON.');
     expect(() => parseAlgorithm(JSON.stringify({ ...ok, format: 'other' }))).toThrow('This is not a jPlay algorithm file.');
-    expect(() => parseAlgorithm(JSON.stringify({ ...ok, version: 2 }))).toThrow(/Unsupported algorithm file version 2/);
+    expect(() => parseAlgorithm(JSON.stringify({ ...ok, version: 3 }))).toThrow(/Unsupported algorithm file version 3/);
+    expect(() => parseAlgorithm(JSON.stringify({ ...ok, version: '2' }))).toThrow(/Unsupported algorithm file version "2"/);
     expect(() => parseAlgorithm(JSON.stringify({ ...ok, extra: true }))).toThrow('The file has an unknown field “extra”.');
     expect(() => parseAlgorithm(JSON.stringify({ ...ok, algorithm: { ...ok.algorithm, builtIn: true } }))).toThrow('The algorithm has an unknown field “builtIn”.');
     expect(() => parseAlgorithm(JSON.stringify({ ...ok, algorithm: { ...ok.algorithm, params: { ...ok.algorithm.params, coverageFloor: 3 } } }))).toThrow('Coverage floor must be between 0 and 1.');
-    // ARTIST-FAV-ALGO-001: the limit is 64 KB now that a file carries up to 200 starred artists.
-    expect(() => parseAlgorithm(' '.repeat(70_000) + '{}')).toThrow(/too large/);
+    // PROFILE-DATA-001: the limit is 64 MB now that a file carries the listener's events.
+    expect(() => parseAlgorithm('{' + ' '.repeat(MAX_IMPORT_CHARS) + '}')).toThrow(/too large/);
+    expect(() => parseAlgorithm(' '.repeat(70_000) + '{}')).toThrow('This is not a jPlay algorithm file.');
     expect(() => parseAlgorithm('')).toThrow(/Paste algorithm JSON/);
   });
 });

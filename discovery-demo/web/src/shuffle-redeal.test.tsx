@@ -19,7 +19,7 @@ const tracks = letters.map((key, i) => ({ key, title: key.toUpperCase(), artists
 const rows = tracks.map((track, i) => ({ track, rank: i + 1, reasons: [], playback: { preview: track.preview, embed: null, open: [] }, characteristics: {} } as unknown as RecItem));
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => false }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
-  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => null,
+  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: () => false, readyUrl: () => null, sourceHint: () => null,
 } }));
 vi.mock('./QueuePreparation', () => ({ QueuePreparation: () => null }));

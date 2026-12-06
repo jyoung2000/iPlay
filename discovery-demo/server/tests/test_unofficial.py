@@ -2,6 +2,12 @@
 remixes and mashups, and the gather gate that asks for them only when the setting is on."""
 
 from airwave_discovery.candidates import Job, Pipeline
+from airwave_discovery import net, providers
+from airwave_discovery.unofficial import is_unofficial_channel_upload
+from airwave_discovery.store import Store
+import httpx
+import json
+import pytest
 from airwave_discovery.config import DEFAULT_ENGINE
 from airwave_discovery.unofficial import (
     UNOFFICIAL_ARTIST_BUDGET,
@@ -69,11 +75,14 @@ class _Ytm:
         self.calls = 0
         self.boom = boom
 
-    def search_videos(self, q, limit=15, meter=None, token=None):
+    def search_youtube(self, q, limit=15, meter=None, token=None):
         self.calls += 1
         if self.boom:
             raise RuntimeError("offline")
         return [dict(u) for u in UPLOADS]
+
+    def search_videos(self, q, limit=15, meter=None, token=None):
+        raise AssertionError("unofficial gather must not use YouTube Music videos search")
 
     def related(self, vid, meter=None, token=None):
         return {"songs": [], "artists": []}
@@ -227,3 +236,136 @@ def test_a_starting_artists_own_official_song_is_not_unofficial():
     assert unofficial_relation(_up("I LUV IT", ["Camila Cabello", "Playboi Carti"], 214), CARTI) is None
     assert unofficial_relation(_up("Hate Me (feat. ian)", ["Lil Yachty"], 132), yachty) is None
     assert unofficial_relation(_up("Kid Cudi (Unreleased)", ["Playboi Carti"], 150), CARTI) == "leak"
+
+
+# UNOFFICIAL-YT-001: youtube.com search response parsing and routing.
+def _video_renderer(video_id, title, channel, duration="3:21", browse_id="UCchannel", thumbnails=None):
+    return {
+        "videoRenderer": {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "ownerText": {"runs": [{"text": channel, "navigationEndpoint": {"browseEndpoint": {"browseId": browse_id}}}]},
+            "lengthText": {"simpleText": duration},
+            "thumbnail": {"thumbnails": thumbnails if thumbnails is not None else [{"url": "https://i.ytimg.com/one.jpg"}]},
+        }
+    }
+
+
+def test_parse_youtube_search_walks_shelves_deduplicates_and_maps_video_rows():
+    first = _video_renderer("video000001", "Song (Remix)", "Uploader", "3:21", "UCupload")
+    live = _video_renderer("video000002", "Live Cut", "Live Channel", "LIVE", "UClive", [{"url": "https://i.ytimg.com/live.jpg"}, {}, {"url": None}])
+    duplicate = _video_renderer("video000001", "Duplicate", "Wrong Channel", "4:00", "UCwrong")
+    page = {"contents": [{"shelfRenderer": {"content": {"verticalListRenderer": {"items": [first, live]}}}}, {"other": [duplicate]}]}
+
+    rows = providers.parse_youtube_search(page)
+
+    assert [row["videoId"] for row in rows] == ["video000001", "video000002"]
+    assert rows[0] == {
+        "videoId": "video000001", "title": "Song (Remix)", "artists": [{"name": "Uploader", "id": "UCupload"}],
+        "album": None, "duration_seconds": 201, "year": None,
+        "thumbnails": [{"url": "https://i.ytimg.com/one.jpg"}],
+        "videoType": "MUSIC_VIDEO_TYPE_UGC", "isExplicit": None,
+    }
+    assert rows[1]["duration_seconds"] is None
+    assert rows[1]["artists"] == [{"name": "Live Channel", "id": "UClive"}]
+    assert rows[1]["thumbnails"] == [{"url": "https://i.ytimg.com/live.jpg"}]
+
+
+def test_search_youtube_posts_web_videos_query_and_returns_youtube_song_urls(tmp_path, monkeypatch):
+    page = {"contents": [_video_renderer("video000001", "Song (Remix)", "Uploader", "3:21", "UCupload")]}
+    requests_seen = []
+
+    def handler(request):
+        requests_seen.append(request)
+        return httpx.Response(200, json=page)
+
+    monkeypatch.setattr(net.PACER, "wait", lambda _host: None)
+    http = net.Http(httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False))
+    http.check_dns = False
+    store = Store(tmp_path / "site-search.db", free_floor=0)
+    try:
+        ytm = providers.YouTubeMusic(http, store)
+        tracks = ytm.search_youtube("A Song remix", limit=5)
+    finally:
+        store.close()
+        http.client.close()
+
+    assert len(requests_seen) == 1
+    request = requests_seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+    assert request.headers["origin"] == "https://www.youtube.com"
+    body = json.loads(request.content)
+    assert body == {
+        "query": "A Song remix", "params": "EgIQAQ%3D%3D",
+        "context": {"client": {"clientName": "WEB", "clientVersion": "2.20241126.01.00", "hl": "en", "gl": "US"}},
+    }
+    assert tracks[0]["provider"] == "ytmusic"
+    assert tracks[0]["kind"] == "song"
+    assert tracks[0]["url"] == "https://www.youtube.com/watch?v=video000001"
+    assert tracks[0]["artists"] == ["Uploader"]
+
+
+def test_post_json_enforces_meter_cap_and_validates_redirects(monkeypatch):
+    monkeypatch.setattr(net.PACER, "wait", lambda _host: None)
+    payload = b'{"ok":true}'
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=iter([payload]))
+
+    http = net.Http(httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False))
+    http.check_dns = False
+    meter = net.Meter(per_request_cap=1000, daily_remaining=1000)
+    try:
+        assert http.post_json("https://www.youtube.com/youtubei/v1/search", b"{}", max_bytes=1000, meter=meter) == {"ok": True}
+        assert meter.counts["metadata"] == len(payload)
+        meter.add("metadata", meter.remaining())
+        with pytest.raises(net.BudgetExceeded):
+            http.post_json("https://www.youtube.com/youtubei/v1/search", b"{}", max_bytes=1000, meter=meter)
+    finally:
+        http.client.close()
+
+    redirect_http = net.Http(httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(302, headers={"location": "https://evil.example/"})), follow_redirects=False))
+    redirect_http.check_dns = False
+    try:
+        with pytest.raises(net.BlockedUrl):
+            redirect_http.post_json("https://www.youtube.com/youtubei/v1/search", b"{}", max_bytes=1000)
+    finally:
+        redirect_http.client.close()
+    assert len(calls) == 1
+
+
+def test_unofficial_gather_uses_youtube_search_not_ytmusic_videos():
+    cands, ytm = _gather(True)
+    assert ytm.calls > 0
+    assert "r1" in [candidate["platform_id"] for candidate in cands]
+
+
+def test_official_upload_guard_rejects_unmarked_but_keeps_official_remix():
+    official_video = _up("X - Song [Official Music Video]", ["Uploader"], 180)
+    official_remix = _up("X - Song (Official Remix)", ["Uploader"], 180)
+    seed = {"key": "x|song", "title": "Song", "artists": ["X"], "provider": "deezer", "platform_id": "seed", "duration": 200}
+
+    assert not is_unofficial_candidate(official_video, [seed])
+    assert is_unofficial_candidate(official_remix, [seed])
+    assert not is_unofficial_channel_upload(official_video, [seed])
+    assert is_unofficial_channel_upload(official_remix, [seed])
+
+
+# SOURCE-LABEL-001 (owner, 2026-12-06): "add youtube.com as a label so users can know if a song is from youtube music
+# or youtube". Same rule as web/src/engine/source-labels.ts.
+def test_a_youtube_com_upload_says_youtube_not_youtube_music():
+    from airwave_discovery.app import playback_for
+    from airwave_discovery.candidates import PROVIDER_LABEL, track_source
+
+    upload = {"provider": "ytmusic", "platform_id": "aaaaaaaaaa1", "url": "https://www.youtube.com/watch?v=aaaaaaaaaa1"}
+    song = {**upload, "url": "https://music.youtube.com/watch?v=aaaaaaaaaa1"}
+    assert track_source(upload) == "youtube" and PROVIDER_LABEL["youtube"] == "YouTube"
+    assert track_source(song) == "ytmusic" and PROVIDER_LABEL["ytmusic"] == "YouTube Music"
+    assert track_source({"provider": "deezer", "url": "https://www.youtube.com/watch?v=x"}) == "deezer"
+    assert playback_for(upload)["open"] == [{"provider": "youtube", "label": "Open in YouTube", "url": upload["url"]}]
+    assert playback_for(song)["open"][0]["label"] == "Open in YouTube Music"
+    # The embed works off the id wherever the song was found.
+    assert "aaaaaaaaaa1" in playback_for(upload)["embed"]["url"]

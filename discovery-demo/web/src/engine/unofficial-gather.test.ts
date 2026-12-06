@@ -29,7 +29,8 @@ const channelUploads = [
 
 async function gather(opts: { includeUnofficial?: boolean }, searchVideos = vi.fn(async () => uploads), channelFn = vi.fn(async () => channelUploads)) {
   const store = await Store.open(new MemoryBackend());
-  const ytm = { related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchVideos, channelUploads: channelFn };
+  // UNOFFICIAL-YT-001: the unofficial questions go to youtube.com's own search (`searchYouTube`); the test's stub keeps its name.
+  const ytm = { related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchYouTube: searchVideos, searchVideos: vi.fn(async () => []), channelUploads: channelFn };
   const apple = { search: vi.fn(async () => []) };
   const spotify = vi.fn(async () => []);
   const p = new Pipeline(store, null as never, {} as never, ytm as never, null as never, apple as never, spotify as never, null);

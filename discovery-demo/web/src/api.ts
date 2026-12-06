@@ -4,7 +4,8 @@
  */
 import { ListCache, type Held, type WireReply } from './engine/playlist-delta';
 
-export type ProviderId = 'deezer' | 'ytmusic' | 'soundcloud' | 'spotify' | 'apple' | 'bandcamp' | 'audius' | 'hearthis' | 'archive' | 'radio';
+// SOURCE-LABEL-001: 'youtube' names a song found on youtube.com; its own `provider` stays 'ytmusic' (engine/source-labels.ts).
+export type ProviderId = 'deezer' | 'ytmusic' | 'youtube' | 'soundcloud' | 'spotify' | 'apple' | 'bandcamp' | 'audius' | 'hearthis' | 'archive' | 'radio';
 
 export interface Release {
   date: string;
@@ -808,6 +809,9 @@ export const api = {
     call<{ recorded?: boolean; duplicate?: boolean; removed?: number }>('/api/feedback', { method: 'POST', body: json({ kind, track, ...extra }) }),
   feedbackState: () => call<{ state: Record<string, Partial<Record<FeedbackKind, boolean>>>; events: number; taste?: TasteSummary | null }>('/api/feedback/state'),
   exportData: () => call<Record<string, unknown>>('/api/export'),
+  // PROFILE-DATA-001: the listener's data an algorithm file carries, and the merge of a file's data back in.
+  algorithmData: () => call<import('./engine/algorithm-data').AlgorithmData>('/api/algorithm-data'),
+  importAlgorithmData: (data: unknown) => call<import('./engine/algorithm-data').ImportCounts>('/api/import/algorithm-data', { method: 'POST', body: json(data) }),
   importHistory: (events: import('./engine/import').ImportedEvent[]) => call<{ recorded: number; duplicates: number; skipped: number }>('/api/import/history', { method: 'POST', body: json({ events }) }),
   impressions: (keys: string[]) => call<{ recorded: number }>('/api/impressions', { method: 'POST', body: json({ keys }) }),
   /** SOURCE-CHAIN-001: `url` carries a non-YouTube source (SoundCloud); `exclude` names links that failed. */

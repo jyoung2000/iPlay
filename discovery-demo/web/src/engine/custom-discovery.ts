@@ -27,6 +27,9 @@ export const CIRCLE_ARTISTS = 6;
 export const CIRCLE_SONGS = 5;
 /** Searches per run for genres: enough variety, without spending a provider's daily allowance on one press. */
 export const GENRE_ASKS_MAX = 8;
+/** Shared unofficial budget for chosen, reference and related artists. */
+export const UNOFFICIAL_ASKS_MAX = 12;
+export const UNOFFICIAL_SONGS_MAX = 12;
 /** Each further song by the same lead artist counts this much less, so one artist cannot fill the list. */
 export const SAME_ARTIST_DECAY = 0.82;
 /** Reference artists followed out to their related artists per run, how many each, and songs from each. */
@@ -203,7 +206,7 @@ export function eraFit(year: number | null | undefined, era: number, now: number
   return 0.5 + (lean - 0.5) * Math.abs(era);
 }
 
-export type CustomSource = 'own' | 'feature' | 'collab' | 'similar' | 'genre' | 'taste';
+export type CustomSource = 'own' | 'feature' | 'collab' | 'similar' | 'genre' | 'taste' | 'unofficial';
 
 export interface CustomCandidate {
   track: CandidateTrack;
@@ -217,6 +220,10 @@ export interface CustomCandidate {
 export type CandidateTrack = Tagged & {
   key: string;
   title: string;
+  /** Only the validating unofficial provider may set this marker. */
+  unofficial?: boolean;
+  provider?: string;
+  platform_id?: string;
   artists?: string[];
   artist?: string;
   release?: { date?: string } | null;
@@ -226,6 +233,8 @@ export type CandidateTrack = Tagged & {
 export interface Picked extends CustomCandidate { score: number; reason: string }
 
 export interface PickOpts {
+  /** Accept provider-validated unofficial uploads only when explicitly enabled. */
+  includeUnofficial?: boolean;
   /** Keys already in the queue (or hidden): never added again. */
   exclude: ReadonlySet<string>;
   /** The same songs by identity (songIdOf): a queued song can carry another service's key. */
@@ -243,13 +252,21 @@ export interface PickOpts {
 }
 
 const lead = (t: CandidateTrack) => fold(t.artists?.[0] ?? t.artist ?? '');
-const songId = (t: CandidateTrack) => `${parseTitle(t.title).core || fold(t.title)}|${lead(t)}`;
+// UNOFFICIAL-YT-001: two uploads titled "Artist - Song (Remix)" by the same channel are not
+// one recording. Catalogue title parsing keeps only the artist prefix; preserve the upload identity.
+const songId = (t: CandidateTrack) => t.unofficial === true
+  ? `unofficial:${t.platform_id ? `${t.provider ?? 'ytmusic'}:${t.platform_id}` : t.key}`
+  : `${parseTitle(t.title).core || fold(t.title)}|${lead(t)}`;
 /** One id per song whatever service it came from: its title without versions or features, and its lead artist. */
 export const songIdOf = (t: { title: string; artists?: string[]; artist?: string }) => songId(t as CandidateTrack);
 const yearOf = (t: CandidateTrack) => { const y = Number(String(t.release?.date ?? '').slice(0, 4)); return y > 1900 ? y : null; };
 
+const allowedRecording = (t: CandidateTrack, o: PickOpts) => t.unofficial === true
+  ? o.includeUnofficial === true : !notTheRealSong(t.title);
+
 function reasonFor(c: CustomCandidate, genreHit: string | null): string {
   const g = genreHit ? `${genreKeyLabel(genreHit)} · ` : '';
+  if (c.track.unofficial === true) return `${g}YouTube upload related to ${c.from}.`;
   switch (c.source) {
     case 'own': return `${g}By ${c.from}, an artist you chose.`;
     case 'feature': return `${g}Features ${c.from}, an artist you chose.`;
@@ -266,10 +283,12 @@ export function pickCustom(pool: readonly CustomCandidate[], crit: CustomCriteri
   const ids = new Set<string>();
   for (const c of pool) {
     const t = c.track;
-    if (!t?.key || o.exclude.has(t.key) || notTheRealSong(t.title)) continue;
+    if (!t?.key || o.exclude.has(t.key) || !allowedRecording(t, o)) continue;
     const id = songId(t);
     if (ids.has(id) || o.excludeSongs?.has(id)) continue;
-    const hit = matchesGenres(t, crit.genres, c.genre);
+    // A fan upload mentioning a reference artist does not inherit that artist's genre.
+    const sourceGenre = t.unofficial === true ? undefined : c.genre;
+    const hit = matchesGenres(t, crit.genres, sourceGenre);
     if (!hit) continue;
     ids.add(id);
     // CUSTOM-UNKNOWN-001: a song with no genres and no tempo has nothing for the taste to compare, so the taste
@@ -288,7 +307,7 @@ export function pickCustom(pool: readonly CustomCandidate[], crit: CustomCriteri
     // CUSTOM-SIZE-001: the size only ever weighs a song down, and never removes it — a thin genre still fills.
     const sized = o.sizeFit ? o.sizeFit(t) : null;
     const score = base * (typeof sized === 'number' && Number.isFinite(sized) ? Math.min(1, Math.max(0, sized)) : 1);
-    const genreHit = crit.genres.find((k) => matchesGenres(t, [k], c.genre)) ?? null;
+    const genreHit = crit.genres.find((k) => matchesGenres(t, [k], sourceGenre)) ?? null;
     scored.push({ ...c, score, reason: reasonFor(c, genreHit), id, lead: lead(t) });
   }
   const out: Picked[] = [];
@@ -352,6 +371,9 @@ export interface ArtistRead {
 }
 
 export interface CustomPorts {
+  /** Optional checkbox-gated provider. Rows must already pass isUnofficialCandidate and carry unofficial: true.
+   * Preserve uploader credits and genuine genre tags; the searched name is not a catalogue credit. */
+  unofficial?(name: string): Promise<CandidateTrack[]>;
   openArtist(target: { id?: string; name: string }): Promise<ArtistRead>;
   /** Every song on the artist's albums and singles, read when the artist page's songs are not enough (CUSTOM-ARTIST-001). */
   everySong?(target: { id?: string; name: string }): Promise<CandidateTrack[]>;
@@ -384,7 +406,26 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
   const queued: string[] = [];
   const say = (s: string) => ports.progress?.(s);
   // A song the run may still add: not queued, not hidden, a real recording.
-  const open = (t: CandidateTrack) => Boolean(t?.key) && !o.exclude.has(t.key) && !notTheRealSong(t.title) && !o.excludeSongs?.has(songId(t));
+  const open = (t: CandidateTrack) => Boolean(t?.key) && !o.exclude.has(t.key) && allowedRecording(t, o) && !o.excludeSongs?.has(songId(t));
+  const uploads = new Map<string, CandidateTrack[]>();
+  const unofficial = async (name: string): Promise<CandidateTrack[]> => {
+    if (o.includeUnofficial !== true || !ports.unofficial) return [];
+    const key = fold(name);
+    if (uploads.has(key)) return uploads.get(key)!;
+    if (!key || uploads.size >= UNOFFICIAL_ASKS_MAX) return [];
+    uploads.set(key, []); // failures also consume budget and are never retried within a run
+    ports.check?.();
+    let rows: CandidateTrack[] = [];
+    try { rows = (await ports.unofficial(name)).filter((t) => t?.key && t.unofficial === true).slice(0, UNOFFICIAL_SONGS_MAX); }
+    catch { /* an optional source failing must not discard catalogue results */ }
+    ports.check?.();
+    uploads.set(key, rows);
+    for (const track of rows) pool.push({ track, source: 'unofficial', from: name });
+    return rows;
+  };
+  // Reserve the bounded budget for selected artists before spending any on their circles.
+  // This path must run even when no catalogue page can be opened.
+  for (const a of crit.artists) if (a.own || a.features) await unofficial(a.name);
   for (const a of crit.artists) {
     ports.check?.();
     say(`Reading ${a.name}\u2019s songs`);
@@ -394,7 +435,12 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
       // CUSTOM-ARTIST-001: no artist page opened; their best known songs by name still count as theirs.
       let top: CandidateTrack[] = [];
       try { top = await ports.artistTop(a.name, a.id); } catch { /* counted below */ }
-      if (!top.length) { missed.push(a.name); continue; }
+      if (!top.length) {
+        const found = uploads.get(fold(a.name)) ?? [];
+        if (!found.length) missed.push(a.name);
+        else if (!found.some(open)) queued.push(a.name);
+        continue;
+      }
       view = { name: a.name, songs: top, features: [] };
     }
     const name = view.name || a.name;
@@ -409,13 +455,14 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
     }
     if (a.own) for (const t of songs) pool.push({ track: t, source: 'own', from: name });
     if (a.features) for (const t of view.features) pool.push({ track: t, source: 'feature', from: name });
-    const theirs = [...(a.own ? songs : []), ...(a.features ? view.features : [])];
+    const theirs = [...(a.own ? songs : []), ...(a.features ? view.features : []), ...(uploads.get(fold(a.name)) ?? [])];
     if (theirs.length && !theirs.some(open)) queued.push(name);
     if (a.collaborators) {
       const circle = collaboratorsOf(name, [...view.songs, ...view.features], { min: 1, max: CIRCLE_ARTISTS });
       for (const c of circle) {
         ports.check?.();
         say(`Songs by ${c.name}, who works with ${name}`);
+        await unofficial(c.name);
         try { for (const t of (await ports.artistTop(c.name)).slice(0, CIRCLE_SONGS)) pool.push({ track: t, source: 'collab', from: name }); } catch { missed.push(c.name); }
       }
     }
@@ -423,6 +470,7 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
       for (const s of (view.similar ?? []).slice(0, CIRCLE_ARTISTS)) {
         ports.check?.();
         say(`Songs by ${s.name}, similar to ${name}`);
+        await unofficial(s.name);
         try { for (const t of (await ports.artistTop(s.name, s.id)).slice(0, CIRCLE_SONGS)) pool.push({ track: t, source: 'similar', from: name }); } catch { missed.push(s.name); }
       }
     }
@@ -435,6 +483,7 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
     for (const ask of asks) {
       ports.check?.();
       say(`Searching every platform for ${genreKeyLabel(ask.genre)}`);
+      if (ask.kind === 'artist') await unofficial(ask.term);
       try {
         const who = fold(ask.term);
         for (const t of await ports.search(ask.term, ask.kind)) {
@@ -459,6 +508,7 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
       let near: { name: string; id?: string }[] = [];
       try { near = (await ports.related(ask.term)).slice(0, WIDEN_ARTISTS); } catch { continue; }
       for (const n of near) {
+        await unofficial(n.name);
         try {
           for (const t of (await ports.artistTop(n.name, n.id)).slice(0, WIDEN_SONGS)) pool.push({ track: t, source: crit.genres.length ? 'genre' : 'taste', from: ask.genre, genre: ask.genre });
         } catch { missed.push(n.name); }

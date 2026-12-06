@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from . import audio as A
 from . import engine as E
 from .budget import FOOTPRINT, OverBudget, ensure_room
-from .candidates import SOURCE_LABELS, Job, Pipeline
+from .candidates import PROVIDER_LABEL, SOURCE_LABELS, Job, Pipeline, is_youtube_link
 from .config import DATA_DIR, DEFAULT_ENGINE, LOG_DIR, MODELS_DIR, TRANSFER, WEB_DIST, engine_with_weights
 from .identity import match_recordings
 from .net import BlockedUrl, BudgetExceeded, Cancelled, CancelToken, FetchError, Http, Meter
@@ -375,10 +375,12 @@ def playback_for(c: dict) -> dict:
     links = c.get("links") or {c["provider"]: {"url": c["url"], "id": c["platform_id"]}}
     out = {"open": [], "preview": preview_route(c) if c.get("preview") else None, "embed": None}
     order = ("ytmusic", "deezer", "soundcloud", "spotify")
-    labels = {"ytmusic": "YouTube Music", "deezer": "Deezer", "soundcloud": "SoundCloud", "spotify": "Spotify"}
     for p in order:
         if p in links:
-            out["open"].append({"provider": p, "label": f"Open in {labels[p]}", "url": links[p]["url"]})
+            # SOURCE-LABEL-001: a YouTube-provider link to youtube.com (an upload found there) opens YouTube, not
+            # YouTube Music. TypeScript twin: web/src/engine/shape.ts playbackFor + engine/source-labels.ts.
+            shown = "youtube" if p == "ytmusic" and is_youtube_link(links[p]["url"]) else p
+            out["open"].append({"provider": shown, "label": f"Open in {PROVIDER_LABEL[shown]}", "url": links[p]["url"]})
     if "ytmusic" in links:
         out["embed"] = {"provider": "ytmusic", "url": f"https://www.youtube-nocookie.com/embed/{links['ytmusic']['id']}?autoplay=1&rel=0"}
     elif "soundcloud" in links:

@@ -1,0 +1,45 @@
+/* ICON-ON-WHITE-001 (owner, 2026-12-06): "when icons in the app are clicked and turned to blue ensure inside icon is
+   white". Every icon button that is on takes the one filled look the type filters, stars and tabs already had: the
+   accent fill with a white glyph. The soft tint with a blue glyph is gone. Loaded after every component sheet and
+   before the button contract, so a component's own hover rule cannot turn the glyph blue again. */
+.iconbtn[aria-pressed='true'],
+.quiet-control[aria-pressed='true'],
+.rec__actions .iconbtn[aria-pressed='true'],
+.track__actions .iconbtn[aria-pressed='true'],
+.moodset__lock[data-on='true'],
+.tbtn--mode.is-on {
+  background: var(--accent);
+  background-color: var(--accent);
+  border-color: transparent;
+  box-shadow: none;
+  color: #fff;
+}
+/* A mouse over an on button keeps the white glyph: a component's hover rule may not turn it blue again. */
+@media (hover: hover) {
+  .iconbtn[aria-pressed='true']:hover,
+  .quiet-control[aria-pressed='true']:hover,
+  .moodset__lock[data-on='true']:hover,
+  .tbtn--mode.is-on:hover { background: #1a62bb; border-color: transparent; color: #fff; }
+}
+.tbtn--mode.is-on[data-press]:not(:disabled),
+.iconbtn[aria-pressed='true']:active:not(:disabled) {
+  background: #0058b0;
+  color: #fff;
+}
+/* A disc or badge drawn inside the button (the player's artist heart) is the fill; the button itself stays clear. */
+.artist-heart.artist-heart[aria-pressed='true'] { background: transparent; border-color: transparent; }
+.artist-heart[aria-pressed='true'] .artist-heart__disc { background: var(--accent); color: #fff; }
+/* The glyph inside never keeps a colour of its own. */
+.iconbtn[aria-pressed='true'] svg,
+.quiet-control[aria-pressed='true'] .artist-heart__disc svg,
+.tbtn--mode.is-on svg,
+.typefilter__btn.is-on svg,
+.moodset__lock[data-on='true'] svg {
+  color: #fff;
+  fill: currentColor;
+  stroke: currentColor;
+}
+/* Stroked glyphs keep no fill: a filled outline would be a blob. */
+.iconbtn[aria-pressed='true'] svg.glyph--stroke,
+.moodset__lock[data-on='true'] svg.glyph--stroke { fill: none; }
+.typefilter__btn.is-on svg { fill: none; }

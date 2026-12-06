@@ -96,7 +96,7 @@ describe('find and add by measured sound', () => {
     expect(out.added).toBe(3);
     expect(out.unmeasured).toBe(3);
     expect(out.matches.every((m: { match: number | null; unmeasured?: boolean }) => m.match === null && m.unmeasured === true)).toBe(true);
-    expect(out.reason).toMatch(/No analysed audio.*not compared/);
+    expect(out.reason).toMatch(/No Deezer preview or full recording.*not compared/);
     expect(store.get<Record<string, unknown>>('last_result')?.count).toBe(4);
   });
 });

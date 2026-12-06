@@ -14,7 +14,7 @@ const lists = ['p', 'q'].map(id => ({ id, name: id, items: tracks.map(track => (
 const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>() }));
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => shell.on }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
-  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => null,
+  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => shell.ready.has(t.key), readyUrl: (t: Track) => shell.ready.has(t.key) ? `/fixture/${t.key}` : null,
   sourceHint: () => null,
 } }));

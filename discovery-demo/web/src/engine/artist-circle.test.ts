@@ -30,6 +30,19 @@ describe('frequent collaborators', () => {
     ]);
     expect(c[0]!.titles).toEqual(['One', 'Two', 'Three']);
   });
+  // COLLAB-CREDIT-001 (owner, 2026-12-06): Blaccmass's page named "Collab" as the frequent collaborator, because Deezer
+  // files the artist's own songs under that catch-all credit.
+  it('a catch-all credit such as "Collab" or "Various Artists" is never a collaborator', () => {
+    const rows = [
+      { title: 'Up Now', artists: ['Collab', 'Blaccmass', 'Jet Lee Houdini'] },
+      { title: 'Need Anotha Party (feat. KillBunk & BIGBABYGUCCI)', artists: ['Collab', 'Blaccmass'] },
+      { title: 'Ecstasy (feat. Blaccmass)', artists: ['OneZeno', 'Blaccmass'] },
+      { title: 'Dragon Ball', artists: ['Various Artists', 'Blaccmass'] },
+      { title: 'Mix', artists: ['Unknown', 'Blaccmass'] },
+    ];
+    expect(collaboratorsOf('Blaccmass', rows)).toEqual([]);
+    expect(collaboratorsOf('Blaccmass', rows, { min: 1 }).map((c) => c.name)).toEqual(['Jet Lee Houdini', 'OneZeno']);
+  });
   it('a one-off guest is not "frequent", unless asked for', () => {
     expect(COLLAB_MIN_SONGS).toBe(2);
     expect(collaboratorsOf('Ken Carson', songs).some((x) => x.name === 'Lil Uzi Vert')).toBe(false);

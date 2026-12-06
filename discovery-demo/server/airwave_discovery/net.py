@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import json
 import threading
 import time
 from dataclasses import dataclass, field
@@ -221,6 +222,78 @@ class Http:
             return json.loads(body)
         except ValueError as e:
             raise FetchError("invalid JSON") from e
+
+    def post_json(self, url: str, body: bytes, *, max_bytes: int, meter: Meter | None = None,
+                  category: str = "metadata", token: CancelToken | None = None, retries: int = 2,
+                  headers: dict | None = None, max_redirects: int = 4) -> dict:
+        """POST a JSON request body using the same guarded, metered transport as ``get``."""
+        attempt = 0
+        while True:
+            try:
+                resp, data = self._post_once(
+                    url, body=body, max_bytes=max_bytes, meter=meter, category=category,
+                    token=token, headers=headers, max_redirects=max_redirects,
+                )
+                if resp.status_code >= 400:
+                    raise FetchError(f"HTTP {resp.status_code} from {urlsplit(url).hostname}")
+                try:
+                    value = json.loads(data)
+                except ValueError as e:
+                    raise FetchError("invalid JSON") from e
+                if not isinstance(value, dict):
+                    raise FetchError("invalid JSON object")
+                return value
+            except (httpx.TransportError, _Retryable) as e:
+                attempt += 1
+                if attempt > retries:
+                    raise FetchError(f"{urlsplit(url).hostname}: {e}") from e
+                if token:
+                    token.check()
+                time.sleep(min(4.0, 0.4 * (2 ** (attempt - 1))))
+
+    def _post_once(self, url, *, body, max_bytes, meter, category, token, headers, max_redirects):
+        current = url
+        method = "POST"
+        payload = body
+        for _ in range(max_redirects + 1):
+            if token:
+                token.check()
+            self._hop(current)
+            host = urlsplit(current).hostname or ""
+            PACER.wait(host)
+            cap = max_bytes
+            if meter is not None:
+                cap = min(cap, meter.remaining())
+                if cap <= 0:
+                    raise BudgetExceeded("transfer allowance for this request is used up")
+            with self.client.stream(method, current, content=payload, headers=headers) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        raise FetchError("redirect without location")
+                    current = urljoin(current, loc)
+                    if resp.status_code in (301, 302, 303):
+                        method, payload = "GET", None
+                    continue
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    raise _Retryable(f"HTTP {resp.status_code}")
+                declared = resp.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > cap:
+                    raise BudgetExceeded(f"{host} declared {int(declared)} bytes, over the {cap}-byte cap")
+                buf = bytearray()
+                try:
+                    for chunk in resp.iter_bytes(16_384):
+                        buf += chunk
+                        if token and token.cancelled:
+                            raise Cancelled(token.reason)
+                        if len(buf) > cap or resp.num_bytes_downloaded > cap:
+                            raise BudgetExceeded(f"{host} sent more than the {cap}-byte cap; aborted")
+                finally:
+                    if meter is not None:
+                        meter.add(category, resp.num_bytes_downloaded)
+                resp.final_url = current  # type: ignore[attr-defined]
+                return resp, bytes(buf)
+        raise FetchError("too many redirects")
 
     def resolve_redirects(self, url: str, *, meter: Meter | None = None, token: CancelToken | None = None) -> str:
         """Follow (validated) redirects of a share link without reading the final body beyond 64 KB."""

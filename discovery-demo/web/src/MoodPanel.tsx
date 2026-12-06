@@ -4,7 +4,7 @@ import type { MoodManualState } from './api';
 import { familyIdentity, subIdentity, subShortName } from './engine/genre-identity';
 import { FAMILIES, SUBS } from './engine/genre-table';
 import { MOOD_MANUAL_MAX, moodKeyLabel, normaliseMoodGenres } from './engine/mood-manual';
-import { LockGlyph } from './icons';
+import { LockGlyph, PencilGlyph } from './icons';
 import './custom-discovery.css';
 import './mood-panel.css';
 
@@ -43,10 +43,29 @@ export function moodNote(s: MoodManualState): string {
 const familyName = (name: string) => moodKeyLabel(`family:${FAMILIES.find((f) => f.name === name)?.slug ?? ''}`);
 const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** MOOD-EDIT-001: a shown genre name back to its mood key (the mood listening built carries names only). */
+let byLabel: Map<string, string> | null = null;
+function keyOfLabel(label: string): string | null {
+  if (!byLabel) {
+    byLabel = new Map();
+    for (const f of FAMILIES) byLabel.set(fold(moodKeyLabel(`family:${f.slug}`)), `family:${f.slug}`);
+    for (const s of SUBS) { const k = `sub:${s.key}`; const l = fold(moodKeyLabel(k)); if (!byLabel.has(l)) byLabel.set(l, k); }
+  }
+  return byLabel.get(fold(label)) ?? null;
+}
+
+/** MOOD-EDIT-001: the tags the panel shows, with the key each one stands for (null when it maps to none). */
+export function moodTags(s: MoodManualState): { key: string | null; label: string; color: string | null; mine: boolean }[] {
+  if (s.genres.length) return s.genres.map((g) => ({ key: g.key, label: g.label, color: g.color, mine: true }));
+  return s.leading.map((label) => ({ key: keyOfLabel(label), label, color: subIdentity(label)?.color ?? familyIdentity(label)?.color ?? null, mine: false }));
+}
+
 export function MoodPanel({ state, onPatch, onTurnOn }: Props) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // MOOD-EDIT-001: the pencil turns edit mode on and off; tags can then be taken off one by one, and (unlocked) added.
+  const [editing, setEditing] = useState(false);
   const send = (body: MoodPatchBody) => { setBusy(true); void Promise.resolve(onPatch(body)).catch(() => undefined).finally(() => setBusy(false)); };
 
   if (state && state.following === false) {
@@ -59,40 +78,72 @@ export function MoodPanel({ state, onPatch, onTurnOn }: Props) {
     );
   }
 
-  const chips = state ? (state.genres.length ? state.genres.map((g) => ({ label: g.label, color: g.color, mine: true })) : state.leading.map((label) => ({ label, color: subIdentity(label)?.color ?? familyIdentity(label)?.color ?? null, mine: false }))) : [];
+  const chips = state ? moodTags(state) : [];
+  const keys = chips.flatMap((c) => (c.key ? [c.key] : []));
+  // MOOD-EDIT-001: taking a tag off saves the rest as the mood (the lock is kept); taking the last one off leaves it blank.
+  const remove = (key: string) => {
+    const rest = keys.filter((k) => k !== key);
+    send(rest.length ? { genres: rest } : { genres: [], blank: true });
+  };
+  const canAdd = editing && state != null && !state.locked;
   return (
-    <section className="moodset" aria-labelledby={`${id}-h`} data-mode={state?.mode ?? 'loading'}>
+    <section className="moodset" aria-labelledby={`${id}-h`} data-mode={state?.mode ?? 'loading'} data-editing={editing || undefined}>
       <div className="moodset__head">
         <h3 id={`${id}-h`}>Listening mood</h3>
         {state && <span className={`moodset__badge moodset__badge--${state.blank ? 'blank' : state.mode}`}>{state.locked && <LockGlyph size={12} />}{badge(state)}</span>}
+        {/* MOOD-ICONS-001 (owner, 2026-12-06): "the lock button should just be an icon with a lock and edit listening mood should
+            just be pencil ensure these are both inline". Icons only, side by side on the heading's line, named for screen readers. */}
+        <div className="moodset__tools">
+          <button type="button" className="iconbtn moodset__lock" disabled={!state || busy} data-on={state?.locked || undefined}
+            aria-label={state?.locked ? 'Unlock mood' : 'Lock mood'} title={state?.locked ? 'Unlock mood' : 'Lock mood'} onClick={() => send({ locked: !state?.locked })}>
+            <LockGlyph size={16} open={!state?.locked} />
+          </button>
+          <button type="button" className="iconbtn moodset__edit" disabled={!state} aria-pressed={editing}
+            aria-label="Edit listening mood" title={editing ? 'Done editing' : 'Edit listening mood'} onClick={() => setEditing((e) => !e)}>
+            <PencilGlyph size={16} />
+          </button>
+        </div>
       </div>
-      {chips.length > 0 && (
+      {(chips.length > 0 || canAdd) && (
         <ul className="moodset__chips" aria-label="Current mood">
           {chips.map((c) => (
-            <li key={c.label} className={`gchip${c.mine ? ' is-chosen' : ' gchip--context'}`} style={{ ['--c' as string]: c.color ?? undefined }}>{c.label}</li>
+            <li key={c.label} className={`gchip${c.mine ? ' is-chosen' : ' gchip--context'}`} style={{ ['--c' as string]: c.color ?? undefined }}>
+              {c.label}
+              {editing && c.key && (
+                <button type="button" className="moodset__x" aria-label={`Remove ${c.label}`} disabled={busy} onClick={() => remove(c.key!)}>
+                  <Glyph name="close" size={10} />
+                </button>
+              )}
+            </li>
           ))}
+          {/* MOOD-EDIT-001: unlocked and editing, a + after the last tag adds a genre or subgenre. */}
+          {canAdd && (
+            <li className="moodset__addli">
+              <button type="button" className="gchip moodset__add" aria-label="Add genre or subgenre" aria-haspopup="dialog" aria-expanded={open} disabled={busy} onClick={() => setOpen(true)}>
+                <Glyph name="add" size={12} />
+              </button>
+            </li>
+          )}
         </ul>
       )}
       <p className="moodset__note" aria-live="polite">{state ? moodNote(state) : '\u00a0'}</p>
-      <div className="moodset__actions">
-        <button type="button" className="push moodset__lock" disabled={!state || busy} onClick={() => send({ locked: !state?.locked })}>
-          <LockGlyph size={16} open={!state?.locked} />
-          {state?.locked ? 'Unlock mood' : 'Lock mood'}
-        </button>
-        <button type="button" className="push" disabled={!state || busy} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>Choose genres</button>
-        {state && state.mode !== 'auto' && <button type="button" className="linkbtn moodset__auto" disabled={busy} onClick={() => send({ auto: true })}>Follow my listening</button>}
-      </div>
-      {open && state && <MoodPicker state={state} onClose={() => setOpen(false)} onSave={(body) => { setOpen(false); send(body); }} />}
+      {state && state.mode !== 'auto' && (
+        <div className="moodset__actions">
+          <button type="button" className="linkbtn moodset__auto" disabled={busy} onClick={() => send({ auto: true })}>Follow my listening</button>
+        </div>
+      )}
+      {open && state && <MoodPicker state={state} initial={keys} onClose={() => setOpen(false)} onSave={(body) => { setOpen(false); send(body); }} />}
     </section>
   );
 }
 
-function MoodPicker({ state, onClose, onSave }: { state: MoodManualState; onClose: () => void; onSave: (body: MoodPatchBody) => void }) {
+function MoodPicker({ state, initial, onClose, onSave }: { state: MoodManualState; initial?: string[]; onClose: () => void; onSave: (body: MoodPatchBody) => void }) {
   const heading = useId();
-  const [picked, setPicked] = useState<string[]>(() => state.genres.map((g) => g.key));
+  // MOOD-EDIT-001: opened from the + it starts from the tags shown, so a new genre is added to them, not instead of them.
+  const [picked, setPicked] = useState<string[]>(() => normaliseMoodGenres(initial ?? state.genres.map((g) => g.key)));
   const [lock, setLock] = useState(state.locked);
   const [q, setQ] = useState('');
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(state.genres.filter((g) => g.key.startsWith('sub:')).map((g) => SUBS.find((s) => s.key === g.key.slice(4))?.family ?? '')));
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set((initial ?? state.genres.map((g) => g.key)).filter((k) => k.startsWith('sub:')).map((k) => SUBS.find((s) => s.key === k.slice(4))?.family ?? '')));
   const box = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
   const onCloseRef = useRef(onClose);

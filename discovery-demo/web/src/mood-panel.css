@@ -9,7 +9,24 @@
   min-width: 0;
 }
 .moodset[data-mode='locked'] { border-color: color-mix(in srgb, #0071e3 45%, var(--hair-2, #e9e7e2)); }
-.moodset__head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 24px; }
+.moodset__head { display: flex; align-items: center; justify-content: flex-start; gap: 8px 12px; flex-wrap: wrap; min-height: 24px; }
+/* MOOD-ICONS-001: lock and pencil, icons only, together at the end of the heading's line. */
+.moodset__tools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+.moodset__tools .iconbtn { width: 36px; height: 36px; }
+.moodset__lock[data-on='true'] { color: var(--accent, #0071e3); background: var(--accent-soft, #e6effb); border-color: #b8cff0; }
+.moodset .iconbtn:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+/* MOOD-EDIT-001: in edit mode each tag carries an x, and a + after the last one adds a genre. */
+.moodset__chips .gchip { position: relative; }
+.moodset__x { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin: 0 -4px 0 2px; padding: 0; border: 0; border-radius: 50%;
+  background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; cursor: pointer; }
+@media (hover: hover) {
+  .moodset__x:hover { background: color-mix(in srgb, currentColor 26%, transparent); }
+  .moodset__add:hover:not(:disabled) { border-color: var(--accent, #0071e3); color: var(--accent, #0071e3); }
+}
+.moodset__x:focus-visible, .moodset__add:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+.moodset__addli { display: inline-flex; }
+.moodset__add { justify-content: center; min-width: 34px; border-style: dashed; background: transparent; color: var(--ink-2, #4a4a4a); font: inherit; cursor: pointer; }
+.moodset__add:disabled, .moodset__x:disabled { opacity: 0.45; cursor: default; }
 .moodset__head h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .moodset__badge {
   display: inline-flex;
@@ -57,4 +74,10 @@
   .moodpick__clear { min-height: 44px; min-width: 44px; padding: 0 8px; }
   .moodset__actions .push, .moodset__auto { min-height: 44px; }
   .moodset__actions .push { flex: 1 1 140px; }
+  .moodset__tools .iconbtn { width: 44px; height: 44px; }
+  .moodset__chips { gap: 10px 8px; }
+  /* 44px to press: the x and the + reach past their drawn size. */
+  .moodset__x::after { content: ''; position: absolute; inset: -13px; }
+  .moodset__add { min-height: 34px; min-width: 44px; }
+  .moodset__add::after { content: ''; position: absolute; inset: -5px 0; }
 }

@@ -53,12 +53,16 @@ describe('every source has its own mark and colour (ARTIST-SRC-ICON-001)', () =>
     expect(svg.querySelector('path, circle, g')).not.toBeNull();
   });
 
-  it('reads YouTube Music under either of its ids', () => {
-    for (const id of ['ytmusic', 'youtube']) {
+  it('reads YouTube Music under either of its ids, and YouTube as a source of its own', () => {
+    for (const id of ['ytmusic', 'youtube-music']) {
       const { container, unmount } = render(<SourceMark provider={id} />);
       expect(container.querySelector('rect')?.getAttribute('fill')?.toLowerCase(), id).toBe('#ff0000');
       unmount();
     }
+    // SOURCE-LABEL-001: youtube.com uploads are not YouTube Music, and their mark says so.
+    const { container } = render(<SourceMark provider="youtube" />);
+    expect(container.querySelector('svg')?.getAttribute('data-provider')).toBe('youtube');
+    expect(container.querySelector('rect')?.getAttribute('fill')?.toLowerCase()).not.toBe('#ff0000');
   });
 
   it('still marks a source it has never heard of, with its initials on a neutral tile', () => {

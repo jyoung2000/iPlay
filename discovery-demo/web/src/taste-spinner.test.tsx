@@ -53,11 +53,11 @@ describe('the taste line spinner', () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.taste-spin(\.is-on)? \{\s*animation: none/);
   });
 
-  it('replaces the info dot on the taste line; it follows the player and the queue size', () => {
+  it('the taste line above the queue is gone (TASTE-LINE-OFF-001); the player still reports play and pause', () => {
     const app = src('App.tsx');
-    const line = app.slice(app.indexOf('<p className="note note--taste"'), app.indexOf('{tasteLine}'));
-    expect(line).toMatch(/<TasteSpinner playing=\{songPlaying\} songs=\{queueSongCount\} \/>/);
-    expect(line).not.toMatch(/Glyph name="info"/);
+    // Owner, 2026-12-06, circled "Learned from 1041 songs you played: ...": the line and its spinner are not shown.
+    expect(app).not.toMatch(/note--taste/);
+    expect(app).not.toMatch(/<TasteSpinner/);
     expect(app).toMatch(/onPausedChange=\{\(p\) => setSongPlaying\(!p\)\}/);
     const player = src('Player.tsx');
     expect(player).toMatch(/onPausedChange\?: \(paused: boolean\) => void/);

@@ -18,7 +18,7 @@ import { RowGenres } from './RowGenres';
 import { ArtistCard, namesArtist } from './ArtistLinks';
 import { warmer } from './engine/warm-shell';
 import { namesAlbum } from './engine/album-key';
-import { PROVIDER_LABEL, classNames, fmtDuration, fmtRelease, looksLikeUrl } from './util';
+import { PROVIDER_LABEL, classNames, fmtDuration, fmtRelease, looksLikeUrl, trackSource, trackSourceLabel } from './util';
 import { TypeFilter, toggleType } from './TypeFilter';
 import { Develop, SkeletonList } from './Skeleton';
 import { releaseMatches, songMatches, isAlbumTrack, isByArtist, isFeatureTrack, isSingleRelease, isSingleTrack, namesArtistIn, type ResultType } from './result-types';
@@ -1354,9 +1354,9 @@ export function TrackList({
               {t.warning && <span className="track__warn">{t.warning}</span>}
             </div>
             <span className="track__dur">{fmtDuration(t.duration)}</span>
-            <span className="track__src" title={`From ${PROVIDER_LABEL[t.provider] ?? t.provider}`}>
-              <SourceMark provider={t.provider} size={14} />
-              <span className="track__srcname">{PROVIDER_LABEL[t.provider] ?? t.provider}</span>
+            <span className="track__src" title={`From ${trackSourceLabel(t)}`}>
+              <SourceMark provider={trackSource(t)} size={14} />
+              <span className="track__srcname">{trackSourceLabel(t)}</span>
             </span>
             <span className="track__actions">
               {/*

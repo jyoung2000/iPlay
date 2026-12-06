@@ -3,7 +3,8 @@
 // leave it blank, or hand it back to listening.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { MoodPanel, moodNote } from './MoodPanel';
+import { MoodPanel, moodNote, moodTags } from './MoodPanel';
+import { moodKeyLabel } from './engine/mood-manual';
 import type { MoodManualState } from './api';
 
 afterEach(cleanup);
@@ -31,7 +32,7 @@ describe('seeing the mood', () => {
     expect(screen.queryByRole('list', { name: 'Current mood' })).toBeNull();
     expect(screen.getByText(moodNote(none))).toBeTruthy();
     expect(moodNote(none)).toMatch(/builds as you listen/);
-    expect(btn('Choose genres').disabled).toBe(false);
+    expect(btn('Edit listening mood').disabled).toBe(false);
   });
 
   it('set by hand, locked, and locked blank each say what they are', () => {
@@ -60,7 +61,7 @@ describe('seeing the mood', () => {
 
   it('waits quietly until the engine has answered', () => {
     show(null);
-    expect(btn('Choose genres').disabled).toBe(true);
+    expect(btn('Edit listening mood').disabled).toBe(true);
     expect(btn('Lock mood').disabled).toBe(true);
   });
 });
@@ -93,7 +94,8 @@ describe('locking and unlocking', () => {
 });
 
 describe('choosing genres', () => {
-  const open = (s: MoodManualState) => { const p = show(s); fireEvent.click(btn('Choose genres')); return p; };
+  // MOOD-EDIT-001: the genre list opens from the + after the last tag, in edit mode, while the mood is unlocked.
+  const open = (s: MoodManualState) => { const p = show(s); fireEvent.click(btn('Edit listening mood')); fireEvent.click(btn('Add genre or subgenre')); return p; };
 
   it('opens a dialog with every family; a family opens to its subgenres', () => {
     open(auto);
@@ -105,7 +107,7 @@ describe('choosing genres', () => {
   });
 
   it('saves the families and subgenres picked, with the lock when asked for', () => {
-    const p = open(auto);
+    const p = open(none);
     const dlg = screen.getByRole('dialog');
     fireEvent.click(within(dlg).getByRole('checkbox', { name: 'Rock' }));
     fireEvent.change(within(dlg).getByRole('searchbox', { name: 'Search genres or subgenres' }), { target: { value: 'neo-soul' } });
@@ -117,14 +119,14 @@ describe('choosing genres', () => {
   });
 
   it('starts from what is set, and saving with nothing chosen saves a blank mood', () => {
-    const p = open(locked);
+    const p = open(set);
     const dlg = screen.getByRole('dialog');
     expect((within(dlg).getByRole('checkbox', { name: 'Rock' }) as HTMLInputElement).checked).toBe(true);
-    expect((within(dlg).getByRole('checkbox', { name: /Lock this mood/ }) as HTMLInputElement).checked).toBe(true);
+    expect((within(dlg).getByRole('checkbox', { name: /Lock this mood/ }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(dlg).getByRole('button', { name: 'Clear all' }));
     expect(within(dlg).getByText(/Nothing chosen: a blank mood/)).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save blank mood' }));
-    expect(p).toHaveBeenLastCalledWith({ genres: [], blank: true, locked: true });
+    expect(p).toHaveBeenLastCalledWith({ genres: [], blank: true, locked: false });
   });
 
   it('a whole family ticks and holds its subgenres; search finds a subgenre by name', () => {
@@ -139,14 +141,14 @@ describe('choosing genres', () => {
   });
 
   it('a chosen genre is a button that takes it off again', () => {
-    const p = open(locked);
+    const p = open(set);
     const dlg = screen.getByRole('dialog');
     fireEvent.click(within(dlg).getByRole('checkbox', { name: 'Pop' }));
     const chosen = within(dlg).getByRole('list', { name: 'Chosen genres' });
     expect(within(chosen).getAllByRole('button').map((b) => b.textContent)).toEqual(['Rock', 'Pop']);
     fireEvent.click(within(chosen).getByRole('button', { name: 'Remove Rock' }));
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save mood' }));
-    expect(p).toHaveBeenLastCalledWith({ genres: ['family:pop'], locked: true });
+    expect(p).toHaveBeenLastCalledWith({ genres: ['family:pop'], locked: false });
   });
 
   it('Cancel and Escape change nothing', () => {
@@ -154,14 +156,14 @@ describe('choosing genres', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox', { name: 'Rock' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(btn('Choose genres'));
+    fireEvent.click(btn('Add genre or subgenre'));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(p).not.toHaveBeenCalled();
   });
 
   it('no more than twelve can be chosen', () => {
-    open(auto);
+    open(none);
     const dlg = screen.getByRole('dialog');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Show Rock subgenres' }));
     fireEvent.click(within(dlg).getByRole('button', { name: 'Show Pop subgenres' }));
@@ -170,5 +172,95 @@ describe('choosing genres', () => {
     expect(boxes().filter((c) => c.checked).length).toBe(12);
     expect(boxes().filter((c) => !c.checked).every((c) => c.disabled)).toBe(true);
     expect(within(dlg).getByText(/12 of 12/)).toBeTruthy();
+  });
+});
+
+// MOOD-ICONS-001 / MOOD-EDIT-001 (owner, 2026-12-06): "the lock button should just be an icon with a lock and edit listening
+// mood should just be pencil ensure these are both inline. also in edit mode for listening mood the user should be able to
+// invidiualy remove listening genres / subgenre tags and when listening mood unlocked and edit mode add a plus to the last tag".
+describe('lock and edit are icons on the heading line', () => {
+  it('both are icon buttons with no printed words, side by side in the heading row', () => {
+    const { container } = render(<MoodPanel state={auto} onPatch={vi.fn(async () => undefined)} />);
+    const tools = container.querySelector('.moodset__head > .moodset__tools')!;
+    const buttons = [...tools.querySelectorAll('button')];
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Lock mood', 'Edit listening mood']);
+    for (const b of buttons) {
+      expect(b.textContent?.trim()).toBe('');
+      expect(b.querySelector('svg')).toBeTruthy();
+      expect(b.className).toMatch(/\biconbtn\b/);
+    }
+    expect(screen.queryByRole('button', { name: 'Choose genres' })).toBeNull();
+  });
+
+  it('the pencil switches edit mode on and off', () => {
+    show(set);
+    expect(btn('Edit listening mood').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Remove Rock' })).toBeNull();
+    fireEvent.click(btn('Edit listening mood'));
+    expect(btn('Edit listening mood').getAttribute('aria-pressed')).toBe('true');
+    expect(btn('Remove Rock')).toBeTruthy();
+    fireEvent.click(btn('Edit listening mood'));
+    expect(screen.queryByRole('button', { name: 'Remove Rock' })).toBeNull();
+  });
+});
+
+describe('edit mode', () => {
+  const two: MoodManualState = { ...set, genres: [{ key: 'family:rock', label: 'Rock', color: '#c00' }, { key: 'sub:neo-soul', label: 'Neo-soul', color: '#0a0' }], leading: ['Rock'] };
+  const edit = (s: MoodManualState) => { const p = show(s); fireEvent.click(btn('Edit listening mood')); return p; };
+
+  it('takes one genre or subgenre off at a time and keeps the rest (and the lock)', () => {
+    const p = edit(two);
+    fireEvent.click(btn('Remove Neo-soul'));
+    expect(p).toHaveBeenLastCalledWith({ genres: ['family:rock'] });
+    cleanup();
+    const q = edit({ ...two, mode: 'locked', locked: true });
+    fireEvent.click(btn('Remove Rock'));
+    expect(q).toHaveBeenLastCalledWith({ genres: ['sub:neo-soul'] });
+  });
+
+  it('taking the last tag off leaves a blank mood', () => {
+    const p = edit(set);
+    fireEvent.click(btn('Remove Rock'));
+    expect(p).toHaveBeenLastCalledWith({ genres: [], blank: true });
+  });
+
+  it('a tag from the mood listening built can be taken off too: the others become the mood', () => {
+    const p = edit(auto);
+    expect(moodTags(auto).every((t) => t.key)).toBe(true);
+    fireEvent.click(btn('Remove Hip-hop'));
+    const body = (p.mock.lastCall as unknown[])[0] as { genres: string[] };
+    expect(body.genres.map(moodKeyLabel)).toEqual(['Jazz-hop']);
+  });
+
+  it('a + after the last tag only while unlocked and editing', () => {
+    edit(two);
+    const items = within(screen.getByRole('list', { name: 'Current mood' })).getAllByRole('listitem');
+    expect(within(items.at(-1)!).getByRole('button', { name: 'Add genre or subgenre' })).toBeTruthy();
+    cleanup();
+    edit({ ...two, mode: 'locked', locked: true });
+    expect(screen.queryByRole('button', { name: 'Add genre or subgenre' })).toBeNull();
+    expect(btn('Remove Rock')).toBeTruthy();
+    cleanup();
+    show(two);
+    expect(screen.queryByRole('button', { name: 'Add genre or subgenre' })).toBeNull();
+  });
+
+  it('the + adds to the tags shown, including the ones listening built', () => {
+    const p = edit(auto);
+    fireEvent.click(btn('Add genre or subgenre'));
+    const dlg = screen.getByRole('dialog');
+    const chosen = within(dlg).getByRole('list', { name: 'Chosen genres' });
+    expect(within(chosen).getAllByRole('button').map((b) => b.textContent)).toEqual(['Hip-hop', 'Jazz-hop']);
+    fireEvent.click(within(dlg).getByRole('checkbox', { name: 'Rock' }));
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save mood' }));
+    const body = (p.mock.lastCall as unknown[])[0] as { genres: string[] };
+    expect(body.genres.map(moodKeyLabel)).toEqual(['Hip-hop', 'Jazz-hop', 'Rock']);
+  });
+
+  it('with no mood yet, editing shows just the +', () => {
+    edit(none);
+    const items = within(screen.getByRole('list', { name: 'Current mood' })).getAllByRole('listitem');
+    expect(items).toHaveLength(1);
+    expect(within(items[0]!).getByRole('button', { name: 'Add genre or subgenre' })).toBeTruthy();
   });
 });

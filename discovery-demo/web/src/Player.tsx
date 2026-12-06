@@ -39,7 +39,7 @@ import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
 import { PreviewMixer } from './engine/preview-mixer';
 import { onYtSignInChanged } from './engine/yt-sign-in';
-import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
+import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
 
 export interface Playing {
   track: Track;
@@ -1344,7 +1344,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // FOLDER-IMPORT-PLAY-001: an imported file has no service page to open; an "imported ↗" link was noise.
   // PLAYER-ONE-SOURCE-001: one platform at a time, cycling through every one the song is on.
   const openLinks = playing && !t?.url?.startsWith('imported:') && (
-    <OpenLinkCycle links={playing.playback.open.length ? playing.playback.open : t?.url ? [{ provider: t.provider, label: `Open in ${PROVIDER_LABEL[t.provider] ?? t.provider}`, url: t.url }] : []} />
+    <OpenLinkCycle links={playing.playback.open.length ? playing.playback.open : t?.url ? [{ provider: trackSource(t), label: `Open in ${trackSourceLabel(t)}`, url: t.url }] : []} />
   );
 
   const syncPlayback = () => queueMicrotask(() => {

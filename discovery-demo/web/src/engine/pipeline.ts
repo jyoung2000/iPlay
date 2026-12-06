@@ -274,7 +274,8 @@ export class Pipeline {
         for (const q of unofficialQueries(s as never)) {
           add('ytmusic-unofficial', s, async () => {
             job.token.check();
-            const found = (await this.ytm.searchVideos(q, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+            // UNOFFICIAL-YT-001: youtube.com's own search, where the fan uploads are.
+            const found = (await this.ytm.searchYouTube(q, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
             // A user upload is not the catalogue's song, so it is asked for as a song deliberately:
             // the queue and the player would drop a `video`. Its own id is kept, so selecting it
             // plays that exact upload and never the original it was made from.
@@ -291,7 +292,7 @@ export class Pipeline {
       for (const ask of unofficialArtistQueries(seeds as never)) {
         add('ytmusic-unofficial', ask.seed as Dict, async () => {
           job.token.check();
-          const found = (await this.ytm.searchVideos(ask.query, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+          const found = (await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
           const keep = found
             .filter((t) => isUnofficialCandidate(t, seeds as never))
             .map((t) => ({ ...t, kind: 'song', unofficial: true }));

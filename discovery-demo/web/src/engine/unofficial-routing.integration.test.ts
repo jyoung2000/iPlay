@@ -1,0 +1,83 @@
+/** UNOFFICIAL-YT-001: the persisted checkbox reaches real jobs and their output, not just a search helper.
+ * Only HTTP responses are fixtures; parsing, gathering, filtering, ranking and queue serialization are production code. */
+import { describe, expect, it } from 'vitest';
+import { LocalApi } from './local-api';
+import { MemoryBackend, Store } from './store';
+import type { HttpPort } from './net';
+import type { Dict } from './shape';
+
+const seed = { key: 'lil uzi vert|just wanna rock|', title: 'Just Wanna Rock', artists: ['Lil Uzi Vert'], artist: 'Lil Uzi Vert', provider: 'ytmusic', platform_id: 'seed0000001', duration: 180, kind: 'song', tags: [] };
+const id = 'remix000001';
+const video = (videoId: string, title: string) => ({ videoRenderer: {
+  videoId, title: { runs: [{ text: title }] }, ownerText: { runs: [{ text: 'blaccmass' }] }, lengthText: { simpleText: '3:00' },
+  thumbnail: { thumbnails: [{ url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` }] },
+} });
+function transport(asks: string[]): HttpPort {
+  const json = (o: unknown) => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(o)) });
+  return {
+    async delay() {},
+    async request(req) {
+      const u = new URL(req.url);
+      if (u.hostname === 'www.youtube.com' && u.pathname === '/youtubei/v1/search') {
+        const body = JSON.parse(req.body!);
+        expect(body.context.client.clientName).toBe('WEB');
+        asks.push(body.query);
+        return json({ contents: [video(id, 'Lil Uzi Vert - Just Wanna Rock (Blaccmass Remix)'), video('wrong000001', 'Unrelated Artist - Other Song (Remix)'), video('orig0000001', 'Lil Uzi Vert - Just Wanna Rock (Official Music Video)')] });
+      }
+      // No catalogue contains the fan upload: a music.youtube.com search cannot make this test pass.
+      return json({ data: [], contents: [] });
+    },
+  };
+}
+async function fixture(enabled: boolean) {
+  const store = await Store.open(new MemoryBackend());
+  const asks: string[] = [];
+  const api = new LocalApi({ store, port: transport(asks), encoder: null, spotifySearch: () => async () => [] });
+  await api.handle('PUT', '/api/settings', { include_unofficial: enabled, audio: false, queue_size: 5 });
+  await store.setSeeds([seed]);
+  return { store, api, asks };
+}
+async function finish(api: LocalApi, route: string, body: Dict) {
+  const start = await api.handle('POST', route, body);
+  expect(start.status).toBe(200);
+  const job = (start.body as Dict)['job'];
+  expect(job).toBeTruthy();
+  for (let i = 0; i < 1000; i++) {
+    const state = (await api.handle('GET', `/api/jobs/${job}`)).body as Dict;
+    if (state['done']) { expect(state['error']).toBeFalsy(); return state; }
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error('Job did not finish');
+}
+function uploads(store: Store) {
+  return ((store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]).map((r) => r.track).filter((t) => t['unofficial']);
+}
+
+describe('checkbox → youtube.com → discovery/recommendation queue', () => {
+  for (const mode of ['manual', 'active', 'queue', 'custom'] as const) {
+    for (const enabled of [false, true]) it(`${mode}: checkbox ${enabled ? 'on admits a YouTube-only remix' : 'off performs no unofficial search'}`, { timeout: 30_000 }, async () => {
+      const { store, api, asks } = await fixture(enabled);
+      if (mode === 'active' || mode === 'queue') await store.put('last_result', { phase: 'final', items: [{ track: seed }], count: 1 });
+      const route = mode === 'active' ? '/api/recommend/active' : mode === 'custom' ? '/api/discover/custom' : '/api/recommend';
+      const body = mode === 'active' ? { current_key: seed.key } : mode === 'queue' ? { trigger: 'queue', current_key: seed.key, played: [seed.key], dry: true } : mode === 'custom' ? { criteria: { artists: [{ name: 'Lil Uzi Vert', own: true }], count: 5 } } : {};
+      await finish(api, route, body);
+      if (!enabled) { expect(asks).toEqual([]); expect(uploads(store)).toEqual([]); return; }
+      expect(asks).toContain('Lil Uzi Vert unreleased');
+      const found = uploads(store);
+      expect(found.map((t) => t['platform_id'])).toEqual([id]);
+      expect(found[0]).toMatchObject({ kind: 'song', provider: 'ytmusic', url: `https://www.youtube.com/watch?v=${id}`, artists: ['blaccmass'] });
+      const resolve = await api.handle('POST', '/api/full-song', { track: found[0] });
+      expect(resolve.body).toMatchObject({ id, source: 'own' });
+    });
+  }
+  for (const enabled of [false, true]) it(`Find similar forwards checkbox ${enabled} and labels unmeasured results honestly`, { timeout: 30_000 }, async () => {
+    const { api, asks, store } = await fixture(enabled);
+    await api.handle('PUT', '/api/settings', { audio: true });
+    await finish(api, '/api/similar', { track: seed });
+    expect(asks.length > 0).toBe(enabled);
+    // SIMILAR-MIN-001 permits related fallback songs, but never claims a measured audio match.
+    const rows = (store.get<Dict>('last_result')?.['items'] ?? []) as Dict[];
+    expect(rows).toHaveLength(enabled ? 1 : 0);
+    if (enabled) expect(rows[0]).toMatchObject({ sound_unmeasured: true, sound_match: null, track: { platform_id: id } });
+  });
+});

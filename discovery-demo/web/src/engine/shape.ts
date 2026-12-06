@@ -2,7 +2,9 @@
  * How a track leaves the engine for the UI (port of app.py: TRACK_FIELDS, clean_track, preview_route,
  * playback_for). Kept apart from the pipeline so the queue and the routes share one definition.
  */
-import type { Playback } from '../api';
+import type { Playback, ProviderId } from '../api';
+import { isYouTubeLink, providerLabel } from './source-labels';
+export { SOURCE_LABELS } from './source-labels';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Dict = Record<string, any>;
@@ -11,22 +13,6 @@ export const TRACK_FIELDS = [
   'id', 'provider', 'platform_id', 'key', 'title', 'artists', 'artist', 'album', 'version', 'versions', 'duration', 'artwork', 'url',
   'radio_station', 'isrc', 'release', 'tags', 'preview', 'explicit', 'bpm', 'kind', 'warning', 'incomplete', 'embed_url', 'artist_ids', 'album_id', 'unofficial',
 ] as const;
-
-export const SOURCE_LABELS: Record<string, string> = {
-  'apple-search': 'Apple Music · search',
-  'spotify-search': 'Spotify · search',
-  'ytmusic-related': 'YouTube Music · You might also like',
-  'ytmusic-radio': 'YouTube Music · radio',
-  'ytmusic-similar-artists': 'YouTube Music · similar artists',
-  'deezer-artist-radio': 'Deezer · artist radio',
-  'deezer-related-artists': 'Deezer · related artists',
-  'deezer-artist-top': 'Deezer · artist top tracks',
-  'deezer-recent': 'Deezer · recent releases',
-  'deezer-genre-chart': 'Deezer · genre chart (exploration)',
-  'soundcloud-recommended': 'SoundCloud · recommended',
-  'ytmusic-unofficial': 'YouTube · unreleased, remixes and mashups',
-  'ytmusic-mashup-channel': 'YouTube · mashup producers',
-};
 
 export const PREVIEW_ROUTE = '/api/preview/deezer/';
 
@@ -47,14 +33,16 @@ export function cleanTrack(t: Dict): Dict {
   return out;
 }
 
-const LABELS: Record<string, string> = { ytmusic: 'YouTube Music', deezer: 'Deezer', soundcloud: 'SoundCloud', spotify: 'Spotify', apple: 'Apple Music' };
 const ORDER = ['ytmusic', 'deezer', 'soundcloud', 'spotify', 'apple'] as const;
 
 export function playbackFor(c: Dict): Playback {
   const links: Dict = c['links'] || { [c['provider']]: { url: c['url'], id: c['platform_id'] } };
   const out: Playback = { open: [], preview: c['preview'] ? previewRoute(c) : null, embed: null };
   for (const p of ORDER) {
-    if (p in links) out.open.push({ provider: p, label: `Open in ${LABELS[p]}`, url: links[p].url });
+    if (!(p in links)) continue;
+    // SOURCE-LABEL-001: a YouTube-provider link to youtube.com (an upload found there) opens YouTube, not YouTube Music.
+    const shown: ProviderId = p === 'ytmusic' && isYouTubeLink(links[p].url) ? 'youtube' : p;
+    out.open.push({ provider: shown, label: `Open in ${providerLabel(shown)}`, url: links[p].url });
   }
   if ('ytmusic' in links) {
     out.embed = { provider: 'ytmusic', url: `https://www.youtube-nocookie.com/embed/${links['ytmusic'].id}?autoplay=1&rel=0` };

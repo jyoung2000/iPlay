@@ -49,6 +49,8 @@ NOT_MUSIC = re.compile(
 _MARKER_WORDS = re.compile(r"\b(unreleased|leak(?:ed|s)?|snippet|og version|mashup|remix(?:ed|es)?|rmx)\b", re.I)
 _REMIX_WORDS = re.compile(r"\b(remix(?:ed|es)?|rmx)\b", re.I)
 _LEAK_WORDS = re.compile(r"\b(unreleased|leak(?:ed|s)?|snippet|og version)\b", re.I)
+# Match the TypeScript official upload exclusion, except when the title/channel carries a marker.
+_OFFICIAL_UPLOAD = re.compile(r"\bofficial\s+(music\s+)?(video|audio|visuali[sz]er|lyric\s+video|hd\s+video)\b|\(official\)|\[official\]", re.I)
 # A version tag such as V2, V3, V4 - how a leak producer labels the cut that follows the first.
 _VERSION_TAG = re.compile(r"\bv[2-9]\d*\b", re.I)
 # An "A x B" two-song blend: a lone x or multiplication sign between two words, or a "vs".
@@ -161,6 +163,15 @@ def _marker_of(text: str) -> str | None:
     return None
 
 
+def _official_title_has_marker(track: dict) -> bool:
+    """Check for an actual marker without reading artist/title separator as an A x B blend."""
+    title = str(track.get("title") or "")
+    separator_match = re.search(r"\s[-\u2013\u2014]\s", title)
+    marker_title = title[separator_match.end():] if separator_match else title
+    marker_text = " ".join([marker_title, *(str(a) for a in (track.get("artists") or []))])
+    return _marker_of(" " + " ".join(_words(marker_text)) + " ") is not None
+
+
 def unofficial_relation(track: dict, seed: dict) -> str | None:
     """How a video relates to one starting song, or None when it does not. "seed" marks the original
     recording again (drop it); "variant" a different rendition of the same song (a remix, mashup or
@@ -214,6 +225,8 @@ def is_unofficial_candidate(track: dict, seeds: list[dict]) -> bool:
         return False
     if NOT_MUSIC.search(title):
         return False
+    if _OFFICIAL_UPLOAD.search(title) and not _official_title_has_marker(track):
+        return False
     # A live or otherwise non-studio rendition is a different performance, never the recording the
     # listener asked for. parse_title reuses the same version vocabulary.
     if "live" in parse_title(title, track.get("version") or "").versions:
@@ -222,3 +235,27 @@ def is_unofficial_candidate(track: dict, seeds: list[dict]) -> bool:
     if isinstance(dur, (int, float)) and dur > 0 and not (45 <= dur <= 20 * 60):
         return False
     return any(unofficial_relation(track, seed) is not None for seed in seeds)
+
+
+def is_unofficial_channel_upload(track: dict, seeds: list[dict]) -> bool:
+    """Whether a mashup-channel upload relates to a seed, with the same official-title guard."""
+    title = str(track.get("title") or "").strip()
+    artists = [str(a) for a in (track.get("artists") or []) if str(a)]
+    if not title or not artists or NOT_MUSIC.search(title):
+        return False
+    if _OFFICIAL_UPLOAD.search(title) and not _official_title_has_marker(track):
+        return False
+    if "live" in parse_title(title, track.get("version") or "").versions:
+        return False
+    dur = track.get("duration")
+    if isinstance(dur, (int, float)) and dur > 0 and not (45 <= dur <= 20 * 60):
+        return False
+    hay, hay_text = _upload_hay(track)
+    for seed in seeds:
+        if match_recordings(seed, track).verdict == "different":
+            if _names_artist(hay_text, _seed_artist_set(seed)):
+                return True
+            wanted = title_words(seed.get("title", ""), seed.get("version") or "")
+            if wanted and all(word in hay for word in wanted):
+                return True
+    return False

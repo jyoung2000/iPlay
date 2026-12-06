@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type Profile } from './api';
-import { PROVIDER_LABEL, classNames, fmtBytes } from './util';
+import { CardIcon, PROFILE_SECTIONS, ProfileFilter, SECTION_LABEL, matchesQuery, toggleSection, type ProfileSection } from './ProfileFilter';
+import { favArtistsStore } from './fav-artists-store';
+import { classNames, fmtBytes, ledgerLabel } from './util';
 import { TastePicker, type TrailPoint } from './TastePicker';
 import { familyName, placeGenre, placeSong } from './taste-map';
 import { Art } from './Art';
@@ -104,6 +107,11 @@ export function ProfileView() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  // PROFILE-FILTER-001: the search bar's words and the icon row's chosen kinds. Nothing chosen shows everything.
+  const [q, setQ] = useState('');
+  const [sections, setSections] = useState<ReadonlySet<ProfileSection>>(() => new Set());
+  const show = (s: ProfileSection) => sections.size === 0 || sections.has(s);
+  const starred = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
   // ALGO-MANAGER-001: the same active algorithm Settings shows; its numbers drive the formula below.
   const algs = useAlgorithms(null);
   const alg = algs.active;
@@ -118,15 +126,27 @@ export function ProfileView() {
       .then(setP, (e: Error) => setErr(e.message))
       .finally(() => setBusy(false));
   };
-  useEffect(load, []);
-  const manager = <AlgorithmManager state={algs} onChanged={load} />;
+  // PROFILE-FRESH-001 (owner, 2026-12-06, "why is the refresh button on the profile tab"): there is none. The tab reads
+  // the profile when it opens and again whenever the app comes back to the front, so what it shows is current.
+  useEffect(() => {
+    load();
+    const again = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('focus', again);
+    return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again); };
+  }, []);
+  const filter = <ProfileFilter query={q} onQuery={setQ} selected={sections} onToggle={(s) => setSections((cur) => toggleSection(cur, s))} />;
+  // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
+  const algorithmMatches = matchesQuery(q, 'algorithm', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
+  const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} /> : null;
 
   if (!p) {
     return (
       <div className="profile">
+        {filter}
         {manager}
-        <section className="card">
-          <h2>Your profile</h2>
+        <section className="card" aria-labelledby="pf-h">
+          <div className="card__head"><CardIcon section="activity" /><h2 id="pf-h">Your profile</h2></div>
           {err ? <p className="state state--bad">{err}</p> : <p className="state">Loading what the recommender knows…</p>}
         </section>
       </div>
@@ -190,6 +210,50 @@ export function ProfileView() {
   const sMax = Math.max(0.01, ...p.songs.map((s) => Math.abs(s.score)));
   const run = p.last_run;
 
+  // PROFILE-FILTER-001: what each card has left once the typed words and the chosen kinds apply.
+  const tiles = ([
+    ['Starting songs', p.seeds.length],
+    ['Events recorded', t.events],
+    ['Songs played', t.songs_played],
+    ['Heard on radio', t.radio_listens ?? 0],
+    ['Listening time', fmtListen(t.listened_sec)],
+    ['Artists heard', t.artists],
+    ['Shown in lists', `${t.impressions.shown}`],
+    ['Songs analysed by sound', t.vectors],
+    ['Excluded or hidden', p.excluded + p.hidden],
+  ] as const).filter(([k]) => matchesQuery(q, k));
+  const kinds = Object.entries(KIND_LABEL).filter(([, l]) => matchesQuery(q, l));
+  const summaryShown = show('activity') && (tiles.length > 0 || kinds.length > 0 || matchesQuery(q, 'your profile', 'events', 'songs shown'));
+  const genresShown = p.taste.genres.filter((g) => matchesQuery(q, g.label, g.name));
+  const tasteShown = show('taste') && (!q || genresShown.length > 0 || matchesQuery(q, 'listening taste', 'tempo', 'bpm'));
+  const playedShown = playedOldestFirst.filter((s) => matchesQuery(q, s.title, s.artist, ...s.genres));
+  const mapShown = show('taste') && (!q || playedShown.length > 0 || matchesQuery(q, 'taste map'));
+  const starredShown = starred.filter((a) => matchesQuery(q, a.name));
+  const favShown = show('artists') && (!q || starredShown.length > 0 || matchesQuery(q, 'your artists', 'starred'));
+  const artistsShown = show('artists') ? p.artists.filter((a) => matchesQuery(q, a.name)).slice(0, 20) : [];
+  const albumsShown = show('albums') ? albums.filter((a) => matchesQuery(q, a.name, a.artist)).slice(0, 12) : [];
+  const songsShown = show('songs') ? p.songs.filter((s) => matchesQuery(q, s.title, s.artist)).slice(0, 25) : [];
+  const formulaRows = PARAM_FIELDS.filter((f) => matchesQuery(q, f.label, f.meaning));
+  const formulaShown = show('algorithm') && (!q || formulaRows.length > 0 || matchesQuery(q, 'recommendation formula', alg.name));
+  const weightsShown = p.algorithm.weights.filter((w) => matchesQuery(q, ...(FACTOR_TEXT[w.factor] ?? [w.factor, ''])));
+  const scoredShown = show('algorithm') && (!q || weightsShown.length > 0 || matchesQuery(q, 'how songs are scored', ...Object.values(LIMIT_LABEL), ...Object.values(TIER_LABEL)));
+  const seedsShown = p.seeds.filter((s) => matchesQuery(q, s.title, s.artist, ...s.genres));
+  const runShown = show('algorithm') && (!q || matchesQuery(q, 'last discovery run', ...Object.values(TIER_LABEL), ...Object.values(TIMING_LABEL)));
+  const recentShown = p.recent.filter((e) => matchesQuery(q, e.title, e.artist, KIND_LABEL[e.kind] ?? e.kind));
+  const activityShown = show('activity') && (!q || recentShown.length > 0 || matchesQuery(q, 'recent activity'));
+  const rawShown = show('activity') && (!q || matchesQuery(q, 'raw data', 'json'));
+  const kindShown: Record<ProfileSection, boolean> = {
+    taste: tasteShown || mapShown,
+    artists: favShown || artistsShown.length > 0,
+    albums: albumsShown.length > 0,
+    songs: songsShown.length > 0 || (show('songs') && seedsShown.length > 0),
+    algorithm: manager !== null || formulaShown || scoredShown || runShown,
+    activity: summaryShown || activityShown || rawShown,
+  };
+  const anyShown = PROFILE_SECTIONS.some((k) => kindShown[k]);
+  // PROFILE-EMPTY-001 (owner: "the album button doesnt load anything"): a chosen kind with nothing to show says why.
+  const emptyKinds = q ? [] : PROFILE_SECTIONS.filter((k) => sections.has(k) && !kindShown[k]);
+
   const copy = () => {
     const text = JSON.stringify(p, null, 2);
     const done = (ok: boolean) => {
@@ -224,68 +288,68 @@ export function ProfileView() {
 
   return (
     <div className="profile">
+      {filter}
       {manager}
+      {!anyShown && q && <p className="pfilter__none" role="status">Nothing in your profile matches “{q}”.</p>}
+      {emptyKinds.map((k) => (
+        <section className="card" key={k} aria-labelledby={`pf-empty-${k}`}>
+          <div className="card__head"><CardIcon section={k} /><h2 id={`pf-empty-${k}`}>{SECTION_LABEL[k].name}</h2></div>
+          <p className="note" role="status">{SECTION_LABEL[k].empty}</p>
+        </section>
+      ))}
+      {summaryShown && (
       <section className="card" aria-labelledby="pf-h">
         <div className="card__head">
-          <h2 id="pf-h">Your profile</h2>
-          <button className="push" type="button" onClick={load} disabled={busy}>
-            {busy ? 'Refreshing…' : 'Refresh'}
-          </button>
+          <CardIcon section="activity" /><h2 id="pf-h">Your profile</h2>
+          <span className="note">On this device only</span>
         </div>
-        <p className="note">
-          Everything the recommender has recorded on this device, what it learned from it, and how it is set to use it. Nothing here leaves the device.
-        </p>
+        {tiles.length > 0 && (
         <div className="tiles" role="list" aria-label="What is tracked">
-          {(
-            [
-              ['Starting songs', p.seeds.length],
-              ['Events recorded', t.events],
-              ['Songs played', t.songs_played],
-              ['Heard on radio', t.radio_listens ?? 0],
-              ['Listening time', fmtListen(t.listened_sec)],
-              ['Artists heard', t.artists],
-              ['Shown in lists', `${t.impressions.shown}`],
-              ['Songs analysed by sound', t.vectors],
-              ['Excluded or hidden', p.excluded + p.hidden],
-            ] as const
-          ).map(([k, v]) => (
+          {tiles.map(([k, v]) => (
             <div className="tile" role="listitem" key={k}>
               <span className="tile__v">{v}</span>
               <span className="tile__k">{k}</span>
             </div>
           ))}
         </div>
+        )}
         <dl className="kv">
-          {Object.entries(KIND_LABEL).map(([k, l]) => (
+          {kinds.map(([k, l]) => (
             <div key={k}>
               <dt>{l}</dt>
               <dd>{t.counts[k] ?? 0}</dd>
             </div>
           ))}
-          <div>
-            <dt>First event</dt>
-            <dd>{fmtWhen(t.first)}</dd>
-          </div>
-          <div>
-            <dt>Latest event</dt>
-            <dd>{fmtWhen(t.last)}</dd>
-          </div>
-          <div>
-            <dt>Songs shown (last {t.impressions.window_days} days)</dt>
-            <dd>{t.impressions.songs}</dd>
-          </div>
+          {!q && (
+            <>
+              <div>
+                <dt>First event</dt>
+                <dd>{fmtWhen(t.first)}</dd>
+              </div>
+              <div>
+                <dt>Latest event</dt>
+                <dd>{fmtWhen(t.last)}</dd>
+              </div>
+              <div>
+                <dt>Songs shown (last {t.impressions.window_days} days)</dt>
+                <dd>{t.impressions.songs}</dd>
+              </div>
+            </>
+          )}
         </dl>
       </section>
+      )}
 
+      {tasteShown && (
       <section className="card" aria-labelledby="pf-taste">
-        <h2 id="pf-taste">Listening taste</h2>
+        <div className="card__head">
+          <CardIcon section="taste" /><h2 id="pf-taste">Listening taste</h2>
+          {p.taste.events > 0 && <span className="note">{p.taste.events} {p.taste.events === 1 ? 'event' : 'events'} · {p.taste.positives} kept · {p.taste.negatives} skipped</span>}
+        </div>
         {p.taste.events === 0 ? (
-          <p className="note">Nothing learned yet. Play songs from a discovery list: finishing one, skipping one, liking or saving one all teach it.</p>
+          <p className="note">Nothing learned yet. Finishing, skipping, liking or saving a song all teach it.</p>
         ) : (
           <>
-            <p className="note">
-              Learned from {p.taste.events} {p.taste.events === 1 ? 'event' : 'events'} ({p.taste.positives} kept, {p.taste.negatives} turned away). Recent listening counts more.
-            </p>
             <dl className="kv">
               <div>
                 <dt>Tempo you keep</dt>
@@ -296,7 +360,7 @@ export function ProfileView() {
                 <dd>{p.taste.skip_bpm !== null ? `${p.taste.skip_bpm} BPM` : '—'}</dd>
               </div>
             </dl>
-            {p.taste.genres.length > 0 && (
+            {genresShown.length > 0 && (
               <table className="ptable">
                 <caption>Genres, from liked to avoided</caption>
                 <thead>
@@ -310,7 +374,7 @@ export function ProfileView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {p.taste.genres.map((g) => (
+                  {genresShown.map((g) => (
                     <tr key={g.name}>
                       <th scope="row">{g.label}</th>
                       <td>{g.plays}</td>
@@ -329,14 +393,14 @@ export function ProfileView() {
           </>
         )}
       </section>
+      )}
 
+      {mapShown && (
       <section className="card" aria-labelledby="pf-map">
-        <h2 id="pf-map">Taste map</h2>
-        <p className="note">
-          Every genre and subgenre on the picker's field, tempo up the side. The field plots the cover art of what
-          you played, newest ringed. The genres you keep playing decide where it is framed — tap "My taste" to go
-          back to them{unplaced > 0 ? `; ${unplaced} could not be placed on the field` : ''}.
-        </p>
+        <div className="card__head">
+          <CardIcon section="taste" /><h2 id="pf-map">Taste map</h2>
+          <span className="note">What you played, newest ringed{unplaced > 0 ? ` · ${unplaced} not on the field` : ''}</span>
+        </div>
         <TastePicker placed={placed} trail={trail} focus={focus} />
         <div className="card__head">
           <h3>Last {p.played.length} played</h3>
@@ -346,7 +410,7 @@ export function ProfileView() {
           <p className="note">Nothing played yet. Finish or skip a song and it appears here.</p>
         ) : (
           <ol className="plog">
-            {playedOldestFirst.map((s, i) => (
+            {playedShown.map((s) => { const i = playedOldestFirst.indexOf(s); return (
               <li key={`${s.ts}-${s.key}-${i}`} className="plog__row">
                 <span className="plog__when">{i + 1}</span>
                 <Art src={s.artwork} size={28} />
@@ -363,26 +427,30 @@ export function ProfileView() {
                 </span>
                 {s.listened !== null && <span className="plog__len">{fmtListen(Math.round(s.listened))}</span>}
               </li>
-            ))}
+            ); })}
           </ol>
         )}
-        {notPlaced.length > 0 && (
+        {notPlaced.length > 0 && !q && (
           <p className="note">Not on the map (no known genre, or no genre with a tempo): {notPlaced.join(', ')}.</p>
         )}
       </section>
+      )}
 
       {/* ARTIST-FAV-ALGO-001: the active algorithm's starred artists, removable here. */}
-      <FavArtistsSettings where="profile" />
+      {favShown && <FavArtistsSettings where="profile" query={q} />}
 
-      {(p.artists.length > 0 || albums.length > 0 || p.songs.length > 0) && (
+      {(artistsShown.length > 0 || albumsShown.length > 0 || songsShown.length > 0) && (
         <section className="card" aria-labelledby="pf-fb">
-          <h2 id="pf-fb">Artists, albums and songs</h2>
-          <p className="note">Feedback scores. A song carries its own score; half of it also goes to the artist. One skip never marks an artist, three skipped songs do. An album counts once you play two or more of its songs, and lifts the rest of it.</p>
-          {p.artists.length > 0 && (
+          <div className="card__head">
+            <CardIcon section={artistsShown.length > 0 ? 'artists' : albumsShown.length > 0 ? 'albums' : 'songs'} />
+            <h2 id="pf-fb">{[artistsShown.length > 0 && 'Artists', albumsShown.length > 0 && 'Albums', songsShown.length > 0 && 'Songs'].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1')}</h2>
+            <span className="note">Feedback scores</span>
+          </div>
+          {artistsShown.length > 0 && (
             <table className="ptable ptable--scores">
               <caption>Artists</caption>
               <tbody>
-                {p.artists.slice(0, 20).map((a) => (
+                {artistsShown.map((a) => (
                   <tr key={a.name}>
                     <th scope="row">
                       <span className="ptable__title">{a.name}</span>
@@ -399,11 +467,11 @@ export function ProfileView() {
               </tbody>
             </table>
           )}
-          {albums.length > 0 && (
+          {albumsShown.length > 0 && (
             <table className="ptable ptable--scores">
               <caption>Albums</caption>
               <tbody>
-                {albums.slice(0, 12).map((a) => (
+                {albumsShown.map((a) => (
                   <tr key={a.key}>
                     <th scope="row">
                       <span className="ptable__title">{a.name}</span>
@@ -420,11 +488,11 @@ export function ProfileView() {
               </tbody>
             </table>
           )}
-          {p.songs.length > 0 && (
+          {songsShown.length > 0 && (
             <table className="ptable ptable--scores">
               <caption>Songs</caption>
               <tbody>
-                {p.songs.slice(0, 25).map((s) => (
+                {songsShown.map((s) => (
                   <tr key={s.key}>
                     <th scope="row">
                       <span className="ptable__title">{s.title}</span>
@@ -450,14 +518,12 @@ export function ProfileView() {
         </section>
       )}
 
+      {formulaShown && (
       <section className="card algo" aria-labelledby="pf-formula">
-        <h2 id="pf-formula">Recommendation formula</h2>
-        <p className="note">
-          The score the app gives each candidate, from the active algorithm “{alg.name}”: the same parameters, in the same order, as the form at the
-          top and in Settings. Value is what the algorithm holds; Now is what the engine is using after the slider and the new-releases switch
-          scale some weights. Listening events count half after {p.formula.taste.half_life_days} days, and the repeat penalty looks at the last{' '}
-          {p.formula.exposure.window_days} days.
-        </p>
+        <div className="card__head">
+          <CardIcon section="algorithm" /><h2 id="pf-formula">Recommendation formula</h2>
+          <span className="note">“{alg.name}” · Value is set, Now is in use</span>
+        </div>
         {draft.unsaved && (
           <p className="note" role="status">
             Showing unsaved changes to “{alg.name}”. The Now column changes when they are saved.
@@ -475,7 +541,7 @@ export function ProfileView() {
               </tr>
             </thead>
             <tbody>
-              {PARAM_FIELDS.map((f) => (
+              {formulaRows.map((f) => (
                 <tr key={f.path}>
                   <th scope="row">{f.label}</th>
                   <td>{getParam(draft.shown.params, f.path)}</td>
@@ -493,13 +559,15 @@ export function ProfileView() {
           </table>
         </div>
       </section>
+      )}
 
+      {scoredShown && (
       <section className="card" aria-labelledby="pf-algo">
-        <h2 id="pf-algo">How songs are scored</h2>
-        <p className="note">
-          Each candidate gets a score from these factors. Base is the active algorithm “{alg.name}”; the weights shift with the Familiar–Adventurous slider ({pct(p.algorithm.settings.adventurous)} adventurous
-          {p.algorithm.settings.fresh ? ', new releases on' : ''}). A factor with no evidence for a song is left out for that song instead of counting as zero.
-        </p>
+        <div className="card__head">
+          <CardIcon section="algorithm" /><h2 id="pf-algo">How songs are scored</h2>
+          <span className="note">{pct(p.algorithm.settings.adventurous)} adventurous{p.algorithm.settings.fresh ? ' · new releases on' : ''}</span>
+        </div>
+        {weightsShown.length > 0 && (
         <table className="ptable">
           <thead>
             <tr>
@@ -512,7 +580,7 @@ export function ProfileView() {
             </tr>
           </thead>
           <tbody>
-            {p.algorithm.weights.map((w) => {
+            {weightsShown.map((w) => {
               const [name, help] = FACTOR_TEXT[w.factor] ?? [w.factor, ''];
               return (
                 <tr key={w.factor}>
@@ -533,6 +601,9 @@ export function ProfileView() {
             })}
           </tbody>
         </table>
+        )}
+        {!q && (
+        <>
         <p className="note">Listening taste is blended in last at {pct(alg.params.tasteWeight)}, once you have played something.</p>
         <dl className="kv">
           {Object.entries(p.algorithm.tiers).map(([k, v]) => (
@@ -568,14 +639,20 @@ export function ProfileView() {
               </div>
             ))}
         </dl>
+        </>
+        )}
       </section>
+      )}
 
-      {p.seeds.length > 0 && (
+      {show('songs') && seedsShown.length > 0 && (
         <section className="card" aria-labelledby="pf-seeds">
-          <h2 id="pf-seeds">Starting songs</h2>
+          <div className="card__head">
+            <CardIcon section="songs" /><h2 id="pf-seeds">Starting songs</h2>
+            <span className="note">{seedsShown.length === p.seeds.length ? p.seeds.length : `${seedsShown.length} of ${p.seeds.length}`}</span>
+          </div>
           <table className="ptable">
             <tbody>
-              {p.seeds.map((s) => (
+              {seedsShown.map((s) => (
                 <tr key={s.key}>
                   <th scope="row">
                     <span className="ptable__title">{s.title}</span>
@@ -597,8 +674,12 @@ export function ProfileView() {
         </section>
       )}
 
+      {runShown && (
       <section className="card" aria-labelledby="pf-run">
-        <h2 id="pf-run">Last discovery run</h2>
+        <div className="card__head">
+          <CardIcon section="algorithm" /><h2 id="pf-run">Last discovery run</h2>
+          {run && <span className="note">{fmtWhen(run.at)}</span>}
+        </div>
         {!run ? (
           <p className="note">No run yet. Press “Find my next favorite” on Discover.</p>
         ) : (
@@ -663,7 +744,7 @@ export function ProfileView() {
             <dl className="kv">
               {run.sources.map((s) => (
                 <div key={s.name}>
-                  <dt>{PROVIDER_LABEL[s.name] ?? s.name}</dt>
+                  <dt>{ledgerLabel(s.name)}</dt>
                   <dd title={s.detail ?? ''}>
                     {s.state}
                     {s.count !== null ? ` · ${s.count}` : ''}
@@ -698,13 +779,19 @@ export function ProfileView() {
         )}
       </section>
 
+      )}
+
+      {activityShown && (
       <section className="card" aria-labelledby="pf-recent">
-        <h2 id="pf-recent">Recent activity</h2>
+        <div className="card__head">
+          <CardIcon section="activity" /><h2 id="pf-recent">Recent activity</h2>
+          <span className="note">{recentShown.length === p.recent.length ? `Last ${p.recent.length}` : `${recentShown.length} of ${p.recent.length}`}</span>
+        </div>
         {p.recent.length === 0 ? (
           <p className="note">No events yet.</p>
         ) : (
           <ol className="plog">
-            {p.recent.map((e, i) => (
+            {recentShown.map((e, i) => (
               <li key={`${e.ts}-${i}`}>
                 <span className="plog__when">{fmtWhen(e.ts)}</span>
                 <span className={classNames('fact', `plog__kind--${e.kind}`)}>{KIND_LABEL[e.kind] ?? e.kind}</span>
@@ -719,12 +806,16 @@ export function ProfileView() {
           </ol>
         )}
       </section>
+      )}
 
+      {rawShown && (
       <section className="card" aria-labelledby="pf-raw">
         <div className="card__head">
-          <h2 id="pf-raw">Raw data</h2>
-          <button className="push" type="button" onClick={copy} aria-live="polite">
-            {copied ?? 'Copy JSON'}
+          <CardIcon section="activity" /><h2 id="pf-raw">Raw data</h2>
+          {/* PROFILE-UNIFORM-001: Copy is an icon button; the word it would have shown is read out instead. */}
+          <span className="note" role="status" aria-live="polite">{copied ?? ''}</span>
+          <button className="iconbtn" type="button" onClick={copy} aria-label={copied ?? 'Copy profile JSON'} title="Copy JSON">
+            <Glyph name="copy" size={16} />
           </button>
         </div>
         <details>
@@ -732,6 +823,7 @@ export function ProfileView() {
           <pre className="raw">{JSON.stringify(p, null, 2)}</pre>
         </details>
       </section>
+      )}
     </div>
   );
 }

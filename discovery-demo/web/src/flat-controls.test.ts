@@ -44,7 +44,8 @@ describe('no Aqua drawing is left on any control (FLAT-BTN-001)', () => {
 
   it('loads the flat faces after the kit and the app sheet, and before the shared contract', () => {
     const imports = [...read('main.tsx').matchAll(/^import '([^']+\.css)';$/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['@now-playing/aqua-ui/airwave-window.css', './styles.css', './flat-controls.css', './button-contract.css']);
+    // ICON-ON-WHITE-001: the on-state sheet sits between the flat faces and the contract.
+    expect(imports).toEqual(['@now-playing/aqua-ui/airwave-window.css', './styles.css', './flat-controls.css', './icon-on.css', './button-contract.css']);
   });
 
   it('has no sheet that points at a drawing or a gel fill', () => {

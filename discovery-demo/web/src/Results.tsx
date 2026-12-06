@@ -15,9 +15,24 @@ import { SaveMenu } from './SaveMenu';
 import { SongStar, inPlaylist } from './SongStar';
 import { SongCredits } from './SongCredits';
 import { SwipeLi } from './useSwipeRemove';
-import { PROVIDER_LABEL, TIER_LABEL, bubbleNote, canPlayHere, classNames, describeCharacteristics, fmtDuration, fmtRelease, playbackOfTrack, toneLabel, type GenreBubble } from './util';
+import { PROVIDER_LABEL, TIER_LABEL, trackSource, trackSourceLabel, bubbleNote, canPlayHere, classNames, describeCharacteristics, fmtDuration, fmtRelease, playbackOfTrack, toneLabel, type GenreBubble } from './util';
 import { songTagBubbles } from './engine/display-tags';
 import { ConfirmRemove, confirmRemoveWanted } from './ConfirmRemove';
+import { SourceMark } from './SourceMark';
+
+/**
+ * SOURCE-LABEL-001 (owner, 2026-12-06): "add youtube.com as a label so users can know if a song is from youtube music
+ * or youtube". Where a row's song comes from, drawn as Search draws it: the platform's mark and its written name.
+ */
+export function SourceFact({ track }: { track: Pick<Track, 'provider' | 'url'> }) {
+  const label = trackSourceLabel(track);
+  return (
+    <span className="fact fact--src" data-source={trackSource(track)} title={`From ${label}`}>
+      <SourceMark provider={trackSource(track)} size={12} />
+      {label}
+    </span>
+  );
+}
 
 /**
  * One genre bubble (TAGS-CANON-001: the Taste Picker's colour for its own genre). GENRE-ALL-001: it
@@ -161,11 +176,10 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
             <div className="rec__sub">
               <span className="rec__why1">Starting song{strong ? ' · counts double' : ''}</span>
               {/* GENRE-LOAD-001: a starting song shows its genres like every other row. */}
-              {seedBubbles.length > 0 && (
-                <TagStrip className="rec__facts">
-                  {seedBubbles.map((g) => <GenreBubbleView key={g.label} bubble={g} />)}
-                </TagStrip>
-              )}
+              <TagStrip className="rec__facts">
+                <SourceFact track={s} />
+                {seedBubbles.map((g) => <GenreBubbleView key={g.label} bubble={g} />)}
+              </TagStrip>
             </div>
             <span className="rec__tier" />
             <span className="rec__dur" />
@@ -311,8 +325,10 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
                 </span>
               )}
               <span className="rec__why1">{it.reasons[0]?.text ?? 'Found from your starting songs.'}</span>
-              {(bubbles.length > 0 || facts.length > 0) && (
-                <TagStrip className="rec__facts">
+              {/* SOURCE-LABEL-001: every row says where the song comes from, with the same mark and name as Search,
+                  so a youtube.com upload reads "YouTube" and a catalogue song "YouTube Music". */}
+              <TagStrip className="rec__facts">
+                  <SourceFact track={t} />
                   {/* TAGS-CANON-001: each bubble in the Taste Picker's colour for its own genre. */}
                   {bubbles.map((g) => <GenreBubbleView key={g.label} bubble={g} />)}
                   {facts.map((f) => (
@@ -320,8 +336,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
                       {f}
                     </span>
                   ))}
-                </TagStrip>
-              )}
+              </TagStrip>
             </div>
             <span className="rec__tier" title={`Evidence: ${it.evidence}`}>
               {TIER_LABEL[it.tier]}

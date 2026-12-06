@@ -38,8 +38,35 @@ SOURCE_LABELS = {
     "deezer-recent": "Deezer · recent releases",
     "deezer-genre-chart": "Deezer · genre chart (exploration)",
     "soundcloud-recommended": "SoundCloud · recommended",
+    # UNOFFICIAL-YT-001 / SOURCE-LABEL-001: asked of youtube.com itself, so YouTube, not YouTube Music.
     "ytmusic-unofficial": "YouTube · unreleased, remixes and mashups",
 }
+
+# SOURCE-LABEL-001: the listener-facing platform names (TypeScript twin: web/src/engine/source-labels.ts).
+PROVIDER_LABEL = {
+    "ytmusic": "YouTube Music", "youtube": "YouTube", "deezer": "Deezer", "soundcloud": "SoundCloud", "bandcamp": "Bandcamp",
+    "audius": "Audius", "hearthis": "HearThis", "archive": "Internet Archive", "radio": "Live radio", "spotify": "Spotify",
+    "apple": "Apple Music",
+}
+_YOUTUBE_HOSTS = {"www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be"}
+
+
+def is_youtube_link(url) -> bool:
+    """Whether a link points at youtube.com itself (not music.youtube.com)."""
+    from urllib.parse import urlsplit
+
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        return (urlsplit(url).hostname or "").lower() in _YOUTUBE_HOSTS
+    except ValueError:
+        return False
+
+
+def track_source(t: dict) -> str:
+    """The platform a song is shown as coming from: a YouTube-provider song with a youtube.com link is YouTube."""
+    p = str((t or {}).get("provider") or "")
+    return "youtube" if p == "ytmusic" and is_youtube_link((t or {}).get("url")) else p
 
 
 @dataclass
@@ -192,7 +219,7 @@ class Pipeline:
                         # deliberately (the merge drops a "video"). Its own id is kept, so selecting it
                         # plays that exact upload and never the original it was made from.
                         ({**t, "kind": "song", "unofficial": True}, "unofficial", q)
-                        for t in self.ytm.search_videos(q, UNOFFICIAL_PER_QUERY, m, job.token)
+                        for t in self.ytm.search_youtube(q, UNOFFICIAL_PER_QUERY, m, job.token)
                         if is_unofficial_candidate(t, seeds)
                     ])
 

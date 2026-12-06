@@ -24,6 +24,7 @@ Network notes (verified live on 2026-10-26, see docs/CAPABILITIES.md):
 from __future__ import annotations
 
 import contextvars
+import json
 import re
 import threading
 import time
@@ -365,6 +366,67 @@ class _MeteredSession(requests.Session):
 YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
+def _youtube_length_seconds(text) -> int | None:
+    if not isinstance(text, str) or not re.fullmatch(r"\d+(?::\d{2})+", text):
+        return None
+    total = 0
+    for part in text.split(":"):
+        total = total * 60 + int(part)
+    return total
+
+
+def parse_youtube_search(page: dict) -> list[dict]:
+    """Read every youtube.com ``videoRenderer`` in page order, once per video id."""
+    rows: list[dict] = []
+    seen: set[str] = set()
+
+    def runs(value):
+        return value.get("runs") or [] if isinstance(value, dict) else []
+
+    def visit(node):
+        if isinstance(node, list):
+            for child in node:
+                visit(child)
+            return
+        if not isinstance(node, dict):
+            return
+        renderer = node.get("videoRenderer")
+        if isinstance(renderer, dict) and isinstance(renderer.get("videoId"), str):
+            video_id = renderer["videoId"]
+            if video_id not in seen:
+                seen.add(video_id)
+                title_runs = runs(renderer.get("title"))
+                title = "".join(str(run.get("text") or "") for run in title_runs)
+                if not title:
+                    title = str((renderer.get("title") or {}).get("simpleText") or "")
+                owner = next(iter(runs(renderer.get("ownerText"))), None)
+                if owner is None:
+                    owner = next(iter(runs(renderer.get("longBylineText"))), None)
+                artist = []
+                if isinstance(owner, dict) and owner.get("text"):
+                    browse_id = ((owner.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
+                    artist = [{"name": owner["text"], "id": browse_id}]
+                thumbnails = ((renderer.get("thumbnail") or {}).get("thumbnails") or [])
+                thumbnails = [item for item in thumbnails if isinstance(item, dict) and isinstance(item.get("url"), str)]
+                rows.append({
+                    "videoId": video_id,
+                    "title": title,
+                    "artists": artist,
+                    "album": None,
+                    "duration_seconds": _youtube_length_seconds(((renderer.get("lengthText") or {}).get("simpleText"))),
+                    "year": None,
+                    "thumbnails": thumbnails,
+                    "videoType": "MUSIC_VIDEO_TYPE_UGC",
+                    "isExplicit": None,
+                })
+            return
+        for child in node.values():
+            visit(child)
+
+    visit(page)
+    return rows
+
+
 class YouTubeMusic(Provider):
     name = "ytmusic"
     label = "YouTube Music"
@@ -429,6 +491,26 @@ class YouTubeMusic(Provider):
             return [self.to_track(x) for x in res if x.get("videoId")][:limit]
 
         return self.cached(f"yt:videos:{fold(q)}:{limit}", "search", 15 * 60, run)
+
+    def search_youtube(self, q: str, limit: int = 15, meter=None, token=None) -> list[dict]:
+        """UNOFFICIAL-YT-001: ask youtube.com WEB search for user uploads, not YouTube Music."""
+        def run():
+            body = {
+                "query": q,
+                "params": "EgIQAQ%3D%3D",
+                "context": {"client": {"clientName": "WEB", "clientVersion": "2.20241126.01.00", "hl": "en", "gl": "US"}},
+            }
+            page = self.http.post_json(
+                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                json.dumps(body, separators=(",", ":")).encode("utf-8"),
+                max_bytes=4_000_000, meter=meter, token=token,
+                headers={"user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0",
+                         "content-type": "application/json", "origin": "https://www.youtube.com"},
+            )
+            return [{**self.to_track(row, "song"), "url": f"https://www.youtube.com/watch?v={row['videoId']}"}
+                    for row in parse_youtube_search(page)[:limit]]
+
+        return self.cached(f"yt:site:{fold(q)}:{limit}", "search", 15 * 60, run)
 
     def song(self, vid: str, meter=None, token=None) -> dict:
         def run():

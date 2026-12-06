@@ -64,6 +64,13 @@ const NOT_MUSIC =
 const MARKER_WORDS = /\b(unreleased|leak(?:ed|s)?|snippet|og version|mashup|remix(?:ed|es)?|rmx)\b/i;
 const REMIX_WORDS = /\b(remix(?:ed|es)?|rmx)\b/i;
 const LEAK_WORDS = /\b(unreleased|leak(?:ed|s)?|snippet|og version)\b/i;
+/**
+ * UNOFFICIAL-YT-001: youtube.com's search answers with the artists' own channels too, and the official
+ * video or audio of a starting song is that song, not a find. Measured 2026-12-06: "Lil Uzi Vert - Just
+ * Wanna Rock [Official Music Video]" joined a run seeded by that song, labelled unofficial. An upload that
+ * says it is official and carries no marker is the catalogue recording and is never a candidate.
+ */
+const OFFICIAL_UPLOAD = /\bofficial\s+(music\s+)?(video|audio|visuali[sz]er|lyric\s+video|hd\s+video)\b|\(official\)|\[official\]/i;
 /** A version tag such as V2, V3, V4 — how a leak producer labels the cut that follows the first. */
 const VERSION_TAG = /\bv[2-9]\d*\b/i;
 /** An "A x B" two-song blend: a lone x/× between two words, or a "vs". */
@@ -244,6 +251,7 @@ export function isUnofficialCandidate(track: UnofficialSeed, seeds: UnofficialSe
   const artists = (track.artists ?? []).map((a) => String(a)).filter(Boolean);
   if (!title || !artists.length) return false;
   if (NOT_MUSIC.test(title)) return false;
+  if (OFFICIAL_UPLOAD.test(title) && !markerOf(uploadHay(track).text)) return false;
   // LIVE / PREVIEW-FALLBACK-001: a live or otherwise non-studio rendition is a different performance,
   // never the recording the listener asked for. parseTitle reuses the same version vocabulary.
   if (parseTitle(title, track.version ?? '').versions.has('live')) return false;

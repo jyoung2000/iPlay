@@ -20,11 +20,14 @@ export interface SourceMarkSpec {
   colour: string;
   glyph: SourceGlyph;
 }
-type SourceGlyph = 'play' | 'cloud' | 'bars' | 'tag' | 'note' | 'metronome' | 'columns' | 'wave' | 'ring' | 'device';
+type SourceGlyph = 'play' | 'disc' | 'cloud' | 'bars' | 'tag' | 'note' | 'metronome' | 'columns' | 'wave' | 'ring' | 'device';
 
 export const SOURCE_MARKS: Readonly<Record<string, SourceMarkSpec>> = {
   deezer: { colour: '#A238FF', glyph: 'metronome' },
-  ytmusic: { colour: '#FF0000', glyph: 'play' },
+  // SOURCE-LABEL-001: YouTube Music and YouTube are told apart at a glance — YouTube Music's play sits in a ring (the
+  // shape of its own app icon), YouTube's play stands alone on a deeper red — and their names are always written beside.
+  ytmusic: { colour: '#FF0000', glyph: 'disc' },
+  youtube: { colour: '#C4302B', glyph: 'play' },
   soundcloud: { colour: '#FF5500', glyph: 'cloud' },
   bandcamp: { colour: '#1DA0C3', glyph: 'tag' },
   audius: { colour: '#CC0FE0', glyph: 'wave' },
@@ -37,7 +40,7 @@ export const SOURCE_MARKS: Readonly<Record<string, SourceMarkSpec>> = {
   radio: { colour: '#0071E3', glyph: 'wave' },
 };
 /** Ids other parts of the app use for the same source. */
-const ALIAS: Readonly<Record<string, string>> = { youtube: 'ytmusic', 'youtube-music': 'ytmusic', itunes: 'apple', 'apple-music': 'apple' };
+const ALIAS: Readonly<Record<string, string>> = { 'youtube-music': 'ytmusic', itunes: 'apple', 'apple-music': 'apple', 'internet-archive': 'archive' };
 const NEUTRAL = '#6A717A';
 
 function initialsOf(provider: string): string {
@@ -46,6 +49,12 @@ function initialsOf(provider: string): string {
 
 const GLYPHS: Readonly<Record<SourceGlyph, ReactNode>> = {
   play: <path d="M6.1 4.5 11.9 8l-5.8 3.5z" fill="#fff" />,
+  disc: (
+    <g>
+      <circle cx="8" cy="8" r="4.6" fill="none" stroke="#fff" strokeWidth="1.3" />
+      <path d="M6.9 6 10.3 8l-3.4 2z" fill="#fff" />
+    </g>
+  ),
   cloud: <path d="M5.1 11.4a2.3 2.3 0 0 1-.3-4.58A3.3 3.3 0 0 1 11.1 6.1a2.67 2.67 0 0 1 .5 5.3z" fill="#fff" />,
   bars: (
     <g fill="#fff">

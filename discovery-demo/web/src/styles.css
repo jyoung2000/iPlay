@@ -1160,6 +1160,14 @@ a.push {
   border: 1px solid var(--hair);
   white-space: nowrap;
 }
+/* SOURCE-LABEL-001: the row's platform — its mark, then its name ("YouTube" or "YouTube Music"). */
+.fact--src {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 3px;
+}
+.fact--src .srcmark { flex: none; }
 /* SONG-CARD-001: slightly larger, borderless pills retain the song's Taste Picker colour.
    TAGS-COLOR-001: a 45% tint and a 10px dot. The tint shows the family, the dot the exact sister shade;
    genre-palette's sisters are close by design ("alike but distinct"), so the dot has to be big enough to read. */
@@ -1223,6 +1231,15 @@ a.push {
 .go__level {
   color: var(--ink-2);
   font-size: 13px;
+}
+/* FRESH-INLINE-001: the slider's word and "Prefer new releases" share one line. */
+.go__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .go__fresh {
   display: flex;

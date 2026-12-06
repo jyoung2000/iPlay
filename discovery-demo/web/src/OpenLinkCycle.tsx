@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { SourceMark } from './SourceMark';
+import { relabelOpenLink } from './engine/source-labels';
 
 /**
  * PLAYER-ONE-SOURCE-001 (owner, 2026-11-19): the player shows one platform at a time and cycles through
@@ -16,7 +17,9 @@ function listNames(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-export function OpenLinkCycle({ links }: { links: OpenLink[] }) {
+export function OpenLinkCycle({ links: given }: { links: OpenLink[] }) {
+  // SOURCE-LABEL-001: links stored with an older queue are named from their own address (youtube.com → YouTube).
+  const links = given.map(relabelOpenLink);
   const sig = links.map((l) => l.provider).join('|');
   const [i, setI] = useState(0);
   const [hold, setHold] = useState({ pointer: false, focus: false });

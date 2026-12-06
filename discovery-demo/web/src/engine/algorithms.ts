@@ -48,10 +48,14 @@ export const MIGRATED_NAME = 'My formula';
 export const MAX_USER_ALGORITHMS = 50;
 export const MAX_NAME_LENGTH = 60;
 export const MAX_WEIGHT = 100;
-/** An algorithm file, with up to 200 starred artists of its own (ARTIST-FAV-ALGO-001). */
-export const MAX_IMPORT_CHARS = 65_536;
+/**
+ * An algorithm file. PROFILE-DATA-001: version 2 also carries the listener's data (every recorded event, starting
+ * songs, list impressions), so the cap is 64 MB; a version 1 file (algorithm and starred artists only) still reads.
+ */
+export const MAX_IMPORT_CHARS = 64 * 1024 * 1024;
 export const EXPORT_FORMAT = 'airwave-algorithm';
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
+export const READABLE_VERSIONS: readonly number[] = [1, 2];
 
 /** The parameters an engine configuration already implies. */
 export function paramsFromEngine(cfg: EngineConfig): AlgorithmParams {
@@ -319,11 +323,13 @@ export function uniqueName(base: string, existing: Algorithm[]): string {
   for (let i = 2; ; i++) if (!names.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
 }
 
-/** The algorithm as a file; ARTIST-FAV-ALGO-001: with its own starred artists when given. */
-export function serializeAlgorithm(alg: Algorithm, artists?: readonly FavArtist[]): string {
+/** The algorithm as a file; ARTIST-FAV-ALGO-001: with its own starred artists; PROFILE-DATA-001: with the listener's data. */
+export function serializeAlgorithm(alg: Algorithm, artists?: readonly FavArtist[], data?: unknown): string {
   const algorithm: Record<string, unknown> = { name: alg.name, params: alg.params, finalFormula: alg.finalFormula };
   if (artists) algorithm['artists'] = exportFavs(artists);
-  return JSON.stringify({ format: EXPORT_FORMAT, version: EXPORT_VERSION, algorithm }, null, 2);
+  const file: Record<string, unknown> = { format: EXPORT_FORMAT, version: EXPORT_VERSION, algorithm };
+  if (data !== undefined) file['data'] = data;
+  return JSON.stringify(file, null, 2);
 }
 
 /** Reads an exported algorithm. Strict: unknown fields, other versions and oversized input are rejected. */
@@ -331,23 +337,29 @@ export function parseAlgorithm(text: unknown, id: string = newAlgorithmId()): Al
   return parseAlgorithmFile(text, id).algorithm;
 }
 
-/** An algorithm file and the starred artists it carries (none for a file from before ARTIST-FAV-ALGO-001). */
-export function parseAlgorithmFile(text: unknown, id: string = newAlgorithmId()): { algorithm: Algorithm; artists: FavArtist[] } {
+/**
+ * An algorithm file: the algorithm, the starred artists it carries (none for a file from before ARTIST-FAV-ALGO-001) and,
+ * from version 2, the listener's data as written (`undefined` when the file has none); the engine checks that part.
+ */
+export function parseAlgorithmFile(text: unknown, id: string = newAlgorithmId()): { algorithm: Algorithm; artists: FavArtist[]; data?: unknown } {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Paste algorithm JSON or choose a .json file.');
-  if (text.length > MAX_IMPORT_CHARS) throw new Error(`This is too large to be an algorithm (${MAX_IMPORT_CHARS / 1024} KB maximum).`);
+  if (text.length > MAX_IMPORT_CHARS) throw new Error(`This is too large to be an algorithm file (${MAX_IMPORT_CHARS / 1024 / 1024} MB maximum).`);
   let data: unknown;
   try { data = JSON.parse(text); } catch { throw new Error('This is not valid JSON.'); }
   if (!isObj(data) || data['format'] !== EXPORT_FORMAT) throw new Error('This is not a jPlay algorithm file.');
-  if (data['version'] !== EXPORT_VERSION) throw new Error(`Unsupported algorithm file version ${JSON.stringify(data['version'])}; this app reads version ${EXPORT_VERSION}.`);
+  const version = data['version'];
+  if (typeof version !== 'number' || !READABLE_VERSIONS.includes(version)) throw new Error(`Unsupported algorithm file version ${JSON.stringify(version)}; this app reads versions ${READABLE_VERSIONS.join(' and ')}.`);
   const errors: string[] = [];
-  strictKeys('The file', data, ['format', 'version', 'algorithm'], errors);
+  strictKeys('The file', data, version >= 2 ? ['format', 'version', 'algorithm', 'data'] : ['format', 'version', 'algorithm'], errors);
   const a = data['algorithm'];
   if (!isObj(a)) errors.push('The file has no algorithm.');
   else strictKeys('The algorithm', a, ['name', 'params', 'finalFormula', 'artists'], errors);
   if (errors.length) throw new Error(errors.join(' '));
   const alg = a as Record<string, unknown>;
   const algorithm = validateAlgorithm({ id, name: alg['name'], params: alg['params'], finalFormula: alg['finalFormula'] });
-  return { algorithm, artists: importFavs(alg['artists']) };
+  const out: { algorithm: Algorithm; artists: FavArtist[]; data?: unknown } = { algorithm, artists: importFavs(alg['artists']) };
+  if (version >= 2 && data['data'] !== undefined) out.data = data['data'];
+  return out;
 }
 
 // ---- settings: storage, migration and the active algorithm ---------------------------------------

@@ -11,7 +11,6 @@ import { Art } from './Art';
 import { CustomDiscovery, CUSTOM_KEY, readCustom, type CustomStatus } from './CustomDiscovery';
 import { MoodPanel, type MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
-import { TasteSpinner } from './TasteSpinner';
 import { Player, type ListenTelemetry, type Playing } from './Player';
 import { Results, rowId, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
@@ -24,6 +23,8 @@ import { ProfileView } from './Profile';
 import { SavedView } from './SavedView';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
+import { ListPlayButton } from './RowPlay';
+import { matchRecordings } from './engine/identity';
 import './discover-tidy.css';
 import { useCardCache } from './useCardCache';
 import { withJob } from './engine/play-state';
@@ -54,7 +55,7 @@ import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
 import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
-import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, describeTaste, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
+import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { setPreferExplicit } from './engine/explicit-pref';
 import { CarCatalog } from './engine/car-catalog';
@@ -796,6 +797,23 @@ export function App() {
     const own = new Set(visibleSeeds.map((t) => t.key));
     return [...playbackRows(visibleSeeds), ...items.filter((x) => !own.has(x.track.key))];
   }, [queueList, items, visibleSeeds]);
+  // QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear
+  // button". What that Play starts: the queue's rows, or the starting songs before any are found (shuffle: a downloaded one).
+  // The list shows the starting songs that are not among the found ones first (Results' seedRows), so Play starts there,
+  // exactly as tapping the top row would: a starting song plays like its own row, a found song like its queue row.
+  const queuePlayRows = useMemo(() => {
+    const same = (x: Track, y: Track) => x.key === y.key || matchRecordings(x as never, y as never).verdict === 'same';
+    const seedsOnTop = visibleSeeds.filter((s) => !queueRows.some((it) => same(it.track, s)));
+    return [...playbackRows(seedsOnTop), ...queueRows];
+  }, [queueRows, visibleSeeds]);
+  const playQueue = () => {
+    const found = new Set(queueRows.map((x) => x.track.key));
+    startList(queuePlayRows.map((x) => x.track), (t) => {
+      const it = queueRows.find((x) => x.track.key === t.key);
+      if (it && found.has(t.key)) play(it);
+      else previewTrack(t);
+    });
+  };
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
   const activeItems = useMemo(() => contextRows(playingContext, { queueRows, search: searchList, saved, lists }), [queueRows, playingContext, searchList, saved, lists]);
   // JPLAY-BRAND-001: the logo takes the listening mood's colour (else the song playing's).
@@ -1750,7 +1768,6 @@ export function App() {
   const customDefaults = { count: queueSize, adventurous };
   const customSet = hasCustomChoices(readCustom(customDefaults));
   const findNext = () => { if (!seeds.length && customSet) void runCustom(readCustom(customDefaults)); else void run(); };
-  const tasteLine = describeTaste(taste);
 
   const transferNote = result && !sample ? Object.values(result.transfer ?? {}).reduce((a, b) => a + (b || 0), 0) : 0;
   const srcEntries = Object.entries(job?.sources ?? result?.sources ?? {});
@@ -1936,18 +1953,16 @@ export function App() {
                   />
                   <span className="dial__end">Adventurous</span>
                 </label>
-                <p className="go__hint go__level" aria-live="polite">{adventureLabel(adventurous)}</p>
-                {/* The limit itself lives in Settings, where it also governs listening top-ups. */}
-                {/* DISCOVER-QUIET-001 (owner, 2026-11-22): "get rid of labels under a mix of familar and new and the label under
-                    prefer new releases button but keep the spacing". The lines keep their room and print nothing. */}
-                <p className="go__hint go__gone" aria-hidden="true">
-                  Up to {queueSize} new {queueSize === 1 ? 'song' : 'songs'} per discovery — change it in Settings
-                </p>
-                <label className="go__fresh">
-                  <input type="checkbox" checked={fresh} onChange={(e) => patchSettings({ fresh: e.target.checked })} />
-                  <span>Prefer new releases</span>
-                  <span className="go__freshnote go__gone" aria-hidden="true">songs from the last 60 days, when the source gives a date</span>
-                </label>
+                {/* FRESH-INLINE-001 (owner, 2026-12-06): "make the prefer new releases check box inline with the label under the
+                    slider". One line: the slider's word on the left, the checkbox on the right; it wraps only when too narrow.
+                    (Supersedes DISCOVER-QUIET-001's two empty spacer lines.) The new-songs limit lives in Settings. */}
+                <div className="go__line">
+                  <p className="go__hint go__level" aria-live="polite">{adventureLabel(adventurous)}</p>
+                  <label className="go__fresh" title="Songs from the last 60 days, when the source gives a date">
+                    <input type="checkbox" checked={fresh} onChange={(e) => patchSettings({ fresh: e.target.checked })} />
+                    <span>Prefer new releases</span>
+                  </label>
+                </div>
               </div>
               <MoodPanel
                 state={moodSet ? { ...moodSet, following: settings ? settings.mood_queue !== false : moodSet.following } : null}
@@ -2054,29 +2069,17 @@ export function App() {
                     <h2 id="queue-h">
                       Now playing queue <span className="count">{queueSongCount}</span>
                     </h2>
-                    <span className="queue__meta">
-                      {running && result.phase === 'gathering' ? (
-                        <>
-                          <span className="sdot sdot--busy" aria-hidden="true" /> First songs found; still asking the other services…
-                        </>
-                      ) : running && result.phase === 'metadata' ? (
-                        <>
-                          <span className="sdot sdot--busy" aria-hidden="true" /> Listening to previews to refine the order…
-                        </>
-                      ) : result.phase === 'final' && result.audio?.compared ? (
-                        `Order refined by sound: ${result.audio.compared} songs compared.${result.audio.stopped ? ` ${result.audio.stopped}` : ''}`
-                      ) : result.audio?.stopped ? (
-                        `Matched by metadata. ${result.audio.stopped}`
-                      ) : result.audio?.skipped ? (
-                        `Matched by metadata. ${result.audio.skipped}`
-                      ) : (
-                        'Matched by metadata.'
-                      )}
-                    </span>
+                    {/* QUEUE-QUIET-001: no standing status line; only a discovery in progress says what it does. */}
+                    {running && (result.phase === 'gathering' || result.phase === 'metadata') && (
+                      <span className="queue__meta"><span className="sdot sdot--busy" aria-hidden="true" /> {result.phase === 'gathering' ? 'First songs found; still asking the other services…' : 'Listening to previews to refine the order…'}</span>
+                    )}
                     {!sample && (
                       /* LIST-METER-003: one group, so the two actions stay side by side. Loose
                          siblings wrapped onto separate lines, because .push takes margin-left:auto. */
                       <div className="queue__actions">
+                        <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
+                          <Glyph name="play" size={14} />
+                        </ListPlayButton>
                         <ListDownloadButton tracks={queueTracks} label="now playing queue" />
                         <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
                         {/* CLEAR-ICON-001: the same icon-button shape as the download action beside it, so the
@@ -2087,11 +2090,8 @@ export function App() {
                       </div>
                     )}
                   </div>
-                  {tasteLine && (
-                    <p className="note note--taste" role="status" aria-live="polite">
-                      <TasteSpinner playing={songPlaying} songs={queueSongCount} /> {tasteLine}
-                    </p>
-                  )}
+                  {/* TASTE-LINE-OFF-001 (owner, 2026-12-06, circled "Learned from 1041 songs you played: ..."): not shown above the
+                      queue. What jPlay learned stays on Profile and in Your sound. */}
                   {(result.count - (result.items ?? []).filter(x => expired.has(x.track.key)).length) < result.asked && !sample && (
                     <p className="note">
                       Found {result.count - (result.items ?? []).filter(x => expired.has(x.track.key)).length} songs worth suggesting{result.empty_reason ? ` — ${result.empty_reason}` : '.'} Airwave does not pad the list.
@@ -2154,6 +2154,9 @@ export function App() {
                     </h2>
                     {/* LIST-METER-003: same pairing on the seeds-only header. */}
                     <div className="queue__actions">
+                      <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
+                        <Glyph name="play" size={14} />
+                      </ListPlayButton>
                       <ListDownloadButton tracks={queueTracks} label="now playing queue" />
                       <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
                       {/* CLEAR-ICON-001: matches the download icon beside it. */}

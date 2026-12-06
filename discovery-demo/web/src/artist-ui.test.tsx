@@ -290,3 +290,41 @@ it('keeps artist names whole and their hit area out of the layout (CSS)', () => 
   expect(rule('.artist__hint')).toMatch(/color: var\(--ink-2\)/);
   expect(css).toMatch(/@media \(max-width: 480px\) \{\n {2}\.artist \.album__head \.artist-pic \.art \{\n {4}width: 72px !important;/);
 });
+
+// ARTIST-SEARCH-001 (owner, 2026-12-06): "Add a search bar to the artist page on windows and android so a user can search
+// an artist discography like albums, songs, features".
+it('a search bar above the type icons narrows songs, albums and features to the words typed, unfolded', async () => {
+  artistCall.mockResolvedValue({ artist: view });
+  songsCall.mockResolvedValue({ songs: every, opened: 4, failed: 0 });
+  await draw(page());
+  await flush();
+  const q = host.querySelector<HTMLInputElement>('form.search__form.artist__search input.field[type="search"]')!;
+  expect(q).toBeTruthy();
+  expect(q.placeholder).toBe('Search Ken Carson’s songs, albums and features');
+  // The bar sits right before the type icons, as on the Search tab.
+  expect(q.closest('form')!.nextElementSibling!.className).toBe('typefilter');
+  const type = async (v: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(q, v); q.dispatchEvent(new Event('input', { bubbles: true })); });
+  await type('deep cut');
+  expect(titles('Songs by Ken Carson')).toEqual(['Deep Cut One', 'Deep Cut Two']);
+  expect(host.textContent).toContain('Songs (2)');
+  expect(host.querySelector('[aria-label="Albums by Ken Carson"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Songs featuring Ken Carson"]')).toBeNull();
+  expect(byText('Show all')).toBeUndefined();
+  await type('chaos');
+  // Every song is on the album "A Great Chaos", so the album word finds them all (unfolded) and the one album.
+  expect(titles('Songs by Ken Carson')).toHaveLength(every.length);
+  expect(host.querySelectorAll('[aria-label="Albums by Ken Carson"] li')).toHaveLength(1);
+  expect(host.textContent).toContain('A Great Chaos');
+  expect(host.textContent).not.toContain('xperiment');
+  await type('2021');
+  expect(host.querySelector('[aria-label="Songs by Ken Carson"]')).toBeNull();
+  expect(host.textContent).toContain('Teen X : Relapsed');
+  await type('guest 1');
+  // Every matching feature shows, none folded.
+  expect(titles('Songs featuring Ken Carson')).toEqual(['Guest 1', 'Guest 10', 'Guest 11']);
+  await type('zzzz');
+  expect(host.textContent).toContain('Nothing of Ken Carson’s matches “zzzz”.');
+  await act(async () => button('Clear search ken carson’s songs, albums and features')!.click());
+  expect(q.value).toBe('');
+  expect(titles('Songs by Ken Carson')).toHaveLength(SONGS_FOLDED);
+});

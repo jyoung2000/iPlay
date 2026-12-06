@@ -26,7 +26,7 @@ const rows = tracks.map((track, i) => ({ track, rank: i + 1, reasons: [], playba
 const ready = new Set(['a']);
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => true, useDownloads: () => ({ on: false, activeCount: 0, jobs: [], downloadTrack: () => undefined }) }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
-  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => null,
+  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => ready.has(t.key), readyUrl: () => null, sourceHint: () => null,
   look: async () => undefined,
 } }));

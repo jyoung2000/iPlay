@@ -316,6 +316,30 @@ export class Store {
     }
     this.expireImpressions(t - IMPRESSION_KEEP_SECONDS);
   }
+  /** PROFILE-DATA-001: every kept impression, for the algorithm file. */
+  impressionRows(): { key: string; ts: number }[] {
+    return this.imp.map((r) => ({ key: r.key, ts: r.ts }));
+  }
+  /** PROFILE-DATA-001: impressions from a file; one already here (same song, same second) is skipped. Answers how many were added. */
+  async addImpressionRows(rows: readonly { key: string; ts: number }[]): Promise<number> {
+    if (!rows.length) return 0;
+    await this.guard();
+    const have = new Set(this.imp.map((r) => `${r.key}\u0000${r.ts}`));
+    const keepFrom = this.now() - IMPRESSION_KEEP_SECONDS;
+    let added = 0;
+    for (const { key, ts } of rows) {
+      const id = `${key}\u0000${ts}`;
+      // One older than the keep window would only be expired again; it is not counted as brought in.
+      if (ts < keepFrom || have.has(id)) continue;
+      have.add(id);
+      const row = { id: this.nextImp++, key, ts };
+      this.imp.push(row);
+      this.write(() => this.be.put('impressions', String(row.id), row));
+      added += 1;
+    }
+    this.expireImpressions(this.now() - IMPRESSION_KEEP_SECONDS);
+    return added;
+  }
   impressions(since: number): Record<string, number> {
     const out: Record<string, number> = {};
     for (const r of this.imp) if (r.ts >= since) out[r.key] = (out[r.key] ?? 0) + 1;

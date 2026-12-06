@@ -20,6 +20,16 @@ export interface Ctx {
 }
 
 const API = 'https://music.youtube.com/youtubei/v1/';
+/**
+ * UNOFFICIAL-YT-001 (owner, 2026-12-06): "for unreleased music, leaks, remixes, mashups, and collabs can we search
+ * youtube.com instead of youtube music, most of blaccmass songs are on youtube.com not youtube music and 1629 playboi
+ * carti and uzi are on youtube.com not youtube music". The site's own search, with its web client; its ids play and
+ * download exactly like a YouTube Music song's.
+ */
+const YT_API = 'https://www.youtube.com/youtubei/v1/';
+const YT_WEB_CONTEXT = { context: { client: { clientName: 'WEB', clientVersion: '2.20241126.01.00', hl: 'en', gl: 'US' } } };
+/** youtube.com's search filter for "Type: Video" (yt-dlp's `EgIQAQ%3D%3D`). */
+const YT_VIDEOS_ONLY = 'EgIQAQ%3D%3D';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0';
 /** ytmusicapi get_search_params('songs'). */
 const SONGS_FILTER = 'EgWKAQIIAWoMEA4QChADEAQQCRAF';
@@ -75,6 +85,45 @@ export interface YtItem {
   thumbnails: { url: string }[];
   videoType: string;
   isExplicit: boolean | null;
+}
+
+// ---- youtube.com search parser (UNOFFICIAL-YT-001) ----------------------------------------------
+
+/** "3:21" / "1:02:03" to seconds; null when it is not a length ("LIVE"). */
+function lengthSeconds(text: unknown): number | null {
+  if (typeof text !== 'string' || !/^\d+(:\d{2})+$/.test(text)) return null;
+  return text.split(':').reduce((acc, p) => acc * 60 + Number(p), 0);
+}
+
+/** Every `videoRenderer` in a youtube.com search page, in page order, as YtItems (channel as the one artist). */
+export function parseYouTubeSearch(page: Json): YtItem[] {
+  const out: YtItem[] = [];
+  const seen = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const n of node) walk(n); return; }
+    if (!node || typeof node !== 'object') return;
+    const o = node as Record<string, unknown>;
+    const v = o['videoRenderer'] as Record<string, unknown> | undefined;
+    if (v && typeof v['videoId'] === 'string') {
+      const id = v['videoId'] as string;
+      if (!seen.has(id)) {
+        seen.add(id);
+        const runs = (x: unknown) => ((x as { runs?: { text?: string; navigationEndpoint?: { browseEndpoint?: { browseId?: string } } }[] } | undefined)?.runs ?? []);
+        const title = runs(v['title']).map((r) => r.text ?? '').join('') || String((v['title'] as { simpleText?: string } | undefined)?.simpleText ?? '');
+        const owner = runs(v['ownerText'])[0] ?? runs(v['longBylineText'])[0];
+        const thumbs = ((v['thumbnail'] as { thumbnails?: { url: string }[] } | undefined)?.thumbnails ?? []).filter((t) => typeof t?.url === 'string');
+        out.push({
+          videoId: id, title, artists: owner?.text ? [{ name: owner.text, id: owner.navigationEndpoint?.browseEndpoint?.browseId ?? null }] : [],
+          album: null, duration_seconds: lengthSeconds((v['lengthText'] as { simpleText?: string } | undefined)?.simpleText), year: null,
+          thumbnails: thumbs, videoType: 'MUSIC_VIDEO_TYPE_UGC', isExplicit: null,
+        });
+      }
+      return;
+    }
+    for (const k of Object.keys(o)) if (k !== 'videoRenderer') walk(o[k]);
+  };
+  walk(page);
+  return out;
 }
 
 // ---- ytmusicapi parsers ---------------------------------------------------------------------
@@ -524,6 +573,26 @@ export class YouTubeMusic {
     return cached(c.refresh ? undefined : this.store, `yt:videos:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const r = await this.lean('search', { query: q, params: VIDEOS_FILTER }, c, SONG_PAGE_PARTS);
       return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x));
+    });
+  }
+
+  /**
+   * UNOFFICIAL-YT-001: the same question asked of youtube.com itself. YouTube Music's video index does not hold most
+   * fan uploads (a mashup producer's channel, a leak collection), so the unofficial searches ask the site. Own cache
+   * key, so neither search answers for the other.
+   */
+  searchYouTube(q: string, limit = 15, c: Ctx = {}): Promise<Track[]> {
+    return cached(c.refresh ? undefined : this.store, `yt:site:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
+      const o: Parameters<Http['getJson']>[1] = {
+        maxBytes: MAX_BYTES,
+        method: 'POST',
+        body: JSON.stringify({ query: q, params: YT_VIDEOS_ONLY, ...YT_WEB_CONTEXT }),
+        headers: { 'user-agent': UA, 'content-type': 'application/json', origin: 'https://www.youtube.com' },
+      };
+      if (c.meter) o.meter = c.meter;
+      if (c.token) o.token = c.token;
+      const r = await this.http.getJson<Json>(`${YT_API}search?prettyPrint=false`, o);
+      return parseYouTubeSearch(r).slice(0, limit).map((x) => ({ ...this.toTrack(x, 'song'), url: `https://www.youtube.com/watch?v=${x.videoId}` }));
     });
   }
 

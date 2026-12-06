@@ -102,3 +102,20 @@ describe('one button contract for both shells (BTN-UNIFORM-001)', () => {
     expect(contract()).toMatch(/:root button:disabled:not\(\.linkbtn\) \{[^}]*opacity: var\(--btn-off-opacity\);/);
   });
 });
+
+// ICON-ON-WHITE-001 (owner, 2026-12-06): "when icons in the app are clicked and turned to blue ensure inside icon is white".
+describe('an icon button that is on is the accent fill with a white glyph', () => {
+  const sheet = read('icon-on.css').replace(/\r\n/g, '\n');
+  it('is loaded after every component sheet and right before the button contract', () => {
+    const imports = read('main.tsx').split(/\r?\n/).filter((l) => /^import '\.\/.*\.css';/.test(l));
+    expect(imports.at(-2)).toBe("import './icon-on.css';");
+    expect(imports.at(-1)).toBe("import './button-contract.css';");
+  });
+  it('covers every on-state an icon button has, with the fill and a white glyph in one rule', () => {
+    const block = /\.iconbtn\[aria-pressed='true'\],[\s\S]*?\{([^}]*)\}/.exec(sheet)!;
+    for (const sel of [".quiet-control[aria-pressed='true']", ".moodset__lock[data-on='true']", '.tbtn--mode.is-on', ".track__actions .iconbtn[aria-pressed='true']"]) expect(block[0]).toContain(sel);
+    expect(block[1]).toMatch(/background: var\(--accent\);/);
+    expect(block[1]).toMatch(/color: #fff;/);
+    expect(sheet).toMatch(/\.tbtn--mode\.is-on svg,[\s\S]*?\{[^}]*color: #fff;/);
+  });
+});

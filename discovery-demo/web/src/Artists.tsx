@@ -12,6 +12,7 @@ import { AlbumShelf } from './AlbumShelf';
 import { ListSaveButton } from './ListSaveButton';
 import { TrackList } from './Search';
 import { TypeFilter, toggleType } from './TypeFilter';
+import { SearchField, matchesQuery } from './SearchField';
 import { Develop, Skeleton, SkeletonList } from './Skeleton';
 import type { ResultType } from './result-types';
 import { PROVIDER_LABEL, classNames } from './util';
@@ -183,6 +184,11 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
   const [allFeat, setAllFeat] = useState(false);
   const [types, setTypes] = useState<ReadonlySet<ResultType>>(() => new Set());
   const showing = (t: ResultType) => types.size === 0 || types.has(t);
+  // ARTIST-SEARCH-001 (owner, 2026-12-06): "Add a search bar to the artist page on windows and android so a user can
+  // search an artist discography like albums, songs, features". The words narrow every list on the page: songs and
+  // features by title, credited artists and album; albums and singles by title and year. A list with no match is gone;
+  // a match is never folded behind "Show all".
+  const [dq, setDq] = useState('');
   const back = useRef<HTMLButtonElement>(null);
   const live = useRef<AbortController | null>(null);
   const liveFeat = useRef<AbortController | null>(null);
@@ -403,7 +409,7 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
         }
         const none = alsoChecked(a.sources);
         // ARTIST-FEATURES-001: the page's own features, then the ones the deferred search confirmed.
-        const feats: Track[] = [];
+        let feats: Track[] = [];
         const featKeys = new Set<string>();
         for (const t of [...(a.features ?? []), ...(every.state === 'ready' ? every.features : []), ...more.features]) {
           if (featKeys.has(t.key)) continue;
@@ -411,13 +417,22 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
           feats.push(t);
         }
         full = full.filter(t => !featKeys.has(t.key));
-        const shown = all ? full : full.slice(0, SONGS_FOLDED);
+        const srcs = artistSources(a, full, feats);
+        // ARTIST-SEARCH-001: the typed words, applied to every list before anything is folded or counted.
+        const song = (t: Track) => matchesQuery(dq, t.title, t.album, ...(t.artists ?? []));
+        const record = (r: AlbumSummary) => matchesQuery(dq, r.title, r.year, r.artist);
+        const allSongs = full;
+        const allFeats = feats;
+        if (dq) { full = full.filter(song); feats = feats.filter(song); }
+        const albums = dq ? a.albums.filter(record) : a.albums;
+        const singles = dq ? a.singles.filter(record) : a.singles;
+        const shown = all || dq ? full : full.slice(0, SONGS_FOLDED);
         const featsWaiting = more.state === 'loading';
         const featsShort = (every.state === 'ready' && !every.featuresComplete) || more.state === 'failed' || (more.state === 'ready' && !more.complete);
         // FEATURES-ALL-002: with Features the chosen type the page IS the feature list, so all of it shows.
-        const featsOpen = allFeat || (types.size === 1 && types.has('features'));
+        const featsOpen = allFeat || dq !== '' || (types.size === 1 && types.has('features'));
         const featsShown = featsOpen ? feats : feats.slice(0, SONGS_FOLDED);
-        const srcs = artistSources(a, full, feats);
+        const nothingMatches = dq !== '' && !full.length && !feats.length && !albums.length && !singles.length && (allSongs.length || allFeats.length || a.albums.length || a.singles.length);
         // Only the two services the page itself is built from decide what the local page's note says.
         const missed = Object.values(page.sources ?? {}).find((s) => s.state === 'failed');
         const meta = [
@@ -499,16 +514,22 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
               {/* LIST-SAVE-FOLDER-001: every song, downloaded into a folder named after the artist. */}
               {every.state === 'ready' && <ListSaveButton icon tracks={full} kind="list" name={a.name} label={`every song by ${a.name}`} />}
             </div>
+            <SearchField id="artist-disco-q" label={`Search ${a.name}’s songs, albums and features`} placeholder={`Search ${a.name}’s songs, albums and features`} value={dq} onChange={setDq} className="artist__search" />
             <TypeFilter
               types={PAGE_TYPES}
               selected={types}
               onToggle={(t) => setTypes((s) => toggleType(s, t))}
-              counts={{ songs: full.length, albums: a.albums.length, singles: a.singles.length, features: feats.length }}
+              counts={{ songs: full.length, albums: albums.length, singles: singles.length, features: feats.length }}
             />
-            {showing('songs') && (
+            {nothingMatches ? (
+              <p className="state artist__nomatch" role="status">
+                <Glyph name="info" size={14} /> Nothing of {a.name}’s matches “{dq}”.
+              </p>
+            ) : null}
+            {showing('songs') && !(dq && !full.length) && (
               <>
                 <div className="artist__songs-heading">
-                  <h3 id="artist-songs-heading" className="albums__h">{all && every.state === 'ready' ? 'All songs' : 'Most played'}</h3>
+                  <h3 id="artist-songs-heading" className="albums__h">{dq ? `Songs (${full.length})` : all && every.state === 'ready' ? 'All songs' : 'Most played'}</h3>
                   {/* ARTIST-TOP-PLAY-001: play this section as a list, not the hidden full catalogue. */}
                   <ListPlayButton tracks={shown} className="btn artist__section-play" disabled={!shown.length}
                     label={`Play ${all && every.state === 'ready' ? 'all' : 'most played'} songs by ${a.name}`}
@@ -534,7 +555,7 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
                   <Glyph name="info" size={14} /> Only the most played songs could be listed. The albums below still open.
                 </p>
               )}
-              {showing('songs') && !all && full.length > SONGS_FOLDED && (
+              {showing('songs') && !all && !dq && full.length > SONGS_FOLDED && (
                 <button type="button" className="linkbtn albums__more" onClick={() => setAll(true)}>
                   {every.state === 'ready' ? `Show all ${full.length} songs` : `Show all ${full.length} most played`}
                 </button>
@@ -545,9 +566,9 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
                 </p>
               )}
             </div>
-            {showing('albums') && a.albums.length > 0 && <AlbumShelf albums={a.albums} query={a.name} onOpen={onOpenAlbum} title="Albums and EPs" label={`Albums by ${a.name}`} folded={6} noun="albums" />}
-            {showing('singles') && a.singles.length > 0 && <AlbumShelf albums={a.singles} query={a.name} onOpen={onOpenAlbum} title="Singles" label={`Singles by ${a.name}`} folded={6} noun="singles" />}
-            {showing('features') && (feats.length > 0 || featsWaiting || featsShort) && (
+            {showing('albums') && albums.length > 0 && <AlbumShelf albums={albums} query={a.name} onOpen={onOpenAlbum} title="Albums and EPs" label={`Albums by ${a.name}`} folded={dq ? 999 : 6} noun="albums" />}
+            {showing('singles') && singles.length > 0 && <AlbumShelf albums={singles} query={a.name} onOpen={onOpenAlbum} title="Singles" label={`Singles by ${a.name}`} folded={dq ? 999 : 6} noun="singles" />}
+            {showing('features') && (feats.length > 0 || (!dq && (featsWaiting || featsShort))) && (
               <>
                 <h3 className="albums__h">Features{feats.length > 0 ? ` (${feats.length})` : ''}</h3>
                 {feats.length > 0 && (
@@ -557,7 +578,7 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
                   </>
                 )}
                 <div className="artist__more">
-                  {!featsOpen && feats.length > SONGS_FOLDED && (
+                  {!featsOpen && !dq && feats.length > SONGS_FOLDED && (
                     <button type="button" className="linkbtn albums__more" onClick={() => setAllFeat(true)}>
                       Show all {feats.length} features
                     </button>
@@ -579,7 +600,7 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
             )}
             {/* ARTIST-CIRCLE-001: who they work with, and who sounds like them. */}
             {types.size === 0 && !a.local && (
-              <ArtistCircle name={a.name} songs={full} features={feats} similar={a.similar ?? []} waiting={every.state === 'loading' || featsWaiting} onOpenArtist={onOpenArtist} />
+              <ArtistCircle name={a.name} songs={allSongs} features={allFeats} similar={a.similar ?? []} waiting={every.state === 'loading' || featsWaiting} onOpenArtist={onOpenArtist} />
             )}
             {types.size > 0 && !(types.has('features') && (featsWaiting || featsShort)) && PAGE_TYPES.filter((t) => types.has(t)).every((t) => (t === 'songs' ? full.length : t === 'albums' ? a.albums.length : t === 'singles' ? a.singles.length : feats.length) === 0) && (
               <p className="state" role="status">

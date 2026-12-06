@@ -44,7 +44,7 @@ import { fold, matchRecordings } from './identity';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
 import { ytSignedIn } from './yt-signed-in';
-import { reserveUnofficial } from './unofficial';
+import { reserveUnofficial, unofficialArtistQueries, isUnofficialCandidate, UNOFFICIAL_ARTIST_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
 
 /**
  * How long "no source has this song" stands before the engine asks again (SOURCE-CHAIN-001).
@@ -56,6 +56,7 @@ const NO_SOURCE_TTL = 15 * 60;
 const IMPORTED_SOURCE_TTL = 10 * 365 * 86400;
 
 import { buildProfile } from './profile';
+import { collectAlgorithmData, mergeAlgorithmData, validateAlgorithmData } from './algorithm-data';
 import { playlistMix } from './playlist-mix';
 import { parseHeld, shapeLists, type Held } from './playlist-delta';
 import { albumGenres, baseAlbumTitle, releaseGroupId, tagsFromReleaseGroup } from './album-genres';
@@ -67,8 +68,8 @@ import { inferFromArtist, inferFromSeed, inferFromSound, needsSub, recordArtistG
 import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
 import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, type HttpPort, Meter } from './net';
-import { dl, downloadsAvailable } from './downloads';
-import { localAudioUrl } from './local-audio';
+import { dl, downloadsAvailable, urlAllowedFor } from './downloads';
+import { localAudioUrl, sourceUrlFor } from './local-audio';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
 import { FAV_ARTISTS_KEY, FAV_PER_RUN, addFav, favMap, favSeed, normaliseFav, normaliseFavs, removeFav, type FavArtist } from './fav-artists';
 import { referenceSize, sizeFit, smallScene } from './artist-size';
@@ -77,6 +78,7 @@ import { coldReason, coldStarters, type ColdStarter } from './cold-start';
 import { artistLoad, selectNeverDry, withRecentListens } from './artist-variety';
 import { FLOW_KEY, discoveryHeardTest, dryReason, flowPick, flowState } from './queue-data-flow';
 import { SOURCE_LABELS, cleanTrack, playbackFor, round, type Dict } from './shape';
+import { trackSourceLabel } from './source-labels';
 import { AppleMusic } from './apple';
 import { Albums } from './albums';
 import { ArtistNotOpened, Artists, partitionFeatures, type ArtistSource } from './artists';
@@ -263,6 +265,32 @@ export function addNewCandidates(pool: Dict[], incoming: Dict[]): Dict[] {
 /** TASTE-FULL-BOUND-001: the longest song, and the largest file, the page decodes to learn its sound. */
 export const FULL_SONG_MAX_SECONDS = 600;
 export const FULL_SONG_MAX_BYTES = 16 * 1024 * 1024;
+/** SIMILAR-FULL-001: how long Find similar waits for the starting song's full recording to download. */
+export const SIMILAR_FULL_WAIT_MS = 120_000;
+
+/**
+ * SIMILAR-FULL-001: the shell's downloader and queue cache as Find similar uses them. Tests replace it.
+ * `held` is a finished file (queue cache or Music folder); `running` a download in flight.
+ */
+export interface ShellAudio {
+  available: () => boolean;
+  local: (url: string) => Promise<{ held: boolean; running: boolean; error: string | null }>;
+  start: (url: string, label: string) => Promise<void>;
+  read: (url: string) => Promise<Response>;
+  pollMs: number;
+}
+
+const shellAudio: ShellAudio = {
+  available: () => downloadsAvailable(),
+  local: async (url) => {
+    const r = await dl.local(url);
+    return { held: Boolean(r.file), running: Boolean(r.running), error: r.error ?? null };
+  },
+  // Into the evictable queue cache ('original' bytes, cache=true), exactly as the queue fetches a song it is about to play.
+  start: async (url, label) => { await dl.start(url, 'yt-dlp', 'original', label, true, false); },
+  read: (url) => fetch(localAudioUrl(url)),
+  pollMs: 2000,
+};
 
 /** The body, or null as soon as it is known to be over `max` bytes (the rest is never read). */
 async function readAtMost(res: Response, max: number): Promise<Uint8Array | null> {
@@ -317,6 +345,8 @@ export class LocalApi {
   private readonly loadEncoder?: () => Promise<Embedder | null>;
   private installingModel: Promise<LocalResponse> | null = null;
   private jobs = new Map<string, Job>();
+  /** SIMILAR-FULL-001: the shell's downloader, as Find similar reaches it (tests replace it). */
+  shellAudio: ShellAudio = shellAudio;
   private settingsWrite = Promise.resolve();
   private playlistWrite = Promise.resolve();
   private readonly playlistListeners = new Set<() => void>();
@@ -518,6 +548,9 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/feedback') return await this.feedback(body ?? {});
       if (m === 'POST' && path === '/api/import/history') return await this.importHistory(body ?? {});
+      // PROFILE-DATA-001: the listener's data as an algorithm file carries it, out and (merged) back in.
+      if (m === 'GET' && path === '/api/algorithm-data') { await this.settingsWrite; return ok(collectAlgorithmData(this.store)); }
+      if (m === 'POST' && path === '/api/import/algorithm-data') return await this.importAlgorithmData(body);
       if (m === 'POST' && path === '/api/import/local') return await this.importLocal(body ?? {});
       if (m === 'GET' && path === '/api/feedback/state') return ok(this.feedbackState());
       if (m === 'POST' && path === '/api/impressions') return await this.impressions(body ?? {});
@@ -593,6 +626,9 @@ export class LocalApi {
       (r) => [Boolean(r.vid), 'live song search answered'],
     );
     const ytRadio: Dict = yt['state'] === 'unavailable' ? yt : { ...yt, detail: 'radio answered' };
+    // SOURCE-LABEL-001: youtube.com is asked for unreleased songs, remixes and mashups (UNOFFICIAL-YT-001), so it is
+    // a source of its own in the panel, next to YouTube Music.
+    const ytSite = await this.probe(() => this.ytm.searchYouTube('daft punk', 1, c), (r) => [r.length > 0, 'youtube.com search answered (unreleased songs, remixes and mashups)']);
     const sc = await this.probe(() => this.sc.search('flickermood forss', 1, c), (r) => [r.length > 0, 'SoundCloud search answered (client id read from soundcloud.com)']);
     const spm = await this.probe(() => this.sp.resolveLink('https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b', c), (t) => [Boolean(t.title), 'oEmbed answered (title + artwork, no artist)']);
     // Full-song fallback sources: they do not stream or supply candidates, they find one exact
@@ -607,6 +643,7 @@ export class LocalApi {
     const out: Dict = {
       deezer: caps(['search', 'resolve_link', 'related_candidates', 'artist_candidates', 'recent_candidates', 'playback_link'], dz),
       ytmusic: { ...caps(['search', 'resolve_link', 'playback_link'], yt), ...caps(['related_candidates', 'artist_candidates'], ytRadio) },
+      youtube: caps(['related_candidates', 'playback_link'], ytSite),
       soundcloud: { ...caps(['search', 'resolve_link', 'related_candidates'], sc), playback_link: sc },
       spotify: { resolve_link: spm, playback_link: spm },
       // Fallback sources only do search + play; the remaining columns fall through to 'unsupported'.
@@ -1893,7 +1930,26 @@ export class LocalApi {
         const who = await this.dz.artistByName(name, c);
         return who ? usable(await this.dz.artistTop(who.id, 10, c)) : [];
       };
+      // UNOFFICIAL-YT-001: the checkbox governs custom discovery too. Bound and memoise by artist,
+      // independently of catalogue pages: fan uploads can exist when the catalogues know nothing.
+      const unofficial = new Map<string, Promise<CandidateTrack[]>>();
       const ports: CustomPorts = {
+        ...(settings['include_unofficial'] === true ? { unofficial: (name: string) => {
+          const key = fold(name);
+          const prior = unofficial.get(key);
+          if (prior) return prior;
+          if (!key || unofficial.size >= UNOFFICIAL_ARTIST_BUDGET) return Promise.resolve([]);
+          const seed = { title: '', artists: [name] };
+          const rows = pmap(unofficialArtistQueries([seed]), 2, (ask) =>
+            p.call(job, `custom-unofficial:${ask.query}`, async () => {
+              const found = await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
+              return found.filter((t) => isUnofficialCandidate(t, [seed]))
+                .map((t) => ({ ...t, kind: 'song', unofficial: true }));
+            }, [] as NativeTrack[])).then((lists) =>
+              [...new Map(lists.flat().map((t) => [t['platform_id'], t])).values()] as unknown as CandidateTrack[]);
+          unofficial.set(key, rows);
+          return rows;
+        } } : {}),
         progress: (s) => { job.progress = s; },
         check: () => job.token.check(),
         openArtist: async (a) => {
@@ -1951,7 +2007,7 @@ export class LocalApi {
       const customSize = this.cachedSizeFit(customRef);
       job.timings['size_ref'] = customRef ?? 0;
       const res = await runCustomDiscovery(crit, ports, {
-        exclude, excludeSongs, known, taste, year: new Date().getFullYear(), tasteGenres, turn,
+        exclude, excludeSongs, known, taste, year: new Date().getFullYear(), tasteGenres, turn, includeUnofficial: settings['include_unofficial'] === true,
         ...(customSize ? { sizeFit: (t: CandidateTrack) => customSize(t as unknown as E.Track) } : {}),
       });
       await this.store.put('custom_turn', turn + 1);
@@ -1972,7 +2028,7 @@ export class LocalApi {
           tier: 'related', evidence: coverage >= 0.6 ? 'strong' : coverage >= 0.35 ? 'moderate' : 'thin',
           reasons: [{ factor: 'custom', weight: round(pk.score, 3), text: pk.reason }],
           uncertainty: [], new_release: false, factors: { custom: round(pk.score, 3) }, weights: { custom: 1 },
-          sources: [String(track['provider'])], playback: playbackFor(track), characteristics: characteristicsOf(track, taste), found: 'custom', custom: true,
+          sources: [track['unofficial'] === true ? SOURCE_LABELS['custom-unofficial']! : trackSourceLabel(track)], playback: playbackFor(track), characteristics: characteristicsOf(track, taste), found: 'custom', custom: true,
         };
       });
       const next = this.withKnownGenres({ ...current, phase: 'final', items: [...before, ...items], count: before.length + items.length, saved_at: unixNow() });
@@ -2050,7 +2106,7 @@ export class LocalApi {
         : below ? `${match}% calibrated sound match to “${seedTitle}” (DCLAP audio vectors): one of the closest found, below your ${threshold}%.`
         : `${match}% calibrated sound match to “${seedTitle}” (DCLAP audio vectors).` }],
       uncertainty: [], new_release: false, factors: unmeasured ? {} : { audio: match / 100 }, weights: unmeasured ? {} : { audio: 1 },
-      sources: [String(track['provider'])], playback: playbackFor(track as Dict), characteristics: characteristicsOf(track as Dict, null),
+      sources: [trackSourceLabel(track as Dict)], playback: playbackFor(track as Dict), characteristics: characteristicsOf(track as Dict, null),
       found: 'similar', sound_match: unmeasured ? null : match, ...(below ? { sound_below: true } : {}), ...(unmeasured ? { sound_unmeasured: true } : {}),
     }));
     const next = this.withKnownGenres({ ...current, phase: 'final', items: [...previous, ...freshItems], count: previous.length + freshItems.length, saved_at: unixNow() });
@@ -2087,7 +2143,7 @@ export class LocalApi {
       // with the seed's real genre if known, else its artist. They only supply candidates: the audio
       // vector still decides what passes, not the search term or the service's own "related" label.
       const cfg = { ...engineFromSettings(settings), perSourceCap: 20, mergedCap: 180, queueSize: SIMILAR_LIMIT };
-      const { cands: related } = await p.gather(job, [sv], { [String(sv['key'])]: seedProf }, cfg, false);
+      const { cands: related } = await p.gather(job, [sv], { [String(sv['key'])]: seedProf }, cfg, false, undefined, undefined, undefined, { includeUnofficial: settings['include_unofficial'] === true });
       job.token.check();
       const tag = ((sv['tags'] as Tag[] | undefined) ?? []).find((t) => t && !t.inferred)?.name;
       const query = String(tag ?? (sv['artists'] as string[])[0] ?? sv['artist'] ?? '').trim();
@@ -2126,9 +2182,13 @@ export class LocalApi {
         const did = String(sv['dz_preview_id'] || (sv['provider'] === 'deezer' ? sv['platform_id'] : '') || '');
         if (did) seedVec = await p.vectorFor(job, did, String(sv['preview'] || dz?.['preview'] || ''));
       }
+      // SIMILAR-FULL-001 (owner, 2026-12-06): "find similar song should use the full song recording if it cant find
+      // the song on deezer previews". No vector yet and no Deezer preview to make one from: listen to the song itself.
+      if (!seedVec && settings['audio'] !== false && this.encoder) seedVec = await this.seedFromFullSong(job, sv);
       if (!seedVec) {
         // SIMILAR-MIN-001: no sound to compare with, but three related songs are still added, said as such.
-        const why = settings['audio'] === false ? 'Sound matching is off in Settings' : 'No analysed audio is available for this song';
+        const tried = typeof job.audio['seed_full'] === 'string' ? ` (full recording: ${job.audio['seed_full']})` : '';
+        const why = settings['audio'] === false ? 'Sound matching is off in Settings' : `No Deezer preview or full recording of this song could be analysed${tried}`;
         await this.addSimilar(job, sv, threshold, [], candidates, lastAtStart, `${why}, so these are related songs whose sound was not compared.`);
         return;
       }
@@ -3175,6 +3235,13 @@ export class LocalApi {
   }
 
   /** Import a parsed history file: pre-validated events from engine/import.ts, original timestamps kept. */
+  private async importAlgorithmData(body: Dict | null | undefined): Promise<LocalResponse> {
+    let data;
+    try { data = validateAlgorithmData(body); } catch (e) { return fail(400, (e as Error).message); }
+    const counts = await mergeAlgorithmData(this.store, data);
+    return ok(counts);
+  }
+
   private async importHistory(body: Dict): Promise<LocalResponse> {
     const events = body['events'];
     if (!Array.isArray(events) || events.length === 0) return fail(400, 'events[] required (parse the file with engine/import first)');
@@ -3774,6 +3841,66 @@ export class LocalApi {
     if (r.vector && !this.store.vectorSource(rec, A.MODEL_ID, A.PREPROCESS_ID)) await this.store.vectorPut(rec, A.MODEL_ID, A.PREPROCESS_ID, r.vector, 'radio-clip-12s');
     if (r.bpm) await this.store.put(`bpm:${rec}`, r.bpm);
     return ok({ embedded: !!r.vector, bpm: r.bpm, note: 'Measured from a short live broadcast sample' });
+  }
+
+  /**
+   * SIMILAR-FULL-001: the starting song's sound from its full recording, for a song Deezer has no preview of.
+   *
+   * The recording is the one the player would play (fullSong: the song's own YouTube id, else the matched full
+   * recording on YouTube Music or SoundCloud). A file the shell already holds is read at once; otherwise it is
+   * downloaded into the queue cache — so pressing Play on it afterwards is instant — and analysed when it lands.
+   * The vector is stored under the song's own key, the same one a played song gets (FULL-SONG-EMBED-001).
+   * Every outcome is written to `job.audio.seed_full`, so a run that still compared nothing says why.
+   */
+  private async seedFromFullSong(job: Job, sv: Dict): Promise<Float64Array | null> {
+    const key = String(sv['key'] ?? '');
+    const shell = this.shellAudio;
+    const note = (why: string): null => { job.audio['seed_full'] = why; return null; };
+    if (!key) return null;
+    if (!shell.available()) return note('no downloader in this app');
+    const seconds = Number(sv['duration']);
+    if (Number.isFinite(seconds) && seconds > FULL_SONG_MAX_SECONDS) return note('song too long to analyse');
+    job.phase = 'listening'; job.progress = 'No Deezer preview of this song, so finding its full recording';
+    let url: string | null = null;
+    try {
+      const found = await this.fullSong({ track: sv });
+      const b = (found.body ?? {}) as Dict;
+      if (found.status === 200) url = typeof b['url'] === 'string' && b['url'].startsWith('https://') ? b['url'] : sourceUrlFor(typeof b['id'] === 'string' ? b['id'] : null);
+    } catch (e) {
+      if (e instanceof Cancelled) throw e;
+    }
+    job.token.check();
+    if (!url || !urlAllowedFor('yt-dlp', url)) return note('no full recording found');
+    const label = `${(sv['artists'] as string[] | undefined)?.[0] ?? sv['artist'] ?? ''} - ${sv['title'] ?? ''}`.replace(/^ - /, '');
+    try {
+      let state = await shell.local(url);
+      if (!state.held && !state.running) {
+        job.progress = 'Downloading the full song to listen to it';
+        await shell.start(url, label);
+        state = await shell.local(url);
+      }
+      const until = Date.now() + SIMILAR_FULL_WAIT_MS;
+      while (!state.held && state.running && Date.now() < until) {
+        job.token.check();
+        job.progress = 'Downloading the full song to listen to it';
+        await new Promise((r) => setTimeout(r, shell.pollMs));
+        state = await shell.local(url);
+      }
+      job.token.check();
+      if (!state.held) return note(state.running ? 'full song download did not finish in time' : `full song download failed${state.error ? `: ${String(state.error).slice(0, 120)}` : ''}`);
+      job.progress = 'Listening to the full song';
+      const res = await shell.read(url);
+      if (!res.ok) return note(`full song could not be read (HTTP ${res.status})`);
+      const data = await readAtMost(res, FULL_SONG_MAX_BYTES);
+      if (!data) return note('full song file too large to analyse');
+      const r = await this.pipeline.embedFullSong(job, songVectorKey(key), data);
+      if (!r) return note('full song could not be analysed');
+      job.audio['seed_full'] = r.source;
+      return r.vector;
+    } catch (e) {
+      if (e instanceof Cancelled) throw e;
+      return note(`full song unavailable: ${String((e as Error).message).slice(0, 120)}`);
+    }
   }
 
   private async embedLocal(body: Dict): Promise<LocalResponse> {

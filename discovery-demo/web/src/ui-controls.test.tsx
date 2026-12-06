@@ -42,7 +42,7 @@ describe('the list header actions', () => {
   });
 
   it.each([0, 1])('renders Clear list as an icon button like the download one (header %i)', (i) => {
-    const block = headers[i]!.slice(0, 900);
+    const block = headers[i]!.slice(0, 1300);
     expect(block).toContain('<ListDownloadButton');
     // Same control class as the download action, and no pill class left behind.
     expect(block).toMatch(/className="iconbtn"[\s\S]*?name="clear"/);
@@ -50,7 +50,7 @@ describe('the list header actions', () => {
   });
 
   it.each([0, 1])('keeps the words off the button but available to a screen reader (header %i)', (i) => {
-    const block = headers[i]!.slice(0, 900);
+    const block = headers[i]!.slice(0, 1300);
     expect(block).toMatch(/aria-label="[^"]*[Cc]lear[^"]*"/);
     expect(block).toMatch(/title="[^"]*"/); // still explains itself on hover
   });

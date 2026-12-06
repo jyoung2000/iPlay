@@ -31,3 +31,8 @@
 .artist-circle__name { font-weight: 650; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artist-circle__meta { color: var(--ink-3, #6b6f76); font-size: 11px; }
 @media (max-width: 599px) { .artist-circle__list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ARTIST-SEARCH-001: the discography search sits between the actions and the type icons, the Search tab's bar. */
+.artist .artist__search { margin: 12px 0 2px; }
+.artist .artist__search .search__field .field { padding-right: 48px; }
+.artist .artist__nomatch { margin: 6px 0; }

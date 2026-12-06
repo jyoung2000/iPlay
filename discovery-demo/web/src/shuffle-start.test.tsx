@@ -19,7 +19,9 @@ const lists = ['p', 'q'].map(id => ({ id, name: id, items: tracks.map(track => (
 const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>(), look: null as null | ((list: readonly { key: string }[]) => Promise<void>) }));
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => shell.on }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
-  subscribe: () => () => {}, expiredKeys: () => new Set<string>(), cardOf: () => null,
+  subscribe: () => () => {}, expiredKeys: () => new Set<string>(),
+  // As the real loader: every song has a card, and one not on hand is just queued.
+  cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => shell.ready.has(t.key), readyUrl: (t: Track) => shell.ready.has(t.key) ? `/fixture/${t.key}` : null,
   sourceHint: () => null,
   // Present only where a test supplies one: an older loader has no look() at all.

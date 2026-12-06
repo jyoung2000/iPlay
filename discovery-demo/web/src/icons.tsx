@@ -122,6 +122,16 @@ export function SimilarGlyph({ size = 16 }: Props) {
   );
 }
 
+/** MOOD-ICONS-001: a pencil, for editing the listening mood. Stroked, on the same 24 grid. */
+export const PENCIL_PATHS = ['M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z', 'M14 8l2 2'] as const;
+export function PencilGlyph({ size = 16 }: Props) {
+  return (
+    <svg className="glyph glyph--stroke" {...svg(size)}>
+      {PENCIL_PATHS.map((d) => <path key={d} d={d} />)}
+    </svg>
+  );
+}
+
 /** MOOD-SET-001: a padlock, shut or (open) with its shackle swung free. Stroked, on the same 24 grid. */
 export const LOCK_BODY = 'M6 11h12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 18 20H6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 6 11z';
 export const LOCK_SHUT = 'M8 11V8a4 4 0 0 1 8 0v3';

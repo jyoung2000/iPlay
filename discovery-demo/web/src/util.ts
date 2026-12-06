@@ -7,18 +7,9 @@ import { moodShufflePick, type ShuffleMood } from './engine/mood-shuffle';
 import { isPinned } from './engine/mood-apply';
 import type { Characteristics, Playback, ProviderId, RecItem, Release, TasteSummary, Track } from './api';
 
-export const PROVIDER_LABEL: Record<string, string> = {
-  ytmusic: 'YouTube Music',
-  deezer: 'Deezer',
-  soundcloud: 'SoundCloud',
-  bandcamp: 'Bandcamp',
-  audius: 'Audius',
-  hearthis: 'HearThis',
-  archive: 'Internet Archive',
-  radio: 'Live radio',
-  spotify: 'Spotify',
-  apple: 'Apple Music',
-};
+// SOURCE-LABEL-001: one table of platform names for the engine and every screen.
+import { PROVIDER_LABEL, trackSource } from './engine/source-labels';
+export { PROVIDER_LABEL, trackSource, trackSourceLabel, providerLabel, ledgerLabel } from './engine/source-labels';
 
 /**
  * Whether the list can start this song here.
@@ -46,8 +37,9 @@ export function playbackOfTrack(t: Track): Playback {
     seen.add(provider);
     open.push({ provider: provider as ProviderId, label: `Open in ${PROVIDER_LABEL[provider] ?? provider}`, url });
   };
-  if (t.url) add(t.provider, t.url);
-  for (const a of t.also_on ?? []) add(a.provider, a.url);
+  // SOURCE-LABEL-001: a song found on youtube.com says YouTube, one from YouTube Music says YouTube Music.
+  if (t.url) add(trackSource(t), t.url);
+  for (const a of t.also_on ?? []) add(trackSource(a), a.url);
   if (t.preview) return { open, preview: t.preview, embed: null };
   if (t.provider === 'ytmusic') return { open, preview: null, embed: { provider: 'ytmusic', url: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(t.platform_id)}?autoplay=1&rel=0` } };
   if (t.provider === 'soundcloud' && t.url)

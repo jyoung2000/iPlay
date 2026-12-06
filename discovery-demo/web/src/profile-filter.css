@@ -1,0 +1,50 @@
+/* PROFILE-FILTER-001 / PROFILE-UNIFORM-001 / PROFILE-ICONS-001: the Profile tab's search bar and icon row, and one look
+   for its controls. */
+.pfilter { display: grid; gap: 8px; min-width: 0; }
+.pfilter__form .search__field .field { padding-right: 48px; }
+.pfilter__row { margin: 0; justify-content: center; }
+.pfilter__row .typefilter__btn { min-width: 42px; min-height: 38px; display: inline-grid; place-items: center; }
+
+/* Every card heading sits in one row: its kind's icon, the words, and a short note at the right. */
+.profile .card__head { justify-content: flex-start; gap: 8px 12px; }
+.profile .card__head > .note { margin-left: auto; text-align: right; }
+.profile .card__head .iconbtn { width: 36px; height: 36px; flex: none; }
+.card__icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--pearl-2); color: var(--ink-2); flex: none; }
+.profile .card > .note:first-of-type { margin-top: -4px; }
+/* The taste map's zoom row takes the app's flat pill buttons, not a square of its own. */
+.profile .tpick .tpick__zoom button {
+  min-height: var(--flat-h, 36px);
+  min-width: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--flat-edge, var(--hair));
+  border-radius: 999px;
+  background: var(--flat-face, var(--panel));
+  font-weight: 500;
+}
+/* ALGO-SELECT-001: the algorithm choice is a pill like the app's other fields, with the kit's chevron. */
+.algo .algo__select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: var(--flat-h, 44px);
+  padding: 0 40px 0 16px;
+  border: 1px solid var(--flat-edge, var(--hair));
+  border-radius: 999px;
+  background: var(--flat-face, var(--panel)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23565b60' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 14px center;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  box-shadow: none;
+  cursor: pointer;
+}
+.algo .algo__select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Tiles and the facts table share the cards' corner radius. */
+.profile .tile { border-radius: 10px; background: var(--pearl); }
+.profile .plog li { border-radius: 10px; }
+/* Nothing left after filtering. */
+.pfilter__none { text-align: center; color: var(--ink-2); padding: 24px 12px; }
+
+@media (pointer: coarse) {
+  .pfilter__row .typefilter__btn { min-width: 44px; min-height: 44px; }
+  .profile .card__head .iconbtn { width: 44px; height: 44px; }
+  .profile .tpick .tpick__zoom button { min-height: 44px; }
+}

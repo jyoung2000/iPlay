@@ -1,3 +1,4 @@
+import { Glyph } from '@now-playing/aqua-ui/icons';
 import { saveJsonFile } from './engine/save-json';
 /**
  * ALGO-MANAGER-001 / ALGO-FORM-001. THE algorithm form. The Profile tab and Settings' "Discovery
@@ -7,10 +8,11 @@ import { saveJsonFile } from './engine/save-json';
  * formula. A place differs only in its title and heading level.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { FavArtist, Settings } from './api';
+import { api, type FavArtist, type Settings } from './api';
+import { describeCounts } from './engine/algorithm-data';
 import { favArtistsStore } from './fav-artists-store';
 import {
-  BUILT_IN_ALGORITHM, BUILT_IN_ID, MIGRATED_NAME, PARAM_FIELDS, createFrom, formulaLines, formulaNotes, getParam, nameError, parseAlgorithmFile,
+  BUILT_IN_ALGORITHM, BUILT_IN_ID, MAX_IMPORT_CHARS, MIGRATED_NAME, PARAM_FIELDS, createFrom, formulaLines, formulaNotes, getParam, nameError, parseAlgorithmFile,
   serializeAlgorithm, uniqueName, type Algorithm, type AlgorithmSettings,
 } from './engine/algorithms';
 import { applyRankingFormula, DEFAULT_RANKING_FORMULA, FORMULA_FACTORS, MAX_FORMULA_LENGTH, rankingInputs } from './engine/ranking-formula';
@@ -124,7 +126,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
     if (!file) return;
     setFailure(''); setMessage('');
     try {
-      if (file.size > 65_536) throw new Error('This file is too large to be an algorithm (64 KB maximum).');
+      if (file.size > MAX_IMPORT_CHARS) throw new Error(`This file is too large to be an algorithm file (${MAX_IMPORT_CHARS / 1024 / 1024} MB maximum).`);
       setImportText(await file.text());
       setMessage(`Loaded ${file.name}. Check it, then choose Import algorithm.`);
     } catch (e) { setFailure((e as Error).message); }
@@ -132,16 +134,21 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
   const doImport = () => {
     let alg: Algorithm;
     let artists: FavArtist[];
-    try { ({ algorithm: alg, artists } = parseAlgorithmFile(importText)); }
+    let data: unknown;
+    try { ({ algorithm: alg, artists, data } = parseAlgorithmFile(importText)); }
     catch (e) { setFailure((e as Error).message); setMessage(''); return; }
     void run(async () => {
       const named = { ...alg, name: uniqueName(alg.name, users) };
       await persist({ algorithms: [...users, named], active_algorithm: named.id });
       // ARTIST-FAV-ALGO-001: the file's starred artists become the new algorithm's own.
       if (artists.length) await favArtistsStore.setAll(artists);
+      // PROFILE-DATA-001: the file's listening data is merged in (nothing here is removed; what is already here is skipped).
+      const counts = data !== undefined ? await api.importAlgorithmData(data) : null;
       clearAlgorithmDrafts(); setPanel(null); setImportText('');
       const n = artists.length;
-      return `Imported “${named.name}”${n ? ` with ${n} starred ${n === 1 ? 'artist' : 'artists'}` : ''}. It is now the active algorithm.`;
+      const withArtists = n ? ` with ${n} starred ${n === 1 ? 'artist' : 'artists'}` : '';
+      const withData = counts ? `${n ? ' and' : ' with'} ${describeCounts(counts)}` : '';
+      return `Imported “${named.name}”${withArtists}${withData}. It is now the active algorithm.`;
     });
   };
 
@@ -149,9 +156,12 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
     setFailure('');
     const file = `${slug(active.name)}.airwave-algorithm.json`;
     try {
-      const text = serializeAlgorithm(active, favArtistsStore.get());
+      // PROFILE-DATA-001: the file carries everything the Profile tab is built from, not only the algorithm's numbers.
+      const data = await api.algorithmData();
+      const text = serializeAlgorithm(active, favArtistsStore.get(), data);
       const saved = await saveJsonFile(file, text);
-      setMessage(saved ? `Exported “${active.name}” as ${file}.` : 'Export cancelled.');
+      const n = data.feedback.length;
+      setMessage(saved ? `Exported “${active.name}” with ${n.toLocaleString()} ${n === 1 ? 'event' : 'events'} and ${data.seeds.length} starting ${data.seeds.length === 1 ? 'song' : 'songs'} as ${file}.` : 'Export cancelled.');
     } catch (e) { setFailure(`Export failed: ${(e as Error).message}`); }
   };
 
@@ -210,8 +220,12 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
 
   return (
     <section className={at.wrap} aria-labelledby={at.heading} data-algorithm-form={place}>
-      <Heading level={at.level} id={at.heading}>{at.title}</Heading>
-      <p className="note">The active algorithm ranks every discovery and re-rank. Profile and Settings show this same form: a change in one appears in the other. It changes ranking, not the audio DSP, full-song playback, hidden-song exclusions or artist-diversity rules.</p>
+      {/* PROFILE-UNIFORM-001: the same heading row as every other card; the one-line note says what the form governs. */}
+      <div className="card__head">
+        {place === 'profile' && <span className="card__icon" aria-hidden="true"><Glyph name="gear" size={16} /></span>}
+        <Heading level={at.level} id={at.heading}>{at.title}</Heading>
+        <span className="note">Ranks every discovery · the same form as in {place === 'profile' ? 'Settings' : 'Profile'}</span>
+      </div>
       <div className="algo__toolbar">
         <label htmlFor={`${id}-select`} className="algo__label">Algorithm</label>
         <select id={`${id}-select`} className="field algo__select" value={active.id} disabled={idle} onChange={(e) => select(e.target.value)}>

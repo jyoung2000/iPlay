@@ -3,8 +3,8 @@
 // Older/Newer, keeping the listener's taste in mind.
 import { describe, expect, it } from 'vitest';
 import {
-  customOutcome, notTheRealSong, CUSTOM_MAX_SONGS, eraFit, genreAsks, matchesGenres, normaliseCriteria, pickCustom, runCustomDiscovery,
-  type CustomCandidate, type CustomPorts,
+  customOutcome, notTheRealSong, CUSTOM_MAX_SONGS, eraFit, genreAsks, matchesGenres, normaliseCriteria, pickCustom, runCustomDiscovery, songIdOf,
+  type CandidateTrack, type CustomCandidate, type CustomPorts,
 } from './custom-discovery';
 
 const tag = (name: string) => ({ name, label: name, source: 'test', scope: 'album', confidence: 0.9, inferred: false });
@@ -95,6 +95,166 @@ describe('picking', () => {
     const pool = [cand(tr('Country', 'A', { tags: ['country'] })), cand(tr('Trap', 'A', { tags: ['trap'] }))];
     const got = pickCustom(pool, normaliseCriteria({ count: 5, genres: ['family:hip-hop'] }), { exclude: new Set(), known: new Set(), taste: null, year: 2026 });
     expect(got.map((g) => g.track.title)).toEqual(['Trap']);
+  });
+});
+
+describe('checkbox-aware unofficial uploads', () => {
+  const unavailable: CustomPorts = {
+    openArtist: async () => { throw new Error('catalogue unavailable'); },
+    artistTop: async () => [], search: async () => [], enrichGenres: async () => {},
+  };
+  const opts = { exclude: new Set<string>(), known: new Set<string>(), taste: null, year: 2026 };
+  const upload = (title = 'Lost Song (Remix)', tags: string[] = []) => ({
+    ...tr(title, 'Fan Archive', { key: `yt:${title}`, tags }), unofficial: true,
+  });
+
+  it('only explicitly enabled, validated uploads bypass the original-song guard', () => {
+    const verified = upload();
+    const pool: CustomCandidate[] = [
+      { track: verified, source: 'unofficial', from: 'Ken Carson' },
+      { track: upload('Lost Leak'), source: 'unofficial', from: 'Ken Carson' },
+      { track: tr('Unmarked (Remix)', 'Ken Carson'), source: 'own', from: 'Ken Carson' },
+    ];
+    const crit = normaliseCriteria({ count: 5 });
+    expect(pickCustom(pool, crit, opts)).toEqual([]);
+    expect(pickCustom(pool, crit, { ...opts, includeUnofficial: false })).toEqual([]);
+    const picked = pickCustom(pool, crit, { ...opts, includeUnofficial: true });
+    expect(picked.map((p) => p.track.title)).toEqual(['Lost Song (Remix)', 'Lost Leak']);
+    expect(picked[0]!.track).toBe(verified);
+    expect(picked[0]!.reason).toBe('YouTube upload related to Ken Carson.');
+    expect(pickCustom(pool, crit, { ...opts, includeUnofficial: true, exclude: new Set(pool.map((p) => p.track.key)) })).toEqual([]);
+  });
+
+  it('keeps distinct uploads by one channel rather than collapsing artist-prefixed titles', () => {
+    const rows = [upload('Lil Uzi Vert - First (Remix)'), upload('Lil Uzi Vert - Second (Remix)')];
+    const pool: CustomCandidate[] = rows.map((track) => ({ track, source: 'unofficial', from: 'Lil Uzi Vert' }));
+    const crit = normaliseCriteria({ count: 5 });
+    const picked = pickCustom([...pool, pool[0]!], crit, { ...opts, includeUnofficial: true });
+    expect(picked.map((p) => p.track.key)).toEqual(rows.map((r) => r.key));
+    const excluded = pickCustom(pool, crit, { ...opts, includeUnofficial: true, excludeSongs: new Set([songIdOf(rows[0]!)]) });
+    expect(excluded.map((p) => p.track.key)).toEqual([rows[1]!.key]);
+  });
+
+  it('finds uploads without a catalogue page, without replacing the uploader with an artist credit', async () => {
+    const asked: string[] = [];
+    const verified = upload();
+    const ports: CustomPorts = { ...unavailable, unofficial: async (name) => {
+      asked.push(name);
+      return [verified, tr('Unvalidated (Remix)', name)];
+    } };
+    const crit = normaliseCriteria({ artists: [{ name: 'Ken Carson' }], count: 1 });
+    for (const option of [opts, { ...opts, includeUnofficial: false }]) {
+      expect((await runCustomDiscovery(crit, ports, option)).picked).toEqual([]);
+    }
+    expect(asked).toEqual([]);
+    const result = await runCustomDiscovery(crit, ports, { ...opts, includeUnofficial: true });
+    expect(asked).toEqual(['Ken Carson']);
+    expect(result.candidates).toBe(1);
+    expect(result.picked).toHaveLength(1);
+    expect(result.picked[0]).toMatchObject({ source: 'unofficial', from: 'Ken Carson', reason: 'YouTube upload related to Ken Carson.' });
+    expect(result.picked[0]!.track).toBe(verified);
+    expect(verified.artists).toEqual(['Fan Archive']);
+    expect(verified.tags).toEqual([]);
+    expect(result.queued).toEqual([]);
+    expect(result.missed).toEqual([]);
+  });
+
+  it('requires real genre evidence for uploads, never the searched reference artist genre', async () => {
+    const matching = upload('Trap Remix', ['trap']);
+    const wrong = upload('Country Remix', ['country']);
+    const unknown = upload('Mystery Remix');
+    const crit = normaliseCriteria({ genres: ['sub:trap'], count: 20 });
+    const pool: CustomCandidate[] = [matching, wrong, unknown].map((track) => ({
+      track, source: 'unofficial', from: 'Reference Artist', genre: 'sub:trap',
+    }));
+    expect(pickCustom(pool, crit, { ...opts, includeUnofficial: true }).map((p) => p.track)).toEqual([matching]);
+    const asked: string[] = [];
+    const enriched: CandidateTrack[] = [];
+    const result = await runCustomDiscovery(crit, {
+      ...unavailable,
+      search: async () => { throw new Error('catalogue unavailable'); },
+      unofficial: async (name) => { asked.push(name); return [matching, wrong, unknown]; },
+      enrichGenres: async (rows) => { enriched.push(...rows); },
+    }, { ...opts, includeUnofficial: true });
+    expect(asked).toEqual(genreAsks(crit.genres).filter((a) => a.kind === 'artist').map((a) => a.term));
+    expect(asked.length).toBeGreaterThan(0);
+    expect(result.picked.map((p) => p.track)).toEqual([matching]);
+    expect(enriched).toContain(unknown);
+    expect(unknown.tags).toEqual([]);
+    expect(result.picked[0]!.reason).toContain('YouTube upload related to');
+    // Artist + genre remains an intersection, not an excuse to widen to unrelated reference artists.
+    asked.length = 0;
+    const selected = await runCustomDiscovery(normaliseCriteria({ artists: [{ name: 'Ken Carson' }], genres: ['sub:trap'], count: 1 }), {
+      ...unavailable, unofficial: async (name) => { asked.push(name); return [wrong, unknown, matching]; },
+    }, { ...opts, includeUnofficial: true });
+    expect(asked).toEqual(['Ken Carson']);
+    expect(selected.picked.map((p) => p.track)).toEqual([matching]);
+  });
+  it('bounds requests and rows across references and their related artists, preserving the requested count', async () => {
+    const crit = normaliseCriteria({ genres: ['sub:trap'], count: 3 });
+    const asked: string[] = [];
+    const ports: CustomPorts = {
+      ...unavailable,
+      unofficial: async (name) => {
+        asked.push(name);
+        return Array.from({ length: 30 }, (_, i) => upload(`${name} Lost ${i} (Remix)`, ['trap']));
+      },
+      related: async (name) => [
+        { name }, // already searched as a reference: must not spend the budget twice
+        ...Array.from({ length: 20 }, (_, i) => ({ name: `${name} Related ${i}` })),
+      ],
+    };
+    const off = await runCustomDiscovery(crit, ports, opts);
+    expect(asked).toEqual([]);
+    expect(off.picked).toEqual([]);
+    const result = await runCustomDiscovery(crit, ports, { ...opts, includeUnofficial: true });
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.length).toBeLessThanOrEqual(12);
+    expect(new Set(asked).size).toBe(asked.length);
+    expect(result.candidates).toBe(asked.length * 12);
+    expect(result.picked).toHaveLength(3);
+    expect(result.picked.every((p) => p.source === 'unofficial')).toBe(true);
+  });
+
+  it('prioritises selected artists, reuses the bounded port for their circles, and never invents a collaborator credit', async () => {
+    const asked: string[] = [];
+    const artists = Array.from({ length: 12 }, (_, i) => ({ name: `Chosen ${i}`, collaborators: true, similar: true }));
+    const crit = normaliseCriteria({ artists, count: 100 });
+    const ports: CustomPorts = {
+      ...unavailable,
+      openArtist: async ({ name }) => ({
+        name, songs: [tr(`${name} original`, name, { artists: [name, 'Collaborator'] })], features: [],
+        similar: [{ id: 'dz:9', provider: 'deezer', name: 'Similar', picture: null, detail: null, url: '', from: ['deezer'] }],
+      }),
+      unofficial: async (name) => { asked.push(name); return [upload(`${name} Remix`)]; },
+    };
+    const result = await runCustomDiscovery(crit, ports, { ...opts, includeUnofficial: true });
+    expect(asked).toEqual(artists.map((a) => a.name));
+    expect(result.picked.filter((p) => p.source === 'unofficial')).toHaveLength(12);
+    asked.length = 0;
+    const circle = await runCustomDiscovery(normaliseCriteria({ artists: [artists[0]], count: 10 }), ports, { ...opts, includeUnofficial: true });
+    expect(asked).toEqual(['Chosen 0', 'Collaborator', 'Similar']);
+    expect(circle.picked.find((p) => p.from === 'Collaborator' && p.source === 'unofficial')!.reason).toBe('YouTube upload related to Collaborator.');
+    expect(circle.picked.filter((p) => p.source === 'unofficial').every((p) => p.track.artists?.[0] === 'Fan Archive')).toBe(true);
+  });
+
+  it('keeps official songs when the optional port fails or is absent, and excludes queued uploads by song identity', async () => {
+    const official = tr('Official', 'Ken Carson');
+    const verified = upload();
+    const crit = normaliseCriteria({ artists: [{ name: 'Ken Carson' }], count: 5 });
+    const ports: CustomPorts = {
+      ...unavailable,
+      openArtist: async () => ({ name: 'Ken Carson', songs: [official], features: [] }),
+    };
+    for (const provider of [undefined, async () => { throw new Error('offline'); }]) {
+      const result = await runCustomDiscovery(crit, { ...ports, unofficial: provider }, { ...opts, includeUnofficial: true });
+      expect(result.picked.map((p) => p.track)).toEqual([official]);
+    }
+    const result = await runCustomDiscovery(crit, { ...unavailable, unofficial: async () => [verified] }, {
+      ...opts, includeUnofficial: true, excludeSongs: new Set([songIdOf(verified)]),
+    });
+    expect(result.picked).toEqual([]);
+    expect(result.queued).toEqual(['Ken Carson']);
   });
 });
 

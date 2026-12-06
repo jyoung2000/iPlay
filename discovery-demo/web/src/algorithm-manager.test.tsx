@@ -21,6 +21,8 @@ vi.mock('./api', () => ({
     profile: () => call('GET', '/api/profile'),
     favArtists: () => call('GET', '/api/fav-artists'),
     editFavArtists: (body: unknown) => call('POST', '/api/fav-artists', body),
+    algorithmData: () => call('GET', '/api/algorithm-data'),
+    importAlgorithmData: (data: unknown) => call('POST', '/api/import/algorithm-data', data),
     health: () => new Promise(() => {}),
     status: () => new Promise(() => {}),
   },
@@ -65,7 +67,9 @@ describe('Profile algorithm toolbar', () => {
   it('sits at the very top, lists the built-in first and shows its read-only data and formula', async () => {
     await renderProfile();
     const page = document.querySelector('.profile')!;
-    expect(page.firstElementChild).toBe(manager());
+    // PROFILE-FILTER-001: the search bar and icon row come first; the algorithm form is the first card under them.
+    expect(page.firstElementChild!.className).toBe('pfilter');
+    expect(page.children[1]).toBe(manager());
     expect(optionNames(profileSelect())).toEqual(['jPlay default (built-in)']);
     expect(profileSelect().value).toBe(BUILT_IN_ID);
     expect(within(manager()).queryAllByRole('spinbutton')).toHaveLength(0);
@@ -178,9 +182,10 @@ describe('Profile algorithm toolbar', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { expect(this.download).toBe('mine.airwave-algorithm.json'); });
     await renderProfile();
     fireEvent.click(within(manager()).getByRole('button', { name: 'Export' }));
-    expect(click).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
     const data = JSON.parse(await urls[0]!.text());
-    expect(data).toMatchObject({ format: 'airwave-algorithm', version: 1, algorithm: { name: 'Mine', params: BUILT_IN_ALGORITHM.params } });
+    // PROFILE-DATA-001: version 2, with the device's data (empty here) beside the algorithm.
+    expect(data).toMatchObject({ format: 'airwave-algorithm', version: 2, algorithm: { name: 'Mine', params: BUILT_IN_ALGORITHM.params }, data: { seeds: [], feedback: [], impressions: [] } });
     click.mockRestore();
   });
 });
@@ -197,6 +202,7 @@ describe('starred artists travel with the algorithm', () => {
     await renderProfile();
     await waitFor(() => expect(screen.getAllByText('OsamaSon').length).toBeGreaterThan(0));
     fireEvent.click(within(manager()).getByRole('button', { name: 'Export' }));
+    await waitFor(() => expect(urls.length).toBe(1));
     const text = await urls[0]!.text();
     expect(JSON.parse(text).algorithm.artists).toEqual([{ name: 'OsamaSon', deezerId: '7', fans: 21296, pageId: 'dz:7' }]);
     click.mockRestore();

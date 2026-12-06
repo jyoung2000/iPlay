@@ -28,11 +28,48 @@ describe('the Radio refresh is an arrow on the heading\u2019s line', () => {
   });
 });
 
-describe('the two Discover lines keep their room and print nothing', () => {
+// FRESH-INLINE-001 (owner, 2026-12-06): "make the prefer new releases check box inline with the label under the slider".
+// Supersedes DISCOVER-QUIET-001's two empty spacer lines.
+describe('"Prefer new releases" sits on the slider label\u2019s line', () => {
   const app = read('App.tsx');
-  it('hides them without taking them out of the layout', () => {
-    expect(app).toMatch(/<p className="go__hint go__gone" aria-hidden="true">/);
-    expect(app).toMatch(/<span className="go__freshnote go__gone" aria-hidden="true">/);
-    expect(read('styles.css')).toMatch(/\.go__gone \{ visibility: hidden; \}/);
+  it('shares one row with the slider\u2019s word, with no empty spacer lines left', () => {
+    const line = /<div className="go__line">([\s\S]*?)<\/div>/.exec(app)?.[1] ?? '';
+    expect(line).toMatch(/<p className="go__hint go__level" aria-live="polite">\{adventureLabel\(adventurous\)\}<\/p>/);
+    expect(line).toMatch(/<label className="go__fresh"[^>]*>[\s\S]*type="checkbox"[\s\S]*Prefer new releases/);
+    expect(app).not.toMatch(/go__gone/);
+    expect(read('styles.css')).toMatch(/\.go__line \{\s*display: flex;\s*align-items: center;\s*justify-content: space-between;/);
+  });
+});
+
+// QUEUE-QUIET-001 / TASTE-LINE-OFF-001 (owner, 2026-12-06): the two lines circled on the screenshot are gone.
+describe('the queue heading carries no standing explanations', () => {
+  const app = read('App.tsx');
+  it('no "Order refined by sound" or "Matched by metadata" line, and no "Learned from" line above the queue', () => {
+    expect(app).not.toMatch(/Order refined by sound/);
+    expect(app).not.toMatch(/Matched by metadata/);
+    expect(app).not.toMatch(/note--taste/);
+    expect(app).not.toMatch(/<TasteSpinner/);
+  });
+  it('a discovery in progress still says what it is doing', () => {
+    expect(app).toMatch(/running && \(result\.phase === 'gathering' \|\| result\.phase === 'metadata'\) && \(/);
+    expect(app).toMatch(/First songs found; still asking the other services…/);
+  });
+});
+
+// QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear button".
+describe('the now playing queue has a Play button beside Download and Clear', () => {
+  const app = read('App.tsx');
+  it('is the first of the queue actions in both queue headers, an icon button named for screen readers', () => {
+    const groups = app.match(/<div className="queue__actions">[\s\S]*?<\/div>/g) ?? [];
+    expect(groups).toHaveLength(2);
+    for (const g of groups) {
+      expect(g).toMatch(/^<div className="queue__actions">\s*<ListPlayButton tracks=\{queueTracks\} className="iconbtn queue__play" label="Play now playing queue"[^>]*onClick=\{playQueue\}>\s*<Glyph name="play"/);
+      expect(g.indexOf('<ListPlayButton')).toBeLessThan(g.indexOf('<ListDownloadButton'));
+      expect(g.indexOf('<ListDownloadButton')).toBeLessThan(g.indexOf('Clear now playing queue'));
+    }
+  });
+  it('starts the list from its top row as shown (starting songs not yet found come first)', () => {
+    expect(app).toMatch(/const seedsOnTop = visibleSeeds\.filter\(\(s\) => !queueRows\.some\(\(it\) => same\(it\.track, s\)\)\);/);
+    expect(app).toMatch(/return \[\.\.\.playbackRows\(seedsOnTop\), \.\.\.queueRows\];/);
   });
 });
