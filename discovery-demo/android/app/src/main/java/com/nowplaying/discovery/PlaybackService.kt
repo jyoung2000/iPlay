@@ -221,6 +221,14 @@ class PlaybackService : MediaLibraryService() {
   private val listenExec = java.util.concurrent.Executors.newSingleThreadExecutor()
   private val mainHandler by lazy { android.os.Handler(mainLooper) }
   private val catalogStart = CatalogStartGate()
+  // CAR-WARM-001: the car binds before the posted engine start restores the queue, so the warm retries until it lands.
+  private val carWarm = CarWarmGate()
+  private val warmForCar = object : Runnable {
+    override fun run() {
+      if (player.warmRestored()) carWarm.warmed()
+      else if (carWarm.shouldRetry()) mainHandler.postDelayed(this, 250)
+    }
+  }
   private val startCatalog = Runnable {
     if (catalogStart.runQueued()) {
       // Preferences and saved-library parsing can touch disk; neither belongs in onCreate.
@@ -1027,13 +1035,16 @@ class PlaybackService : MediaLibraryService() {
   }
 
   private inner class LibraryCallback : MediaLibrarySession.Callback {
-    override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
-      MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+    override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+      // CAR-WARM-001: the car opening this app starts the first song loading on the phone, silently and still paused.
+      if (controller.packageName == CarInstall.ANDROID_AUTO && carWarm.carConnected()) mainHandler.post(warmForCar)
+      return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
         .setAvailableSessionCommands(
           MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(STAR).add(DISLIKE).add(SHUFFLE).add(REPEAT).add(SIMILAR).add(VOLUME).add(STAR_TO_PLAYLIST).add(FAVOURITE_STATION).add(STAR_ARTISTS).add(PICK_LIST).build(),
         )
         .setMediaButtonPreferences(carButtons())
         .build()
+    }
 
     /** CAR-SCRUB-001: the car's and the steering wheel's Next/Previous keys; a hold scrubs at twice real time. */
     override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
@@ -1395,7 +1406,12 @@ class PlaybackService : MediaLibraryService() {
       val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::sourceAllowed)
         ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing has been played yet."))
       player.offerResumed(plan.entries)
-      android.util.Log.i("AirwaveCar", "resuming ${plan.entries.size} songs at ${plan.index} (${if (isForPlayback) "play" else "show"} for ${controller.packageName})")
+      // START-PAUSED-001: a resumption on a cold start opens the queue at its song, paused; only a listening
+      // session already under way (audio stopped within the session window) may carry on playing by itself.
+      val savedAt = NativeLibraryState.nativeState()?.optLong("savedAt", 0L) ?: 0L
+      val held = StartPaused.holdPlay(isForPlayback, savedAt, System.currentTimeMillis())
+      if (held) player.holdNextResumptionPlay()
+      android.util.Log.i("AirwaveCar", "resuming ${plan.entries.size} songs at ${plan.index} (${if (isForPlayback) "play" else "show"}${if (held) ", held paused" else ""} for ${controller.packageName})")
       return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(plan.entries.map { (m, s) -> songItem(s, m) }.toMutableList(), plan.index, plan.positionMs))
     }
 

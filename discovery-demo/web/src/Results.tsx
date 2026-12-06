@@ -21,6 +21,23 @@ import { ConfirmRemove, confirmRemoveWanted } from './ConfirmRemove';
 import { SourceMark } from './SourceMark';
 
 /**
+ * PLAY-FAST-WIN-001 (owner, 2026-12-06): every render compared each queue row with each starting song through the
+ * full title/artist matcher — ~360 ms on a long queue, on every press of Play. The answer for a pair of songs never
+ * changes, so it is worked out once. Keyed by both songs' keys and titles; bounded so a long session stays small.
+ */
+const SAME_RECORDING = new Map<string, boolean>();
+export function sameRecording(a: Track, b: Track): boolean {
+  const k = `${a.key}\u0000${b.key}\u0000${a.title}\u0000${b.title}`;
+  let v = SAME_RECORDING.get(k);
+  if (v === undefined) {
+    v = matchRecordings(a as never, b as never).verdict === 'same';
+    if (SAME_RECORDING.size >= 50_000) SAME_RECORDING.clear();
+    SAME_RECORDING.set(k, v);
+  }
+  return v;
+}
+
+/**
  * SOURCE-LABEL-001 (owner, 2026-12-06): "add youtube.com as a label so users can know if a song is from youtube music
  * or youtube". Where a row's song comes from, drawn as Search draws it: the platform's mark and its written name.
  */
@@ -125,8 +142,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
    * state and feedback - and it carries the starting-song marker and controls. The same recording
    * from another service counts as the same song, not a second one.
    */
-  const sameSong = (a: Track, b: Track): boolean =>
-    a.key === b.key || matchRecordings(a as never, b as never).verdict === 'same';
+  const sameSong = (a: Track, b: Track): boolean => a.key === b.key || sameRecording(a, b);
   const seedOf = (t: Track): Track | null => seeds.find((s) => sameSong(s, t)) ?? null;
   const seedRows = seeds.filter((s) => !items.some((it) => sameSong(it.track, s)));
 

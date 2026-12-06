@@ -63,6 +63,7 @@ export function startLocal(): Promise<LocalApi> {
     const idb = await openIdbBackend();
     bootMark('idb');
     const store = await Store.open(idb, {
+      deferCache: true,
       cacheBudget: 150_000_000,
       freeBytes: async () => {
         const e = await navigator.storage?.estimate?.();
@@ -70,15 +71,18 @@ export function startLocal(): Promise<LocalApi> {
       },
       freeFloor: 50_000_000,
     });
-    const c = store.cacheCensus(24 * 3600);
-    bootMark(`store[cache ${Math.round(c.bytes / 1e6)} MB; ${c.expired} out of date, ${c.old} for over a day; ${c.kinds}]`);
+    // START-FAST-002: the big tables are still on their way in; the census and prune wait for them.
+    void store.whenLoaded.then(() => {
+      const c = store.cacheCensus(24 * 3600);
+      bootMark(`store[cache ${Math.round(c.bytes / 1e6)} MB; ${c.expired} out of date, ${c.old} for over a day; ${c.kinds}]`);
+    });
     // START-FAST-001: every start reads the whole cache back. A search answer is good for 15 minutes and
     // is kept afterwards only to answer the same search should it fail; a day on, it is let go. Done
     // well after the first screen, so it never competes with it.
-    setTimeout(() => {
+    setTimeout(() => void store.whenLoaded.then(() => {
       const n = store.pruneCache(['search'], 24 * 3600);
       if (n) console.info(`[boot] cache: let go of ${n} search answers more than a day out of date`);
-    }, 30_000);
+    }), 30_000);
     void navigator.storage?.persist?.();
     const encoder = await makeEncoder();
     bootMark('encoder');

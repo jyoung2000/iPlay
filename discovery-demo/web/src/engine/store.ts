@@ -17,6 +17,8 @@ const TABLES: Table[] = ['kv', 'seeds', 'feedback', 'impressions', 'cache', 'vec
 
 export interface Backend {
   load(): Promise<Partial<Record<Table, [string, unknown][]>>>;
+  /** START-FAST-002: read only these tables, so a start can take the small ones first and the big ones later. */
+  loadTables?(tables: Table[]): Promise<Partial<Record<Table, [string, unknown][]>>>;
   put(table: Table, key: string, value: unknown): Promise<void>;
   /** One durable transaction for related keys; older test/custom backends may write them serially. */
   putMany?(table: Table, entries: [string, unknown][]): Promise<void>;
@@ -29,7 +31,10 @@ export interface Backend {
 export class MemoryBackend implements Backend {
   data: Record<Table, Map<string, unknown>> = Object.fromEntries(TABLES.map((t) => [t, new Map()])) as never;
   async load() {
-    return Object.fromEntries(TABLES.map((t) => [t, [...this.data[t]]])) as Partial<Record<Table, [string, unknown][]>>;
+    return this.loadTables(TABLES);
+  }
+  async loadTables(tables: Table[]) {
+    return Object.fromEntries(tables.map((t) => [t, [...this.data[t]]])) as Partial<Record<Table, [string, unknown][]>>;
   }
   async put(t: Table, k: string, v: unknown) {
     this.data[t].set(k, structuredClone(v));
@@ -120,6 +125,8 @@ export interface StoreOptions {
   freeFloor?: number;
   freeBytes?: () => Promise<number | null>;
   now?: () => number;
+  /** START-FAST-002: open() returns after the small tables; cache and vectors follow behind [Store.whenLoaded]. */
+  deferCache?: boolean;
 }
 
 export class Store {
@@ -135,6 +142,12 @@ export class Store {
   private transfer = new Map<string, number>();
   cacheHits = 0;
   cacheMisses = 0;
+  /** START-FAST-002: false while the deferred cache/vector read is still on its way in. */
+  loadedAll = true;
+  /** Resolves when every table is in memory; already resolved for a full open. */
+  whenLoaded: Promise<void> = Promise.resolve();
+  /** A table cleared while its deferred read ran stays cleared: the read's rows must not come back. */
+  private clearedWhileLoading = new Set<Table>();
   private readonly cacheBudget: number;
   private readonly freeFloor: number;
   private readonly now: () => number;
@@ -151,7 +164,27 @@ export class Store {
 
   static async open(backend: Backend, opts: StoreOptions = {}): Promise<Store> {
     const s = new Store(backend, opts);
-    const d = await backend.load();
+    // START-FAST-002 (owner, 2026-12-06: "the app takes way to long to load music on first open"): the cache and
+    // vector tables are most of the database (tens of MB after weeks of listening) and none of the first screen.
+    // When the backend can read tables separately, the small ones are read now and the store answers from them at
+    // once; the two big ones follow behind [whenLoaded], which api.handle waits on for every other route.
+    if (opts.deferCache && backend.loadTables) {
+      s.fill(await backend.loadTables(['kv', 'seeds', 'feedback', 'impressions', 'transfer']));
+      s.loadedAll = false;
+      s.whenLoaded = backend.loadTables(['cache', 'vectors']).then((heavy) => {
+        // A row written while the read ran is newer than anything the read carries; a cleared table stays cleared.
+        if (!s.clearedWhileLoading.has('cache')) for (const [k, v] of heavy.cache ?? []) if (!s.cache.has(k)) s.cache.set(k, v as CacheRow);
+        if (!s.clearedWhileLoading.has('vectors')) for (const [k, v] of heavy.vectors ?? []) if (!s.vectors.has(k)) s.vectors.set(k, v as VectorRow);
+        s.loadedAll = true;
+      });
+      return s;
+    }
+    s.fill(await backend.load());
+    return s;
+  }
+
+  private fill(d: Partial<Record<Table, [string, unknown][]>>): void {
+    const s = this;
     for (const [k, v] of d.kv ?? []) s.kv.set(k, v);
     s.seedRows = (d.seeds ?? []).map(([, v]) => v as SeedRow).sort((a, b) => a.pos - b.pos);
     for (const [, v] of d.feedback ?? []) {
@@ -169,7 +202,6 @@ export class Store {
     for (const [k, v] of d.cache ?? []) s.cache.set(k, v as CacheRow);
     for (const [k, v] of d.vectors ?? []) s.vectors.set(k, v as VectorRow);
     for (const [k, v] of d.transfer ?? []) s.transfer.set(k, v as number);
-    return s;
   }
 
   /** Writes reach the backend in order; a failed write surfaces on the next flush(). */
@@ -451,6 +483,7 @@ export class Store {
     return removed;
   }
   clearCache(): void {
+    if (!this.loadedAll) this.clearedWhileLoading.add('cache');
     this.cache.clear();
     this.write(() => this.be.clear('cache'));
   }
@@ -540,6 +573,7 @@ export class Store {
     this.kv.clear();
     const clear: Table[] = ['seeds', 'feedback', 'impressions', 'kv'];
     if (!keepCache) {
+      if (!this.loadedAll) { this.clearedWhileLoading.add('cache'); this.clearedWhileLoading.add('vectors'); }
       this.cache.clear();
       this.vectors.clear();
       clear.push('cache', 'vectors');

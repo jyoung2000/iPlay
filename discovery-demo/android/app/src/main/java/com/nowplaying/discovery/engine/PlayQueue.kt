@@ -54,6 +54,15 @@ class PlayQueue<T>(
    * A new round, and the fallback fetch, prefer songs outside this set before any repeat.
    */
   private val sessionPlayed = LinkedHashSet<String>() // insertion order, so a bounded save keeps the newest
+  /**
+   * CAR-PREV-HISTORY-001 (owner, 2026-12-06): "when I have the back button on in shuffle it doesn't go back to the
+   * song I was last playing, it goes back to some other random song". Previous used to walk backwards through the
+   * round's drawn order, but mood re-arrangements ([arrangeRound]), fetchable jumps ([advanceFetchable]), round
+   * commits and shuffle re-deals all rewrite that order, so the song sitting behind the current one in it is rarely
+   * the song that actually played. This is the real trail: every song made current, in the order they played,
+   * consecutive repeats folded. Previous walks it, newest first, exactly as the page's own historyBack does.
+   */
+  private val trail = ArrayList<String>()
   private fun fresh(i: Int): Boolean = identityOf(items[i]) !in sessionPlayed
   /** The candidates not yet played this session, or all of them once every one has played. */
   private fun preferFresh(indices: List<Int>): List<Int> = indices.filter { fresh(it) }.ifEmpty { indices }
@@ -61,6 +70,7 @@ class PlayQueue<T>(
     // One song is one play, however many paths (set, select, advance) make it current.
     val key = identityOf(items[i])
     sessionPlayed += key
+    if (trail.lastOrNull() != key) { trail += key; while (trail.size > TRAIL_MAX) trail.removeAt(0) }
     if (key == lastPlayedKey) return
     lastPlayedKey = key
     playedArtists.addLast(artistKey(artistOf(items[i])))
@@ -164,6 +174,8 @@ class PlayQueue<T>(
     val heard: List<String>,
     /** SESSION-PLAYED-001: every song played since the queue began, across rounds, oldest first. Absent in older saves. */
     val played: List<String> = emptyList(),
+    /** CAR-PREV-HISTORY-001: the order songs actually played in, consecutive repeats folded. Absent in older saves. */
+    val trail: List<String> = emptyList(),
   )
 
   /**
@@ -192,6 +204,7 @@ class PlayQueue<T>(
     index, repeat, shuffle,
     order.map { identityOf(items[it]) }, nextRound.map { identityOf(items[it]) }, heard.toList(),
     sessionPlayed.toList(),
+    trail.toList(),
   )
 
   /**
@@ -224,6 +237,9 @@ class PlayQueue<T>(
     sessionPlayed.clear()
     sessionPlayed += c.played
     sessionPlayed += heard
+    // CAR-PREV-HISTORY-001: an older save has no trail; its session list is the closest record of the play order.
+    trail.clear()
+    c.trail.ifEmpty { c.played }.takeLast(TRAIL_MAX).forEach { if (trail.lastOrNull() != it) trail += it }
   }
 
   /**
@@ -405,8 +421,27 @@ class PlayQueue<T>(
   /** PLAY-IN-ORDER-001: in order, a song that can stream takes its turn too; shuffle keeps to songs on the phone. */
   private fun inOrderPlayable(i: Int): Boolean = isPlayable(items[i]) || (!shuffle && canStream(items[i]))
 
-  /** The previous playable song of this round, or null at its start. */
+  /**
+   * CAR-PREV-HISTORY-001: the song the listener actually heard before this one — its queue index and how much of the
+   * trail a committed walk keeps, so each further press reaches one song earlier. Entries for songs no longer in the
+   * queue, or no longer playable, are passed over.
+   */
+  private fun trailBack(): Pair<Int, Int>? {
+    val cur = current?.let(identityOf)
+    var end = trail.size
+    while (end > 0 && trail[end - 1] == cur) end--
+    for (t in end - 1 downTo 0) {
+      val id = trail[t]
+      if (id == cur) continue
+      val i = items.indices.firstOrNull { identityOf(items[it]) == id && inOrderPlayable(it) } ?: continue
+      return i to t + 1
+    }
+    return null
+  }
+
+  /** The song that actually played before this one (CAR-PREV-HISTORY-001); with no trail, the previous in order. */
   fun peekPrevious(): Int? {
+    trailBack()?.let { return it.first }
     val pos = order.indexOf(index)
     for (p in pos - 1 downTo 0) if (inOrderPlayable(order[p])) return order[p]
     return null
@@ -520,7 +555,10 @@ class PlayQueue<T>(
 
   /** Commit what [peekPrevious] said. */
   fun previous(): Int? {
-    val i = peekPrevious() ?: return null
+    val back = trailBack()
+    val i = back?.first ?: peekPrevious() ?: return null
+    // CAR-PREV-HISTORY-001: the walk consumes the trail, so pressing Back again reaches one song earlier still.
+    if (back != null) while (trail.size > back.second) trail.removeAt(trail.size - 1)
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     index = i
     version++
@@ -606,6 +644,9 @@ class PlayQueue<T>(
   companion object {
     /** ARTIST-RUN-001: no more songs than this in a row by one artist (the now playing queue's shuffle). */
     const val MAX_ARTIST_RUN = 4
+
+    /** CAR-PREV-HISTORY-001: how many plays Back can walk through; beyond this the oldest are let go. */
+    const val TRAIL_MAX = 500
 
     // WP7-ARTIST-KEY-001: identity.ts:28's ARTIST_SPLIT and fold(), so the car names the first artist of a credit
     // exactly as the page does. web/src/engine/golden/artist-credits.json is the golden file both sides read

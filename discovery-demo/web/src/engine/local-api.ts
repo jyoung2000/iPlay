@@ -319,6 +319,12 @@ async function readAtMost(res: Response, max: number): Promise<Uint8Array | null
   return out;
 }
 
+/**
+ * START-FAST-002: the routes the first screen draws from, every one answerable from the small tables
+ * (kv, seeds, feedback) alone — never from the cache or vector tables still being read.
+ */
+const START_FAST_ROUTES = new Set(['/api/last', '/api/settings', '/api/saved', '/api/playlists', '/api/seeds', '/api/feedback/state']);
+
 export class LocalApi {
   readonly store: Store;
   readonly http: Http;
@@ -480,6 +486,9 @@ export class LocalApi {
     const q = u.searchParams;
     const m = method.toUpperCase();
     const began = bootNow();
+    // START-FAST-002: the first screen's routes answer from the small tables at once; every other route waits for
+    // the deferred cache/vector read, so nothing re-fetches over the network what the store already holds on disk.
+    if (!this.store.loadedAll && !START_FAST_ROUTES.has(path)) await this.store.whenLoaded;
     try {
       if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true'));
       if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12)));

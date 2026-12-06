@@ -254,27 +254,63 @@ function createDownloads(cfg) {
       }
     }
   }
+  /**
+   * PLAY-FAST-WIN-001 (owner, 2026-12-06: "the time it takes to start a song that's downloaded or with a blue icon
+   * takes to long"). Running the three tools for their versions used to be `spawnSync`, one after another, on the
+   * first `health` question — about 3.2 s with spotDL — and the main process answers every page request, so the
+   * song file (/local-audio) and every download reply waited behind it. The tools now run in the background, all
+   * at once, and only the Downloads screen (`health` with `tools: true`) waits for their answer.
+   */
   let versions = null;
-
+  let probing = null;
+  const TOOL_ARGS = [
+    ['yt-dlp', ['--version'], (o) => o.trim().split(/\s+/)[0] || null],
+    ['spotdl', ['--version'], (o) => (/\d+\.\d+\.\d+/.exec(o) || [])[0] || null],
+    ['ffmpeg', ['-version'], (o) => (/version\s+(\S+)/.exec(o) || [])[1] || null],
+  ];
+  const missing = (name) => ({ id: name, present: false, version: null, method: 'missing', detail: `${name}.exe is not in the app's tools folder.` });
+  /** Run one command without blocking the main process: its exit code and output, bounded in time and size. */
+  function runQuiet(file, args, opts = {}) {
+    return new Promise((resolve) => {
+      let out = '', err = '', settled = false;
+      const finish = (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
+      let child;
+      try { child = (cfg.probeSpawn || spawn)(file, args, { windowsHide: true, shell: false, ...opts }); }
+      catch (e) { return finish({ status: null, stdout: '', stderr: '', error: e }); }
+      const cap = opts.maxBuffer || 1_000_000;
+      child.stdout?.on('data', (d) => { if (out.length < cap) out += d; });
+      child.stderr?.on('data', (d) => { if (err.length < cap) err += d; });
+      child.on('error', (e) => finish({ status: null, stdout: out, stderr: err, error: e }));
+      child.on('close', (code) => finish({ status: code, stdout: out, stderr: err, error: null }));
+      const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } finish({ status: null, stdout: out, stderr: err, error: new Error('timed out') }); }, opts.timeout || 45_000);
+    });
+  }
   function probe() {
-    if (versions) return versions;
-    const get = (name, args, pick) => {
-      if (!fs.existsSync(exe(name))) return { id: name, present: false, version: null, method: 'missing', detail: `${name}.exe is not in the app's tools folder.` };
-      const r = spawnSync(exe(name), args, { encoding: 'utf8', timeout: 45_000, windowsHide: true });
+    if (versions) return Promise.resolve(versions);
+    probing ||= Promise.all(TOOL_ARGS.map(async ([name, args, pick]) => {
+      if (!fs.existsSync(exe(name))) return missing(name);
+      const r = await runQuiet(exe(name), args, { timeout: 45_000 });
       const out = `${r.stdout || ''}${r.stderr || ''}`;
       const version = r.status === 0 ? pick(out) : null;
       return { id: name, present: Boolean(version), version, method: 'the real tool, shipped inside this app', detail: version ? null : `Could not run ${name}.exe: ${lastMeaningfulLine(out) || r.error?.message || 'no output'}` };
-    };
-    versions = [get('yt-dlp', ['--version'], (o) => o.trim().split(/\s+/)[0] || null), get('spotdl', ['--version'], (o) => (/\d+\.\d+\.\d+/.exec(o) || [])[0] || null), get('ffmpeg', ['-version'], (o) => (/version\s+(\S+)/.exec(o) || [])[1] || null)];
-    return versions;
+    })).then((v) => { versions = v; return v; }, () => { probing = null; return null; });
+    return probing;
+  }
+  /** What is known about the tools right now, without waiting: a file on disk counts as present until checked. */
+  function toolsNow() {
+    if (versions) return versions;
+    void probe();
+    return TOOL_ARGS.map(([name]) => (fs.existsSync(exe(name)) ? { id: name, present: true, version: null, method: 'checking', detail: null } : missing(name)));
   }
 
   function view(j) {
     return { id: j.id, url: j.url, tool: j.tool, format: j.format, label: j.label, state: j.state, stage: j.stage, percent: j.percent, message: j.message, error: j.error, files: j.files.map((f) => ({ name: f.name, bytes: f.bytes })), saved_to: j.saved_to };
   }
 
-  function health() {
-    const tools = probe();
+  function health(req = {}) {
+    // Only the Downloads screen asks for the checked tool list; every other caller wants the cache figures now.
+    if (req.tools === true) return probe().then(() => health({}));
+    const tools = toolsNow();
     // The queue cache is the app's real audio footprint. The page shows it next to the limit the
     // owner sets, so it must come from disk here, not from the WebView's own storage estimate.
     // `stream`: main.cjs serves /stream-audio, so the page may play a song while it downloads (STREAM-DL-001).
@@ -452,7 +488,9 @@ function createDownloads(cfg) {
    * Spotify search by spotDL's own `save` command. spotDL writes the songs it finds to a JSON file
    * (no download happens); the file is read and deleted here. Bounded: 45 s and a 2 MB answer.
    */
-  function searchSpotify(query, limit) {
+  // PLAY-FAST-WIN-001: a Spotify search runs spotDL for seconds; it used to be spawnSync, freezing the main process
+  // (and so every song file and download reply) for the whole search. It now runs in the background.
+  async function searchSpotify(query, limit) {
     const q = String(query || '').trim().slice(0, 200);
     if (!q) return { songs: [] };
     if (!fs.existsSync(exe('spotdl'))) throw new Error("spotDL is not in the app's tools folder.");
@@ -460,7 +498,7 @@ function createDownloads(cfg) {
     const file = path.join(cfg.tempRoot, `search-${crypto.randomUUID()}.spotdl`);
     const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1' };
     try {
-      const r = spawnSync(exe('spotdl'), ['save', q, '--save-file', file, '--log-level', 'ERROR'], { env, windowsHide: true, shell: false, encoding: 'utf8', timeout: 45_000, maxBuffer: 2_000_000 });
+      const r = await runQuiet(exe('spotdl'), ['save', q, '--save-file', file, '--log-level', 'ERROR'], { env, timeout: 45_000, maxBuffer: 2_000_000 });
       if (r.error) throw new Error(`spotDL could not run: ${r.error.message}`);
       if (!fs.existsSync(file)) throw new Error(lastMeaningfulLine(`${r.stdout || ''}
 ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
@@ -476,7 +514,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   function handle(req) {
     switch (req.op) {
       case 'health':
-        return health();
+        return health(req);
       // YT-COOKIES-001: whether a YouTube sign-in is saved (never a cookie), save a pasted one, or remove it.
       case 'yt-cookies':
       case 'yt-cookies-save':

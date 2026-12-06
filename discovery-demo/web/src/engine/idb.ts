@@ -11,17 +11,19 @@ export async function openIdbBackend(name = 'airwave-discovery'): Promise<Backen
       for (const t of TABLES) if (!d.objectStoreNames.contains(t)) d.createObjectStore(t);
     },
   });
+  // START-FAST-002: tables read side by side, so a start can take the small ones without the big ones.
+  const loadTables = async (tables: Table[]) => {
+    const out: Partial<Record<Table, [string, unknown][]>> = {};
+    await Promise.all(tables.map(async (t) => {
+      const [keys, vals] = await Promise.all([db.getAllKeys(t), db.getAll(t)]);
+      out[t] = keys.map((k, i) => [String(k), vals[i]]);
+      bootMark(`${t}(${keys.length})`);
+    }));
+    return out;
+  };
   return {
-    async load() {
-      const out: Partial<Record<Table, [string, unknown][]>> = {};
-      for (const t of TABLES) {
-        const keys = await db.getAllKeys(t);
-        const vals = await db.getAll(t);
-        out[t] = keys.map((k, i) => [String(k), vals[i]]);
-        bootMark(`${t}(${keys.length})`);
-      }
-      return out;
-    },
+    load: () => loadTables(TABLES),
+    loadTables,
     async put(t, k, v) {
       await db.put(t, v, k);
     },

@@ -167,7 +167,8 @@ export interface YtCookieStatus { saved: boolean; count: number; saved_at: numbe
 export interface YtCookieTest { ok: boolean; verdict: string; message: string; tested_at: number }
 
 export const dl = {
-  health: () => call<DlHealth>({ op: 'health' }),
+  /** `tools: true` waits for the tool check (the Downloads screen); otherwise the shell answers at once. */
+  health: (opts: { tools?: boolean } = {}) => call<DlHealth>(opts.tools ? { op: 'health', tools: true } : { op: 'health' }),
   start: (url: string, tool: DlTool, format: DlFormat, label: string, cache = false, background = false) => call<{ job: DlJob }>({ op: 'start', url, tool, format, label, cache, background }),
   keep: (url: string) => call<{ ok?: boolean; job?: DlJob | null; alreadyKept?: boolean; file?: DlFile | null; saved_to?: string | null }>({ op: 'keep', url }),
   /** YT-COOKIES-001: whether a YouTube sign-in is saved (never the cookies), save pasted cookies, or remove them. */

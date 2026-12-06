@@ -291,7 +291,8 @@ export function DownloadsView({ d }: { d: Downloads }) {
 
   useEffect(() => {
     if (!d.on) return;
-    dl.health().then(setHealth, (e: Error) => setErr(e.message));
+    // PLAY-FAST-WIN-001: the only screen that shows the tools waits for them to be checked.
+    dl.health({ tools: true }).then(setHealth, (e: Error) => setErr(e.message));
   }, [d.on]);
 
   if (!d.on) {

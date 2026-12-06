@@ -145,6 +145,7 @@ object NativeStateCodec {
       .put("nextRound", JSONArray(c.nextRound))
       .put("heard", JSONArray(c.heard))
       .put("played", JSONArray(c.played.takeLast(MAX_QUEUE)))
+      .put("trail", JSONArray(c.trail.takeLast(com.nowplaying.discovery.engine.PlayQueue.TRAIL_MAX)))
       .put("savedAt", q.savedAtMs)
   }
 
@@ -183,6 +184,7 @@ object NativeStateCodec {
     val control = com.nowplaying.discovery.engine.PlayQueue.Control(
       o.optInt("index", -1), repeat, o.optBoolean("shuffle", false), keys("order"), keys("nextRound"), keys("heard"),
       keys("played"),
+      keys("trail"),
     )
     return NativeQueue(entries, control, o.optLong("positionMs", 0).coerceAtLeast(0), o.optLong("savedAt", 0).coerceAtLeast(0))
   }

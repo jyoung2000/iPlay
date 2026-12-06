@@ -733,13 +733,45 @@ class EnginePlayer(
     return Futures.immediateVoidFuture()
   }
 
+  /**
+   * CAR-WARM-001 (owner, 2026-12-06): "when android auto opens jplay the app should silently open on my phone in the
+   * background so it can start loading tracks". A car connecting is a listener about to press play, so the restored
+   * current song is opened now — decoded, streamed or downloaded, still paused, exactly what the first press would do
+   * (and the follower is prepared behind it, as always). True when the queue is open or opening; false while there is
+   * nothing restored yet to open, so the caller knows to ask again once the restore has landed.
+   */
+  fun warmRestored(): Boolean {
+    if (queue.current == null) return false
+    if (restored) loadCurrent(pendingStartMs, chosen = true)
+    return true
+  }
+
   override fun handlePrepare(): ListenableFuture<*> {
     if (restored) loadCurrent(pendingStartMs, chosen = true)
     else if (error != null) { error = null; loadCurrent(0, chosen = true) }
     return Futures.immediateVoidFuture()
   }
 
+  /**
+   * START-PAUSED-001 (owner, 2026-12-06: "Unless actively playing music already the app should start with music
+   * paused"). A playback-resumption answer on a cold start shows the queue at its song but must not start sound:
+   * the play Media3 sends right behind that answer is consumed here, once. The listener's own next press is an
+   * ordinary play and starts at once (CAR-WARM-001 has the file open already). Any pause clears the hold.
+   */
+  private var holdResumptionPlay = false
+  fun holdNextResumptionPlay() { holdResumptionPlay = true }
+
   override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+    if (playWhenReady && holdResumptionPlay) {
+      holdResumptionPlay = false
+      Log.i(TAG, "resumption play held: a cold start opens the song paused (START-PAUSED-001)")
+      // The song still opens (paused) so the first real press answers at once.
+      if (restored) loadCurrent(pendingStartMs, chosen = true)
+      invalidateState()
+      emit(null)
+      return Futures.immediateVoidFuture()
+    }
+    if (!playWhenReady) holdResumptionPlay = false
     changePlayWhenReady(playWhenReady)
     return Futures.immediateVoidFuture()
   }
