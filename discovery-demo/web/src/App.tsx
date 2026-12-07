@@ -775,9 +775,22 @@ export function App() {
     const st = engineAvailable() ? engineState() : null;
     if (st?.id === key && !st.playWhenReady) engineSend({ op: 'play' });
   };
+  /**
+   * DL-FAST-002: the song the listener just chose goes to the front of the queue cache.
+   *
+   * Without this, a press on a row 60 songs down the queue waits behind all of them — measured on vc138 a song
+   * takes about 2.3 s on Windows and 10-15 s on a phone, so the row being watched is the last to turn blue.
+   * The loader's manual keys already outrank the automatic list and survive it moving on (QUEUE-CTRL-001).
+   */
+  const prioritisePress = (t: Track) => {
+    if (!downloadsAvailable() || queueAudio.isReady(t)) return;
+    // A queue that cannot fill a cache (a test double, or a platform with no downloader) just has nothing to order.
+    queueAudio.downloadAll?.([t]);
+  };
   const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
+    prioritisePress(it.track);
     resumeChosenNative(it.track.key);
     startTokenRef.current++;
     cancelFiniteFor(it.track.key);
@@ -819,6 +832,7 @@ export function App() {
     setSearchList(list.length ? list : [t]);
     // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
+    prioritisePress(t);
     enterPlayingContext(SEARCH_CONTEXT);
     heardRef.current.add(t.key);
     pushHistory(t.key);
@@ -828,6 +842,7 @@ export function App() {
   const playFromSaved = (t: Track, listId?: string) => {
     playingListRef.current = listId ?? null;
     setAlbumPlaying(Boolean(listId && lists.find((l) => l.id === listId)?.album));
+    prioritisePress(t);
     enterPlayingContext(listId ?? 'all');
     heardRef.current.add(t.key);
     pushHistory(t.key);

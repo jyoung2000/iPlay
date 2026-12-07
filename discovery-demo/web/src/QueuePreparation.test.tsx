@@ -21,7 +21,8 @@ vi.mock('./engine/queue-audio', async () => {
 afterEach(() => { cleanup(); rig.states.clear(); rig.started.length = 0; });
 it('starts without pressing Play and reaches far rows, drawing nothing above the player', async () => {
   const tracks = Array.from({ length: 8 }, (_, i) => ({ key: `s${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
-  const { container } = render(<QueuePreparation tracks={tracks} />);
+  // The slot count is stated rather than left to the device default, so this pins the two-at-a-time path.
+  const { container } = render(<QueuePreparation tracks={tracks} parallel={2} />);
   await waitFor(() => expect(rig.started).toHaveLength(2));
   expect(container.textContent).toBe('');
   for (const t of tracks) {

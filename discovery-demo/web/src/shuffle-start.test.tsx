@@ -16,7 +16,7 @@ import { LIST_LOOK_MS, listStart, resetShuffleNextForTests } from './util';
 const tracks = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase(), artists: ['Test'], provider: 'deezer', platform_id: key, preview: `/fixture/${key}`, tags: [] } as unknown as Track));
 const rows = tracks.map((track, i) => ({ track, rank: i + 1, reasons: [], playback: { preview: track.preview, embed: null, open: [] }, characteristics: {} } as unknown as RecItem));
 const lists = ['p', 'q'].map(id => ({ id, name: id, items: tracks.map(track => ({ key: track.key, track, played: false })), count: tracks.length, unplayed: tracks.length }));
-const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>(), look: null as null | ((list: readonly { key: string }[]) => Promise<void>) }));
+const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>(), prioritised: [] as string[], look: null as null | ((list: readonly { key: string }[]) => Promise<void>) }));
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => shell.on }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
   subscribe: () => () => {}, expiredKeys: () => new Set<string>(),
@@ -24,6 +24,8 @@ vi.mock('./engine/queue-audio', () => ({ queueAudio: {
   cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => shell.ready.has(t.key), readyUrl: (t: Track) => shell.ready.has(t.key) ? `/fixture/${t.key}` : null,
   sourceHint: () => null,
+  // DL-FAST-002: a press orders that song first in the queue cache.
+  downloadAll: (list: Track[]) => { shell.prioritised.push(...list.map(t => t.key)); },
   // Present only where a test supplies one: an older loader has no look() at all.
   get look() { return shell.look ?? undefined; },
 } }));
@@ -56,7 +58,7 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 const T = (k: string) => tracks.find(t => t.key === k)!;
 beforeEach(() => {
   vi.clearAllMocks(); resetShuffleNextForTests(); localStorage.clear();
-  shell.on = true; shell.ready.clear(); shell.look = null;
+  shell.on = true; shell.ready.clear(); shell.prioritised.length = 0; shell.look = null;
   localStorage.setItem('airwave.shuffle', 'on'); localStorage.setItem('airwave.repeat', 'off');
   vi.spyOn(Math, 'random').mockReturnValue(0);
   vi.mocked(api.last).mockResolvedValue({ items: rows, count: tracks.length, asked: tracks.length, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult);
@@ -198,5 +200,28 @@ describe('SHUFFLE-START-001: a list the app has not examined yet', () => {
     await waitFor(() => expect(api.playlists).toHaveBeenCalled());
     click('Saved p as queue');
     await waitFor(() => expect(current()).toBe('d'));
+  });
+});
+
+/**
+ * DL-FAST-002. Owner: "the first 100 songs in the queue don't have a blue button to show they preloaded" — a song
+ * the listener picks is ordered first in the queue cache, so the row being watched fills ahead of the songs queued
+ * behind it (measured vc138: ~2.3 s a song on Windows, 10-15 s on a phone, so the last row waited minutes). This
+ * App-level harness is where a tap can be followed through to that order.
+ */
+describe('DL-FAST-002: a tapped song is ordered first in the queue cache', () => {
+  it('orders the song the listener picked', () => {
+    render(<App />); click('Search c');
+    expect(shell.prioritised).toEqual(['c']);
+  });
+  it('orders nothing for a song already on hand: it plays from disk now', () => {
+    shell.ready.add('c');
+    render(<App />); click('Search c');
+    expect(shell.prioritised).toEqual([]);
+  });
+  it('orders nothing where this build cannot download', () => {
+    shell.on = false;
+    render(<App />); click('Search c');
+    expect(shell.prioritised).toEqual([]);
   });
 });

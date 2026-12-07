@@ -71,9 +71,17 @@ export function preloadPlan<T>(keys: readonly T[], o: PreloadSetting): T[] {
   return o.target === 'all' ? [...keys] : keys.slice(0, Math.max(1, Math.floor(o.count)));
 }
 
-/** Each slot is a separate yt-dlp process, so a phone gets a lower ceiling than a desktop. */
+/**
+ * Each slot is a separate yt-dlp process, so a phone gets a lower ceiling than a desktop.
+ *
+ * MEASURED (2026-12-06, vc138): at the old defaults (2 slots on Windows, 1-2 on a phone) a fresh install
+ * reached only 33 of 100 songs in 75 s on Windows and 6 of 100 in 63 s on a phone — the listener opens the
+ * app to a queue with no blue play buttons and waits minutes for it to fill. The first fill is
+ * bandwidth-bound (each song ~3 MB), so the default is the most slots the device is made for, and the
+ * listener can still lower it: Settings states the cost (one yt-dlp process each) beside the slider.
+ */
 export function parallelRange(platform: 'android' | 'windows' | 'browser'): { min: number; max: number; def: number } {
-  if (platform === 'android') return { min: 1, max: 3, def: 1 };
-  if (platform === 'windows') return { min: 1, max: 6, def: 2 };
+  if (platform === 'android') return { min: 1, max: 3, def: 2 };
+  if (platform === 'windows') return { min: 1, max: 6, def: 4 };
   return { min: 1, max: 1, def: 1 };
 }

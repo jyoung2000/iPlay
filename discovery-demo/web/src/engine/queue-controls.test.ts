@@ -71,8 +71,10 @@ it('preloads every song by default, and the GB cap outranks the count', () => {
 });
 
 it('offers a platform-aware parallelism range, because each slot is a separate process', () => {
-  // Android 1-3 default 1, Windows 1-6 default 2: a phone is not a desktop.
-  expect(parallelRange('android')).toEqual({ min: 1, max: 3, def: 1 });
-  expect(parallelRange('windows')).toEqual({ min: 1, max: 6, def: 2 });
+  // Android 1-3 default 2, Windows 1-6 default 4: a phone is not a desktop. MEASURED 2026-12-06 (vc138): the
+  // old defaults (phone 1, Windows 2) filled 6 of 100 songs in a minute on a phone and 33 of 100 in 75 s on
+  // Windows, so the listener opened the app to a queue with no blue play buttons for minutes.
+  expect(parallelRange('android')).toEqual({ min: 1, max: 3, def: 2 });
+  expect(parallelRange('windows')).toEqual({ min: 1, max: 6, def: 4 });
   expect(parallelRange('browser')).toEqual({ min: 1, max: 1, def: 1 });
 });

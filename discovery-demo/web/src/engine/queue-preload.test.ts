@@ -155,6 +155,27 @@ it('drains the ENTIRE list with two parallel background slots, without needing p
   expect(r.loader.snapshot()).toMatchObject({ total: 11, ready: 11, active: 0 });
   r.loader.dispose();
 });
+it('states the chosen slot count to the shell even when it matches this loader own default (PARALLEL-STATE-001)', async () => {
+  const r = rig();
+  const before = r.configure.mock.calls.length;
+  // This loader defaults to two slots and a phone's shell defaults to one, so an explicit two that "did not
+  // change" the loader still has to reach the shell: otherwise the phone preloads one song at a time.
+  await r.loader.limits({ parallel: 2 });
+  expect(r.configure.mock.calls.length).toBe(before + 1);
+  expect(r.configure.mock.calls.at(-1)?.[3]).toBe(2);
+  r.loader.dispose();
+});
+it('gives the song the listener chose a freed slot ahead of the queue behind it (DL-FAST-002)', async () => {
+  const r = rig(); r.loader.update(tracks(9)); await tick();
+  expect(r.started).toEqual(['url:t0', 'url:t1']);
+  // A press on the ninth row while both slots are busy: when one frees, that song starts, not the next in line.
+  r.loader.downloadAll([tracks(9)[8]!]); await tick();
+  expect(r.started).toEqual(['url:t0', 'url:t1']);
+  r.finish('url:t0'); await tick();
+  expect(r.started).toContain('url:t8');
+  expect(r.started).not.toContain('url:t2');
+  r.loader.dispose();
+});
 it('records a source hint only after the native library reports a complete file', async () => {
   const r = rig();
   r.loader.update(tracks(1)); await tick();

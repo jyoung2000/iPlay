@@ -304,7 +304,11 @@ export class QueuePreloader {
     if (o.preload) this.preload = o.preload;
     this.recomputeTarget();
     this.schedule();
-    return changed ? this.configure() : Promise.resolve();
+    // PARALLEL-STATE-001: an explicit parallel is stated to the shell every time, not only when it moves.
+    // This loader's own default (2) need not be the shell's (one on a phone), so a value that "did not
+    // change" here could still be one the shell has never been told — leaving the phone preloading one song
+    // at a time behind a Settings slider that reads 2.
+    return o.parallel !== undefined || changed ? this.configure() : Promise.resolve();
   }
   /** What one card should say about its own audio: provenance plus live progress. */
   cardOf(key: string, o: { kept: boolean; percent: number | null }): CardCache {
