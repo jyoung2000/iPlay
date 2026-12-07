@@ -60,17 +60,35 @@ class PlayQueue<T>(
    * round's drawn order, but mood re-arrangements ([arrangeRound]), fetchable jumps ([advanceFetchable]), round
    * commits and shuffle re-deals all rewrite that order, so the song sitting behind the current one in it is rarely
    * the song that actually played. This is the real trail: every song made current, in the order they played,
-   * consecutive repeats folded. Previous walks it, newest first, exactly as the page's own historyBack does.
+   * consecutive repeats folded. Previous walks it, newest first, exactly as the page's own historyStep does. Where the
+   * walk currently is ([trailAt]) is what tells the two buttons apart: Back moves it, Next walks it forward again.
    */
   private val trail = ArrayList<String>()
+  /**
+   * FORWARD-HISTORY-001 (owner, 2026-12-06: "the forward button does not go back forward to the same song if the user
+   * pressed the back button"): where in [trail] the song playing sits. [previous] moves it back and leaves what it
+   * walked past in place, so the next Next press returns to exactly the song the listener left. Any other play is a
+   * new pick, which first drops whatever was ahead of the position — the two buttons walk one history, both ways.
+   */
+  private var trailAt = -1
   private fun fresh(i: Int): Boolean = identityOf(items[i]) !in sessionPlayed
   /** The candidates not yet played this session, or all of them once every one has played. */
   private fun preferFresh(indices: List<Int>): List<Int> = indices.filter { fresh(it) }.ifEmpty { indices }
-  private fun played(i: Int) {
+  /**
+   * [at] is the trail position of a song the listener walked back to ([previous], [trailForward]); any other play is a
+   * new pick, which abandons the songs ahead of the position as a new branch of the history.
+   */
+  private fun played(i: Int, at: Int = -1) {
     // One song is one play, however many paths (set, select, advance) make it current.
     val key = identityOf(items[i])
     sessionPlayed += key
-    if (trail.lastOrNull() != key) { trail += key; while (trail.size > TRAIL_MAX) trail.removeAt(0) }
+    if (at >= 0) trailAt = at
+    else if (trail.getOrNull(trailAt) != key) {
+      while (trail.size > trailAt + 1) trail.removeAt(trail.size - 1)
+      trail += key
+      while (trail.size > TRAIL_MAX) trail.removeAt(0)
+      trailAt = trail.size - 1
+    }
     if (key == lastPlayedKey) return
     lastPlayedKey = key
     playedArtists.addLast(artistKey(artistOf(items[i])))
@@ -240,6 +258,9 @@ class PlayQueue<T>(
     // CAR-PREV-HISTORY-001: an older save has no trail; its session list is the closest record of the play order.
     trail.clear()
     c.trail.ifEmpty { c.played }.takeLast(TRAIL_MAX).forEach { if (trail.lastOrNull() != it) trail += it }
+    // FORWARD-HISTORY-001: where the song playing sits in the restored trail; a song it does not hold (an older save)
+    // leaves Previous walking the trail's end, as before.
+    trailAt = trail.indexOfLast { it == identityOf(items[index]) }
   }
 
   /**
@@ -268,8 +289,10 @@ class PlayQueue<T>(
       !playedThisRound(i) &&
       (isPlayable(items[i]) || canFollow(items[i]))
     val reach = all.filter(::reachable)
-    // Songs not yet played this session come first, the order findNext plays them in.
-    val ahead = (reach.filter { fresh(it) } + reach.filter { !fresh(it) }).toMutableList()
+    // FORWARD-HISTORY-001: the song a Next press returns to after a Back is published directly after the song playing —
+    // exactly what [advance] will answer — so the car's own controller and the engine never disagree.
+    val ahead = (listOfNotNull(trailForward()?.first) + reach.filter { fresh(it) } + reach.filter { !fresh(it) })
+      .distinct().filter { it != at }.toMutableList()
     // CAR-SKIP-003 (owner, 2026-11-28): "ensure the skip button always works on android auto ... after hours of
     // listening on discover the skip button no longer works". With every song of the round played, nothing is ahead
     // and the car drops Next itself, for good. The app can still answer that press — it finds more songs for the
@@ -413,28 +436,52 @@ class PlayQueue<T>(
    */
   fun alreadyPlayed(identity: String): Boolean = shuffle && (identity in heard || identity in sessionPlayed)
 
-  fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else findNext(repeat == Repeat.ALL)?.first
+  fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else trailForward()?.first ?: findNext(repeat == Repeat.ALL)?.first
 
   /** The listener pressed Next: always moves on, including under song repeat. */
-  fun peekNextPressed(): Int? = findNext(wrap = true, manual = true)?.first
+  fun peekNextPressed(): Int? = trailForward()?.first ?: findNext(wrap = true, manual = true)?.first
 
   /** PLAY-IN-ORDER-001: in order, a song that can stream takes its turn too; shuffle keeps to songs on the phone. */
   private fun inOrderPlayable(i: Int): Boolean = isPlayable(items[i]) || (!shuffle && canStream(items[i]))
 
   /**
-   * CAR-PREV-HISTORY-001: the song the listener actually heard before this one — its queue index and how much of the
-   * trail a committed walk keeps, so each further press reaches one song earlier. Entries for songs no longer in the
-   * queue, or no longer playable, are passed over.
+   * CAR-PREV-HISTORY-001: the song the listener actually heard before this one — its queue index and its trail
+   * position, so a committed walk moves the listener's place and leaves what it passed in place. Entries for songs no
+   * longer in the queue, or no longer playable, are passed over. A song the trail does not track (one resumed from a
+   * save) falls back to the trail's end, as before.
    */
   private fun trailBack(): Pair<Int, Int>? {
     val cur = current?.let(identityOf)
-    var end = trail.size
-    while (end > 0 && trail[end - 1] == cur) end--
-    for (t in end - 1 downTo 0) {
+    val from = if (trail.getOrNull(trailAt) == cur) trailAt else trail.size
+    for (t in minOf(from, trail.size) - 1 downTo 0) {
       val id = trail[t]
       if (id == cur) continue
       val i = items.indices.firstOrNull { identityOf(items[it]) == id && inOrderPlayable(it) } ?: continue
-      return i to t + 1
+      return i to t
+    }
+    return null
+  }
+
+  /**
+   * FORWARD-HISTORY-001: the song a Next press returns to after a Back — the one the listener walked away from, one
+   * step ahead in the trail. Nothing when the trail does not track the song playing, or when the listener is already
+   * at its newest song (the round carries on instead). ARTIST-RUN-001: the step plays a song, so it obeys the same
+   * four-in-a-row limit a Next press does — a fifth song by one artist gives way to another artist's song whenever
+   * the round still holds one, exactly as [findNext] prefers.
+   */
+  private fun trailForward(): Pair<Int, Int>? {
+    val cur = current?.let(identityOf)
+    if (trail.getOrNull(trailAt) != cur) return null
+    val run = if (once) runArtist() else ""
+    val sameArtist = { i: Int -> run.isNotEmpty() && artistKey(artistOf(items[i])) == run }
+    // findNext's own open set, so "another artist can play" means here exactly what it means there.
+    val open = if (run.isEmpty()) emptyList() else preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) })
+    for (t in trailAt + 1 until trail.size) {
+      val id = trail[t]
+      if (id == cur) continue
+      val i = items.indices.firstOrNull { identityOf(items[it]) == id && inOrderPlayable(it) } ?: continue
+      if (sameArtist(i) && open.any { !sameArtist(it) }) continue
+      return i to t
     }
     return null
   }
@@ -450,6 +497,18 @@ class PlayQueue<T>(
   /** Commit what [peekAfterEnd] ([pressed] false) or [peekNextPressed] ([pressed] true) said. */
   fun advance(pressed: Boolean): Int? {
     if (!pressed && repeatsSong && index >= 0) { consumeRepeat(); return index }
+    // FORWARD-HISTORY-001: the song the listener walked back from comes again, by a Next press and by the song playing
+    // out alike, so what the car's Next does and what the engine blends into are the same song.
+    trailForward()?.let { (i, at) ->
+      if (i != index) {
+        if (pressed && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
+        index = i
+        played(i, at)
+        version++
+        heard += identityOf(items[i])
+        return i
+      }
+    }
     val (i, wrapped) = findNext(wrap = pressed || repeat == Repeat.ALL, manual = pressed) ?: return null
     if (pressed && i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     if (wrapped) commitRound(i)
@@ -557,14 +616,14 @@ class PlayQueue<T>(
   fun previous(): Int? {
     val back = trailBack()
     val i = back?.first ?: peekPrevious() ?: return null
-    // CAR-PREV-HISTORY-001: the walk consumes the trail, so pressing Back again reaches one song earlier still.
-    if (back != null) while (trail.size > back.second) trail.removeAt(trail.size - 1)
+    // FORWARD-HISTORY-001: the walk moves the listener's place in the trail and leaves the songs it passed in place,
+    // so the next Next press returns to exactly the song they were on.
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     index = i
     version++
     heard += identityOf(items[i])
     // ARTIST-RUN-001: Previous plays a song, so it counts towards the four-in-a-row limit like any other play.
-    played(i)
+    played(i, back?.second ?: -1)
     return i
   }
 

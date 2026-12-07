@@ -28,16 +28,26 @@ describe('the Radio refresh is an arrow on the heading\u2019s line', () => {
   });
 });
 
-// FRESH-INLINE-001 (owner, 2026-12-06): "make the prefer new releases check box inline with the label under the slider".
-// Supersedes DISCOVER-QUIET-001's two empty spacer lines.
-describe('"Prefer new releases" sits on the slider label\u2019s line', () => {
+// AGE-SLIDER-001 / POP-SLIDER-001 (owner, 2026-12-06): two more dials under Familiar↔Adventurous, and the
+// Older↔Newer one "can replace the prefer new releases check box" (supersedes FRESH-INLINE-001 — no checkbox).
+describe('the three discovery dials stand together, with no checkbox left', () => {
   const app = read('App.tsx');
-  it('shares one row with the slider\u2019s word, with no empty spacer lines left', () => {
+  it('Underground↔Mainstream and Older↔Newer sit under the Familiar dial, wired to their settings', () => {
+    const go = /<section className="go"[\s\S]*?<MoodPanel/.exec(app)?.[0] ?? '';
+    const dials = go.match(/<label className="dial">/g) ?? [];
+    expect(dials).toHaveLength(3);
+    expect(go).toMatch(/aria-label="Underground to mainstream"[\s\S]*?patchSettings\(\{ popularity:/);
+    expect(go).toMatch(/aria-label="Older to newer releases"[\s\S]*?patchSettings\(\{ newness:/);
+    expect(go).toMatch(/<span className="dial__end">Underground<\/span>/);
+    expect(go).toMatch(/<span className="dial__end">Mainstream<\/span>/);
+    expect(go).toMatch(/<span className="dial__end">Older<\/span>/);
+    expect(go).toMatch(/<span className="dial__end">Newer<\/span>/);
+    expect(go).not.toMatch(/type="checkbox"/);
+    expect(app).not.toMatch(/Prefer new releases/);
+    // The one level line now reads all three leans.
     const line = /<div className="go__line">([\s\S]*?)<\/div>/.exec(app)?.[1] ?? '';
-    expect(line).toMatch(/<p className="go__hint go__level" aria-live="polite">\{adventureLabel\(adventurous\)\}<\/p>/);
-    expect(line).toMatch(/<label className="go__fresh"[^>]*>[\s\S]*type="checkbox"[\s\S]*Prefer new releases/);
+    expect(line).toMatch(/adventureLabel\(adventurous\), popularityLabel\(popularity\), newnessLabel\(newness\)/);
     expect(app).not.toMatch(/go__gone/);
-    expect(read('styles.css')).toMatch(/\.go__line \{\s*display: flex;\s*align-items: center;\s*justify-content: space-between;/);
   });
 });
 

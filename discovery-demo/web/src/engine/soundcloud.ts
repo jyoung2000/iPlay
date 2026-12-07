@@ -170,7 +170,8 @@ export class SoundCloud {
     const duration = clipOnly ? (whole > 0 ? whole / 1000 : null) : (e.duration ? e.duration / 1000 : null);
     return makeTrack({
       provider: 'soundcloud', platformId: String(e.id ?? url), title, artists: splitArtists(artist).length ? [artist] : ['Unknown artist'],
-      duration, artwork: art, url: clipOnly ? '' : url, rel, tags, extra: { license: e.license ?? null },
+      // POP-SLIDER-001: the play count rides along for the Underground↔Mainstream slider; no extra request.
+      duration, artwork: art, url: clipOnly ? '' : url, rel, tags, extra: { license: e.license ?? null, plays: Number(e.playback_count) > 0 ? Number(e.playback_count) : null },
     });
   }
 

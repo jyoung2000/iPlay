@@ -152,7 +152,7 @@ export interface QueueStep {
  * The song after (dir 1) or before (dir -1) the current one. In order it walks the list and, with repeat
  * all, wraps round its ends. Shuffled it picks at random from the songs not yet heard this round, so no
  * song comes twice before every other has played; repeat all then starts a new round, otherwise the
- * round's end is the end of playback. Going back while shuffled uses the play history instead (historyBack).
+ * round's end is the end of playback. Going back while shuffled uses the play history instead (historyStep).
  */
 /**
  * The shuffle's committed next pick: from which song, to which. Once a next song has been announced
@@ -348,13 +348,20 @@ export function dropExpired<T extends { track: Track }>(items: T[], expired: Rea
   return items.filter((x) => !expired.has(x.track.key));
 }
 
-/** The song played before the current one, from the play history; `keep` is how much of the history stays. */
-export function historyBack(history: readonly string[], currentKey: string | null, items: RecItem[], hidden: Set<string>): { item: RecItem; keep: number } | null {
-  let end = history.length;
-  if (end && history[end - 1] === currentKey) end -= 1;
-  for (let i = end - 1; i >= 0; i--) {
-    const item = items.find((x) => x.track.key === history[i] && !hidden.has(x.track.key) && canPlayHere(x.playback));
-    if (item && item.track.key !== currentKey) return { item, keep: i + 1 };
+/**
+ * FORWARD-HISTORY-001 (owner, 2026-12-06: "the forward button does not go back forward to the same song if the user
+ * pressed the back button, ensure the forward button is consistent like the back button"): one step along the
+ * listener's trail. Back (dir -1) and Forward (dir 1) walk the same recorded order, and `at` is the trail position
+ * the step lands on — so Back leaves what it walked past in place and the next Forward press returns to it. `from` is
+ * the position of the song playing; a song the queue can no longer play is passed over in both directions.
+ */
+export function historyStep(history: readonly string[], from: number, currentKey: string | null, items: RecItem[], hidden: Set<string>, dir: 1 | -1): { item: RecItem; at: number } | null {
+  const playable = (key: string | undefined) => key === undefined || key === currentKey ? undefined
+    : items.find((x) => x.track.key === key && !hidden.has(x.track.key) && canPlayHere(x.playback));
+  const start = dir < 0 ? Math.min(from, history.length - 1) : Math.max(0, from + 1);
+  for (let i = start; i >= 0 && i < history.length; i += dir) {
+    const item = playable(history[i]);
+    if (item) return { item, at: i };
   }
   return null;
 }
@@ -437,6 +444,8 @@ export function classNames(...xs: (string | false | null | undefined)[]): string
 /** How many new songs one discovery run may add. Mirrors QUEUE_SIZE_MIN/MAX in engine/local-api.ts, which enforces it. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 60;
+/** START-QUEUE-100-001: the queue the app opens with. Mirrors START_QUEUE_TARGET in engine/local-api.ts. */
+export const START_QUEUE_TARGET = 100;
 
 /** The facts-line entry that names the song's family/subgenre; it carries the song's Taste Picker colour.
  *  A family alone is dropped when a genre label already says it ("Rock" next to "Rock"). */

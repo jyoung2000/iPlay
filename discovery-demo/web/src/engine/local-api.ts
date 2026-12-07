@@ -35,6 +35,7 @@ import {
 } from './playlists';
 import { Deezer, NeedsChoice, ProviderError, cached, type Ctx } from './deezer';
 import * as E from './engine';
+import { lastSessionSeeds } from './last-session';
 import { buildTaste, tasteSummary, tasteFit, type TasteProfile } from './taste';
 import { type Colour } from './taste-gather';
 import { buildTasteBlend, liveSession, type TasteBlend } from './taste2';
@@ -170,10 +171,14 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { fresh: false, adventurous: 1.0, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'all' as 'all' | 'count', preload_count: 20, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 60;
+/** START-QUEUE-100-001 (owner, 2026-12-06): the app opens with at least this many songs ready to pick from. */
+export const START_QUEUE_TARGET = 100;
+/** At the five-song minimum, four batches cannot fill an empty queue. Bound work by the configured batch size. */
+const openFillBatches = (perBatch: number): number => Math.ceil(START_QUEUE_TARGET / Math.max(QUEUE_SIZE_MIN, perBatch));
 const FEEDBACK_KINDS = new Set(['qualified', 'like', 'dislike', 'hide', 'save', 'keep', 'replay', 'complete', 'skip', 'partial', 'unlike', 'unsave', 'undislike', 'unhide']);
 /** PLAYLIST-QUEUE-001 store keys: the list now in the queue, the queue it replaced, the seed window. */
 const QUEUE_PLAYLIST_KEY = 'queue_playlist';
@@ -410,6 +415,11 @@ export class LocalApi {
       stored['fresh'] ??= old === 'new';
       if (old === 'similar') stored['adventurous'] = Math.min(Number(stored['adventurous'] ?? 0.5), 0.25);
     }
+    // AGE-SLIDER-001: the “prefer new releases” checkbox became the Older↔Newer slider. A ticked box becomes a
+    // full Newer lean (same 5× weight it always had); an unticked one is the neutral middle. The old key is
+    // dropped from the answer; putSettings still accepts it from an older page and stores the slider instead.
+    if (!('newness' in stored)) stored['newness'] = stored['fresh'] === true ? 1.0 : 0.5;
+    delete stored['fresh'];
     // ALGO-MANAGER-001: legacy weights/ranking_formula migrate into the active user algorithm "My formula".
     return settingsWithAlgorithms({ ...DEFAULT_SETTINGS, ...stored, play_through: 100 }); // FULL-COMPLETION-001 migrates stored early-overlap values
   }
@@ -534,7 +544,7 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/recommend') {
         // ALLOWANCE-ARCH-001: a top-up decides on the connection as it is now (the phone may have joined Wi-Fi since).
-        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue') await this.syncNetwork();
+        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue' || body?.['trigger'] === 'open') await this.syncNetwork();
         return this.recommend(body ?? {});
       }
       if (m === 'POST' && path === '/api/recommend/active') {
@@ -1667,8 +1677,10 @@ export class LocalApi {
     // ALGO-MANAGER-001: algorithms, active_algorithm and the legacy ranking_formula/weights keys.
     try { Object.assign(cur, applyAlgorithmPatch(cur, body)); }
     catch (e) { return fail(400, (e as Error).message); }
-    if ('fresh' in body) cur['fresh'] = Boolean(body['fresh']);
-    for (const [key, min, max] of [['adventurous', 0, 1], ['daily_mb', 5, 2000], ['request_mb', 2, 200]] as const) {
+    // AGE-SLIDER-001: an older page's checkbox body still lands, as the slider position it means.
+    if ('fresh' in body && !('newness' in body)) cur['newness'] = body['fresh'] === true ? 1.0 : 0.5;
+    delete cur['fresh'];
+    for (const [key, min, max] of [['adventurous', 0, 1], ['newness', 0, 1], ['popularity', 0, 1], ['daily_mb', 5, 2000], ['request_mb', 2, 200]] as const) {
       if (!(key in body)) continue;
       const value = body[key];
       if (typeof value !== 'number' || !Number.isFinite(value)) return fail(400, `${key} must be a finite number`);
@@ -1818,6 +1830,30 @@ export class LocalApi {
     };
   }
 
+  /**
+   * POP-SLIDER-001: how widely played a song is, 0 (unheard of) .. 1 (everywhere), from listen data already on
+   * hand — the Deezer track rank a search answered with, a SoundCloud play count, or the cached Deezer follower
+   * count of the song's artist (the week-long cache ARTIST-SIZE-001 keeps). Log scales, because listens are.
+   * Null = nothing known, and the scorer leaves the song alone. No provider call is ever made for this.
+   */
+  private popSignal(): (t: E.Track) => number | null {
+    const log01 = (v: number, lo: number, hi: number): number => Math.min(1, Math.max(0, (Math.log10(v) - lo) / (hi - lo)));
+    return (t) => {
+      const d = t as unknown as Dict;
+      const extra = d['extra'] as Dict | undefined;
+      const rank = Number(extra?.['popularity']);
+      if (Number.isFinite(rank) && rank > 0) return log01(rank, 3, 6); // Deezer rank: ~1k obscure .. 1M chart-topping
+      const plays = Number(extra?.['plays']);
+      if (Number.isFinite(plays) && plays > 0) return log01(plays, 2, 7); // SoundCloud plays: 100 .. 10M
+      const dz = (d['artist_ids'] as Dict | undefined)?.['deezer'];
+      const name = String(t.artists?.[0] ?? d['artist'] ?? '');
+      const hit = (typeof dz === 'string' && dz ? this.store.cacheGet(`dz:artfans:${dz}`, true) : null)
+        ?? (fold(name) ? this.store.cacheGet(`dz:artfans:n:${fold(name)}`, true) : null);
+      const fans = typeof hit?.value === 'number' ? hit.value : null;
+      return fans !== null && fans > 0 ? log01(fans, 2, 7) : null; // Deezer artist fans: 100 .. 10M
+    };
+  }
+
   /** The size fit of each leading song's main artist; null when no artist could be sized. */
   private async sizeFitFor(job: Job, reference: number, tracks: readonly Dict[]): Promise<((t: E.Track) => number | null) | null> {
     const c = { meter: job.meter ?? undefined, token: job.token };
@@ -1853,6 +1889,28 @@ export class LocalApi {
   private recommend(body: Dict = {}): LocalResponse {
     let seeds = this.store.seeds() as Dict[];
     const settings = this.settings();
+    // START-QUEUE-100-001: an app open fills the Discover queue to START_QUEUE_TARGET songs, in chained
+    // background batches. Opening the app is the listener's own act, never timer work; each batch is held to
+    // the listening top-up's small ceiling, so a metered allowance is respected batch by batch.
+    if (body['trigger'] === 'open') {
+      const need = this.openFillNeed();
+      if (need <= 0) return ok({ job: null, reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
+      // LAST-PLAYS-SEED-001: last session's plays lead, run-only; the listener's own starting songs follow.
+      const lead = lastSessionSeeds(this.store.feedback() as never);
+      const leadKeys = new Set(lead.map((t) => String(t['key'])));
+      const openSeeds = [...lead, ...seeds.filter((s) => !leadKeys.has(String(s['key'])))];
+      const bootstrap = !openSeeds.length && !this.coldStarters().length;
+      const allowance = this.budget.state();
+      if (allowance.paused) return ok({ job: null, reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
+      if (this.currentJob && !this.jobs.get(this.currentJob)?.done) return ok({ job: null, reason: 'A discovery run is already going.' });
+      const job = new Job(newId());
+      this.jobs.set(job.id, job);
+      this.currentJob = job.id;
+      // No setup required: when there are no plays, stars or starting songs yet, draw the first queue from
+      // the public catalog. As soon as the listener plays something, subsequent opens use their own history.
+      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings));
+      return ok({ job: job.id });
+    }
     // AA-TOPUP-60-002: 'queue' is the share-of-the-queue top-up; it runs as a listening top-up.
     const queueShare = body['trigger'] === 'queue';
     const listening = body['trigger'] === 'listening' || queueShare;
@@ -2541,12 +2599,112 @@ export class LocalApi {
     });
     const cfg = ctx.cfg ?? DEFAULT_ENGINE;
     return {
-      phase, items, count: items.length, asked: cfg.queueSize, ranking_formula: cfg.rankingFormula ?? null, fresh: ctx.settings.fresh, adventurous: ctx.settings.adventurous,
+      phase, items, count: items.length, asked: cfg.queueSize, ranking_formula: cfg.rankingFormula ?? null, fresh: E.newnessOf(ctx.settings) > 0.5, adventurous: ctx.settings.adventurous,
+      newness: E.newnessOf(ctx.settings), popularity: E.popularityOf(ctx.settings),
       sources: job.sources, audio: { ...job.audio }, timings: job.timings, transfer: job.meter ? { ...job.meter.counts } : {}, candidates: job.timings['candidates'],
     };
   }
 
-  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' = 'search', lane: Lane = trigger === 'listening' ? 'background' : 'interactive', moodStarts = false): Promise<void> {
+  /**
+   * START-QUEUE-100-001: a brand-new listener has no history to recommend from. Start with the public Deezer
+   * chart (not a fabricated taste profile or a demand to configure the app); the first real plays steer later runs.
+   * It is background work, metered like every other open fill, and never starts playback.
+   */
+  private async runBootstrapOpen(job: Job, settings: Dict): Promise<void> {
+    try {
+      job.phase = 'gathering';
+      job.progress = 'Finding songs to get you started';
+      job.meter = this.budget.meter('background', this.budget.topUpCap(Math.trunc(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6)));
+      const c: Ctx = { token: job.token, meter: job.meter };
+      const addChart = async (genreId: number, limit: number): Promise<void> => {
+        const tracks = await this.dz.genreChart(genreId, limit, c);
+        job.token.check();
+        const previous = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+        const ready = tracks.filter((raw) => {
+          const playback = playbackFor(raw as unknown as Dict);
+          return Boolean(playback.preview || playback.embed?.url);
+        });
+        const rows = ready.map((raw, i) => {
+          const track = raw as unknown as Dict;
+          return {
+            rank: i + 1, track: cleanTrack(track), score: 0, coverage: 0, tier: 'related', evidence: 'thin',
+            best_seed: null, reasons: [{ factor: 'catalog', text: 'A public catalog pick while your listening taste takes shape.', weight: 0 }],
+            uncertainty: [], new_release: false, factors: {}, weights: {}, sources: [trackSourceLabel(track)],
+            playback: playbackFor(track), characteristics: characteristicsOf(track, null),
+          };
+        });
+        const items = appendDiscovery(previous, rows, this.openFillNeed());
+        job.result = {
+          phase: 'final', items, count: items.length, asked: START_QUEUE_TARGET,
+          sources: {}, audio: {}, timings: {}, transfer: { ...job.meter!.counts },
+          discovery: { added: items.length - previous.length, limit: START_QUEUE_TARGET, trigger: 'open' },
+        };
+        await this.store.put('last_result', { ...job.result, saved_at: unixNow() });
+      };
+      await addChart(0, START_QUEUE_TARGET);
+      // One chart can contain two versions of the same recording. The queue de-duplicates them, so a nominal
+      // 100-song response can leave 99 playable rows. Ask a few other public genres only when actually short.
+      if (this.openFillNeed() > 0 && !this.budget.state().paused) {
+        const ids = [...new Set(Object.values(await this.dz.genreIds(c)))].filter((id) => Number.isInteger(id) && id > 0).slice(0, 8);
+        for (const id of ids) {
+          if (this.openFillNeed() <= 0 || this.budget.state().paused || job.token.cancelled) break;
+          job.progress = `${START_QUEUE_TARGET - this.openFillNeed()} songs ready; finding more to get you started`;
+          await addChart(id, Math.max(20, Math.min(START_QUEUE_TARGET, this.openFillNeed() + 10)));
+        }
+      }
+      if (this.openFillNeed() > 0) job.progress = `${START_QUEUE_TARGET - this.openFillNeed()} playable songs found; the rest need a connection or more catalog results.`;
+    } catch (e) {
+      job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`;
+    } finally {
+      job.done = true;
+      job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+    }
+  }
+
+  /**
+   * START-QUEUE-100-001: fill the queue towards the target in chained batches on one job, so the page's
+   * progress chip follows the whole fill. Each batch meters like a listening top-up; a batch that adds
+   * nothing new ends the fill (the services have no more to give right now).
+   */
+  private async runOpenFill(job: Job, seeds: Dict[], settings: Dict): Promise<void> {
+    try {
+      for (let batch = 0; batch < openFillBatches(Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)); batch++) {
+        if (job.token.cancelled || this.currentJob !== job.id) return;
+        if (this.budget.state().paused) {
+          job.progress = 'Finding more songs is paused to save mobile data.';
+          return;
+        }
+        const before = this.openFillNeed();
+        await this.runJob(job, seeds, settings, 'open', 'background', false, false);
+        if (job.error) return;
+        const after = this.openFillNeed();
+        if (after <= 0 || after >= before) return;
+        job.progress = `${START_QUEUE_TARGET - after} songs ready; finding more towards ${START_QUEUE_TARGET}`;
+      }
+    } finally {
+      job.done = true;
+      job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+    }
+  }
+
+  /** START-QUEUE-100-001: count distinct, unheard/unhidden songs with an in-app stream or preview path. */
+  private openFillNeed(): number {
+    const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict; playback?: ReturnType<typeof playbackFor> }[];
+    const rows = this.store.feedback();
+    const heard = discoveryHeardTest('listening', rows as never, unixNow());
+    const feedback = E.buildFeedback2(rows as never, unixNow());
+    const seen = new Set<string>();
+    for (const x of items) {
+      const key = String(x?.track?.['key'] ?? '');
+      if (!key || seen.has(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
+      const playback = x.playback ?? playbackFor(x.track);
+      if (!playback.preview && !playback.embed?.url) continue;
+      seen.add(key);
+    }
+    return Math.max(0, START_QUEUE_TARGET - seen.size);
+  }
+
+  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true): Promise<void> {
     const p = this.pipeline;
     const t0 = performance.now();
     const since = () => Math.round(performance.now() - t0);
@@ -2576,14 +2734,14 @@ export class LocalApi {
     let coldUsed: ColdStarter[] = [];
     // QUEUE-DATA-FLOW-001: a top-up never offers a song the listener has already finished or skipped.
     // WP8 / D1: a manual run ('search') leaves out songs still resting (30 days, starred 14); a top-up never re-offers a heard song.
-    const heardBefore = discoveryHeardTest(trigger, this.store.feedback() as never, unixNow());
+    const heardBefore = discoveryHeardTest(trigger === 'search' ? 'search' : 'listening', this.store.feedback() as never, unixNow());
     const unheard = (t: Dict): boolean => !heardBefore || !heardBefore(t);
     try {
       const cfg = { ...engineFromSettings(settings), queueSize: Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize) };
-      const es = E.normaliseSettings({ fresh: Boolean(settings['fresh']), adventurous: settings['adventurous'] });
+      const es = E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] } as Partial<E.Settings>);
       // QUEUE-DATA-FLOW-001: a top-up while listening is never refused for the allowance when the queue is running
       // dry, so on mobile data each one is held to a small ceiling instead (Budget.topUpCap).
-      const topUp = trigger === 'listening';
+      const topUp = trigger !== 'search';
       job.meter = topUp
         ? this.budget.meter(lane, this.budget.topUpCap(Math.trunc(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6)))
         : this.jobMeter(settings, lane);
@@ -2592,7 +2750,7 @@ export class LocalApi {
       // PLAYLIST-QUEUE-001: a long list of starting songs (a saved list sent to the queue) is asked
       // about a window at a time; every starting song still counts when the songs found are scored,
       // with its profile from the cache when it has been looked up before.
-      const win = seedWindow(seeds, Number(this.store.get(SEED_CURSOR_KEY) ?? 0), trigger === 'listening' ? 1 : 0);
+      const win = seedWindow(seeds, Number(this.store.get(SEED_CURSOR_KEY) ?? 0), trigger === 'search' ? 0 : 1);
       if (seeds.length > win.window.length) await this.store.put(SEED_CURSOR_KEY, win.next);
       const asked = new Set(win.window.map((sd) => String(sd['key'])));
       const profs = await pmap(win.window, 3, (sd) => p.profileSeed(job, sd));
@@ -2662,6 +2820,7 @@ export class LocalApi {
           const ctxQ: E.Context = {
             seeds: seedViews as never, vectors: new Map(), relatedArtists: relMapQ, feedback: fb, impressions: imps,
             settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand,
+            popSignal: this.popSignal(),
             // SIZE-FIRST-001: the first queue the listener sees is sized from cached follower counts, so an
             // underground list does not lead with mainstream rows that then stay (the batch appends).
             artistFit: this.cachedSizeFit(sizeRef) ?? undefined,
@@ -2684,7 +2843,7 @@ export class LocalApi {
       const colours = this.moodColours(this.colourList(taste));
       if (colours.length) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, es.fresh, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true });
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).
@@ -2725,7 +2884,7 @@ export class LocalApi {
         if (v) vectors.set(sv['key'], Float64Array.from(v));
       }
       const relMap = new Map([...related].filter(([, v]) => v.size));
-      const ctx: E.Context = { seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand };
+      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand };
       let scored = E.scoreAll(cands as never, ctx);
       let chosen = choose(scored, ctx);
       // ARTIST-SIZE-001: the leading songs' artists are sized and the list is ranked again with their fit.
@@ -2882,8 +3041,10 @@ export class LocalApi {
     } catch (e) {
       job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`;
     } finally {
-      job.done = true;
-      job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+      if (finish || job.error) {
+        job.done = true;
+        job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+      }
     }
   }
 
@@ -2915,6 +3076,9 @@ export class LocalApi {
     const ctx: E.Context = {
       ...pool.ctx,
       vectors,
+      // AGE-SLIDER-001 / POP-SLIDER-001: a slider move re-ranks the held songs under the CURRENT settings.
+      settings: E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] }),
+      popSignal: this.popSignal(),
       // ARTIST-VARIETY-001: the pool's own songs are the queue; counting them as already waiting would cap them out.
       artistLoad: undefined,
       // ALGO-MANAGER-001: the algorithm active NOW ranks the pool, over the run's own engine base.
@@ -3148,6 +3312,7 @@ export class LocalApi {
     const saveBand = saved['era_band'] as EraBand | null | undefined;
     const ctx: E.Context = {
       seeds: seeds as never, vectors, relatedArtists: related, feedback: E.buildFeedback([], unixNow(), cfg), impressions: {}, settings: es, now: new Date(), cfg,
+      popSignal: this.popSignal(),
       // ERA-FIT-001: a restored pool keeps the period of the run that built it; a pool saved before this existed has
       // none, and the next run writes one.
       eraBand: saveBand && typeof saveBand.from === 'number' && typeof saveBand.to === 'number' ? saveBand : null,

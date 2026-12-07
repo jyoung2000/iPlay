@@ -35,7 +35,7 @@ import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { captureRows, moodMovable, pinNext, placeMood, playMoodMove } from './engine/mood-apply';
 import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
-import { MAX_ARTIST_RUN } from './engine/artist-variety';
+import { MAX_ARTIST_RUN, rowArtist, runArtist } from './engine/artist-variety';
 import { isNative, phoneWait } from './engine/native-http';
 import { ActiveDiscoveryTicker } from './engine/active-discovery';
 import { favArtistsStore } from './fav-artists-store';
@@ -55,7 +55,7 @@ import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
 import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
-import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyBack, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
+import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { setPreferExplicit } from './engine/explicit-pref';
 import { CarCatalog } from './engine/car-catalog';
@@ -72,6 +72,24 @@ function adventureLabel(a: number): string {
   if (a <= 0.6) return 'A mix of familiar and new';
   if (a <= 0.8) return 'Mostly new artists';
   return 'Far from your starting songs';
+}
+
+/** POP-SLIDER-001: what the Underground↔Mainstream position means, in a word. Neutral says nothing. */
+function popularityLabel(p: number): string {
+  if (p <= 0.15) return 'Deep underground';
+  if (p <= 0.4) return 'Lesser-known picks';
+  if (p < 0.6) return '';
+  if (p < 0.85) return 'Well-known picks';
+  return 'Big mainstream hits';
+}
+
+/** AGE-SLIDER-001: what the Older↔Newer position means. The middle has no opinion about release years. */
+function newnessLabel(n: number): string {
+  if (n <= 0.15) return 'Older records';
+  if (n <= 0.4) return 'Leaning older';
+  if (n < 0.6) return '';
+  if (n < 0.85) return 'Leaning newer';
+  return 'New releases first';
 }
 
 const POLL_MS = 700;
@@ -223,6 +241,20 @@ export function App() {
   // to them; a saved list keeps its own rounds.
   const [heardOnRecord, setHeardOnRecord] = useState<ReadonlySet<string>>(() => startedOnRecord());
   const historyRef = useRef<string[]>([]);
+  /**
+   * FORWARD-HISTORY-001 (owner, 2026-12-06: "the forward button does not go back forward to the same song if the user
+   * pressed the back button, ensure the forward button is consistent like the back button"): where in the trail the
+   * song playing sits. Back walks the trail without consuming it, so the songs it walked past stay in place and the
+   * next Forward press returns to exactly the song the listener was on.
+   */
+  const historyPosRef = useRef(-1);
+  /** The trail Back and Forward walk. A newly picked song is a new branch: it first drops whatever the listener had
+   *  walked back past, exactly as a browser's Back and Forward step through their own history. */
+  const pushHistory = (key: string) => {
+    const keep = [...historyRef.current.slice(0, historyPosRef.current + 1), key];
+    historyRef.current = keep.length > 200 ? keep.slice(keep.length - 200) : keep;
+    historyPosRef.current = historyRef.current.length - 1;
+  };
   /** ARTIST-RUN-001: the artist credits of the songs played, oldest first (the newest few are all it needs). */
   const artistRunRef = useRef<string[]>([]);
   const [saved, setSaved] = useState<SavedItem[] | null>(null);
@@ -315,6 +347,8 @@ export function App() {
   };
   // One id per app session: groups this sitting's events for the session taste horizon.
   const sessionRef = useRef(`s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  // START-QUEUE-100-001: StrictMode reruns the boot effect; both mounts await the same saved-queue read.
+  const lastOnLaunch = useRef<ReturnType<typeof api.last> | null>(null);
   const [taste, setTaste] = useState<TasteSummary | null>(null);
   // PLAYLIST-QUEUE-001: the saved list now in the now playing queue, and whether the queue it replaced can come back.
   const [queueList, setQueueList] = useState<{ id: string; name: string } | null>(null);
@@ -354,7 +388,7 @@ export function App() {
         if (launchFresh) clearResume();
         if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: launchFresh ? undefined : point.t, restored: true });
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
-        api.last().then(
+        (lastOnLaunch.current ??= api.last()).then(
           (r) => {
             r.items.forEach((x) => shownRef.current.add(x.track.key));
             // SESSION-RESET-001: a new session makes the queue's songs eligible for shuffle again.
@@ -363,8 +397,9 @@ export function App() {
               setHeardOnRecord((h) => new Set(subtractCleared(h, clearedKeys(localStorage))));
             }
             setResult((prev) => prev ?? r);
+            openFill();
           },
-          () => undefined,
+          () => openFill(),
         );
       })
       .catch(() => {
@@ -463,6 +498,31 @@ export function App() {
     },
     [applyResult],
   );
+
+  /**
+   * START-QUEUE-100-001 (owner, 2026-12-06): "there should be a queue of 100 ready to play songs in discover
+   * queue so the user can open the app and immediately pick from 100 songs to instantly play". Once per launch,
+   * strictly after the restored queue is on screen (START-FAST-002), the engine tops the queue up towards the
+   * target in background batches; the ordinary progress chip follows it, and anything the listener starts wins.
+   */
+  const openFillDone = useRef(false);
+  const openFill = () => {
+    if (openFillDone.current) return;
+    openFillDone.current = true;
+    void (async () => {
+      try {
+        if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
+        await settingWrites.current;
+        const { job: id, reason } = await api.openFill();
+        if (id) {
+          if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
+          await follow(id);
+        } else if (reason) console.info(`[open-fill] ${reason}`);
+      } catch {
+        /* the open fill never bothers the listener; the next listening top-up tries again */
+      }
+    })();
+  };
 
   const run = async (force = false) => {
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): with no starting song the engine starts from the listener's stars,
@@ -698,6 +758,7 @@ export function App() {
     if (context !== playingContext) {
       heardRef.current = new Set();
       historyRef.current = [];
+      historyPosRef.current = -1;
     }
     setPlayingContext(context);
   };
@@ -714,7 +775,7 @@ export function App() {
     const st = engineAvailable() ? engineState() : null;
     if (st?.id === key && !st.playWhenReady) engineSend({ op: 'play' });
   };
-  const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; keepList?: boolean }) => {
+  const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
     resumeChosenNative(it.track.key);
@@ -731,8 +792,11 @@ export function App() {
       rememberStarted(it.track.key);
       if (!heardOnRecord.has(it.track.key)) setHeardOnRecord((h) => new Set(h).add(it.track.key));
     }
-    if (!o?.back) historyRef.current = [...historyRef.current.slice(-199), it.track.key];
-    if (!o?.back) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
+    // FORWARD-HISTORY-001: a Back or a Forward press is a walk along the trail, not a new song in it; `at` is where
+    // the walked-to song sits. Anything else is a fresh pick, which drops whatever the listener had walked back past.
+    if (o?.at !== undefined) historyPosRef.current = o.at;
+    else if (!o?.back && !o?.forward) pushHistory(it.track.key);
+    if (!o?.back && !o?.forward) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
     setPlaying({ track: it.track, playback: it.playback });
     setFocusKey(it.track.key);
   };
@@ -757,7 +821,7 @@ export function App() {
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     enterPlayingContext(SEARCH_CONTEXT);
     heardRef.current.add(t.key);
-    historyRef.current = [...historyRef.current.slice(-199), t.key];
+    pushHistory(t.key);
     previewTrack(t);
   };
   /** A song played from the Saved view; `listId` is the list it came from, so that list's rule judges it. */
@@ -766,7 +830,7 @@ export function App() {
     setAlbumPlaying(Boolean(listId && lists.find((l) => l.id === listId)?.album));
     enterPlayingContext(listId ?? 'all');
     heardRef.current.add(t.key);
-    historyRef.current = [...historyRef.current.slice(-199), t.key];
+    pushHistory(t.key);
     previewTrack(t);
   };
   /**
@@ -933,7 +997,25 @@ export function App() {
   // ARTIST-RUN-001 (owner, 2026-11-24): the Discover queue's shuffle never plays one artist more than four times in a row
   // while another artist's song is there to play.
   const queueOpts = { shuffle, repeat, heard: heardNow(), ready: stepReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
-  const nextStep = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
+  /**
+   * FORWARD-HISTORY-001: the song one step forward along the trail — the one the listener left behind by pressing
+   * Back (Back walks the trail only while shuffled, so Forward does the same). While it exists it IS the queue's next
+   * song, by press and by the song playing out alike, so the pinned Up Next and the engine's cue still name what
+   * really plays (QUEUE-NEXT-001); once the trail runs out the round carries on as before.
+   */
+  const forwardTrail = (): { step: QueueStep; at: number } | null => {
+    if (!shuffle || historyPosRef.current < 0 || historyRef.current[historyPosRef.current] !== playingKey) return null;
+    const there = historyStep(historyRef.current, historyPosRef.current, playingKey, stepReady ? activeItems.filter((x) => stepReady(x.track)) : activeItems, hidden, 1);
+    if (!there || (stepReady && !stepReady(there.item.track))) return null;
+    // ARTIST-RUN-001: the step forward plays a song, so it counts towards the four-in-a-row limit exactly as a Next
+    // press does: a fifth song by one artist gives way to another artist's song while the round still holds one.
+    const run = discoverShuffle ? runArtist(artistRunRef.current) : '';
+    const theirs = (x: RecItem) => !run || rowArtist(x.track) !== run;
+    if (!theirs(there.item) && activeItems.some((x) => x.track.key !== playingKey && !hidden.has(x.track.key) && !heardNow().has(x.track.key) && canPlayHere(x.playback) && (!stepReady || stepReady(x.track)) && theirs(x))) return null;
+    return { step: { item: there.item, wrapped: false }, at: there.at };
+  };
+  const forwardStep = forwardTrail()?.step ?? null;
+  const nextStep = forwardStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
   // An explicit Next can open a new round when the automatic one stops (owner 2026-11-28). Computed only when the
   // automatic step is empty, so the shuffle's committed pick is not rewritten on ordinary renders.
   // `peek`: availability only, so rendering never commits a shuffle pick; goNext makes the real choice.
@@ -955,11 +1037,22 @@ export function App() {
     return moves(held) ?? fetched ?? held;
   };
   const nextPress = pressStep(nextPressReady, true);
-  const back = shuffle ? historyBack(historyRef.current, playingKey, stepReady ? activeItems.filter(x => stepReady(x.track)) : activeItems, hidden) : null;
-  const prevStep = shuffle ? (back ? { item: back.item, wrapped: false } : null) : inQueue ? stepQueue(activeItems, playingKey, -1, hidden, queueOpts) : null;
+  /** The listener's place in the trail, or its end for a song the trail does not track (one resumed from a save). */
+  const trailPos = () => {
+    const at = historyPosRef.current;
+    return at >= 0 && historyRef.current[at] === playingKey ? at : historyRef.current.length;
+  };
+  // FORWARD-HISTORY-001: Back walks the same trail Forward does, from where the listener is in it.
+  const backStep = shuffle ? historyStep(historyRef.current, trailPos(), playingKey, stepReady ? activeItems.filter(x => stepReady(x.track)) : activeItems, hidden, -1) : null;
+  const prevStep = shuffle ? (backStep ? { item: backStep.item, wrapped: false } : null) : inQueue ? stepQueue(activeItems, playingKey, -1, hidden, queueOpts) : null;
   // `manual` is true only for an explicit Next. Automatic advance at a song's end calls this with no argument, so it
   // stops at the end of an exhausted round.
   const goNext = (manual?: boolean) => {
+    // FORWARD-HISTORY-001: the song the listener walked back from comes again — by press or by the song playing out —
+    // so Up Next, the cue and the player never disagree about what is next. Asked again here, not only at render:
+    // the file can be evicted between the two. A step no longer playable falls through to the round as before.
+    const forward = forwardTrail();
+    if (forward) { play(forward.step.item, { forward: true, at: forward.at, keepList: true }); return; }
     // Recheck the shell's current local-file answer at the moment of transition: eviction can
     // happen after Up Next was rendered. A stale pick must never become a spinner or preview.
     const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
@@ -977,8 +1070,9 @@ export function App() {
   };
   const goPrev = () => {
     if (!prevStep || (stepReady && !stepReady(prevStep.item.track))) return;
-    if (back) historyRef.current = historyRef.current.slice(0, back.keep);
-    play(prevStep.item, { back: Boolean(back), keepList: true });
+    // FORWARD-HISTORY-001: Back moves the listener's place in the trail and leaves the songs it passed in place, so
+    // the next Forward press returns to exactly the song they were on instead of the shuffle drawing a new one.
+    play(prevStep.item, backStep ? { back: true, at: backStep.at, keepList: true } : { back: false, keepList: true });
   };
   /**
    * AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
@@ -1154,7 +1248,10 @@ export function App() {
     // were never cued and never blended into.
     const playable = (x: RecItem) => canPlayHere(x.playback);
     const heard = heardNow();
-    const rest = shuffle ? activeItems.filter((x) => x.track.key !== playingKey && !heard.has(x.track.key) && !hidden.has(x.track.key)) : activeItems.slice(i + 1).filter(x => !hidden.has(x.track.key));
+    // FORWARD-HISTORY-001: `nextKey` is the song a Back press walked away from — already heard, so the round's own
+    // filter would hide it. It still belongs first here: this is the row the player cues and blends into, and it is
+    // what the Next button plays, so the queue never promises a song the button will not play (QUEUE-NEXT-001).
+    const rest = shuffle ? activeItems.filter((x) => x.track.key !== playingKey && (!heard.has(x.track.key) || x.track.key === nextKey) && !hidden.has(x.track.key)) : activeItems.slice(i + 1).filter(x => !hidden.has(x.track.key));
     const ordered = nextKey ? [...rest.filter((x) => x.track.key === nextKey), ...rest.filter((x) => x.track.key !== nextKey)] : rest;
     // PLAY-IN-ORDER-001: the same test as Next, so the cued and blended song is the list's own next song.
     const follow = followReady(shuffle, ready, orderReady);
@@ -1762,10 +1859,14 @@ export function App() {
   };
   const sample = Boolean(result?.sample);
   const adventurous = settings?.adventurous ?? 1.0;
-  const fresh = settings?.fresh ?? false;
+  // AGE-SLIDER-001 / POP-SLIDER-001: the two leans under the Familiar↔Adventurous dial. An engine that has not
+  // answered yet (or an old saved body) reads as the neutral middle.
+  const newness = settings?.newness ?? (settings?.fresh ? 1.0 : 0.5);
+  const popularity = settings?.popularity ?? 0.5;
   const queueSize = settings?.queue_size ?? 20;
   // DISCOVER-TIDY-002 (owner): with custom discovery chosen, Find needs no starting song; it runs those choices.
-  const customDefaults = { count: queueSize, adventurous };
+  // AGE-SLIDER-001: new custom discoveries inherit the global era lean; saved custom choices keep their own.
+  const customDefaults = { count: queueSize, adventurous, era: (newness - 0.5) * 2 };
   const customSet = hasCustomChoices(readCustom(customDefaults));
   const findNext = () => { if (!seeds.length && customSet) void runCustom(readCustom(customDefaults)); else void run(); };
 
@@ -1953,15 +2054,46 @@ export function App() {
                   />
                   <span className="dial__end">Adventurous</span>
                 </label>
-                {/* FRESH-INLINE-001 (owner, 2026-12-06): "make the prefer new releases check box inline with the label under the
-                    slider". One line: the slider's word on the left, the checkbox on the right; it wraps only when too narrow.
-                    (Supersedes DISCOVER-QUIET-001's two empty spacer lines.) The new-songs limit lives in Settings. */}
+                {/* POP-SLIDER-001 (owner, 2026-12-06): "a slider for underground to mainstream songs / artist in that
+                    genre, so a user can pick to either hear songs / artist that have amount listens or low amount of
+                    listens". Same dial as Familiar↔Adventurous; the middle leaves listen counts out of the ranking. */}
+                <label className="dial">
+                  <span className="dial__end">Underground</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={popularity}
+                    aria-label="Underground to mainstream"
+                    aria-valuetext={`${popularityLabel(popularity)} (${Math.round(popularity * 100)}%)`}
+                    style={{ ['--pct' as string]: `${popularity * 100}%` }}
+                    disabled={!settings}
+                    onChange={(e) => { void patchSettings({ popularity: e.currentTarget.valueAsNumber }); }}
+                  />
+                  <span className="dial__end">Mainstream</span>
+                </label>
+                {/* AGE-SLIDER-001 (owner, 2026-12-06): "a slider for newer to older realeses and this slider can replace
+                    the prefer new releases check box". Full Newer is the old checkbox's exact weight (supersedes
+                    FRESH-INLINE-001; the checkbox is gone). The level line under the dials names all three leans. */}
+                <label className="dial">
+                  <span className="dial__end">Older</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={newness}
+                    aria-label="Older to newer releases"
+                    aria-valuetext={`${newnessLabel(newness)} (${Math.round(newness * 100)}%)`}
+                    style={{ ['--pct' as string]: `${newness * 100}%` }}
+                    disabled={!settings}
+                    onChange={(e) => { void patchSettings({ newness: e.currentTarget.valueAsNumber }); }}
+                  />
+                  <span className="dial__end">Newer</span>
+                </label>
                 <div className="go__line">
-                  <p className="go__hint go__level" aria-live="polite">{adventureLabel(adventurous)}</p>
-                  <label className="go__fresh" title="Songs from the last 60 days, when the source gives a date">
-                    <input type="checkbox" checked={fresh} onChange={(e) => patchSettings({ fresh: e.target.checked })} />
-                    <span>Prefer new releases</span>
-                  </label>
+                  <p className="go__hint go__level" aria-live="polite">{[adventureLabel(adventurous), popularityLabel(popularity), newnessLabel(newness)].filter(Boolean).join(' · ')}</p>
                 </div>
               </div>
               <MoodPanel
@@ -2293,7 +2425,7 @@ export function App() {
 
       <aside className="rail" aria-label="Player">
         {!radioStation && <QueuePreparation tracks={cacheTracks} parallel={settings?.dl_parallel ?? 0}
-          preload={{ target: settings?.preload_target ?? 'all', count: settings?.preload_count ?? 20 }} />}
+          preload={{ target: settings?.preload_target ?? 'count', count: settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
           onPausedChange={(p) => setSongPlaying(!p)}

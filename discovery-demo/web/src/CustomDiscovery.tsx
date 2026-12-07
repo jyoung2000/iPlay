@@ -24,8 +24,8 @@ export interface CustomStatus {
 interface Props {
   open: boolean;
   onClose: () => void;
-  /** First-time defaults: Settings' queue size and Discover's Familiar/Adventurous. */
-  defaults: { count: number; adventurous: number };
+  /** First-time defaults: Settings' queue size and the two Discover sliders that this dialog shares. */
+  defaults: { count: number; adventurous: number; era?: number };
   status: CustomStatus;
   blocked?: boolean;
   onRun: (c: CustomCriteria) => void;
@@ -38,12 +38,12 @@ export function familyDisplay(name: string): string {
   return parts.length < 2 ? name : `${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`;
 }
 
-export function readCustom(defaults: { count: number; adventurous: number }): CustomCriteria {
+export function readCustom(defaults: { count: number; adventurous: number; era?: number }): CustomCriteria {
   try {
     const raw = window.localStorage.getItem(CUSTOM_KEY);
     if (raw) return normaliseCriteria(JSON.parse(raw));
   } catch { /* fall through to the defaults */ }
-  return normaliseCriteria({ count: Math.min(CUSTOM_MAX_SONGS, defaults.count), adventurous: defaults.adventurous, era: 0 });
+  return normaliseCriteria({ count: Math.min(CUSTOM_MAX_SONGS, defaults.count), adventurous: defaults.adventurous, era: defaults.era ?? 0 });
 }
 
 export function eraLabel(era: number): string {

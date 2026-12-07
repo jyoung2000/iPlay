@@ -26,7 +26,11 @@ Inputs: `design-claude-fable-5.md`, `design-gpt-6-astra.md` (fresh queries, 2026
   Windows 1-6 default 2. **Taking Astra's platform split** (a phone is not a desktop, and each slot
   is a real process) with Fable's default of 2 on desktop. Android max 3.
 - **Preload count.** Astra's "All songs" default preserves shipped behaviour; take it, with an
-  optional count. Fable's slider-of-31 is wrong because the list length changes.
+  optional count. Fable's slider-of-31 is wrong because the list length changes. **Superseded
+  2026-12-06 (owner):** the default is now "Set a count" with **100** — the Discover queue opens with
+  at least 100 songs (START-QUEUE-100-001), and the listener decides how many of them load ahead.
+  "All songs" is still there for anyone who wants it, and the GB cap (rule 5) and a paused metered
+  allowance still bound what is loaded.
 - **Five states**, both agreed: ready / downloading / queued / missing / blocked.
 
 ## Deviations from both, with reasons

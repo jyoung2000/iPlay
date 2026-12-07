@@ -49,7 +49,16 @@ describe('copy and defaults', () => {
     expect(byLabel(container, 'Familiar or adventurous').value).toBe('36');
     expect(localStorage.getItem(CUSTOM_KEY)).toBeNull();
   });
-  it('opens with Settings\u2019 song count and Discover\u2019s Familiar/Adventurous, three sections, one primary action', () => {
+  it('a new custom form inherits the global release lean, while saved custom choices still win', () => {
+    const defaults = { count: 20, adventurous: 0.3, era: 0.5 };
+    const { container, rerender } = render(createElement(CustomDiscovery, props({ defaults })));
+    expect(container.textContent).toContain('Newer bias: 50%');
+    window.localStorage.setItem(CUSTOM_KEY, JSON.stringify({ count: 20, adventurous: 0.3, era: -0.4 }));
+    rerender(createElement(CustomDiscovery, props({ defaults: { ...defaults, era: 0.8 } })));
+    expect(container.textContent).toContain('Older bias: 40%');
+  });
+
+  it('opens with Settings’ song count and Discover’s Familiar/Adventurous, three sections, one primary action', () => {
     const { container } = render(createElement(CustomDiscovery, props()));
     expect(q(container, '[role="dialog"]').getAttribute('aria-modal')).toBe('true');
     expect([...container.querySelectorAll('h3')].map((h) => h.textContent)).toEqual(['Genres', 'Artists', 'Discovery settings']);

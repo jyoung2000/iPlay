@@ -11,6 +11,7 @@ async function setup(backend = new MemoryBackend()) {
 describe('installed settings round-trip', () => {
   it('keeps concurrent changes to independent settings and the latest slider value after reopening', async () => {
     const { api, store, backend } = await setup();
+    // AGE-SLIDER-001: a legacy checkbox body is accepted and lands as the slider position it means.
     const patches = [{ adventurous: 0.22, fresh: true }, { queue_size: 12, cache_gb: 2.5, dl_parallel: 2 },
       { preload_target: 'count', preload_count: 17, discover_while_listening: false },
       { mood_queue: false, mood_lead: false, mood_plan: 'v1', genre_run_limit: 3 },
@@ -20,7 +21,9 @@ describe('installed settings round-trip', () => {
     expect(answers.map(a => a.status)).toEqual(patches.map(() => 200));
     await store.flush();
     const fresh = await setup(backend);
-    const want = Object.assign({}, ...patches);
+    const want = Object.assign({}, ...patches) as Record<string, unknown>;
+    delete want['fresh']; // AGE-SLIDER-001: the checkbox key is gone; its meaning rides the slider
+    want['newness'] = 1.0;
     expect((await fresh.api.handle('GET', '/api/settings')).body).toMatchObject(want);
   });
 

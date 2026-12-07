@@ -57,6 +57,19 @@ describe('algorithm settings in the engine (ALGO-MANAGER-001)', () => {
     expect(await rank(api)).toEqual(legacyScores);
   });
 
+  it('the active sliders affect the next live re-rank, not just the next provider run', async () => {
+    const { api, store } = await open();
+    const candidates = [
+      { ...songs[0], release: { date: '1975', precision: 'year' }, extra: { popularity: 1_000 } },
+      { ...songs[2], release: { date: '2026', precision: 'year' }, extra: { popularity: 1_000_000 } },
+    ];
+    await store.put('last_pool', { cands: candidates, seeds: [seed], related: [], settings: { adventurous: 0.5, newness: 0.5, popularity: 0.5 } });
+    const first = await rank(api);
+    expect((await api.handle('PUT', '/api/settings', { newness: 0, popularity: 0 })).status).toBe(200);
+    const olderUnderground = await rank(api);
+    expect(olderUnderground).not.toEqual(first);
+  });
+
   it('rejects invalid algorithm input atomically', async () => {
     const { api } = await open();
     const good = createFrom(BUILT_IN_ALGORITHM, 'Fine', 'user-fine');

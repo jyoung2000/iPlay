@@ -3,7 +3,7 @@ import type { RecItem, TasteSummary } from './api';
 import { classify } from './engine/classify';
 import { SUBS } from './engine/genre-table';
 import type { Tag } from './engine/genres';
-import { ListenMeter, addSeed, consumeRepeat, historyBack, isSilent, nextRepeat, stepQueue, toggleMuteState, describeCharacteristics, describeTaste, genreBubbles, genreTags, mergeRerank, pickerColorFor, playbackOfTrack, qualifiesCompletion, toneLabel } from './util';
+import { ListenMeter, addSeed, consumeRepeat, historyStep, isSilent, nextRepeat, stepQueue, toggleMuteState, describeCharacteristics, describeTaste, genreBubbles, genreTags, mergeRerank, pickerColorFor, playbackOfTrack, qualifiesCompletion, toneLabel } from './util';
 
 const item = (key: string, rank: number): RecItem => ({ rank, track: { key } }) as unknown as RecItem;
 
@@ -342,11 +342,33 @@ describe('stepQueue (shuffle and repeat)', () => {
   });
 });
 
-describe('historyBack', () => {
-  it('goes back to the song heard before, skipping the current one and hidden ones', () => {
-    expect(historyBack(['a', 'c', 'b'], 'b', list, none)).toMatchObject({ item: { track: { key: 'c' } }, keep: 2 });
-    expect(historyBack(['a', 'c', 'b'], 'b', list, new Set(['c']))).toMatchObject({ item: { track: { key: 'a' } }, keep: 1 });
-    expect(historyBack(['a'], 'a', list, none)).toBeNull();
+describe('historyStep walks the listener\'s trail both ways (FORWARD-HISTORY-001)', () => {
+  it('returns to the song the listener went back from on the next step forward', () => {
+    // a → b → c played, c is playing. Back from c is b; the next Forward press is c again, not another song.
+    const trail = ['a', 'b', 'c'];
+    expect(historyStep(trail, 2, 'c', list, none, -1)).toMatchObject({ item: { track: { key: 'b' } }, at: 1 });
+    expect(historyStep(trail, 1, 'b', list, none, -1)).toMatchObject({ item: { track: { key: 'a' } }, at: 0 });
+    expect(historyStep(trail, 1, 'b', list, none, 1)).toMatchObject({ item: { track: { key: 'c' } }, at: 2 });
+    expect(historyStep(trail, 0, 'a', list, none, 1)).toMatchObject({ item: { track: { key: 'b' } }, at: 1 });
+  });
+
+  it('skips the song already playing, however often it was made current', () => {
+    expect(historyStep(['a', 'c', 'b'], 2, 'b', list, none, -1)).toMatchObject({ item: { track: { key: 'c' } }, at: 1 });
+    expect(historyStep(['a', 'c', 'b'], 1, 'c', list, none, -1)).toMatchObject({ item: { track: { key: 'a' } }, at: 0 });
+    expect(historyStep(['a'], 0, 'a', list, none, -1)).toBeNull();
+  });
+
+  it('has no step past either end of the trail', () => {
+    expect(historyStep(['a', 'b', 'c'], 2, 'c', list, none, 1)).toBeNull();
+    expect(historyStep(['a', 'b', 'c'], 0, 'a', list, none, -1)).toBeNull();
+    expect(historyStep([], 0, null, list, none, -1)).toBeNull();
+    expect(historyStep([], -1, null, list, none, 1)).toBeNull();
+  });
+
+  it('passes over a song the queue can no longer play, in both directions', () => {
+    expect(historyStep(['a', 'b', 'c'], 2, 'c', list, new Set(['b']), -1)).toMatchObject({ item: { track: { key: 'a' } }, at: 0 });
+    expect(historyStep(['a', 'b', 'c'], 0, 'a', list, new Set(['b']), 1)).toMatchObject({ item: { track: { key: 'c' } }, at: 2 });
+    expect(historyStep(['a', 'b', 'c'], 0, 'a', list, new Set(['b', 'c']), 1)).toBeNull();
   });
 });
 

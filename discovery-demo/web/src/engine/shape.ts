@@ -44,9 +44,9 @@ export function playbackFor(c: Dict): Playback {
     const shown: ProviderId = p === 'ytmusic' && isYouTubeLink(links[p].url) ? 'youtube' : p;
     out.open.push({ provider: shown, label: `Open in ${providerLabel(shown)}`, url: links[p].url });
   }
-  if ('ytmusic' in links) {
+  if ('ytmusic' in links && typeof links['ytmusic'].id === 'string' && links['ytmusic'].id) {
     out.embed = { provider: 'ytmusic', url: `https://www.youtube-nocookie.com/embed/${links['ytmusic'].id}?autoplay=1&rel=0` };
-  } else if ('soundcloud' in links) {
+  } else if ('soundcloud' in links && typeof links['soundcloud'].url === 'string' && links['soundcloud'].url) {
     out.embed = { provider: 'soundcloud', url: `https://w.soundcloud.com/player/?url=${encodeURIComponent(links['soundcloud'].url)}&auto_play=true&visual=false` };
   }
   return out;

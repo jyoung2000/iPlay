@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 vi.mock('./api', async original => {
  const real=await original<typeof import('./api')>();
  return { ...real, api: { ...real.api, seeds:vi.fn(),settings:vi.fn(),putSettings:vi.fn(),feedbackState:vi.fn(),last:vi.fn(),
  playlists:vi.fn(async()=>({lists:[]})),saved:vi.fn(async()=>({items:[]})),impressions:vi.fn(async()=>({recorded:0})),
- favArtists:vi.fn(async()=>({artists:[]})),recommend:vi.fn(),job:vi.fn(),cancelJob:vi.fn(async()=>({ok:true})),
+ favArtists:vi.fn(async()=>({artists:[]})),recommend:vi.fn(),openFill:vi.fn(),job:vi.fn(),cancelJob:vi.fn(async()=>({ok:true})),
  discoverCustom:vi.fn(),health:vi.fn(()=>new Promise(()=>{})),status:vi.fn(()=>new Promise(()=>{})) } };
 });
 vi.mock('./Search',()=>({Search:()=>null}));
@@ -22,13 +23,45 @@ beforeEach(()=>{
  vi.mocked(api.settings).mockResolvedValue(settings as never);vi.mocked(api.seeds).mockResolvedValue({seeds:[]});vi.mocked(api.last).mockResolvedValue(empty as never);
  vi.mocked(api.feedbackState).mockResolvedValue({state:{},events:0,taste:null});
  vi.mocked(api.putSettings).mockImplementation(async patch=>({...settings,...patch}) as never);
+ vi.mocked(api.openFill).mockResolvedValue({job:null});
  vi.mocked(api.recommend).mockResolvedValue({job:null,reason:'Choose an artist first.'});
  vi.mocked(api.job).mockResolvedValue({done:true,error:'cancelled'} as never);
 });
 afterEach(()=>{cleanup();globalThis.fetch=realFetch;});
 async function mount(){render(<App/>);await waitFor(()=>expect(api.feedbackState).toHaveBeenCalled());await waitFor(()=>expect((screen.getByRole('slider',{name:'Familiar to adventurous'}) as HTMLInputElement).value).toBe('0.4'));}
 
+describe('the startup queue fill (START-QUEUE-100-001)', () => {
+ it('starts only after the saved queue settles, once even under StrictMode',async()=>{
+  let finish!:(value:Awaited<ReturnType<typeof api.last>>)=>void;
+  vi.mocked(api.last).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+  render(<StrictMode><App/></StrictMode>);
+  await waitFor(()=>expect(api.feedbackState).toHaveBeenCalled());
+  expect(api.openFill).not.toHaveBeenCalled();
+  await act(async()=>{finish(empty as never);});
+  await waitFor(()=>expect(api.openFill).toHaveBeenCalledTimes(1));
+ });
+ it('a failed saved-queue read still starts the fill once',async()=>{
+  vi.mocked(api.last).mockRejectedValueOnce(new Error('queue read failed'));
+  render(<App/>);
+  await waitFor(()=>expect(api.openFill).toHaveBeenCalledTimes(1));
+ });
+});
+
 describe('settings and discovery actions use one current state',()=>{
+ it('stores both new dials on change and replaces the releases checkbox',async()=>{
+  let stored={...settings};
+  vi.mocked(api.putSettings).mockImplementation(async patch=>{stored={...stored,...patch};return stored as never;});
+  await mount();
+  const underground=screen.getByRole('slider',{name:'Underground to mainstream'}) as HTMLInputElement;
+  const releases=screen.getByRole('slider',{name:'Older to newer releases'}) as HTMLInputElement;
+  expect(screen.queryByText('Prefer new releases')).toBeNull();
+  fireEvent.change(underground,{target:{value:'0.12'}});
+  fireEvent.change(releases,{target:{value:'0.86'}});
+  await waitFor(()=>expect(api.putSettings).toHaveBeenCalledWith({popularity:0.12}));
+  await waitFor(()=>expect(api.putSettings).toHaveBeenCalledWith({newness:0.86}));
+  expect(underground.getAttribute('aria-valuetext')).toContain('Deep underground');
+  expect(releases.getAttribute('aria-valuetext')).toContain('New releases first');
+ });
  it('saves input without pointer-up and keeps a newer optimistic value while an earlier response arrives',async()=>{
  await mount();let finish!:(value:any)=>void;
  vi.mocked(api.putSettings).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));

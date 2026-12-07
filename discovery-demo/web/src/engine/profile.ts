@@ -7,7 +7,7 @@
  * Pure: every input is passed in, so it is tested without a store or the network.
  */
 import { AFFINITY_FACTORS, DEFAULT_ENGINE, FACTORS, FEEDBACK_WEIGHTS, type EngineConfig } from './config';
-import { buildFeedback, buildFeedback2, modeWeights, normaliseSettings, tierShares, type FeedbackEvent } from './engine';
+import { buildFeedback, buildFeedback2, modeWeights, newnessOf, normaliseSettings, tierShares, type FeedbackEvent } from './engine';
 import { albumKeyOf } from './album-key';
 import type { Dict } from './shape';
 import { TASTE_EVENT_WEIGHTS, TASTE_HALF_LIFE_DAYS, buildTaste, type TasteRow } from './taste';
@@ -95,8 +95,8 @@ export function buildProfile(inp: ProfileInput): Dict {
     .sort((a, b) => b.score - a.score);
 
   // ---- how the algorithm uses it ----------------------------------------------------------
-  const es = normaliseSettings({ adventurous: inp.settings['adventurous'], fresh: Boolean(inp.settings['fresh']) });
-  const eff = modeWeights(cfg.weights, es.adventurous, es.fresh);
+  const es = normaliseSettings({ adventurous: inp.settings['adventurous'], newness: inp.settings['newness'], popularity: inp.settings['popularity'], fresh: Boolean(inp.settings['fresh']) } as never);
+  const eff = modeWeights(cfg.weights, es.adventurous, newnessOf(es));
   const effTotal = FACTORS.reduce((s, k) => s + eff[k], 0) || 1;
   const weights: { factor: string; base: number; effective: number; share: number }[] = FACTORS.map((k) => ({ factor: k, base: r3(cfg.weights[k]), effective: r3(eff[k]), share: r3(eff[k] / effTotal) }));
   weights.push({ factor: 'taste', base: cfg.tasteWeight, effective: taste.events ? cfg.tasteWeight : 0, share: taste.events ? cfg.tasteWeight : 0 });
@@ -230,7 +230,7 @@ export function buildProfile(inp: ProfileInput): Dict {
     excluded: fb.excluded.size,
     hidden: fb.hidden.size,
     algorithm: {
-      settings: { adventurous: es.adventurous, fresh: es.fresh, queue_size: Number(inp.settings['queue_size'] ?? cfg.queueSize), audio: inp.settings['audio'] !== false },
+      settings: { adventurous: es.adventurous, fresh: es.fresh, newness: newnessOf(es), popularity: es.popularity, queue_size: Number(inp.settings['queue_size'] ?? cfg.queueSize), audio: inp.settings['audio'] !== false },
       weights,
       tiers: Object.fromEntries(Object.entries(shares).map(([k, v]) => [k, r3(v)])),
       feedback_weights: FEEDBACK_WEIGHTS,

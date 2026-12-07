@@ -121,7 +121,7 @@ export class QueuePreloader {
   private stopped = false;
   private gb = 1;
   private parallel = 2;
-  private preload: PreloadSetting = { target: 'all', count: 20 };
+  private preload: PreloadSetting = { target: 'count', count: 100 };
   private wantedKeys = new Set<string>();
   private automaticKeys = new Set<string>();
   /** Songs given up on after GIVE_UP_AFTER, so the list can quietly stop showing them. */

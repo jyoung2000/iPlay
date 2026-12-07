@@ -5,7 +5,10 @@
  */
 import { applyRankingFormula, rankingInputs } from './ranking-formula';
 import * as G from './genres';
-import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
+import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER,
+  POP_FLOOR,
+  AGE_FLOOR,
+  AGE_OLDEST, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
 import { splitArtists } from './identity';
 import { releaseYear, trackEraFit, type EraBand } from './era';
 import { TASTE_WEIGHT, tasteFit, type TasteProfile } from './taste';
@@ -45,13 +48,26 @@ export const EXPLORATION_RELATIONS = new Set(['genre_chart', 'taste_colour']);
 
 export interface Settings {
   adventurous: number; // 0 familiar .. 1 adventurous; 0.5 is neutral scoring
-  fresh: boolean; // favour songs released recently, when the source gives a real date
+  /** AGE-SLIDER-001: 0 older .. 1 newer; 0.5 neutral. Replaces `fresh`; absent falls back through it. */
+  newness?: number;
+  /** POP-SLIDER-001: 0 underground .. 1 mainstream; 0.5 neutral. */
+  popularity?: number;
+  /** @deprecated the old “prefer new releases” checkbox; read only when `newness` is absent. */
+  fresh?: boolean;
   vocals: 'any';
 }
 
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+/** AGE-SLIDER-001: the Newer↔Older position, however old the stored settings are. */
+export const newnessOf = (s: Settings): number => (typeof s.newness === 'number' ? clamp01(s.newness) : s.fresh ? 1.0 : 0.5);
+/** POP-SLIDER-001: the Underground↔Mainstream position; absent means neutral. */
+export const popularityOf = (s: Settings): number => (typeof s.popularity === 'number' ? clamp01(s.popularity) : 0.5);
+
 export function normaliseSettings(s: Partial<Settings>): Settings {
   const a = Number(s.adventurous ?? 0.5);
-  return { adventurous: Math.min(1, Math.max(0, a)), fresh: Boolean(s.fresh), vocals: 'any' };
+  const n = typeof s.newness === 'number' && Number.isFinite(s.newness) ? clamp01(s.newness) : s.fresh ? 1.0 : 0.5;
+  const p = typeof s.popularity === 'number' && Number.isFinite(s.popularity) ? clamp01(s.popularity) : 0.5;
+  return { adventurous: clamp01(a), newness: n, popularity: p, fresh: n > 0.5, vocals: 'any' };
 }
 
 export interface Release {
@@ -483,12 +499,19 @@ export function blend(near: number, far: number, a: number): number {
   return 1.0 + ((far - 1.0) * (a - 0.5)) / 0.5;
 }
 
-/** Scoring weights for a point on the Familiar..Adventurous slider, plus the new-releases switch. */
-export function modeWeights(w: Weights, adventurous: number, fresh = false): Record<Factor, number> {
+/**
+ * Scoring weights for a point on the Familiar..Adventurous slider, plus the Newer↔Older lean.
+ * AGE-SLIDER-001: the old boolean checkbox became a continuous lean — newness 1.0 reproduces the checkbox's
+ * FRESH_WEIGHT_MULTIPLIER exactly, 0.5 changes nothing, and a full “Older” zeroes the new-release reward.
+ */
+export function modeWeights(w: Weights, adventurous: number, newness: number | boolean = 0.5): Record<Factor, number> {
   const d: Record<Factor, number> = { ...w };
   const a = Math.min(1, Math.max(0, adventurous));
   for (const [key, [near, far]] of Object.entries(MODE_MULTIPLIERS) as [Factor, [number, number]][]) d[key] *= blend(near, far, a);
-  if (fresh) d.freshness *= FRESH_WEIGHT_MULTIPLIER;
+  const n = typeof newness === 'boolean' ? (newness ? 1.0 : 0.5) : Math.min(1, Math.max(0, newness));
+  const lean = 2 * n - 1;
+  if (lean > 0) d.freshness *= 1 + (FRESH_WEIGHT_MULTIPLIER - 1) * lean;
+  else if (lean < 0) d.freshness *= 1 + lean;
   return d;
 }
 
@@ -521,6 +544,12 @@ export interface Context {
    * a mismatch. TS-only, like taste2: the Python parity engine has no era band.
    */
   eraBand?: EraBand | null | undefined;
+  /**
+   * POP-SLIDER-001: the “mainstreamness” of a song, 0 (unheard-of) .. 1 (everywhere), from real listen data
+   * (Deezer track rank, SoundCloud play counts, cached Deezer artist fans). Null means nothing is known and the
+   * slider leaves the song alone. Absent, the slider changes nothing at all.
+   */
+  popSignal?: ((c: Track) => number | null) | undefined;
   /**
    * ARTIST-VARIETY-001: songs by each artist (primaryArtist) already in the queue still to play, or just heard. They
    * count against maxPerArtist, so batch after batch cannot pile one artist up. Absent changes nothing.
@@ -605,7 +634,7 @@ export function seedFactors(c: Track, s: Track, ctx: Context): Record<string, nu
 
 export function scoreOne(c: Track, ctx: Context): Scored {
   const cfg = ctx.cfg ?? DEFAULT_ENGINE;
-  const w = modeWeights(cfg.weights, ctx.settings.adventurous, ctx.settings.fresh);
+  const w = modeWeights(cfg.weights, ctx.settings.adventurous, newnessOf(ctx.settings));
   const perSeed: Record<string, number> = {};
   const perSeedFactors: Record<string, Record<string, number | null>> = {};
   const perSeedWsum: Record<string, number> = {};
@@ -723,11 +752,35 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   // ERA-FIT-001: the same for the time period. An unknown year leaves the multiplier neutral and writes no factor.
   const eraRaw = ctx.eraBand ? trackEraFit(c, ctx.eraBand) : null;
   const eraFit = typeof eraRaw === 'number' && Number.isFinite(eraRaw) ? Math.min(1, Math.max(0, eraRaw)) : null;
-  const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeFit ?? 1) * (eraFit ?? 1);
+  // POP-SLIDER-001: the Underground↔Mainstream wish. Neutral slider or unknown listen data changes nothing.
+  const pLean = 2 * popularityOf(ctx.settings) - 1;
+  const m = pLean !== 0 && ctx.popSignal ? ctx.popSignal(c) : null;
+  let popFit: number | null = null;
+  if (pLean !== 0 && typeof m === 'number' && Number.isFinite(m)) {
+    const liked = pLean > 0 ? Math.min(1, Math.max(0, m)) : 1 - Math.min(1, Math.max(0, m));
+    popFit = Math.max(POP_FLOOR, 1 - Math.abs(pLean) * (1 - liked));
+  }
+  // AGE-SLIDER-001: the Newer↔Older wish over release YEARS (freshness only sees the last two months).
+  const aLean = 2 * newnessOf(ctx.settings) - 1;
+  const relYear = aLean !== 0 ? releaseYear(c.release ?? null) : null;
+  let ageFit: number | null = null;
+  if (aLean !== 0 && relYear !== null) {
+    const span = Math.max(1, ctx.now.getUTCFullYear() - AGE_OLDEST);
+    const t = Math.min(1, Math.max(0, (relYear - AGE_OLDEST) / span));
+    const liked = aLean > 0 ? t : 1 - t;
+    ageFit = Math.max(AGE_FLOOR, 1 - Math.abs(aLean) * (1 - liked));
+  }
+  // POP-SLIDER-002 / AGE-SLIDER-002: an explicit wish must not be fought by the automatic bands — at full
+  // lean the scene-size and era bands are relaxed away entirely.
+  const sizeRelaxed = sizeFit === null ? null : sizeFit ** (1 - Math.abs(pLean));
+  const eraRelaxed = eraFit === null ? null : eraFit ** (1 - Math.abs(aLean));
+  const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? 1) * (ageFit ?? 1);
   const factors: Record<string, number | null> = bestKey ? { ...perSeedFactors[bestKey] } : {};
   Object.assign(factors, g);
-  if (sizeFit !== null) factors['size'] = sizeFit;
-  if (eraFit !== null) factors['era'] = eraFit;
+  if (sizeFit !== null) factors['size'] = sizeRelaxed;
+  if (eraFit !== null) factors['era'] = eraRelaxed;
+  if (popFit !== null) factors['listeners'] = popFit;
+  if (ageFit !== null) factors['age'] = ageFit;
   // DISCOVER-BREADTH-002: the best sound and genre match across every starting song. Read by the breadth gate only.
   let bestSonic: number | null = null;
   let bestGenre: number | null = null;
@@ -804,7 +857,7 @@ export function assignTiers(scored: Scored[], ctx: Context): void {
     else if (s.final >= q && s.coverage >= 0.4) s.tier = 'strong';
     else if (s.factors.novelty === 1.0) s.tier = 'emerging';
     else s.tier = 'related';
-    if (ctx.settings.fresh && s.newRelease && s.tier === 'experimental') s.tier = 'emerging';
+    if (newnessOf(ctx.settings) > 0.5 && s.newRelease && s.tier === 'experimental') s.tier = 'emerging';
   }
 }
 
@@ -897,7 +950,7 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
       const expected = (seedShare[s.bestSeed] ?? 0) * (chosen.length + 1);
       val += 0.06 * Math.max(-1.0, Math.min(1.0, expected - (perSeed[s.bestSeed] ?? 0)));
     }
-    if (ctx.settings.fresh && s.newRelease) val += 0.15;
+    if (newnessOf(ctx.settings) > 0.5 && s.newRelease) val += 0.15;
     return val;
   };
   const br = ctx.breadth;
@@ -1060,7 +1113,7 @@ export function orderAll(scored: Scored[], ctx: Context): Scored[] {
         const expected = (seedShare[s.bestSeed] ?? 0) * (chosen.length + 1);
         val += 0.06 * Math.max(-1.0, Math.min(1.0, expected - (perSeed[s.bestSeed] ?? 0)));
       }
-      if (ctx.settings.fresh && s.newRelease) val += 0.15;
+      if (newnessOf(ctx.settings) > 0.5 && s.newRelease) val += 0.15;
       if (bi < 0 || val > bestVal || (val === bestVal && s.track.key < left[bi]!.track.key)) {
         bi = i;
         bestVal = val;
@@ -1149,6 +1202,17 @@ export function explain(s: Scored, ctx: Context): [Reason[], string[]] {
       : { factor: 'era', text: `From ${y}, outside the years you play (around ${period}), so it ranks lower.`, weight: 0 });
   }
   if (s.newRelease) reasons.push({ factor: 'freshness', text: `New release: ${rel!.date} (${rel!.source}).`, weight: contrib.freshness ?? 0 });
+  // POP-SLIDER-001 / AGE-SLIDER-001: say when the listener's own sliders placed a song.
+  const popF = s.factors['listeners'];
+  const popLean = 2 * popularityOf(ctx.settings) - 1;
+  if (typeof popF === 'number' && popF >= 0.9 && Math.abs(popLean) >= 0.3) {
+    reasons.push({ factor: 'listeners', text: popLean > 0 ? 'A widely played pick, as your Mainstream setting asks.' : 'A low-listen pick, as your Underground setting asks.', weight: 0.001 });
+  }
+  const ageF = s.factors['age'];
+  const ageLean = 2 * newnessOf(ctx.settings) - 1;
+  if (typeof ageF === 'number' && ageF >= 0.9 && Math.abs(ageLean) >= 0.3 && releaseYear(rel) !== null) {
+    reasons.push({ factor: 'age', text: ageLean > 0 ? `A recent release (${releaseYear(rel)}), as your Newer setting asks.` : `An older record (${releaseYear(rel)}), as your Older setting asks.`, weight: 0.001 });
+  }
   if (f.novelty === 1.0 && ctx.settings.adventurous > 0.5) {
     reasons.push({ factor: 'novelty', text: 'An artist that is new to your starting songs.', weight: contrib.novelty ?? 0 });
   }

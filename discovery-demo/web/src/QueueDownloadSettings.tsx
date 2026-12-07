@@ -30,8 +30,8 @@ export function QueueDownloadSettings({ settings, onSettings }: {
 
   if (!available) return null;
   const parallel = settings?.dl_parallel && settings.dl_parallel > 0 ? settings.dl_parallel : range.def;
-  const target = settings?.preload_target ?? 'all';
-  const count = settings?.preload_count ?? 20;
+  const target = settings?.preload_target ?? 'count';
+  const count = settings?.preload_count ?? 100;
 
   async function choose() {
     setPicking(true); setErr(null);

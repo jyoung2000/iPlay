@@ -85,8 +85,14 @@ export const MODE_MULTIPLIERS: Partial<Record<Factor, readonly [number, number]>
   provider: [1.2, 1.0],
   novelty: [0.3, 2.5],
 };
-/** “Prefer new releases” multiplies the freshness weight by this. */
+/** AGE-SLIDER-001: a full “Newer” lean multiplies the freshness weight by this (the old checkbox's 5×). */
 export const FRESH_WEIGHT_MULTIPLIER = 5.0;
+/** POP-SLIDER-001: how far a popularity mismatch can pull a score down (floor of the multiplier). */
+export const POP_FLOOR = 0.25;
+/** AGE-SLIDER-001: how far a release-age mismatch can pull a score down (floor of the multiplier). */
+export const AGE_FLOOR = 0.25;
+/** AGE-SLIDER-001: where “oldest” sits on the Newer↔Older lean; matches custom discovery's era curve. */
+export const AGE_OLDEST = 1960;
 
 export const DEFAULT_ENGINE: EngineConfig = {
   weights: DEFAULT_WEIGHTS,

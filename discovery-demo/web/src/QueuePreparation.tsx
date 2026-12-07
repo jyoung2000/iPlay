@@ -4,7 +4,7 @@ import { downloadsAvailable } from './engine/downloads';
 import { queueAudio } from './engine/queue-audio';
 import type { PreloadSetting } from './engine/queue-controls';
 
-/** Fetch the whole list even before Play is pressed; only deck audio becomes an in-memory Blob. */
+/** Fetch the selected preload count before Play; only deck audio becomes an in-memory Blob. */
 export function QueuePreparation({ tracks, parallel, preload }: {
   tracks: Track[];
   /** 0 = let the shell's platform default stand. */

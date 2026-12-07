@@ -342,7 +342,7 @@ export interface RecResult {
   /** Set on the last finished queue restored from the server after a reload. */
   saved_at?: number;
   /** The accepted additions in this batch, not the total list length or raw provider candidates. */
-  discovery?: { added: number; limit: number; trigger: 'search' | 'listening' };
+  discovery?: { added: number; limit: number; trigger: 'search' | 'listening' | 'open' };
 }
 
 /** The live re-rank of the last run's song pool after a skip or a full listen. */
@@ -452,7 +452,11 @@ export interface JobStatus {
 }
 
 export interface Settings {
-  fresh: boolean;
+  fresh?: boolean;
+  /** AGE-SLIDER-001: 0 older .. 1 newer; 0.5 neutral. Replaced the fresh checkbox. */
+  newness?: number;
+  /** POP-SLIDER-001: 0 underground .. 1 mainstream; 0.5 neutral. */
+  popularity?: number;
   adventurous: number;
   audio: boolean;
   daily_mb: number;
@@ -789,6 +793,8 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
+  /** START-QUEUE-100-001: fills the Discover queue to its opening target; answers {job:null} when already full. */
+  openFill: () => call<{ job: string | null; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open' }) }),
   /** AA-TOPUP-60-002: tops the Discover queue up once 60% of it has been in the player, however briefly. */
   queueRecommend: (o: { played: string[]; current_key: string; dry?: boolean }) =>
     call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json({ trigger: 'queue', ...o }) }),
