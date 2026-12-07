@@ -15,6 +15,7 @@
  */
 
 import { dl, matchTarget, type DlFile } from './downloads';
+import { ReadyMemo, readyMemo } from './ready-memo';
 
 export const LOCAL_AUDIO_PATH = '/local-audio';
 
@@ -69,7 +70,32 @@ export class LocalLibrary {
   private readonly blobbing = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly api: LocalApi = shellApi) {}
+  constructor(private readonly api: LocalApi = shellApi, private readonly memo: ReadyMemo = readyMemo) {}
+
+  // READY-FIRST-001: links the shell held last time, shown ready before it answers again this time.
+  private seeded = false;
+  /** Links blue from that memory which the shell has not answered for yet in this session. */
+  private readonly unverified = new Set<string>();
+
+  /**
+   * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first". Seed the
+   * entries from the memory once, before the first read of them; each seeded link is also queued for the
+   * shell's own answer, so a file that has since gone takes the colour away again rather than lying.
+   */
+  private seed(): void {
+    if (this.seeded) return;
+    // An empty memory is not a seeded one: the page's stored links may not have been read yet (the module that
+    // first asks can be built before storage is up), and seeding then would freeze an empty picture for the session.
+    if (!this.memo.size()) return;
+    this.seeded = true;
+    for (const url of this.memo.keys()) {
+      // Anything this session already has an answer for keeps it: the shell's word beats the memory.
+      if (this.entries.has(url)) continue;
+      this.entries.set(url, { status: 'ready', error: null });
+      this.unverified.add(url);
+      if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
+    }
+  }
 
   /** Poll jobs plus a rotating slice of known files; never fan out a whole large playlist. */
   private backgroundJobs = new Set<string>();
@@ -101,7 +127,7 @@ export class LocalLibrary {
   private async hydrate(): Promise<void> {
     const urls = [...this.unhydrated].slice(0, 100);
     for (const url of urls) this.unhydrated.delete(url);
-    const batch = urls.filter(url => this.status(url) === 'unknown' && !this.inFlight.has(url));
+    const batch = urls.filter(url => !this.inFlight.has(url) && (this.status(url) === 'unknown' || this.unverified.has(url)));
     if (!batch.length) return;
     const before = new Map(batch.map(url => [url, this.entries.get(url)]));
     try {
@@ -112,12 +138,15 @@ export class LocalLibrary {
         // An explicit refresh/download wins over this older badge-only answer.
         if (this.entries.get(url) !== before.get(url) || this.inFlight.has(url)) continue;
         const answer = items[url];
+        this.unverified.delete(url);
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
-        this.entries.set(url, { status: answer.cached || answer.kept ? 'ready' : 'missing', error: null });
+        const here = answer.cached || answer.kept;
+        this.entries.set(url, { status: here ? 'ready' : 'missing', error: null });
+        if (here) this.memo.remember(url); else this.memo.forget(url);
         changed = true;
       }
       // One publication per batch, not 100 full-queue recalculations.
-      if (changed) for (const listener of [...this.listeners]) listener();
+      if (changed) { this.memo.save(); for (const listener of [...this.listeners]) listener(); }
     } catch {
       // One failed capability probe per library lifetime; legacy polling remains bounded.
       // A failed/partial lookup is never evidence that a file is present or absent.
@@ -153,6 +182,7 @@ export class LocalLibrary {
 
   /** Discover held files without downloads; periodic revalidation stays at 12 URLs / 3s. */
   observe(urls: readonly string[]): void {
+    this.seed();
     for (const url of urls) if (!this.entries.has(url)) {
       this.entries.set(url, { status: 'unknown', error: null });
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
@@ -162,11 +192,25 @@ export class LocalLibrary {
   }
 
   status(url: string): LocalStatus {
+    this.seed();
     return this.entries.get(url)?.status ?? 'unknown';
   }
 
   error(url: string): string | null {
     return this.entries.get(url)?.error ?? null;
+  }
+
+  /**
+   * READY-FIRST-001: another shell component (the Android service's own loader) has said this link's file is
+   * on the device. Trusting it here is what lets the next launch paint the row blue from the memory at once.
+   */
+  markReady(url: string): void {
+    if (!url) return;
+    this.seed();
+    this.unverified.delete(url);
+    this.memo.remember(url);
+    this.memo.save();
+    this.set(url, 'ready');
   }
 
   /**
@@ -240,6 +284,7 @@ export class LocalLibrary {
   }
 
   subscribe(fn: () => void): () => void {
+    this.seed();
     this.listeners.add(fn);
     this.scheduleHydration();
     this.schedule();
@@ -252,7 +297,14 @@ export class LocalLibrary {
     if (pending) return pending;
     const p = this.api
       .local(url)
-      .then((r) => this.set(url, r.file ? 'ready' : r.running ? 'running' : 'missing', r.error || null))
+      .then((r) => {
+        const status: LocalStatus = r.file ? 'ready' : r.running ? 'running' : 'missing';
+        this.unverified.delete(url);
+        // The shell's own answer about a link is what the memory is for; an error is not one (see catch).
+        if (status === 'ready') this.memo.remember(url); else if (status === 'missing') this.memo.forget(url);
+        this.memo.save();
+        this.set(url, status, r.error || null);
+      })
       .catch((e: unknown) => this.set(url, 'missing', e instanceof Error ? e.message : String(e)))
       .finally(() => this.inFlight.delete(url));
     this.inFlight.set(url, p);

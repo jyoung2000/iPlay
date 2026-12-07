@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LocalLibrary, POLL_MS } from './local-audio';
+import { ReadyMemo } from './ready-memo';
 import { QueuePreloader } from './queue-preload';
 import type { Track } from '../api';
+
+/**
+ * READY-FIRST-001: every case here gets its own link memory. The app has one for the whole page, but a test
+ * must not inherit the links an earlier case in the same file remembered through the shared one.
+ */
+const freshLibrary = (api: ConstructorParameters<typeof LocalLibrary>[0]) => new LocalLibrary(api, new ReadyMemo());
+
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -9,7 +17,7 @@ afterEach(() => vi.useRealTimers());
 it('revalidates completed files and notifies a list when disk eviction lowers its count', async () => {
   let held = true;
   const start = vi.fn(async () => undefined);
-  const library = new LocalLibrary({ local: async () => ({ file: held ? { name: 'song', bytes: 1 } : null, running: false }), start });
+  const library = freshLibrary({ local: async () => ({ file: held ? { name: 'song', bytes: 1 } : null, running: false }), start });
   const loader = new QueuePreloader({ library, known: t => t.key, resolve: async t => t.key, configure: async () => undefined });
   const tracks = [{ key: 'one', title: 'One', artist: 'Test' }] as Track[];
   const seen: number[] = [];
@@ -31,7 +39,7 @@ it('bounds and rotates ready-file revalidation without overlapping polling cycle
   let slow = false;
   const pending: (() => void)[] = [];
   const checked: string[] = [];
-  const library = new LocalLibrary({ local: async url => {
+  const library = freshLibrary({ local: async url => {
     checked.push(url);
     if (slow) await new Promise<void>(resolve => pending.push(resolve));
     return { file: { name: url, bytes: 1 }, running: false };
@@ -58,7 +66,7 @@ it('bounds and rotates ready-file revalidation without overlapping polling cycle
 
 it('discovers kept files for an observed list without starting a download', async () => {
   const start = vi.fn(async () => undefined);
-  const library = new LocalLibrary({ local: async url => ({ file: url === 'kept' ? { name: 'kept', bytes: 1 } : null, running: false }), start });
+  const library = freshLibrary({ local: async url => ({ file: url === 'kept' ? { name: 'kept', bytes: 1 } : null, running: false }), start });
   const loader = new QueuePreloader({ library, known: t => t.key, resolve: async t => t.key, configure: async () => undefined });
   const tracks = [{ key: 'kept' }, { key: 'absent' }] as Track[];
   expect(loader.snapshotFor(tracks)).toMatchObject({ total: 2, ready: 0 });

@@ -24,25 +24,69 @@ function revocable(url: string): boolean {
 }
 
 export class ReadySourceMap {
-  private readonly urls = new Map<string, string>();
-  constructor(private readonly storage?: StoragePort) {
+  private urls: Map<string, string> | null = null;
+  /** The stored record the map was built from, so a record written after the first read is still seen. */
+  private raw: string | null = null;
+  constructor(private readonly storage?: StoragePort) {}
+  /**
+   * READY-FIRST-001: read on first use rather than at construction. The app and the rows share one instance,
+   * and a page's stored links must be there when the first row asks, not only when the module was imported.
+   */
+  private read(): Map<string, string> {
+    // No storage at all (a page without localStorage): the set in memory is the whole record.
+    if (!this.storage) return (this.urls ??= new Map());
+    let raw = '[]';
+    try { raw = this.storage?.getItem(KEY) ?? '[]'; } catch { raw = '[]'; }
+    if (this.urls && raw === this.raw) return this.urls;
+    const urls = new Map<string, string>();
     try {
-      const rows: unknown = JSON.parse(storage?.getItem(KEY) ?? '[]');
+      const rows: unknown = JSON.parse(raw);
       if (Array.isArray(rows)) for (const entry of rows.slice(-500)) {
         if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue;
-        if (entry[0].length <= 200 && urlAllowedFor('yt-dlp', entry[1]) && !revocable(entry[1])) this.urls.set(entry[0], entry[1]);
+        if (entry[0].length <= 200 && urlAllowedFor('yt-dlp', entry[1]) && !revocable(entry[1])) urls.set(entry[0], entry[1]);
       }
     } catch { /* localStorage unavailable/private or older schema: restart empty */ }
+    this.raw = raw;
+    return (this.urls = urls);
   }
-  get(trackKey: string): string | null { return this.urls.get(trackKey) ?? null; }
+  get(trackKey: string): string | null { return this.read().get(trackKey) ?? null; }
+  /** Whether a link is known for this song, without guessing one. */
+  has(trackKey: string): boolean { return this.read().has(trackKey); }
   remember(trackKey: string, url: string): void {
-    if (!trackKey || trackKey.length > 200 || !urlAllowedFor('yt-dlp', url) || revocable(url) || this.urls.get(trackKey) === url) return;
-    this.urls.delete(trackKey);
-    this.urls.set(trackKey, url);
-    while (this.urls.size > 500) this.urls.delete(this.urls.keys().next().value!);
-    try { this.storage?.setItem(KEY, JSON.stringify([...this.urls])); } catch { /* safe in private mode */ }
+    if (this.put(trackKey, url)) this.persist();
+  }
+  /**
+   * READY-FIRST-001: one write for a whole list. The first pass over a restored queue learns hundreds of
+   * links at once, and a write per song would rewrite this record hundreds of times in a row.
+   */
+  rememberMany(pairs: Iterable<{ key: string; url: string }>): void {
+    let changed = false;
+    for (const { key, url } of pairs) if (this.put(key, url)) changed = true;
+    if (changed) this.persist();
+  }
+  private put(trackKey: string, url: string): boolean {
+    const urls = this.read();
+    if (!trackKey || trackKey.length > 200 || !urlAllowedFor('yt-dlp', url) || revocable(url) || urls.get(trackKey) === url) return false;
+    urls.delete(trackKey);
+    urls.set(trackKey, url);
+    while (urls.size > 500) urls.delete(urls.keys().next().value!);
+    return true;
+  }
+  private persist(): void {
+    const text = JSON.stringify([...this.read()]);
+    try { this.storage?.setItem(KEY, text); this.raw = text; } catch { /* safe in private mode */ }
   }
 }
+
+const storageOf = (): StoragePort | undefined => {
+  try { return typeof window === 'undefined' ? undefined : window.localStorage; } catch { return undefined; }
+};
+
+/**
+ * READY-FIRST-001 (owner, 2026-12-07): one shared link memory. The queue loader writes what it matched and the
+ * rows read it, so a relaunch can colour a preloaded song's Play button before any lookup has come back.
+ */
+export const readySources = new ReadySourceMap(storageOf());
 
 /** Discovery-only suppressions survive a relaunch; expire after a day so fresh sources can be tried. */
 export class DiscoveryExpiryMap {

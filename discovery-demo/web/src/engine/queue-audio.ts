@@ -4,7 +4,7 @@ import { localLibrary, sourceUrlFor } from './local-audio';
 import { rescueSource } from './rescue';
 import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, type QueueAudioPort, type ServiceQueue } from './queue-remote';
-import { DiscoveryExpiryMap, ReadySourceMap } from './ready-source';
+import { DiscoveryExpiryMap, readySources } from './ready-source';
 import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
 import { ownVideoId } from './explicit-pref';
@@ -46,7 +46,8 @@ function localQueue(): QueuePreloader {
     try { return typeof window !== 'undefined' ? window.localStorage : undefined; }
     catch { return undefined; }
   })();
-  const sources = new ReadySourceMap(storage);
+  // READY-FIRST-001: the same memory the rows read, so a link learned here colours the row next launch.
+  const sources = readySources;
   const unavailable = new DiscoveryExpiryMap(storage);
   return new QueuePreloader({
     library: localLibrary,
@@ -95,18 +96,39 @@ export class SwitchingQueue implements QueueAudioPort {
     this.fire();
   }
 
-  private fire(): void { for (const f of this.listeners) f(); }
+  /** The last list the page showed through this view: what the memory below covers. */
+  private shown: readonly Track[] = [];
+
+  /**
+   * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first". On Android
+   * the service's loader is the component that already knows which queue songs are on the device. Its view
+   * writes those links, and that readiness, into the page's memories, so the next launch paints those rows
+   * blue at once instead of waiting for the service to index the whole queue again.
+   */
+  private memorize(): void {
+    if (!this.shown.length) return;
+    const pairs: { key: string; url: string }[] = [];
+    for (const t of this.shown) {
+      const url = this.target.sourceHint(t) ?? readySources.get(t.key);
+      if (!url) continue;
+      pairs.push({ key: t.key, url });
+      if (this.target.cardOf(t.key, { kept: false, percent: null }).state === 'ready') localLibrary.markReady(url);
+    }
+    readySources.rememberMany(pairs);
+  }
+
+  private fire(): void { this.memorize(); for (const f of this.listeners) f(); }
 
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   sourceHint(t: Track) { return this.target.sourceHint(t); }
   readyUrl(t: Track) { return this.target.readyUrl(t); }
   isReady(t: Track) { return this.target.isReady(t); }
-  look(tracks: readonly Track[]) { return this.target.look(tracks); }
+  look(tracks: readonly Track[]) { this.shown = tracks; return this.target.look(tracks); }
   expiredKeys() { return this.target.expiredKeys(); }
   snapshot() { return this.target.snapshot(); }
-  snapshotFor(tracks: readonly Track[]) { return this.target.snapshotFor(tracks); }
+  snapshotFor(tracks: readonly Track[]) { this.shown = tracks; return this.target.snapshotFor(tracks); }
   downloadAll(...a: Parameters<QueueAudioPort['downloadAll']>) { return this.target.downloadAll(...a); }
-  update(...a: Parameters<QueueAudioPort['update']>) { return this.target.update(...a); }
+  update(...a: Parameters<QueueAudioPort['update']>) { this.shown = a[0]; return this.target.update(...a); }
   protect(...a: Parameters<QueueAudioPort['protect']>) { return this.target.protect(...a); }
   limits(...a: Parameters<QueueAudioPort['limits']>) { return this.target.limits(...a); }
   cardOf(...a: Parameters<QueueAudioPort['cardOf']>) { return this.target.cardOf(...a); }

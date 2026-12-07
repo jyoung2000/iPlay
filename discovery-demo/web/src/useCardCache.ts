@@ -5,6 +5,7 @@ import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { songSources } from './engine/song-sources';
+import { readySources } from './engine/ready-source';
 import type { CardCache } from './engine/queue-controls';
 
 export const POLL_BUSY_MS = 300;
@@ -132,7 +133,9 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
     return (key: string) => {
       // Any song the loader has a link for, not only YouTube Music's own: most songs come from another service and
       // are matched to a link, and those showed no progress at all.
-      const url = urls.get(key) ?? songSources.get(key) ?? queueAudio.sourceHint({ key } as Track);
+      // READY-FIRST-001: the link the page learned last time (the loader's or the service's own), so a row can be
+      // coloured at first paint from the memories rather than waiting for this session's answer.
+      const url = urls.get(key) ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
       const ring = url ? rings[url] : undefined;
       const card = queueAudio.cardOf(key, { kept: kept.has(key), percent: ring ? ring.percent : null });
       if (card.state === 'ready') return card;

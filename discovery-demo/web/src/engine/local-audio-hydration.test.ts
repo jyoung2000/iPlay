@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LocalLibrary, POLL_MS, type LocalApi } from './local-audio';
+import { ReadyMemo } from './ready-memo';
 import { QueuePreloader } from './queue-preload';
 import type { Track } from '../api';
+
+/**
+ * READY-FIRST-001: every case here gets its own link memory. The app has one for the whole page, but a test
+ * must not inherit the links an earlier case in the same file remembered through the shared one.
+ */
+const freshLibrary = (api: ConstructorParameters<typeof LocalLibrary>[0]) => new LocalLibrary(api, new ReadyMemo());
+
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -17,7 +25,7 @@ it('hydrates 747 restored URLs in eight serial <=100 lookups before the first po
     active--;
     return answer(urls);
   });
-  const library = new LocalLibrary({ local, start, localBatch } as LocalApi);
+  const library = freshLibrary({ local, start, localBatch } as LocalApi);
   const off = library.subscribe(changed);
   const urls = Array.from({ length: 747 }, (_, i) => `song:${i}`);
   library.observe([...urls, ...urls]);
@@ -36,7 +44,7 @@ it('hydrates 747 restored URLs in eight serial <=100 lookups before the first po
   // Above: all 287 existing files in 100ms fake time with 10ms batch replies.
   // This measures status hydration, NOT download speed.
   const legacyLocal = vi.fn(async (url: string) => ({ file: Number(url.slice(5)) < 287 ? { name: url, bytes: 1 } : null, running: false }));
-  const legacy = new LocalLibrary({ local: legacyLocal, start });
+  const legacy = freshLibrary({ local: legacyLocal, start });
   const offLegacy = legacy.subscribe(() => {});
   legacy.observe(urls);
   await vi.advanceTimersByTimeAsync(100);
@@ -50,7 +58,7 @@ it('hydrates 747 restored URLs in eight serial <=100 lookups before the first po
 it('tries an unsupported batch once, then retains bounded rotating legacy polling', async () => {
   const localBatch = vi.fn(async () => { throw new Error('Unknown op: local-batch'); });
   const local = vi.fn(absent);
-  const library = new LocalLibrary({ local, start: vi.fn(), localBatch } as LocalApi);
+  const library = freshLibrary({ local, start: vi.fn(), localBatch } as LocalApi);
   const off = library.subscribe(() => {});
   library.observe(Array.from({ length: 40 }, (_, i) => `song:${i}`));
   await vi.advanceTimersByTimeAsync(100);
@@ -68,7 +76,7 @@ it('tries an unsupported batch once, then retains bounded rotating legacy pollin
 it('does not replace newer per-URL status with a delayed batch and stops draining without subscribers', async () => {
   let release!: (value: ReturnType<typeof answer>) => void;
   const localBatch = vi.fn(() => new Promise<ReturnType<typeof answer>>(resolve => { release = resolve; }));
-  const library = new LocalLibrary({ local: absent, start: vi.fn(), localBatch } as LocalApi);
+  const library = freshLibrary({ local: absent, start: vi.fn(), localBatch } as LocalApi);
   const off = library.subscribe(() => {});
   library.observe(Array.from({ length: 201 }, (_, i) => `song:${i}`));
   await vi.advanceTimersByTimeAsync(1);
@@ -84,7 +92,7 @@ it('does not replace newer per-URL status with a delayed batch and stops drainin
 
 it('does not interpret omitted or malformed badge answers as ready', async () => {
   const localBatch = vi.fn(async () => ({ items: { kept: { kept: true, cached: false }, malformed: { cached: 'yes' } } }));
-  const library = new LocalLibrary({ local: absent, start: vi.fn(), localBatch } as unknown as LocalApi);
+  const library = freshLibrary({ local: absent, start: vi.fn(), localBatch } as unknown as LocalApi);
   const off = library.subscribe(() => {});
   library.observe(['kept', 'omitted', 'malformed']);
   await vi.advanceTimersByTimeAsync(100);
@@ -100,7 +108,7 @@ it('publishes restored-list readiness through QueuePreloader and still detects e
   const local = vi.fn(async (url: string) => ({ file: held ? { name: url, bytes: 1 } : null, running: false }));
   const start = vi.fn();
   const localBatch = vi.fn(async (urls: string[]) => answer(urls));
-  const library = new LocalLibrary({ local, start, localBatch });
+  const library = freshLibrary({ local, start, localBatch });
   const loader = new QueuePreloader({ library, known: t => t.key, resolve: async t => t.key, configure: async () => {} });
   const tracks = Array.from({ length: 747 }, (_, i) => ({ key: `song:${i}` })) as Track[];
   expect(loader.snapshotFor(tracks)).toMatchObject({ total: 747, ready: 0 });
@@ -117,7 +125,7 @@ it('publishes restored-list readiness through QueuePreloader and still detects e
 
 it('waits for a subscriber and resumes pending hydration after unsubscribe', async () => {
   const localBatch = vi.fn(async (urls: string[]) => answer(urls));
-  const library = new LocalLibrary({ local: absent, start: vi.fn(), localBatch });
+  const library = freshLibrary({ local: absent, start: vi.fn(), localBatch });
   library.observe(['song:0']);
   await vi.advanceTimersByTimeAsync(100);
   expect(localBatch).not.toHaveBeenCalled();

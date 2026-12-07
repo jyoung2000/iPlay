@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LocalLibrary, POLL_MS, localAudioUrl, sourceUrlFor, type LocalApi } from './local-audio';
+import { ReadyMemo } from './ready-memo';
+
+/**
+ * READY-FIRST-001: every case here gets its own link memory. The app has one for the whole page, but a test
+ * must not inherit the links an earlier case in the same file remembered through the shared one.
+ */
+const freshLibrary = (api: ConstructorParameters<typeof LocalLibrary>[0]) => new LocalLibrary(api, new ReadyMemo());
+
 
 const api = (overrides: Partial<LocalApi> = {}): LocalApi & { started: string[] } => {
   const started: string[] = [];
@@ -24,7 +32,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
 
   it('answers unknown until the shell has been asked, then ready or missing', async () => {
     const a = api({ local: vi.fn(async () => ({ file: { name: 'song.opus', bytes: 100 }, running: false })) });
-    const lib = new LocalLibrary(a);
+    const lib = freshLibrary(a);
     const url = sourceUrlFor('dQw4w9WgXcQ')!;
     expect(lib.status(url)).toBe('unknown');
     await lib.refresh(url);
@@ -36,7 +44,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
   it('starts one download for a missing song and never a second while it runs', async () => {
     let running = false;
     const a = api({ local: vi.fn(async () => ({ file: null, running })) });
-    const lib = new LocalLibrary(a);
+    const lib = freshLibrary(a);
     const url = sourceUrlFor('dQw4w9WgXcQ')!;
     await lib.ensure(url, 'Song — Artist');
     expect(a.started).toEqual([url]);
@@ -51,7 +59,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
   it('tells subscribers when a song becomes ready', async () => {
     let file: { name: string; bytes: number } | null = null;
     const a = api({ local: vi.fn(async () => ({ file, running: file === null })) });
-    const lib = new LocalLibrary(a);
+    const lib = freshLibrary(a);
     const url = sourceUrlFor('dQw4w9WgXcQ')!;
     const seen: string[] = [];
     lib.subscribe(() => seen.push(lib.status(url)));
@@ -69,7 +77,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
     try {
       let file: { name: string; bytes: number } | null = null;
       const a = api({ local: vi.fn(async () => ({ file, running: file === null })) });
-      const lib = new LocalLibrary(a);
+      const lib = freshLibrary(a);
       const url = sourceUrlFor('dQw4w9WgXcQ')!;
       await lib.ensure(url, 'x');
       expect(lib.status(url)).toBe('running');
@@ -103,7 +111,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
     let n = 0;
     (globalThis.URL as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = () => `blob:song-${++n}`;
     (globalThis.URL as unknown as { revokeObjectURL: (u: string) => void }).revokeObjectURL = (u) => void revoked.push(u);
-    const lib = new LocalLibrary(api({ local: vi.fn(async () => ({ file: { name: 'song.opus', bytes: 8 }, running: false })) }));
+    const lib = freshLibrary(api({ local: vi.fn(async () => ({ file: { name: 'song.opus', bytes: 8 }, running: false })) }));
     const url = sourceUrlFor('dQw4w9WgXcQ')!;
     // Nothing is fetched before the shell says it holds the file.
     expect(lib.src(url)).toBeNull();
@@ -134,7 +142,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
     let running = false;
     const a = api({ local: vi.fn(async () => ({ file: null, running })),
       start: vi.fn(async () => { running = true; }) });
-    const lib = new LocalLibrary(a);
+    const lib = freshLibrary(a);
     await lib.ensure('song', 'title', true, true);
     expect(a.start).toHaveBeenLastCalledWith('song', 'title', true);
     await lib.ensure('song', 'title');
@@ -145,7 +153,7 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
 
   it('reports a failed download as missing so the player falls back instead of waiting forever', async () => {
     const a = api({ start: vi.fn(async () => { throw new Error('yt-dlp is not installed'); }) });
-    const lib = new LocalLibrary(a);
+    const lib = freshLibrary(a);
     const url = sourceUrlFor('dQw4w9WgXcQ')!;
     await lib.ensure(url, 'x');
     expect(lib.status(url)).toBe('missing');
