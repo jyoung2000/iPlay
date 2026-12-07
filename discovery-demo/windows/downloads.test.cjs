@@ -421,6 +421,35 @@ test('local separates an evictable cache entry from a permanently kept copy', as
   dl.shutdown();
 });
 
+test('local-batch reads up to 100 badges without changing LRU or pruning a missing kept file', async t => {
+  const { dir, dl } = fixture(t);
+  const cached = url('batchcached'), kept = url('batchkept'), gone = url('batchgone');
+  dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [cached, kept, gone] });
+  for (const link of [cached, kept, gone]) {
+    const { job } = dl.handle({ op: 'start', url: link, tool: 'yt-dlp', format: 'original', cache: true });
+    assert.equal((await done(dl, job.id)).state, 'done');
+  }
+  dl.handle({ op: 'keep', url: kept });
+  dl.handle({ op: 'keep', url: gone });
+  const keepIndex = path.join(dir, 'saved', '.airwave-library.json');
+  const keptFile = dl.handle({ op: 'local', url: gone }).file.name;
+  fs.unlinkSync(path.join(dir, 'saved', keptFile));
+  const cacheIndex = path.join(dir, 'cache', 'index.json');
+  const beforeCache = fs.readFileSync(cacheIndex);
+  const beforeKeep = fs.readFileSync(keepIndex);
+  const items = dl.handle({ op: 'local-batch', urls: [cached, kept, gone, url('missing'), 'https://evil.example/audio'] }).items;
+  assert.deepEqual(items[cached], { cached: true, kept: false });
+  assert.deepEqual(items[kept], { cached: true, kept: true });
+  assert.deepEqual(items[gone], { cached: true, kept: false });
+  assert.deepEqual(items[url('missing')], { cached: false, kept: false });
+  assert.equal(Object.hasOwn(items, 'https://evil.example/audio'), false);
+  assert.deepEqual(fs.readFileSync(cacheIndex), beforeCache, 'badge lookup does not touch LRU');
+  assert.deepEqual(fs.readFileSync(keepIndex), beforeKeep, 'badge lookup does not prune missing kept files');
+  assert.throws(() => dl.handle({ op: 'local-batch', urls: Array(101).fill(cached) }), /100/);
+  assert.throws(() => dl.handle({ op: 'local-batch', urls: 'not an array' }), /array/i);
+  dl.shutdown();
+});
+
 test('manual Keep during an automatic download persists when it completes', async (t) => {
   const { dl } = fixture(t);
   const source = url('aaaaaaaaaaa');

@@ -119,6 +119,13 @@ function createLibrary(saveDir) {
     fs.writeFileSync(file, JSON.stringify(Object.fromEntries(load())), 'utf8');
   }
   return {
+    /** Read-only badge lookup: a missing file is not pruned until a normal `local` request. */
+    peek(url) {
+      const p = load().get(url);
+      if (!p) return null;
+      try { return fs.statSync(p).isFile() ? p : null; }
+      catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    },
     get(url) {
       const p = load().get(url);
       if (!p) return null;
@@ -638,6 +645,24 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       case 'forget': {
         cancel(String(req.id));
         return { ok: jobs.delete(String(req.id)) };
+      }
+      case 'local-batch': {
+        // QUEUE-HYDRATE-001: Windows answers the same bounded read-only badge lookup as Android.
+        // Do not refresh LRU recency or prune the kept index just to paint a queue row.
+        if (!Array.isArray(req.urls)) throw new Error('urls must be an array.');
+        if (req.urls.length > 100) throw new Error('At most 100 badge links per request.');
+        const items = Object.create(null);
+        for (const url of req.urls) {
+          if (typeof url !== 'string' || (!urlAllowedFor('yt-dlp', url) && !urlAllowedFor('spotdl', url))) continue;
+          const entry = cached.get(url);
+          let held = false;
+          if (entry) {
+            try { held = fs.statSync(path.join(cacheDir, entry.name)).isFile(); }
+            catch (e) { if (e.code !== 'ENOENT') throw e; }
+          }
+          items[url] = { kept: library.peek(url) !== null, cached: held };
+        }
+        return { items };
       }
       case 'local': {
         // What the shell holds for a link: the finished file, or whether a job for it is running.
