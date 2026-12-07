@@ -68,7 +68,7 @@ import { makeTag } from './genres';
 import { inferFromArtist, inferFromSeed, inferFromSound, needsSub, recordArtistGenres, withoutNamesake, currentTags } from './infer';
 import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
-import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, type HttpPort, Meter } from './net';
+import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, type CancelToken, type HttpPort, Meter } from './net';
 import { dl, downloadsAvailable, urlAllowedFor } from './downloads';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
@@ -490,7 +490,7 @@ export class LocalApi {
   }
 
   // ---------------------------------------------------------------------------------------
-  async handle(method: string, rawPath: string, body: Dict | null = null): Promise<LocalResponse> {
+  async handle(method: string, rawPath: string, body: Dict | null = null, token?: CancelToken): Promise<LocalResponse> {
     const u = new URL(rawPath, 'http://local');
     const path = u.pathname;
     const q = u.searchParams;
@@ -501,15 +501,15 @@ export class LocalApi {
     if (!this.store.loadedAll && !START_FAST_ROUTES.has(path)) await this.store.whenLoaded;
     try {
       if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true'));
-      if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12)));
-      if (m === 'GET' && path === '/api/search/lyrics') return await this.searchLyrics(q.get('q') ?? '');
-      if (m === 'GET' && path === '/api/search/albums') return ok(await this.searchAlbums(q.get('q') ?? ''));
-      if (m === 'POST' && path === '/api/album') return await this.album(body ?? {});
-      if (m === 'GET' && path === '/api/search/artists') return ok(await this.searchArtists(q.get('q') ?? ''));
-      if (m === 'POST' && path === '/api/artist') return await this.artist(body ?? {}, 'page');
-      if (m === 'POST' && path === '/api/artist/songs') return await this.artist(body ?? {}, 'songs');
-      if (m === 'POST' && path === '/api/artist/features') return await this.artist(body ?? {}, 'features');
-      if (m === 'POST' && path === '/api/artist/sources') return await this.artist(body ?? {}, 'sources');
+      if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12), token));
+      if (m === 'GET' && path === '/api/search/lyrics') return await this.searchLyrics(q.get('q') ?? '', token);
+      if (m === 'GET' && path === '/api/search/albums') return ok(await this.searchAlbums(q.get('q') ?? '', token));
+      if (m === 'POST' && path === '/api/album') return await this.album(body ?? {}, token);
+      if (m === 'GET' && path === '/api/search/artists') return ok(await this.searchArtists(q.get('q') ?? '', token));
+      if (m === 'POST' && path === '/api/artist') return await this.artist(body ?? {}, 'page', token);
+      if (m === 'POST' && path === '/api/artist/songs') return await this.artist(body ?? {}, 'songs', token);
+      if (m === 'POST' && path === '/api/artist/features') return await this.artist(body ?? {}, 'features', token);
+      if (m === 'POST' && path === '/api/artist/sources') return await this.artist(body ?? {}, 'sources', token);
       if (m === 'POST' && path === '/api/identify/audio') return await this.identifyAudio(body ?? {});
       if (m === 'POST' && path === '/api/radio/analyse') return await this.radioAnalyse(body ?? {});
       if (m === 'POST' && path === '/api/radio/genres') {
@@ -520,7 +520,7 @@ export class LocalApi {
         const characteristics = this.genreFiller([{ track: enriched }])(enriched, characteristicsOf(enriched, null));
         return ok({ track: cleanTrack(enriched), characteristics });
       }
-      if (m === 'POST' && path === '/api/resolve') return await this.resolve(String(body?.['url'] ?? ''));
+      if (m === 'POST' && path === '/api/resolve') return await this.resolve(String(body?.['url'] ?? ''), token);
       if (m === 'POST' && path === '/api/complete-spotify') return ok(await this.completeSpotify(String(body?.['title'] ?? ''), String(body?.['artist'] ?? '')));
       if (path === '/api/seeds') return m === 'PUT' ? await this.putSeeds(body ?? {}) : ok(this.seedsView());
       if (path === '/api/fav-artists') {
@@ -722,7 +722,7 @@ export class LocalApi {
     return out;
   }
 
-  private async search(qIn: string, sources: string, limitIn: number): Promise<Dict> {
+  private async search(qIn: string, sources: string, limitIn: number, token?: CancelToken): Promise<Dict> {
     const q = qIn.trim().slice(0, 200);
     if (!q) return { query: q, results: [], sources: {} };
     if (looksLikeUrl(q)) {
@@ -746,7 +746,7 @@ export class LocalApi {
       wanted.map(async (name) => {
         const t = performance.now();
         try {
-          const res = await prov[name]!.search(q, limit, { meter });
+          const res = await prov[name]!.search(q, limit, { meter, token });
           status[name] = { state: 'ok', count: res.length, ms: Math.trunc(performance.now() - t) };
           return res;
         } catch (e) {
@@ -764,30 +764,30 @@ export class LocalApi {
   }
 
   // ---- albums (ALBUM-SEARCH-001, ALBUM-OPEN-001) ------------------------------------------
-  private async searchAlbums(raw: string): Promise<Dict> {
+  private async searchAlbums(raw: string, token?: CancelToken): Promise<Dict> {
     const q = raw.trim().replace(/\s+/g, ' ').slice(0, 200);
     if (!q || looksLikeUrl(q)) return { query: q, albums: [], sources: {} };
     const t0 = performance.now();
     const meter = this.searchMeter();
-    const r = await this.albums.search(q, 12, { meter });
+    const r = await this.albums.search(q, 12, { meter, token });
     return { query: q, albums: r.albums, sources: r.sources, ms: Math.round(performance.now() - t0), bytes: meter.total };
   }
 
   // ---- artists (ARTIST-PAGE-001) ----------------------------------------------------------
-  private async searchArtists(raw: string): Promise<Dict> {
+  private async searchArtists(raw: string, token?: CancelToken): Promise<Dict> {
     const q = raw.trim().replace(/\s+/g, ' ').slice(0, 200);
     if (!q || looksLikeUrl(q)) return { query: q, artists: [] };
     const meter = this.searchMeter();
-    const r = await this.artists.searchWithWhy(q, 6, { meter });
+    const r = await this.artists.searchWithWhy(q, 6, { meter, token });
     return { query: q, artists: r.artists, ...(r.why ? { why: r.why } : {}), bytes: meter.total };
   }
 
   /** `{ id?, name? }` opens that artist; with `every`, the songs on all their albums and singles too. */
-  private async artist(body: Dict, want: 'page' | 'songs' | 'features' | 'sources'): Promise<LocalResponse> {
+  private async artist(body: Dict, want: 'page' | 'songs' | 'features' | 'sources', token?: CancelToken): Promise<LocalResponse> {
     const every = want !== 'page';
     const meter = want === 'features' ? this.featureMeter() : this.searchMeter();
     const refreshToken = typeof body['refreshToken'] === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(body['refreshToken']) ? body['refreshToken'] : undefined;
-    const ctx = { meter, refresh: body['refresh'] === true, refreshToken };
+    const ctx = { meter, refresh: body['refresh'] === true, refreshToken, token };
     const id = typeof body['id'] === 'string' ? body['id'].slice(0, 80) : '';
     const name = typeof body['name'] === 'string' ? body['name'].trim().slice(0, 200) : '';
     if (!id && !name) return fail(400, 'id or name required');
@@ -903,13 +903,13 @@ export class LocalApi {
   }
 
   /** `{ id }` opens that album; `{ track }` opens the album the song sits on. */
-  private async album(body: Dict): Promise<LocalResponse> {
+  private async album(body: Dict, token?: CancelToken): Promise<LocalResponse> {
     const meter = this.searchMeter();
     const id = typeof body['id'] === 'string' ? body['id'] : '';
     const track = body['track'] && typeof body['track'] === 'object' ? (body['track'] as Dict) : null;
     if (!id && !track) return fail(400, 'id or track required');
     try {
-      const a = id ? await this.albums.open(id, { meter }) : await this.albums.openFor(track as never, { meter });
+      const a = id ? await this.albums.open(id, { meter, token }) : await this.albums.openFor(track as never, { meter, token });
       if (!a) return fail(404, 'No album for this song was found on Deezer, Apple Music, YouTube Music or SoundCloud.', { code: 'none' });
       // ALBUM-SOUND-001: the album's own sound, from the genres of its songs, in the shape the
       // Sound card draws for the listener's taste and for a saved list. Album songs come straight
@@ -965,12 +965,12 @@ export class LocalApi {
     return { deezer: this.dz as never, ytmusic: this.ytm as never, apple: this.apple as never };
   }
 
-  private async searchLyrics(raw: string): Promise<LocalResponse> {
+  private async searchLyrics(raw: string, token?: CancelToken): Promise<LocalResponse> {
     const q = raw.trim().replace(/\s+/g, ' ').slice(0, 200);
     if (!q) return ok({ query: q, results: [], sources: {}, mode: 'lyrics', ms: 0 });
     const t0 = performance.now();
     const meter = this.searchMeter();
-    const c: Ctx = { meter };
+    const c: Ctx = { meter, token };
     let hits;
     try {
       hits = await this.genius.searchLyrics(q, c);
@@ -1009,10 +1009,10 @@ export class LocalApi {
     });
   }
 
-  private async resolve(raw: string): Promise<LocalResponse> {
+  private async resolve(raw: string, token?: CancelToken): Promise<LocalResponse> {
     const meter = this.searchMeter();
     const t0 = performance.now();
-    const c: Ctx = { meter };
+    const c: Ctx = { meter, token };
     let track: Dict;
     try {
       let url: string;

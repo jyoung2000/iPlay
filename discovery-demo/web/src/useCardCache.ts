@@ -12,12 +12,12 @@ export const POLL_IDLE_MS = 4000;
 /** RING-CLOSE-001: how long a finished job's ring waits, closed, for the file to be reported before letting go. */
 export const FINISH_HOLD_MS = 6000;
 
-/** One download a row is following: its highest reported percent, and whether the job has stopped running. */
-export interface RingJob { percent: number | null; over: boolean; until: number }
+/** One download attempt a row is following: its highest reported percent, and whether it stopped running. */
+export interface RingJob { id?: string; percent: number | null; over: boolean; until: number }
 type Rings = Record<string, RingJob>;
 const sameRings = (a: Rings, b: Rings): boolean => {
   const ka = Object.keys(a), kb = Object.keys(b);
-  return ka.length === kb.length && ka.every((k) => { const x = a[k]!, y = b[k]; return !!y && x.percent === y.percent && x.over === y.over && x.until === y.until; });
+  return ka.length === kb.length && ka.every((k) => { const x = a[k]!, y = b[k]; return !!y && x.id === y.id && x.percent === y.percent && x.over === y.over && x.until === y.until; });
 };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
 
@@ -27,21 +27,29 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
  * closes its ring at 100 and holds it until the file is reported (the old code dropped the number the moment the job
  * stopped, so the ring fell back to nothing just before turning blue); a failed one lets go at once.
  */
-export function nextRings(prev: Rings, jobs: readonly { url: string; state: string; percent: number | null }[], now: number): Rings {
+export function nextRings(prev: Rings, jobs: readonly { id?: string; url: string; state: string; percent: number | null }[], now: number): Rings {
   const next: Rings = {};
-  for (const j of jobs) {
-    if (j.state !== 'running' && j.state !== 'queued') continue;
-    const was = prev[j.url], p = num(j.percent);
-    const held = was && !was.over ? was.percent : null;
-    next[j.url] = { percent: held === null ? p : p === null ? held : Math.max(held, p), over: false, until: 0 };
+  // The shell returns history oldest-first. A retry supersedes every older completion for the same URL;
+  // the old `some(done)` branch displayed 100% after the newest job failed.
+  const newest = new Map<string, typeof jobs[number]>();
+  for (const job of jobs) newest.set(job.url, job);
+  for (const [url, job] of newest) {
+    const was = prev[url];
+    if (job.state === 'running' || job.state === 'queued') {
+      const p = num(job.percent);
+      const held = was && !was.over && was.id === job.id ? was.percent : null;
+      next[url] = { id: job.id, percent: held === null ? p : p === null ? held : Math.max(held, p), over: false, until: 0 };
+    } else if (job.state === 'done' && was && was.id === job.id) {
+      if (was.over) { if (now < was.until) next[url] = was; }
+      else next[url] = { id: job.id, percent: 100, over: true, until: now + FINISH_HOLD_MS };
+    }
+    // Failed and cancelled newest attempts must clear the ring, even when a historical job succeeded.
   }
   for (const [url, was] of Object.entries(prev)) {
-    if (url in next) continue;
+    if (newest.has(url)) continue;
     if (was.over) { if (now < was.until) next[url] = was; continue; }
-    const mine = jobs.filter((j) => j.url === url);
-    if (mine.some((j) => j.state === 'done')) next[url] = { percent: 100, over: true, until: now + FINISH_HOLD_MS };
     // Gone from the list without a word: keep the place for a moment, the file is usually about to be reported.
-    else if (!mine.length) next[url] = { percent: was.percent, over: true, until: now + FINISH_HOLD_MS };
+    next[url] = { ...was, over: true, until: now + FINISH_HOLD_MS };
   }
   return next;
 }

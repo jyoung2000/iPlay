@@ -11,7 +11,11 @@
  */
 import { bootMark, bootReportSoon } from './boot-marks';
 
-export interface ApiBridge { api(id: number, json: string): void }
+export interface ApiBridge {
+  api(id: number, json: string): void;
+  /** SERVICE-CANCEL-001: optional; newer shells stop the engine's work for a request the page abandoned. */
+  cancel?(id: number): void;
+}
 
 export interface ServiceResponse { status: number; body: unknown; [extra: string]: unknown }
 
@@ -70,14 +74,21 @@ export class ServiceClient {
     }
     if (json.length > MAX_REQUEST_CHARS) return Promise.reject(new ServiceError('The request is too large.', 'malformed'));
     return new Promise<ServiceResponse>((resolve, reject) => {
+      // SERVICE-CANCEL-001: telling the shell only matters when this request is abandoned, never on a
+      // normal reply. A shell without `cancel` (an older build) simply keeps working as it did.
+      const abandon = () => {
+        try { this.bridge.cancel?.(id); } catch { /* the shell has no cancel; the reply is still dropped */ }
+      };
       const timer = this.scheduler.set(() => {
         if (!this.pending.has(id)) return;
         done();
+        abandon();
         reject(new ServiceError('The engine did not answer in time.', 'timeout'));
       }, this.timeoutMs);
       const onAbort = () => {
         if (!this.pending.has(id)) return;
         done();
+        abandon();
         reject(new ServiceError('The request was cancelled.', 'aborted'));
       };
       const done = () => {
@@ -125,7 +136,7 @@ export class ServiceClient {
 }
 
 type BridgeWindow = {
-  AirwaveNative?: { api?: unknown; apiMode?: unknown; claimLocal?: unknown; serviceApiVersion?: unknown };
+  AirwaveNative?: { api?: unknown; apiCancel?: unknown; apiMode?: unknown; claimLocal?: unknown; serviceApiVersion?: unknown };
   __awApi?: (id: unknown, json: unknown) => boolean;
 };
 
@@ -145,7 +156,11 @@ export function nativeApiBridge(w: BridgeWindow | undefined = win()): ApiBridge 
     // Only an explicit, successful local claim lets this page open the database (see claimLocal).
     if (mode === 'local' && claimLocalOn(n)) return null;
   }
-  return { api: (id, json) => (n.api as (id: number, json: string) => void).call(n, id, json) };
+  // SERVICE-CANCEL-001: only a shell that exposes `apiCancel` is told to stop an abandoned request.
+  const cancel = typeof n.apiCancel === 'function'
+    ? (id: number): void => { try { (n.apiCancel as (id: number) => void).call(n, id); } catch { /* the shell refused; the reply is still dropped here */ } }
+    : undefined;
+  return { api: (id, json) => (n.api as (id: number, json: string) => void).call(n, id, json), ...(cancel ? { cancel } : {}) };
 }
 
 function claimLocalOn(n: NonNullable<BridgeWindow['AirwaveNative']>): boolean {

@@ -104,7 +104,7 @@ describe('ServiceActor', () => {
   it('answers ordinary routes through the one LocalApi and rejects malformed envelopes', async () => {
     const t = setup();
     expect(await t.actor.onRequest('{"id":"r1","method":"GET","path":"/api/library","body":null}')).toBe(true);
-    expect(t.local.handle).toHaveBeenCalledWith('GET', '/api/library', null);
+    expect(t.local.handle).toHaveBeenCalledWith('GET', '/api/library', null, expect.anything());
     expect(t.replies[0]).toEqual(['r1', { status: 200, body: { m: 'GET', p: '/api/library', b: null } }]);
     expect(await t.actor.onRequest('not json')).toBe(false);
     expect(await t.actor.onRequest('{"method":"GET","path":"/api/x"}')).toBe(false);

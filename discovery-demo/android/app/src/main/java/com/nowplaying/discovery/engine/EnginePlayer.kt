@@ -874,7 +874,9 @@ class EnginePlayer(
 
   /* -------------------------------------------------------------- transport */
 
-  private fun changePlayWhenReady(play: Boolean) {
+  private fun changePlayWhenReady(play: Boolean, focusInterruption: Boolean = false) {
+    // FOCUS-USER-001: a user's pause/stop/play is newer than the focus interruption and must win on gain.
+    if (!focusInterruption) focusResume.userTransport()
     // AA-NEXT-DRY-001: a pause cancels a Next that was waiting for songs; nothing starts on its own later.
     if (!play) owedNextFrom = null
     if (play && !requestFocus()) return
@@ -1453,13 +1455,13 @@ class EnginePlayer(
 
   private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private var focusRequest: AudioFocusRequest? = null
-  private var resumeOnFocusGain = false
+  private val focusResume = FocusResumeIntent()
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     when (change) {
-      AudioManager.AUDIOFOCUS_LOSS -> { resumeOnFocusGain = false; changePlayWhenReady(false); abandonFocus() }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { resumeOnFocusGain = playWhenReady; changePlayWhenReady(false) }
+      AudioManager.AUDIOFOCUS_LOSS -> { focusResume.permanentLoss(); changePlayWhenReady(false, focusInterruption = true); abandonFocus() }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { focusResume.transientLoss(playWhenReady); changePlayWhenReady(false, focusInterruption = true) }
       // Ducking is done by the system for media (setWillPauseWhenDucked false).
-      AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocusGain) { resumeOnFocusGain = false; changePlayWhenReady(true) }
+      AudioManager.AUDIOFOCUS_GAIN -> if (focusResume.gain()) changePlayWhenReady(true, focusInterruption = true)
     }
   }
 

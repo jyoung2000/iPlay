@@ -706,7 +706,22 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
         if (r.local === true && switchToLocal()) r = null;
       }
       if (!r) {
-        r = await (await (await import('./engine/runtime')).startLocal()).handle(init.method ?? 'GET', path, body);
+        // SERVICE-CANCEL-002: the page's own engine reads under a token tied to this request's signal,
+        // so a search the listener has already replaced stops at its next provider read instead of
+        // running to completion for an answer the page has thrown away.
+        const { CancelToken, Cancelled } = await import('./engine/net');
+        const token = new CancelToken();
+        const onAbort = () => token.cancel('the page moved on');
+        if (init.signal?.aborted) onAbort();
+        else init.signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          r = await (await (await import('./engine/runtime')).startLocal()).handle(init.method ?? 'GET', path, body, token);
+        } catch (e) {
+          if (e instanceof Cancelled) throw new DOMException('The request was cancelled.', 'AbortError');
+          throw e;
+        } finally {
+          init.signal?.removeEventListener('abort', onAbort);
+        }
       }
       status = r.status;
       text = JSON.stringify(r.body);

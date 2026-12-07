@@ -622,6 +622,12 @@ class MainActivity : Activity() {
       ServiceApi.onMain { if (web === view) ServiceApi.core.fromUi(id, json) }
     }
 
+    /** SERVICE-CANCEL-001: the page abandoned that request; the engine's work for it is stopped. */
+    @JavascriptInterface
+    fun apiCancel(id: Int) {
+      ServiceApi.onMain { if (web === view) ServiceApi.core.cancelFromUi(id) }
+    }
+
     /**
      * CAR-KEEP-001: how this copy of jPlay was installed and whether Android Auto is on the phone,
      * for the Settings card. Read-only; Android Auto's own "Unknown sources" switch is not readable.

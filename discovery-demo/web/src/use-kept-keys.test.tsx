@@ -7,11 +7,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from './api';
 
-const shell = vi.hoisted(() => ({ kept: new Set<string>(), asked: [] as string[], told: [] as string[], hints: new Map<string, string>(), listeners: new Set<() => void>() }));
+const shell = vi.hoisted(() => ({ kept: new Set<string>(), asked: [] as string[], batches: [] as string[][], told: [] as string[], hints: new Map<string, string>(), listeners: new Set<() => void>() }));
 vi.mock('./engine/downloads', () => ({
   downloadsAvailable: () => true,
   targetFor: (t: { provider: string; platform_id: string }) => (t.provider === 'ytmusic' ? { tool: 'yt-dlp', url: `https://music.youtube.com/watch?v=${t.platform_id}` } : null),
-  dl: { local: vi.fn(async (url: string) => { shell.asked.push(url); return { file: null, kept: shell.kept.has(url), cached: true, running: false }; }) },
+  dl: {
+    local: vi.fn(async (url: string) => { shell.asked.push(url); return { file: null, kept: shell.kept.has(url), cached: true, running: false }; }),
+    localBatch: vi.fn(async (urls: string[]) => {
+      shell.batches.push(urls); shell.asked.push(...urls);
+      return { items: Object.fromEntries(urls.map(url => [url, { kept: shell.kept.has(url), cached: true }])) };
+    }),
+  },
 }));
 vi.mock('./engine/local-audio', () => ({ localLibrary: { refresh: vi.fn(async (url: string) => { shell.told.push(url); }) } }));
 vi.mock('./engine/queue-audio', () => ({
@@ -30,7 +36,7 @@ const list = [yt, dz];
 let seen: ReadonlySet<string> = new Set();
 function Probe({ rev }: { rev?: number }) { seen = useKeptKeys(list, rev); return null; }
 let root: Root, host: HTMLDivElement;
-beforeEach(() => { vi.useFakeTimers(); songSources.reset(); shell.kept.clear(); shell.asked = []; shell.told = []; shell.hints.clear(); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { vi.useFakeTimers(); songSources.reset(); shell.kept.clear(); shell.asked = []; shell.batches = []; shell.told = []; shell.hints.clear(); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
@@ -75,7 +81,7 @@ describe('which songs are saved for good', () => {
     expect(shell.told).toEqual(['https://music.youtube.com/watch?v=saved000001']);
   });
 
-  it('asks everything again when a download of the listener\u2019s own finishes', async () => {
+  it('asks everything again when a download of the listener’s own finishes', async () => {
     await act(async () => root.render(<Probe rev={0} />));
     await tick(0);
     expect([...seen]).toEqual([]);
@@ -83,5 +89,17 @@ describe('which songs are saved for good', () => {
     await act(async () => root.render(<Probe rev={1} />));
     await tick(0);
     expect([...seen]).toEqual(['ytmusic:aaaaaaaaaaa']);
+  });
+
+  it('batches the visible songs instead of issuing a serial local-status read for every row', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({ ...yt, key: `ytmusic:track${i}`, platform_id: `track${i}` } as Track));
+    const first = 'https://music.youtube.com/watch?v=track0';
+    shell.kept.add(first);
+    function Many() { seen = useKeptKeys(many); return null; }
+    await act(async () => root.render(<Many />));
+    await tick(0);
+    expect(shell.batches.map((b) => b.length)).toEqual([100, 20]);
+    expect(seen.has('ytmusic:track0')).toBe(true);
+    expect(shell.asked).toHaveLength(120);
   });
 });

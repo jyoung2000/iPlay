@@ -200,4 +200,46 @@ class ServiceApiTest {
     assertEquals(1, h.replies.size)
     assertEquals(0, h.core.inFlightCount)
   }
+
+  /**
+   * SERVICE-CANCEL-001: the listener backspaced, typed a new query, or left the page. The engine must
+   * not finish the abandoned request's work: the id leaves the in-flight set (so a late reply is never
+   * delivered) and the engine is told which request to stop.
+   */
+  @Test fun anAbandonedRequestInTheEngineIsDroppedAndTheEngineToldToStop() {
+    val h = Harness()
+    h.owner.reserveForService(0)
+    h.owner.claimService()
+    h.core.serviceReady()
+    h.core.fromUi(1, """{"method":"GET","path":"/api/search?q=ken%20carson"}""")
+    assertEquals(1, h.core.inFlightCount)
+    h.core.cancelFromUi(1)
+    assertEquals(0, h.core.inFlightCount)
+    assertEquals("1", JSONObject(h.toService.last()).getString("cancel"))
+    assertFalse(JSONObject(h.toService.last()).has("method"))
+    h.core.reply("1", """{"status":200,"body":{"late":true}}""")
+    assertTrue("a reply to an abandoned request is never delivered", h.replies.isEmpty())
+  }
+
+  /** A request still waiting for the engine is dropped outright: it is never sent at all. */
+  @Test fun anAbandonedRequestStillWaitingIsDroppedWithoutBeingSent() {
+    val h = Harness()
+    h.owner.reserveForService(0)
+    h.core.fromUi(7, """{"method":"GET","path":"/api/a"}""")
+    assertEquals(1, h.core.waitingCount)
+    h.core.cancelFromUi(7)
+    assertEquals(0, h.core.waitingCount)
+    h.owner.claimService()
+    h.core.serviceReady()
+    assertTrue(h.toService.isEmpty())
+    h.advance(30_000)
+    assertTrue("its wait timer finds nothing to fail", h.replies.isEmpty())
+  }
+
+  @Test fun cancellingSomethingTheEngineNeverSawTellsItNothing() {
+    val h = Harness()
+    h.core.cancelFromUi(42)
+    assertTrue(h.toService.isEmpty())
+    assertTrue(h.replies.isEmpty())
+  }
 }

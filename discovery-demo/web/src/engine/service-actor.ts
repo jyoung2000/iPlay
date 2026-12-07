@@ -13,8 +13,14 @@ import { bootNow, bootRequest } from './boot-marks';
 import type { Track } from '../api';
 import { QUEUE_PATH, type CacheSnapshot, type ServiceQueue, type TrackCacheDto } from './queue-remote';
 import type { ServiceResponse } from './service-client';
+import { CancelToken } from './net';
 
-export interface LocalHandler { handle(method: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> }
+/**
+ * SERVICE-CANCEL-001: the UI page abandons requests constantly — every keystroke runs a new search
+ * and drops the last one. The engine's reads are given one [CancelToken] per request id, so a page
+ * that moved on stops the provider work instead of leaving it to finish for an answer nobody wants.
+ */
+export interface LocalHandler { handle(method: string, path: string, body: unknown, token?: CancelToken): Promise<{ status: number; body: unknown }> }
 
 export interface NativeRequest { id: string; method: string; path: string; body: unknown }
 
@@ -262,6 +268,21 @@ export class CarSources {
 export class ServiceActor {
   constructor(private readonly d: { local: LocalHandler; queue: ServiceQueue; cars: CarSources; reply: (id: string, json: string) => void }) {}
 
+  /** SERVICE-CANCEL-001: one token per request in flight, dropped as soon as its answer is sent. */
+  private readonly tokens = new Map<string, CancelToken>();
+
+  /**
+   * Cancels one request the page no longer wants. Returns true when it was still running.
+   * The token stops the engine's reads; the reply that arrives later is not delivered (the page has
+   * forgotten the id, and the request is no longer in this map).
+   */
+  cancel(id: string): boolean {
+    const token = this.tokens.get(id);
+    if (!token) return false;
+    token.cancel('the page moved on');
+    return true;
+  }
+
   /** `window.__awServiceApi`: always replies to a request that carries an id. */
   async onRequest(json: unknown): Promise<boolean> {
     let req: Partial<NativeRequest>;
@@ -270,27 +291,32 @@ export class ServiceActor {
     } catch { return false; }
     if (!req || typeof req !== 'object' || typeof req.id !== 'string' || !req.id || req.id.length > 128) return false;
     const id = req.id;
+    const token = new CancelToken();
+    this.tokens.set(id, token);
     let res: ServiceResponse;
     if (typeof req.method !== 'string' || !METHODS.has(req.method) || typeof req.path !== 'string' || !req.path.startsWith('/') || req.path.length > 4096) {
       res = bad();
     } else {
       const began = bootNow();
       try {
-        res = await this.route(req.method, req.path, req.body ?? null);
+        res = await this.route(req.method, req.path, req.body ?? null, token);
       } catch (e) {
         res = { status: 500, body: { message: e instanceof Error ? e.message : String(e) } };
       }
       if (req.path.startsWith('/_native/')) bootRequest(req.path, began);
     }
+    this.tokens.delete(id);
+    // The page abandoned this one: it will not read a reply, and the engine's work is stopped already.
+    if (token.cancelled) return true;
     let out: string;
     try { out = JSON.stringify(res); } catch { out = JSON.stringify({ status: 500, body: { message: 'Unencodable engine reply.' } }); }
     this.d.reply(id, out);
     return true;
   }
 
-  async route(method: string, path: string, body: unknown): Promise<ServiceResponse> {
+  async route(method: string, path: string, body: unknown, token?: CancelToken): Promise<ServiceResponse> {
     if (path.startsWith('/_native/')) return this.native(method, path, body);
-    return this.d.local.handle(method, path, body);
+    return this.d.local.handle(method, path, body, token);
   }
 
   private async native(method: string, path: string, body: unknown): Promise<ServiceResponse> {

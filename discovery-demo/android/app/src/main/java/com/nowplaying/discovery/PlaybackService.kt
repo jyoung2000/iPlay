@@ -144,6 +144,43 @@ class PlaybackService : MediaLibraryService() {
   }
 
   /**
+   * CAR-PAGE-001 (audit item 9): the queue, playlist and album branches the car opens name the whole
+   * collection. Here the logical list — the star picker's row first, while the driver chooses — is paged
+   * before any metadata is built, so only the returned rows are constructed. Null for a parent another
+   * branch serves.
+   */
+  private fun pagedChildren(parentId: String, page: Int, pageSize: Int): List<MediaItem>? {
+    val takes = takesPicker(parentId)
+    val song = if (takes) pickFor?.let { MediaHub.findSong(it) } else null
+    // CAR-PICK-LIST-001: while the driver chooses, the shown list IS the playlists; small, and shown whole.
+    if (takes && listPick && song != null) return pickRows(song)
+    val picker: (() -> MediaItem)? = if (takes && song != null) ({ pickerRow(song) }) else null
+    return when {
+      parentId == FOLDER_SONGS -> pagedSongs(MediaHub.songs, { it.id }, picker, page, pageSize)
+      parentId == FOLDER_ALBUMS -> pagedAlbums(MediaHub.savedAlbums(), picker, page, pageSize)
+      // ALBUM-CAR-001: an album a car search found, its songs in album order.
+      parentId.startsWith(CAR_ALBUM_PREFIX) && !parentId.contains("/track/") ->
+        pagedSongs(MediaHub.catalogAlbum(Uri.decode(parentId.removePrefix(CAR_ALBUM_PREFIX)))?.songs.orEmpty(), { it.id }, picker, page, pageSize)
+      // A saved playlist or saved album: the id after the prefix has no '/' (a `…/track/…` row never browses).
+      parentId.startsWith(PLAYLIST_PREFIX) && !parentId.removePrefix(PLAYLIST_PREFIX).contains('/') -> {
+        val listId = Uri.decode(parentId.removePrefix(PLAYLIST_PREFIX))
+        val songs = MediaHub.playlist(listId)?.songs.orEmpty()
+        val rows = pagedSongs(songs, { playlistTrackId(listId, it.id) }, picker, page, pageSize)
+        if (rows.isEmpty() && songs.isEmpty() && listId == MediaHub.PHONE_LIST) listOf(note("No songs on this phone yet", "Download songs in jPlay on your phone")) else rows
+      }
+      else -> null
+    }
+  }
+
+  /** The page of a song list, its rows built only for the page; [idOf] names a playlist song differently. */
+  private fun pagedSongs(songs: List<MediaHub.Song>, idOf: (MediaHub.Song) -> String, picker: (() -> MediaItem)?, page: Int, pageSize: Int): List<MediaItem> =
+    CarBrowsePage.slice(songs.size, page, pageSize, picker) { songItem(songs[it], idOf(songs[it])) }
+
+  /** The page of an album list, its rows built only for the page. */
+  private fun pagedAlbums(albums: List<MediaHub.Folder>, picker: (() -> MediaItem)?, page: Int, pageSize: Int): List<MediaItem> =
+    CarBrowsePage.slice(albums.size, page, pageSize, picker) { albumItem(albums[it]) }
+
+  /**
    * CAR-PICK-LIST-001 (owner, 2026-11-23): "on android auto the playlist menu should replace the current playing
    * track player and quick controls, open up a list where the user can select playlist then get taken back to the
    * song player once the track is added". While true the session shows the car [curtain] (nothing playing), which
@@ -219,7 +256,10 @@ class PlaybackService : MediaLibraryService() {
   }; Unit }
   /** CAR-SEARCH-TYPES-001: Identify records on its own thread; never on the session's. */
   private val listenExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+  /** RESTORE-OFF-MAIN-001 (audit item 10): the saved library is decoded and validated off the main looper. */
+  private val restoreExec = java.util.concurrent.Executors.newSingleThreadExecutor()
   private val mainHandler by lazy { android.os.Handler(mainLooper) }
+  private val onMain = java.util.concurrent.Executor { mainHandler.post(it) }
   private val catalogStart = CatalogStartGate()
   // CAR-WARM-001: the car binds before the posted engine start restores the queue, so the warm retries until it lands.
   private val carWarm = CarWarmGate()
@@ -234,7 +274,10 @@ class PlaybackService : MediaLibraryService() {
       // Preferences and saved-library parsing can touch disk; neither belongs in onCreate.
       CarFeedback.init(this)
       EngineHub.init(this)
-      MediaHub.restoreLibrary()
+      // RESTORE-OFF-MAIN-001 (audit item 10): the saved library is decoded and validated on a worker and
+      // committed here only while no page push replaced it meanwhile. The runnable still initializes the
+      // rest of the state and reaches the WebView warm-up gate without waiting on the read.
+      MediaHub.restoreLibrary(restoreExec, onMain)
       EngineHub.attachPlayer(player)
       // WEBVIEW-WARM-001: the WebView itself waits until its provider has loaded off the main thread.
       WebViewWarmup.whenReady(startCatalogWeb)
@@ -248,6 +291,8 @@ class PlaybackService : MediaLibraryService() {
   @Volatile private var voiceHeard = false
   /** The host may ask for an old prefix's result after a newer query has arrived. */
   private val latestSearchByClient = java.util.concurrent.ConcurrentHashMap<String, String>()
+  private val searchSnapshots = CarSearchSnapshots<MediaItem>()
+  private val searchRuns = java.util.concurrent.ConcurrentHashMap<String, Pair<String, ListenableFuture<List<MediaItem>>>>()
   private fun searchClient(browser: MediaSession.ControllerInfo): String = "${browser.uid}:${browser.packageName}"
 
   override fun onCreate() {
@@ -323,6 +368,7 @@ class PlaybackService : MediaLibraryService() {
     player.removeListener(carButtonListener)
     EngineHub.onCarLabels = null
     listenExec.shutdownNow()
+    restoreExec.shutdownNow()
     catalog?.destroy()
     catalog = null
     EngineHub.detachPlayer(player)
@@ -1212,6 +1258,13 @@ class PlaybackService : MediaLibraryService() {
         val kids = settingsChildren(parentId) ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
         return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(page(kids, page, pageSize)), params))
       }
+      // CAR-PAGE-001 (audit item 9): the queue, playlist and album branches page the logical list — the
+      // star picker's prepended row included — and build only the rows the page returns, so 20 entries of
+      // a 5,000-song playlist build 20 rows, not 5,000.
+      pagedChildren(parentId, page, pageSize)?.let { rows ->
+        if (takesPicker(parentId)) shownToCar(parentId)
+        return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(rows), params))
+      }
       val items: List<MediaItem> = when {
         parentId == ROOT -> listOfNotNull(
           folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue"),
@@ -1256,7 +1309,6 @@ class PlaybackService : MediaLibraryService() {
           )
         }
         parentId.startsWith(HINT_PREFIX) -> emptyList()
-        parentId == FOLDER_SONGS -> MediaHub.songs.map { songItem(it) }
         parentId == FOLDER_PLAYLISTS -> listOfNotNull(
           settingsFolder(),
           moodDiscoverRow(),
@@ -1265,7 +1317,6 @@ class PlaybackService : MediaLibraryService() {
         ) + MediaHub.savedLists().map {
           folderItem("$PLAYLIST_PREFIX${Uri.encode(it.id)}", it.title, MediaMetadata.MEDIA_TYPE_PLAYLIST)
         }
-        parentId == FOLDER_ALBUMS -> MediaHub.savedAlbums().map { albumItem(it) }
         // CAR-CONTROLS-001: the playlist picker a row's star opens; a tap adds the song (onSetMediaItems).
         parentId.startsWith(ADD_TO_PREFIX) && !parentId.removePrefix(ADD_TO_PREFIX).contains('/') -> {
           val songId = Uri.decode(parentId.removePrefix(ADD_TO_PREFIX))
@@ -1278,15 +1329,6 @@ class PlaybackService : MediaLibraryService() {
             lists.all { it.id in holding } -> listOf(note("Already in every playlist", "Make another in jPlay on your phone to add it there"))
             else -> lists.filter { CarPickList.mayAdd(it.id, holding) }.map { pickItem(it, songId) }
           }
-        }
-        // ALBUM-CAR-001: an album a car search found, its songs in album order.
-        parentId.startsWith(CAR_ALBUM_PREFIX) && !parentId.contains("/track/") ->
-          MediaHub.catalogAlbum(Uri.decode(parentId.removePrefix(CAR_ALBUM_PREFIX)))?.songs?.map { songItem(it) } ?: emptyList()
-        parentId.startsWith(PLAYLIST_PREFIX) -> {
-          val listId = Uri.decode(parentId.removePrefix(PLAYLIST_PREFIX))
-          MediaHub.playlist(listId)?.songs?.map { songItem(it, playlistTrackId(listId, it.id)) }
-            ?.ifEmpty { if (listId == MediaHub.PHONE_LIST) listOf(note("No songs on this phone yet", "Download songs in jPlay on your phone")) else emptyList() }
-            ?: emptyList()
         }
         else -> emptyList()
       }
@@ -1348,15 +1390,21 @@ class PlaybackService : MediaLibraryService() {
       query: String,
       params: LibraryParams?,
     ): ListenableFuture<LibraryResult<Void>> {
-      latestSearchByClient[searchClient(browser)] = query
+      val client = searchClient(browser)
+      latestSearchByClient[client] = query
+      val generation = searchSnapshots.start(client, query)
+      val run = searchItems(query)
+      searchRuns[client] = query to run
       // The legacy AA adapter ignores onSearch's future and completes only after this notification.
       // Notify on BOTH success and failure; otherwise an offline/timeout query spins forever.
-      Futures.addCallback(searchItems(query), object : FutureCallback<List<MediaItem>> {
+      Futures.addCallback(run, object : FutureCallback<List<MediaItem>> {
         override fun onSuccess(items: List<MediaItem>?) {
-          android.os.Handler(mainLooper).post { session.notifySearchResultChanged(browser, query, items?.size ?: 0, params) }
+          val count = searchSnapshots.complete(client, query, items.orEmpty(), generation) ?: 0
+          android.os.Handler(mainLooper).post { session.notifySearchResultChanged(browser, query, count, params) }
         }
         override fun onFailure(error: Throwable) {
-          android.os.Handler(mainLooper).post { session.notifySearchResultChanged(browser, query, 0, params) }
+          val count = searchSnapshots.complete(client, query, emptyList(), generation) ?: 0
+          android.os.Handler(mainLooper).post { session.notifySearchResultChanged(browser, query, count, params) }
         }
       }, MoreExecutors.directExecutor())
       return Futures.immediateFuture(LibraryResult.ofVoid())
@@ -1370,16 +1418,24 @@ class PlaybackService : MediaLibraryService() {
       pageSize: Int,
       params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-      val latest = latestSearchByClient[searchClient(browser)]
-      if (latest != null && latest != query && latest.startsWith(query, ignoreCase = true)) {
-        // Superseded keyboard prefix: answer it without re-starting its network request.
+      val client = searchClient(browser)
+      val latest = latestSearchByClient[client]
+      // Page the exact immutable list whose count was announced, including a recent older query.
+      searchSnapshots.result(client, query)?.let { items ->
+        return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(page(items, page, pageSize)), params))
+      }
+      if (latest != null && latest != query) {
+        // Superseded search without an announced snapshot: do not start a new request.
         return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
       }
-      // CAR-SEARCH-TYPES-001: the icon row first, then albums (ALBUM-CAR-001) and songs, grouped.
+      val pending = searchRuns[client]?.takeIf { it.first == query }?.second
       val result = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-      Futures.addCallback(searchItems(query), object : FutureCallback<List<MediaItem>> {
+      Futures.addCallback(pending ?: searchItems(query), object : FutureCallback<List<MediaItem>> {
         override fun onSuccess(items: List<MediaItem>?) {
-          android.os.Handler(mainLooper).post { result.set(LibraryResult.ofItemList(ImmutableList.copyOf(page(items.orEmpty(), page, pageSize)), params)) }
+          android.os.Handler(mainLooper).post {
+            val rows = searchSnapshots.result(client, query) ?: items.orEmpty()
+            result.set(LibraryResult.ofItemList(ImmutableList.copyOf(page(rows, page, pageSize)), params))
+          }
         }
         override fun onFailure(error: Throwable) {
           result.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))

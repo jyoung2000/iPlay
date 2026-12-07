@@ -57,26 +57,43 @@ export function useKeptKeys(tracks: Track[], rev: unknown = 0): ReadonlySet<stri
     const mine = asked.current, book = mine.book, songs = list.current;
     let live = true;
     (async () => {
-      for (const t of songs) {
-        const url = linkOf(t);
-        if (!url || book.get(t.key)?.url === url) continue;
-        try {
-          const r = await dl.local(url);
-          // `kept` only: `file` is also true for an evictable queue-cache entry, and calling that
-          // "Kept in Music folder" would erase the very distinction this badge exists to draw.
-          book.set(t.key, { url, kept: Boolean(r.kept) });
-          // A kept song is on the device: let the library learn it, so the song's Play button is blue wherever it is
-          // listed (the library goes on checking the file is still there).
-          if (r.kept) void localLibrary.refresh(url).catch(() => undefined);
-        } catch {
-          // A shell that cannot answer is not evidence the song is kept.
+      const publish = () => {
+        if (!live || asked.current !== mine) return;
+        const found = new Set<string>();
+        for (const t of songs) if (book.get(t.key)?.kept) found.add(t.key);
+        setKept((prev) => (prev.size === found.size && [...found].every((k) => prev.has(k)) ? prev : found));
+      };
+      const pending = songs.map((track) => ({ track, url: linkOf(track) }))
+        .filter((row): row is { track: Track; url: string } => !!row.url && book.get(row.track.key)?.url !== row.url);
+      // Android answers up to 100 at a time. A Windows/older shell that does not know local-batch
+      // falls back to the old per-link lookup; a completed batch publishes badges immediately.
+      let batchSupported = true;
+      for (let i = 0; i < pending.length && live; i += 100) {
+        const batch = pending.slice(i, i + 100);
+        if (batchSupported) {
+          try {
+            const { items } = await dl.localBatch([...new Set(batch.map(({ url }) => url))]);
+            if (!live || asked.current !== mine) return;
+            for (const { track, url } of batch) {
+              const answer = items[url];
+              if (!answer) continue;
+              book.set(track.key, { url, kept: Boolean(answer.kept) });
+              if (answer.kept) void localLibrary.refresh(url).catch(() => undefined);
+            }
+            publish();
+            continue;
+          } catch { batchSupported = false; }
         }
-        if (!live) return;
+        for (const { track, url } of batch) {
+          try {
+            const r = await dl.local(url);
+            if (!live || asked.current !== mine) return;
+            book.set(track.key, { url, kept: Boolean(r.kept) });
+            if (r.kept) void localLibrary.refresh(url).catch(() => undefined);
+          } catch { /* A shell that cannot answer is not evidence the song is kept. */ }
+          publish();
+        }
       }
-      if (!live || asked.current !== mine) return;
-      const found = new Set<string>();
-      for (const t of songs) if (book.get(t.key)?.kept) found.add(t.key);
-      setKept((prev) => (prev.size === found.size && [...found].every((k) => prev.has(k)) ? prev : found));
     })();
     return () => { live = false; };
   }, [available, sig, rev, links]);

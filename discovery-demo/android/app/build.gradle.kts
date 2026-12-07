@@ -49,8 +49,10 @@ android {
     versionCode = 139
     versionName = "0.20.76"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    // The embedded Python, yt-dlp and ffmpeg ship per CPU. Phones are arm64; the emulator is x86_64.
-    ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    // The universal APK keeps x86_64 for emulators. An optional phone-only release removes those
+    // native libraries without removing offline models or changing signing/version metadata.
+    val arm64Only = providers.gradleProperty("jplayArm64Only").orNull == "true"
+    ndk { abiFilters += if (arm64Only) setOf("arm64-v8a") else setOf("arm64-v8a", "x86_64") }
   }
 
   buildFeatures { buildConfig = true }

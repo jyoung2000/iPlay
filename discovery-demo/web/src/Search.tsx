@@ -297,8 +297,14 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
       let artist: ArtistPart | undefined;
       const show = (final: boolean) => {
         if (c.signal.aborted) return;
-        const v: View = { kind: 'results', tracks: songs?.results ?? [], sources: songs?.sources ?? {}, query: s, ms: songs?.ms ?? 0, lyrics, albums, artist };
+        // SEARCH-INDEPENDENT-001: the album, artist and lyric answers may land before the title half.
+        // Their view must not blank the source line while the titles are still out: the refresh control
+        // lives there, and the sources are what it reports. What is on screen is kept until they land.
+        const shown = view.kind === 'results' ? view.sources : {};
+        const shownMs = view.kind === 'results' ? view.ms : 0;
+        const v: View = { kind: 'results', tracks: songs?.results ?? [], sources: songs?.sources ?? shown, query: s, ms: songs?.ms ?? shownMs, lyrics, albums, artist };
         const put = () => {
+          if (c.signal.aborted) return;
           if (final && lyrics?.state !== 'failed') land(key, v);
           else {
             setView(v);
@@ -330,7 +336,7 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
         ? (live ? wait(LYRIC_LAG_MS, c.signal) : Promise.resolve()).then(() => api.searchAlbums(s, c.signal)).then(
             (r) => {
               albums = { state: 'ok', albums: r.albums };
-              if (songs) show(false);
+              show(false);
             },
             (e) => {
               if (c.signal.aborted || isAbort(e)) return;
@@ -356,16 +362,20 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
         ? (live ? wait(LYRIC_LAG_MS, c.signal) : Promise.resolve()).then(() => api.searchLyrics(s, c.signal)).then(
             (r) => {
               lyrics = { state: 'ok', tracks: r.results, named: r.named ?? 0, unplayable: r.unplayable ?? 0 };
+              show(false);
             },
             (e) => {
               if (c.signal.aborted || isAbort(e)) return;
               lyrics = { state: 'failed', code: e instanceof ApiError ? ((e.body as { code?: string } | null)?.code ?? 'failed') : 'failed' };
+              // A failure is not a result. Publishing here would draw the empty help card over the list
+              // the listener is already reading (and drop the source line with it) while the titles are
+              // still out; the title half's own answer carries the failed lyric part when it lands.
             },
           )
         : Promise.resolve();
       const [sr] = await Promise.allSettled([songsP, lyricsP, albumsP, artistsP]);
       if (c.signal.aborted) return;
-      if (sr.status === 'rejected' && (isAbort(sr.reason) || (lyrics as LyricPart | undefined)?.state !== 'ok')) throw sr.reason;
+      if (sr.status === 'rejected' && (isAbort(sr.reason) || (lyrics as LyricPart | undefined)?.state !== 'ok' && (albums as AlbumPart | undefined)?.state !== 'ok')) throw sr.reason;
       show(true);
     } catch (e) {
       if (c.signal.aborted || isAbort(e)) return;
@@ -565,11 +575,10 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
 
   const onChange = (v: string) => {
     setQ(v);
-    if (timer.current != null) window.clearTimeout(timer.current);
-    timer.current = null;
+    // Invalidate the old request at the edit, not when the debounced replacement starts.
+    cancel();
     const t = v.trim();
     if (!t) {
-      cancel();
       setView({ kind: 'idle' });
     } else if (t.length >= 3 && !looksLikeUrl(t)) {
       timer.current = window.setTimeout(() => void run(t, true), narrow ? AUTOCOMPLETE_PHONE_MS : AUTOCOMPLETE_MS);
@@ -921,6 +930,17 @@ function ResultsView({
     </div>
   ) : null;
 
+  /**
+   * SEARCH-INDEPENDENT-001: an album or lyric answer can be on screen before the titles are. Taking
+   * the source line with the titles would leave that view without it — losing the only sign of what
+   * each service did, and the refresh control with it — until the songs landed.
+   */
+  const sourceLine = <SourceLine sources={view.sources} onRefresh={canRefresh ? onRefresh : undefined} refreshing={refreshing} />;
+  const sourceOnly = lyricTracks.length > 0 || found.length > 0
+    ? <div key="titles">{sourceLine}{spent && <BudgetNote onOpenSettings={onOpenSettings} />}</div>
+    : null;
+  const titleSlot = titles ?? sourceOnly;
+
   const lyricBlock = lyricTracks.length ? (
     <div key="lyrics">
       <p className="srcline">
@@ -934,7 +954,7 @@ function ResultsView({
     </div>
   ) : null;
 
-  const blocks = lead ? [lyricBlock, titles] : [titles, lyricBlock];
+  const blocks = lead ? [lyricBlock, titleSlot] : [titleSlot, lyricBlock];
   // ALBUM-SEARCH-001: a search that names an album shows the albums first; otherwise after the songs.
   if (albumsLead(view.query, found)) blocks.unshift(albumBlock);
   else blocks.push(albumBlock);

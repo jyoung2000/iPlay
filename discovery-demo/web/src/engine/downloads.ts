@@ -207,6 +207,8 @@ export const dl = {
   /** Whether the shell holds a finished download for a link (indexed by link, kept across restarts), or is fetching it. */
   /** `kept` is a permanent Music-folder copy; `cached` is the evictable queue cache. `file` is either. */
   local: (url: string) => call<{ file: DlFile | null; kept?: boolean; cached?: boolean; running: boolean; error?: string | null }>({ op: 'local', url }),
+  /** Android's read-only, bounded badge lookup (older shells use local() per URL). */
+  localBatch: (urls: string[]) => call<{ items: Record<string, { kept: boolean; cached: boolean }> }>({ op: 'local-batch', urls }),
 };
 
 /** The same check the native shells make, so the button can say no before asking. */

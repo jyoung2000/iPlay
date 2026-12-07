@@ -67,6 +67,8 @@ object Downloads {
     @Volatile var error: String? = null
     @Volatile var savedTo: String? = null
     @Volatile var cancelled = false
+    /** Explicit Download while a cache fetch is active: keep the same original-format source permanently. */
+    @Volatile var keepRequested = false
     val created = android.os.SystemClock.elapsedRealtime()
     val files = CopyOnWriteArrayList<Triple<String, Long, Uri?>>() // name, bytes, uri
   }
@@ -88,6 +90,8 @@ object Downloads {
   private const val DESTINATION = "airwave-download-destination"
   private const val TREE = "treeUri"
   private val libraryLock = Any()
+  /** URLs being exported to a slow document provider cannot be evicted mid-copy. Guarded by libraryLock. */
+  private val keepPins = mutableSetOf<String>()
   private var selection = DownloadSelection(emptyList())
 
   private fun cacheDir(context: Context) = File(context.filesDir, "audio-cache").also { it.mkdirs() }
@@ -105,13 +109,13 @@ object Downloads {
     return File(cacheDir(context), name)
   }
 
-  private fun cachedGet(context: Context, url: String): File? = synchronized(libraryLock) {
+  private fun cachedGet(context: Context, url: String, touch: Boolean = true): File? = synchronized(libraryLock) {
     val file = cacheFile(context, url) ?: return null
     if (!file.isFile || file.length() == 0L) {
-      cachePrefs(context).edit().remove(url).commit()
+      if (touch) cachePrefs(context).edit().remove(url).apply()
       return null
     }
-    file.setLastModified(System.currentTimeMillis()) // LRU on actual playback lookup, not download time alone.
+    if (touch) file.setLastModified(System.currentTimeMillis()) // Only playback/Keep updates LRU, never badges.
     file
   }
 
@@ -129,7 +133,7 @@ object Downloads {
     }
     val names = planCacheEvictions(
       entries.map { CacheEntry(it.first, it.second.length(), it.second.lastModified()) },
-      incoming, keep, limit, protected, wantedRank, background,
+      incoming, keep, limit, protected + keepPins, wantedRank, background,
     ).toSet()
     return entries.filter { it.first in names }
   }
@@ -227,45 +231,58 @@ object Downloads {
       .sumOf { cacheFile(context, it)?.takeIf(File::isFile)?.length() ?: 0L }
   }
 
-  private fun cacheSong(context: Context, job: Job, source: File): File = synchronized(libraryLock) {
-    check(!job.cancelled) { "Download cancelled." }
+  private fun cacheSong(context: Context, job: Job, source: File): File {
+    // Stage the complete bytes OUTSIDE libraryLock: two downloads should not queue their full file
+    // copies behind one another (nor block local-status checks), even when both fetched in parallel.
     val extension = source.extension.lowercase()
     val hash = MessageDigest.getInstance("SHA-256").digest(job.url.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     val target = File(cacheDir(context), "$hash.$extension")
-    val size = source.length()
-    val background = job.queueTask?.background == true
-    val discard = evictions(context, size, keep = job.url, protected = protectedUrls(context), wantedRank = selection.wantedRank, background = background)
-    val temp = File(cacheDir(context), "$hash.$extension.partial")
+    val temp = stageCacheCopy(source, cacheDir(context), hash, job.id)
     try {
-      source.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-      if (temp.length() != size) throw IOException("Incomplete cache copy.")
-      removeEntries(context, discard)
-      if (target.exists() && !target.delete()) throw IOException("Could not replace cached audio.")
-      if (!temp.renameTo(target)) throw IOException("Could not finish cached audio.")
-      val previous = cacheFile(context, job.url)
-      if (!cachePrefs(context).edit().putString(job.url, target.name).commit()) {
-        target.delete()
-        throw IOException("Could not index cached audio.")
+      val waiting = android.os.SystemClock.elapsedRealtime()
+      return synchronized(libraryLock) {
+        val acquired = android.os.SystemClock.elapsedRealtime()
+        check(!job.cancelled) { "Download cancelled." }
+        val background = job.queueTask?.background == true
+        val discard = evictions(context, temp.length(), keep = job.url, protected = protectedUrls(context), wantedRank = selection.wantedRank, background = background)
+        removeEntries(context, discard)
+        if (target.exists() && !target.delete()) throw IOException("Could not replace cached audio.")
+        // Both paths are in the same app-private directory; a rename is atomic. A provider that
+        // cannot rename falls back to copying, with the partial kept until all bytes are present.
+        if (!temp.renameTo(target)) {
+          temp.copyTo(target, overwrite = true)
+          if (target.length() != temp.length()) { target.delete(); throw IOException("Incomplete cache copy.") }
+        }
+        val previous = cacheFile(context, job.url)
+        if (!cachePrefs(context).edit().putString(job.url, target.name).commit()) {
+          target.delete()
+          throw IOException("Could not index cached audio.")
+        }
+        if (previous != null && previous != target) previous.delete()
+        cacheNames(context).edit().putString(job.url, safeName(source.name)).apply()
+        target.setLastModified(System.currentTimeMillis())
+        Log.i(TAG, "${job.id.take(8)} finalize lock waited ${acquired - waiting} ms, held ${android.os.SystemClock.elapsedRealtime() - acquired} ms")
+        target
       }
-      if (previous != null && previous != target) previous.delete()
-      cacheNames(context).edit().putString(job.url, safeName(source.name)).commit()
-      target.setLastModified(System.currentTimeMillis())
-      target
-    } finally {
-      temp.delete()
-    }
+    } finally { temp.delete() }
   }
 
-  private fun keep(context: Context, url: String): JSONObject = synchronized(libraryLock) {
+  private fun keep(context: Context, url: String): JSONObject {
     require(urlAllowed(url)) { "Not a link this app downloads from." }
-    val saved = libraryGet(context, url)
-    if (saved != null) return JSONObject().put("ok", true).put("job", JSONObject.NULL).put("alreadyKept", true)
-    val cached = cachedGet(context, url) ?: throw IllegalArgumentException("Song is not in the private cache.")
-    val (name, uri, where) = saveToMusic(context, cached, cacheDisplayName(context, url, cached.name))
-    check(uri != null) { "Could not save song." }
-    librarySet(context, url, uri)
-    // Keep the cache copy for any open WebView stream; it remains subject to the configured LRU.
-    JSONObject().put("ok", true).put("job", JSONObject.NULL).put("file", JSONObject().put("name", name).put("bytes", cached.length())).put("saved_to", where)
+    val (cached, name) = synchronized(libraryLock) {
+      if (libraryGet(context, url) != null) return JSONObject().put("ok", true).put("job", JSONObject.NULL).put("alreadyKept", true)
+      val file = cachedGet(context, url) ?: throw IllegalArgumentException("Song is not in the private cache.")
+      keepPins.add(url)
+      file to cacheDisplayName(context, url, file.name)
+    }
+    try {
+      // A selected SAF tree may block for seconds: never hold libraryLock while writing the file.
+      val (savedName, uri, where) = saveToMusic(context, cached, name)
+      check(uri != null) { "Could not save song." }
+      librarySet(context, url, uri)
+      // Keep the cache copy for any open WebView stream; it remains subject to the configured LRU.
+      return JSONObject().put("ok", true).put("job", JSONObject.NULL).put("file", JSONObject().put("name", savedName).put("bytes", cached.length())).put("saved_to", where)
+    } finally { synchronized(libraryLock) { keepPins.remove(url) } }
   }
 
   /** CAR-DOWNLOAD-001: true when this link's song is already kept in the owner's Downloads folder. */
@@ -315,12 +332,17 @@ object Downloads {
     runCatching { tree to DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)) }.getOrNull()
   }
 
-  private fun libraryGet(context: Context, url: String): Uri? = synchronized(libraryLock) {
+  private fun libraryGet(context: Context, url: String, pruneMissingFile: Boolean = true): Uri? = synchronized(libraryLock) {
     val prefs = context.getSharedPreferences(LIBRARY, Context.MODE_PRIVATE)
     val raw = prefs.getString(url, null) ?: return null
     val uri = Uri.parse(raw)
     val present = runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false }.getOrDefault(false)
-    if (!present) { prefs.edit().remove(url).apply(); return null }
+    // A temporarily unplugged/unavailable document provider is not proof the listener's permanent
+    // download was deleted. Only a missing local file is definitive; preserve SAF/MediaStore mappings.
+    if (!present) {
+      if (pruneMissingFile && uri.scheme == "file" && uri.path?.let { !File(it).exists() } == true) prefs.edit().remove(url).apply()
+      return null
+    }
     uri
   }
 
@@ -475,6 +497,20 @@ object Downloads {
     "open-list" -> ListFolder.open(context, req)
     "save-list" -> ListSave.save(context, req)
     "open-saved" -> ListSave.open(context, req)
+    "local-batch" -> {
+      // READ-ONLY-BADGE-001: one bounded bridge round trip for visible badges; no cache-recency touch
+      // and no index pruning on transient storage-provider errors.
+      val urls = req.optJSONArray("urls") ?: throw IllegalArgumentException("urls must be an array.")
+      require(urls.length() <= 100) { "At most 100 badge links per request." }
+      val items = JSONObject()
+      for (i in 0 until urls.length()) {
+        val url = urls.getString(i)
+        if (!urlAllowed(url)) continue
+        items.put(url, JSONObject().put("kept", libraryGet(context, url, pruneMissingFile = false) != null)
+          .put("cached", cachedGet(context, url, touch = false) != null))
+      }
+      JSONObject().put("items", items)
+    }
     "local" -> {
       val url = req.optString("url")
       require(urlAllowed(url)) { "Not a link this app downloads from." }
@@ -497,7 +533,11 @@ object Downloads {
     require(tool == "yt-dlp") { "Only yt-dlp runs on this device." }
     require(format in FORMATS) { "Unsupported format." }
     require(urlAllowed(url)) { "yt-dlp downloads from YouTube, YouTube Music and SoundCloud links." }
-    jobs.values.firstOrNull { it.url == url && (it.state == "queued" || it.state == "running") }?.let {
+    val active = jobs.values.filter { it.url == url && (it.state == "queued" || it.state == "running") }
+    val chosen = active.firstOrNull { it.format == format && it.cache == cache }
+      ?: active.firstOrNull { !cache && format == "original" && it.format == format && it.cache }
+    chosen?.let {
+      if (decideDownload(listOf(DownloadRequest(it.url, it.format, it.cache)), url, format, cache) == DownloadDecision.REUSE_AND_KEEP) it.keepRequested = true
       if (!background) queue.submit(it.id, false) {}
       return it
     }
@@ -585,10 +625,31 @@ object Downloads {
       val cached = cacheSong(context, job, found.single())
       Log.i(TAG, "$tag done: yt-dlp ${ran - began} ms, cache ${android.os.SystemClock.elapsedRealtime() - ran} ms, ${cached.length()} bytes")
       job.files.add(Triple(safeName(found.single().name), cached.length(), Uri.fromFile(cached)))
-      job.savedTo = "Private audio cache"
-      job.state = "done"
-      job.stage = "done"
-      job.percent = 100.0
+      // DL-KEEP-DURING-PREFETCH-001: a Download press that shared this fetch must publish a real
+      // Music-file destination before the job reports success. A failed export stays a failed job
+      // even though its private cache copy succeeded; the listener may retry Keep without fetching.
+      val keepNow = synchronized(libraryLock) {
+        if (!job.keepRequested) {
+          job.savedTo = "Private audio cache"
+          job.state = "done"
+          job.stage = "done"
+          job.percent = 100.0
+          false
+        } else { keepPins.add(job.url); true }
+      }
+      if (keepNow) {
+        try {
+          val (name, uri, where) = saveToMusic(context, cached, cacheDisplayName(context, job.url, found.single().name))
+          check(uri != null) { "Could not save song to Music." }
+          librarySet(context, job.url, uri)
+          job.files.clear()
+          job.files.add(Triple(name, cached.length(), uri))
+          job.savedTo = where
+          job.state = "done"
+          job.stage = "done"
+          job.percent = 100.0
+        } finally { synchronized(libraryLock) { keepPins.remove(job.url) } }
+      }
       landed(job.url)
       return
     }

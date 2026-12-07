@@ -44,7 +44,19 @@ interface ServiceBridge {
 
 type FullBridge = ServiceBridge & Required<Pick<ServiceBridge, 'apiReply' | 'claimEngine' | 'apiReady' | 'engineFailed'>>;
 
-type ServiceWindow = { AirwaveNative?: ServiceBridge; __awServiceApi?: (json: string) => void; __awServiceState?: (json: string) => void };
+type ServiceWindow = { AirwaveNative?: ServiceBridge; __awServiceApi?: (json: string) => void; __awServiceCancel?: (id: string) => void; __awServiceState?: (json: string) => void };
+
+/**
+ * SERVICE-CANCEL-001: the id in a `{"cancel":"<id>"}` envelope, or null for an ordinary request.
+ * Native sends this when the phone page abandoned a request (an abort, a backspace, a new query).
+ */
+function cancelledId(json: string): string | null {
+  if (!json.startsWith('{"cancel"')) return null;
+  try {
+    const v = (JSON.parse(json) as { cancel?: unknown }).cancel;
+    return typeof v === 'string' && v.length > 0 && v.length <= 128 ? v : null;
+  } catch { return null; }
+}
 
 /** True only when the final native plumbing (claim, requests in, replies out, failure) exists. */
 export function fullServiceBridge(n: ServiceBridge | undefined): n is FullBridge {
@@ -130,7 +142,12 @@ async function startService(n: FullBridge): Promise<void> {
     const cars = new CarSources({ contexts, queue, emit: pushSourceUpdates });
     const actor = new ServiceActor({ local, queue, cars, reply: (id, json) => n.apiReply(id, json) });
     const w = window as unknown as ServiceWindow;
-    w.__awServiceApi = (json) => { void actor.onRequest(json); };
+    w.__awServiceApi = (json) => {
+      const cancel = cancelledId(json);
+      if (cancel !== null) { actor.cancel(cancel); return; }
+      void actor.onRequest(json);
+    };
+    w.__awServiceCancel = (id) => { actor.cancel(id); };
     const carSong = (t: Track) => { const ready = queue.isReady(t); return songFromTrack(t, ready, ready ? queue.readyUrl(t) : null); };
     // AA-TOPUP-FETCH-001: songs found with the phone closed join the queue's car context, so the queue cache downloads
     // them; before, nothing fetched them and the car's Next at the end of the queue had nothing playable to move to.

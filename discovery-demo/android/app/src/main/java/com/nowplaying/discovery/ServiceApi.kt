@@ -158,6 +158,19 @@ class ServiceApiCore(
     toUi?.invoke(n, if (json.length > MAX_REPLY_CHARS) error(500, "The engine reply was too large.") else json)
   }
 
+  /**
+   * SERVICE-CANCEL-001: the phone page abandoned one request — its own abort, a backspace, or a new
+   * query replacing the last. A request still waiting for the engine is dropped outright; one the
+   * engine already has is dropped from the in-flight set (so a late reply is never delivered) and the
+   * engine is told to stop the work, instead of finishing it for an answer nobody will read.
+   */
+  fun cancelFromUi(id: Int) {
+    val w = waiting.firstOrNull { it.id == id }
+    if (w != null) { waiting.remove(w); return }
+    if (!inFlight.remove(id)) return
+    runCatching { toService?.invoke(JSONObject().put("cancel", id.toString()).toString()) }
+  }
+
   /** The UI page is gone: nothing is left to answer. */
   fun uiGone() {
     waiting.clear()

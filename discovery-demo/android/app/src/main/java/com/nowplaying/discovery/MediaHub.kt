@@ -5,8 +5,8 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
-import java.text.Normalizer
-import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.UUID
 import java.util.concurrent.TimeoutException
 import com.google.common.util.concurrent.Futures
@@ -98,6 +98,15 @@ object MediaHub {
   @Volatile var state: State = State(); private set
   @Volatile var songs: List<Song> = emptyList(); private set
   @Volatile var playlists: List<Folder> = emptyList(); private set
+
+  /**
+   * RESTORE-OFF-MAIN-001 (audit item 10): rises whenever a live push replaces [songs] or [playlists]. A
+   * saved library decoded on a worker is committed only while this is unchanged, so a read that finishes
+   * after the page has pushed a newer library is dropped rather than clobbering it. Written on the main
+   * thread only, read where the restore decides.
+   */
+  @Volatile var libraryRevision: Long = 0L; private set
+  private fun libraryChanged() { libraryRevision++ }
 
   private val main = Handler(Looper.getMainLooper())
   private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -223,6 +232,7 @@ object MediaHub {
     val complete = servicePlaylistSnapshot.accept(part) ?: return
     playlists = parseFolders(complete)
     serviceOwnsPlaylists = true
+    libraryChanged()
     recordLibrary(JSONObject().put("playlists", complete))
     notifyListeners()
   }
@@ -237,6 +247,7 @@ object MediaHub {
       val lib = if (serviceOwnsPlaylists) JSONObject(incoming.toString()).apply { remove("playlists") } else incoming
       lib.optJSONArray("songs")?.let { songs = parseSongs(it) }
       lib.optJSONArray("playlists")?.let { playlists = parseFolders(it) }
+      libraryChanged()
       recordLibrary(lib)
     }
     // NATIVE-COLD-STATE-001: the original Tracks of the library's songs, for the service engine's bootstrap.
@@ -272,16 +283,34 @@ object MediaHub {
   }
 
   /**
-   * NATIVE-COLD-STATE-001: a cold start (no page has pushed anything) shows the saved queue and
-   * playlists in the car. Browse only: nothing plays from this.
+   * NATIVE-COLD-STATE-001 / RESTORE-OFF-MAIN-001 (audit item 10): a cold start (no page has pushed
+   * anything) shows the saved queue and playlists in the car. The saved library — several preference
+   * records, their JSON checked, the songs and playlists converted — is read and decoded on [worker],
+   * never the main looper, and committed on [main] only while the live library revision is unchanged:
+   * a page push that landed during the read is newer and wins. Browse only: nothing plays from this, and
+   * the last queue stays immediately available from [NativeLibraryState.nativeState] on its own.
    */
-  fun restoreLibrary(): Boolean {
+  fun restoreLibrary(worker: ExecutorService, main: Executor): Boolean {
     if (pageAnswering || songs.isNotEmpty() || playlists.isNotEmpty()) return false
-    val lib = NativeLibraryState.library() ?: return false
-    lib.optJSONArray("songs")?.let { songs = parseSongs(it) }
-    lib.optJSONArray("playlists")?.let { playlists = parseFolders(it) }
-    notifyListeners()
-    return songs.isNotEmpty() || playlists.isNotEmpty()
+    LibraryRestore.run(worker, main, { libraryRevision }, { decodeLibrary() }) { snapshot ->
+      songs = snapshot.songs
+      playlists = snapshot.playlists
+      libraryChanged()
+      notifyListeners()
+    }
+    return true
+  }
+
+  /** RESTORE-OFF-MAIN-001: one immutable snapshot of the saved library, decoded on the caller's thread. */
+  private data class LibrarySnapshot(val songs: List<Song>, val playlists: List<Folder>)
+
+  private fun decodeLibrary(): LibrarySnapshot? {
+    val lib = NativeLibraryState.library() ?: return null
+    val savedSongs = lib.optJSONArray("songs")?.let { parseSongs(it) } ?: emptyList()
+    val savedPlaylists = lib.optJSONArray("playlists")?.let { parseFolders(it) } ?: emptyList()
+    // An empty saved library wakes nothing, as the old synchronous restore's false return meant.
+    if (savedSongs.isEmpty() && savedPlaylists.isEmpty()) return null
+    return LibrarySnapshot(savedSongs, savedPlaylists)
   }
 
   /** SERVICE-API-001: complete files the service engine's queue cache holds, by song id (bounded, newest last). */
@@ -413,6 +442,7 @@ object MediaHub {
       else { changed = true; f.copy(songs = f.songs + song) }
     }
     if (!changed) return
+    libraryChanged()
     // CAR-SAVE-HIDDEN-001: and in the saved library the car reads on a cold start, without waiting for the phone app.
     runCatching {
       val saved = playlists.firstOrNull { it.songs.any { s -> s.id == songId } && (it.id == listId || (listId == CarPickList.NEW_LIST && it.title == CarPickList.NEW_LIST_NAME)) }
@@ -468,20 +498,12 @@ object MediaHub {
   private fun catalogKey(query: String, album: Boolean, mode: String = "all") =
     normalizeText(query) + (if (album) "\u0000album" else "") + (if (mode != "all") "\u0000$mode" else "")
 
-  private fun normalizeText(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFD)
-    .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).trim().replace(Regex("\\s+"), " ")
+  private fun normalizeText(text: String): String = normalizeCarSearchText(text)
+
+  private val localSearch = CarLocalSearch()
 
   /** Search queue + playlist-only tracks, matching all words regardless of title/artist order. */
-  fun search(query: String): List<Song> {
-    val terms = normalizeText(query).split(' ').filter { it.isNotEmpty() }
-    if (terms.isEmpty()) return emptyList()
-    val pool = (songs + state.queue + playlists.flatMap { it.songs }).distinctBy { it.id }
-    return pool.filter { song ->
-      val listNames = playlists.filter { list -> list.songs.any { it.id == song.id } }.joinToString(" ") { it.title }
-      val text = normalizeText("${song.title} ${song.artist} ${song.album ?: ""} $listNames")
-      terms.all { text.contains(it) }
-    }
-  }
+  fun search(query: String): List<Song> = localSearch.search(songs, state.queue, playlists, query)
 
   private data class CatalogResult(val songs: List<Song>, val at: Long, val albums: List<Folder> = emptyList(), val play: String? = null)
   /** ALBUM-CAR-001: albums opened by recent car searches, by album id, newest last (bounded). */
