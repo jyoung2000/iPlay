@@ -50,6 +50,41 @@ function validCounts(v: unknown): QueueCacheStatus | null {
 }
 
 const signature = (tracks: readonly Track[]) => [...new Set(tracks.map(t => t.key))].join('\n');
+
+/**
+ * QUEUE-BRIDGE-SIZE-001: at most this many distinct tags of one song go to the service. The loader
+ * only needs a song's identity to find and fetch it; the genre tags are carried for the source lookup.
+ */
+export const QUEUE_BRIDGE_TAGS = 24;
+
+/**
+ * A song as the service needs it: each identical tag once and a bounded number of them. On the owner's
+ * phone 76 queue songs carried 500+ repeated tags (TAG-MERGE-ONCE-001), the 791-song queue came to
+ * 2.49M characters, the bridge refuses anything over 2M, and the refusal was silent: the service was
+ * never given the queue, so nothing preloaded and the queue read "0 of 736 songs loaded". Songs that
+ * need nothing trimmed go over as the same object.
+ */
+function bridgeTrack(t: Track): Track {
+  const tags = (t as { tags?: unknown }).tags;
+  if (!Array.isArray(tags) || !tags.length) return t;
+  const seen = new Set<string>();
+  const kept: unknown[] = [];
+  for (const g of tags as { name?: unknown; source?: unknown; scope?: unknown }[]) {
+    if (!g || typeof g !== 'object') continue;
+    const id = `${String(g.name)}\u0000${String(g.source ?? '')}\u0000${String(g.scope ?? '')}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    kept.push(g);
+    if (kept.length >= QUEUE_BRIDGE_TAGS) break;
+  }
+  return kept.length === tags.length ? t : ({ ...t, tags: kept } as Track);
+}
+
+function bridgeBody(body: unknown): unknown {
+  const b = body as { tracks?: unknown } | null;
+  if (!b || typeof b !== 'object' || !Array.isArray(b.tracks)) return body;
+  return { ...b, tracks: (b.tracks as Track[]).map((t) => (t && typeof t === 'object' ? bridgeTrack(t) : t)) };
+}
 const REFRESH_MS = 1000;
 /**
  * PLAY-PASSIVE-001 (owner, 2026-11-22): "The play button doesnt passively update from black to blue". The service
@@ -168,7 +203,7 @@ export class RemoteQueue implements QueueAudioPort {
 
   private async send(op: string, body: unknown, sig?: string): Promise<unknown> {
     if (this.disposed) throw new Error('The queue view was disposed.');
-    const r = await this.client.request('POST', QUEUE_PATH + op, body);
+    const r = await this.client.request('POST', QUEUE_PATH + op, bridgeBody(body));
     if (this.disposed) return r.body;
     if (r.status < 200 || r.status >= 300) {
       const b = r.body as { message?: string } | null;

@@ -32,12 +32,31 @@ export type ArtistSubsMap = Record<string, ArtistSubs>;
 export const artistName = (track: Dict | null | undefined, fallback?: string): string =>
   String(((track?.['artists'] as string[] | undefined) ?? [])[0] ?? track?.['artist'] ?? fallback ?? '').trim();
 
+/**
+ * TAG-MERGE-ONCE-001: a song's tags plus `extra`, each identical tag (same name, source and scope) once,
+ * first occurrence kept. A plain append re-added the artist's words on every genre pass for a song whose
+ * family their words do not refine (reggae + "dancehall"), so needsSub stayed true and the list grew
+ * without end: 634 tags, 4 different, on the owner's phone. Also heals a song saved that way.
+ */
+export function mergeTags(own: readonly Tag[], extra: readonly Tag[] = []): Tag[] {
+  const seen = new Set<string>();
+  const out: Tag[] = [];
+  for (const t of [...own, ...extra]) {
+    if (!t || typeof t.name !== 'string') continue;
+    const id = `${t.name}\u0000${t.source ?? ''}\u0000${t.scope ?? ''}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(t);
+  }
+  return out;
+}
+
 /** The track with its artist's remembered subgenres added when its own tags only name the family. */
 export function withArtistSubs<T extends Dict>(track: T, map: ArtistSubsMap | undefined, fallbackArtist?: string): T {
   const tags = (track?.['tags'] as Tag[] | undefined) ?? [];
   if (!map || !needsSub(tags)) return track;
   const subs = map[fold(artistName(track, fallbackArtist))]?.tags;
-  return subs?.length && artistTagsFit(tags, subs) ? { ...track, tags: [...tags, ...subs] } : track;
+  return subs?.length && artistTagsFit(tags, subs) ? { ...track, tags: mergeTags(tags, subs) } : track;
 }
 
 /** Ask MusicBrainz about one artist (cached a month by the caller's store) and remember the answer. */

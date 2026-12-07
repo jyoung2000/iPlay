@@ -14,7 +14,7 @@ import { albumKeyOf } from './album-key';
 import { fold, matchRecordings } from './identity';
 import { preferExplicitRow } from './explicit-pref';
 import { artistTagsFit, needsSub, tagsFromMusicBrainz } from './infer';
-import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, artistsToAsk, lookupArtistSubs, type ArtistSubsMap } from './artist-subs';
+import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, artistsToAsk, lookupArtistSubs, mergeTags, type ArtistSubsMap } from './artist-subs';
 import { BudgetExceeded, CancelToken, Cancelled, type Http, Meter } from './net';
 import type { SoundCloud } from './soundcloud';
 import type { AppleMusic } from './apple';
@@ -640,7 +640,7 @@ export class Pipeline {
         done.set(k, subs);
       }
       if (subs.length && (bare || artistTagsFit(tags, subs))) {
-        cand['tags'] = bare ? [...subs] : [...tags, ...subs];
+        cand['tags'] = bare ? mergeTags(subs) : mergeTags(tags, subs);
         job.sources['musicbrainz_artist'] = { labeled: Number((job.sources['musicbrainz_artist'] as Dict | undefined)?.['labeled'] ?? 0) + 1 };
       }
     }
