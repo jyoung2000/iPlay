@@ -38,6 +38,7 @@ import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleS
 import { MAX_ARTIST_RUN, rowArtist, runArtist } from './engine/artist-variety';
 import { isNative, phoneWait } from './engine/native-http';
 import { ActiveDiscoveryTicker } from './engine/active-discovery';
+import { SkeletonList } from './Skeleton';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
@@ -159,6 +160,7 @@ export function App() {
   };
   const [seeds, setSeeds] = useState<Track[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [queueRestoring, setQueueRestoring] = useState(true);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
   const savedSettings = useRef<Settings | null>(null);
@@ -397,14 +399,16 @@ export function App() {
               setHeardOnRecord((h) => new Set(subtractCleared(h, clearedKeys(localStorage))));
             }
             setResult((prev) => prev ?? r);
+            setQueueRestoring(false);
             openFill();
           },
-          () => openFill(),
+          () => { setQueueRestoring(false); openFill(); },
         );
       })
       .catch(() => {
         setOffline(true);
         setLoaded(true);
+        setQueueRestoring(false);
       });
   }, []);
 
@@ -2209,7 +2213,13 @@ export function App() {
                   </button>
                 </div>
               )}
-              {result ? (
+              {/* SKELETON-001 / QUEUE-HYDRATE-001: boot only, never hide usable rows for badge hydration. */}
+              {queueRestoring && !result && !visibleSeeds.length ? (
+                <section className="queue__loading" aria-busy="true" aria-labelledby="queue-loading-h">
+                  <h2 className="queue__loading-h" id="queue-loading-h">Now playing queue</h2>
+                  <SkeletonList rows={6} label="Loading now playing queue…" />
+                </section>
+              ) : result ? (
                 <>
                   {!sample && <ListLoadedNote tracks={queueTracks} />}
                   <div className="queue__head">

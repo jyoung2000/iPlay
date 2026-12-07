@@ -262,6 +262,14 @@ body {
 .queue__head > .push {
   margin-left: auto;
 }
+/* QUEUE-HYDRATE-001: the boot skeleton stands where the restored queue will, so its heading keeps
+   the real heading's place and type while the rows load. */
+.queue__loading-h {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin: 0;
+}
 /* LIST-METER-003: the header's actions as one group pinned right (QUEUE-HEAD-001 still holds - the
    action stays on the right, the heading and status on the left). They must share a container:
    as loose siblings the auto margin on .push drove them onto separate wrapped lines, measured 40px

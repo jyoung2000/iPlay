@@ -38,6 +38,8 @@ export const POLL_MS = 3000;
 export interface LocalApi {
   /** What the shell holds for a link: a finished file, or whether a download for it is in flight. */
   local: (url: string) => Promise<{ file: DlFile | null; running: boolean; error?: string | null }>;
+  /** Read-only file facts, at most 100 URLs. Older shells may reject this operation. */
+  localBatch?: (urls: string[]) => Promise<{ items: Record<string, { cached: boolean; kept: boolean }> }>;
   start: (url: string, label: string, background?: boolean) => Promise<unknown>;
   /** STREAM-DL-001: whether the shell serves /stream-audio. Absent: it does not. */
   streams?: () => Promise<boolean>;
@@ -45,6 +47,7 @@ export interface LocalApi {
 
 const shellApi: LocalApi = {
   local: (url) => dl.local(url),
+  localBatch: (urls) => dl.localBatch(urls),
   // 'original' keeps the source bytes (Opus from YouTube Music) — the only format that cannot lose quality.
   start: (url, label, background) => dl.start(url, 'yt-dlp', 'original', label, true, background),
   streams: () => dl.health().then((h) => h.stream === true),
@@ -73,6 +76,56 @@ export class LocalLibrary {
   private polling = false;
   private revalidateCursor = 0;
 
+  // QUEUE-HYDRATE-001: initial file discovery is not periodic eviction revalidation.
+  // Drain new URLs in serial, read-only batches, yielding to the page between replies.
+  private readonly unhydrated = new Set<string>();
+  private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+  private hydrating = false;
+  private batchDisabled = false;
+
+  private scheduleHydration(): void {
+    if (!this.api.localBatch || this.batchDisabled || this.hydrating || this.hydrationTimer !== null ||
+      !this.listeners.size || !this.unhydrated.size) return;
+    this.hydrationTimer = setTimeout(() => {
+      this.hydrationTimer = null;
+      if (!this.listeners.size) return;
+      this.hydrating = true;
+      void this.hydrate().finally(() => {
+        this.hydrating = false;
+        this.scheduleHydration();
+        this.schedule();
+      });
+    }, 0);
+  }
+
+  private async hydrate(): Promise<void> {
+    const urls = [...this.unhydrated].slice(0, 100);
+    for (const url of urls) this.unhydrated.delete(url);
+    const batch = urls.filter(url => this.status(url) === 'unknown' && !this.inFlight.has(url));
+    if (!batch.length) return;
+    const before = new Map(batch.map(url => [url, this.entries.get(url)]));
+    try {
+      const { items } = await this.api.localBatch!(batch);
+      if (!items || typeof items !== 'object') throw new Error('Invalid local-batch response');
+      let changed = false;
+      for (const url of batch) {
+        // An explicit refresh/download wins over this older badge-only answer.
+        if (this.entries.get(url) !== before.get(url) || this.inFlight.has(url)) continue;
+        const answer = items[url];
+        if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
+        this.entries.set(url, { status: answer.cached || answer.kept ? 'ready' : 'missing', error: null });
+        changed = true;
+      }
+      // One publication per batch, not 100 full-queue recalculations.
+      if (changed) for (const listener of [...this.listeners]) listener();
+    } catch {
+      // One failed capability probe per library lifetime; legacy polling remains bounded.
+      // A failed/partial lookup is never evidence that a file is present or absent.
+      this.batchDisabled = true;
+      this.unhydrated.clear();
+    }
+  }
+
   private schedule(): void {
     if (this.timer || this.polling) return;
     const needsPoll = [...this.entries.values()].some(e => e.status === 'running' ||
@@ -98,9 +151,13 @@ export class LocalLibrary {
     }));
   }
 
-  /** Discover held files without starting downloads; the same bounded poller checks them. */
+  /** Discover held files without downloads; periodic revalidation stays at 12 URLs / 3s. */
   observe(urls: readonly string[]): void {
-    for (const url of urls) if (!this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
+    for (const url of urls) if (!this.entries.has(url)) {
+      this.entries.set(url, { status: 'unknown', error: null });
+      if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
+    }
+    this.scheduleHydration();
     this.schedule();
   }
 
@@ -184,6 +241,7 @@ export class LocalLibrary {
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
+    this.scheduleHydration();
     this.schedule();
     return () => this.listeners.delete(fn);
   }
