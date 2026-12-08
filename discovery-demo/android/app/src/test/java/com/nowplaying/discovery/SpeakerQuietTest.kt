@@ -63,4 +63,52 @@ class SpeakerQuietTest {
     assertTrue(SpeakerQuiet.enabled(true))
     assertFalse(SpeakerQuiet.enabled(false))
   }
+
+  /**
+   * SPEAKER-SILENT-001 (owner, 2026-12-08): "give a check box to have the app play music at 0% volume when on
+   * speakers and not connected to headphones, USB c audio, bluetooth audio, or Android auto".
+   */
+  @Test fun theSilenceSwitchPlaysNothingOnThePhonesOwnSpeaker() {
+    assertEquals(0.0, SpeakerQuiet.effective(1.0, speakerOnly = true, carConnected = false, silent = true), 1e-9)
+    assertEquals(0.0, SpeakerQuiet.effective(2.0, speakerOnly = true, carConnected = false, silent = true), 1e-9)
+  }
+
+  /** Off unless the page saved a real `true`: nothing is ever muted by a missing or broken read. */
+  @Test fun aMissingOrBrokenSilenceSwitchReadsAsOff() {
+    assertFalse(SpeakerQuiet.silent(null))
+    assertFalse(SpeakerQuiet.silent("yes"))
+    assertFalse(SpeakerQuiet.silent(false))
+    assertTrue(SpeakerQuiet.silent(true))
+  }
+
+  /** Silence wins over the 95% reduction: the owner asked for nothing, not for 5%. */
+  @Test fun silenceWinsWhenBothSwitchesAreOn() {
+    assertEquals(0.0, SpeakerQuiet.effective(1.0, true, false, enabled = true, silent = true), 1e-9)
+    assertEquals(0.0, SpeakerQuiet.gainFor(enabled = true, silent = true), 1e-9)
+    assertEquals(0.05, SpeakerQuiet.gainFor(enabled = true, silent = false), 1e-9)
+    assertEquals(1.0, SpeakerQuiet.gainFor(enabled = false, silent = false), 1e-9)
+  }
+
+  /** Silence works on its own, with the 95% switch turned off. */
+  @Test fun silenceAppliesEvenWithTheQuietSwitchOff() {
+    assertTrue(SpeakerQuiet.applies(true, carConnected = false, enabled = false, silent = true))
+    assertEquals(0.0, SpeakerQuiet.effective(1.0, true, false, enabled = false, silent = true), 1e-9)
+  }
+
+  /**
+   * Every other way out keeps the level asked for -- headphones, USB-C audio and Bluetooth are all "not speaker
+   * only" (AudioRoute), and the car is its own signal. The owner named all four.
+   */
+  @Test fun silenceNeverTouchesHeadphonesUsbBluetoothOrTheCar() {
+    assertEquals(1.0, SpeakerQuiet.effective(1.0, speakerOnly = false, carConnected = false, silent = true), 1e-9)
+    assertEquals(1.0, SpeakerQuiet.effective(1.0, speakerOnly = true, carConnected = true, silent = true), 1e-9)
+    assertFalse(SpeakerQuiet.applies(false, carConnected = false, silent = true))
+    assertFalse(SpeakerQuiet.applies(true, carConnected = true, silent = true))
+  }
+
+  /** With both switches off the phone's own speaker plays exactly what was asked for. */
+  @Test fun bothSwitchesOffLeavesTheLevelAlone() {
+    assertEquals(1.0, SpeakerQuiet.effective(1.0, true, false, enabled = false, silent = false), 1e-9)
+    assertEquals(1.7, SpeakerQuiet.effective(1.7, true, false, enabled = false, silent = false), 1e-9)
+  }
 }

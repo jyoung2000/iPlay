@@ -1,5 +1,6 @@
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
+import { speakerSilentStore } from './speaker-silent-store';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { Radio } from './Radio';
@@ -2520,6 +2521,7 @@ export function App() {
                 setRunErr(null);
                 volumeStore.reset();
                 speakerQuietStore.reset();
+                speakerSilentStore.reset();
                 const { saveMicId } = await import('./engine/listen/capture');
                 saveMicId('');
                 try { localStorage.removeItem(CUSTOM_KEY); } catch { /* private mode */ }

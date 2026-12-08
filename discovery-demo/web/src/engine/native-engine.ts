@@ -98,7 +98,7 @@ type Command =
   | { op: 'play' }
   | { op: 'pause' }
   | { op: 'seek'; positionMs: number }
-  | { op: 'settings'; eq?: unknown; mix?: number; playThrough?: number; volume?: number; adventurous?: number; mood_queue?: boolean; speakerQuiet?: boolean }
+  | { op: 'settings'; eq?: unknown; mix?: number; playThrough?: number; volume?: number; adventurous?: number; mood_queue?: boolean; speakerQuiet?: boolean; speakerSilent?: boolean }
   | { op: 'ack'; seq: number }
   | { op: 'hello' };
 

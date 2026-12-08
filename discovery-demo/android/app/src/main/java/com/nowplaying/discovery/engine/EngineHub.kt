@@ -116,8 +116,11 @@ object EngineHub {
    *  phone page open obeys it too. On unless the page said a real `false`. Main thread. */
   fun speakerQuietOn(): Boolean = SpeakerQuiet.enabled(settings.opt("speakerQuiet"))
 
+  /** SPEAKER-SILENT-001: the phone's own speaker plays nothing at all. Off unless the page saved a real `true`. */
+  fun speakerSilentOn(): Boolean = SpeakerQuiet.silent(settings.opt("speakerSilent"))
+
   /** What the engine is playing at, against the level the listener asked for. Main thread. */
-  fun effectiveVolume(): Double = SpeakerQuiet.effective(volume(), speakerOnly, carListening, speakerQuietOn())
+  fun effectiveVolume(): Double = SpeakerQuiet.effective(volume(), speakerOnly, carListening, speakerQuietOn(), speakerSilentOn())
 
   private fun applyVolume() {
     val v = effectiveVolume()
@@ -326,6 +329,7 @@ object EngineHub {
     for (k in listOf("eq", "mix", "playThrough", "volume", "adventurous", "mood_queue")) if (cmd.has(k)) settings.put(k, cmd.get(k))
     // SPEAKER-QUIET-002: only a real boolean is kept, so a broken value can never switch the reduction off.
     if (cmd.has("speakerQuiet")) cmd.opt("speakerQuiet").let { if (it is Boolean) settings.put("speakerQuiet", it) else cmd.remove("speakerQuiet") }
+    if (cmd.has("speakerSilent")) cmd.opt("speakerSilent").let { if (it is Boolean) settings.put("speakerSilent", it) else cmd.remove("speakerSilent") }
     NativeLibraryState.recordSettings(settings)
     if (listOf("volume", "eq", "adventurous", "mood_queue").any(cmd::has)) onCarLabels?.let { runCatching { it() } }
   }
@@ -337,7 +341,7 @@ object EngineHub {
     if (s.has("playThrough")) p.setPlayThrough(s.optDouble("playThrough", 95.0).let { if (it.isFinite()) Math.round(it).toInt() else 95 })
     // SPEAKER-QUIET-001: the volume the page sent is the level asked for; the engine is told what may reach the mixer.
     // SPEAKER-QUIET-002: turning the Settings switch changes what may reach it, so it re-applies the level too.
-    if (s.has("volume") || s.has("speakerQuiet")) p.setVolume(effectiveVolume())
+    if (s.has("volume") || s.has("speakerQuiet") || s.has("speakerSilent")) p.setVolume(effectiveVolume())
   }
 
   /** One line per settings change, so a device log shows what the engine was told and when. */
@@ -350,6 +354,7 @@ object EngineHub {
     if (s.has("playThrough")) append(" playThrough=${s.opt("playThrough")}")
     if (s.has("volume")) append(" volume=${s.opt("volume")}")
     if (s.has("speakerQuiet")) append(" speakerQuiet=${s.opt("speakerQuiet")}")
+    if (s.has("speakerSilent")) append(" speakerSilent=${s.opt("speakerSilent")}")
     if (TapOutput.frames > 0) append(" tapFrame=${TapOutput.frames}")
   }
 

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
+import { speakerSilentStore } from './speaker-silent-store';
 import { engineAvailable } from './engine/native-engine';
 import './volume-setting.css';
 
@@ -21,6 +22,7 @@ export function VolumeSetting() {
   const max = useSyncExternalStore(volumeStore.subscribe, volumeStore.max);
   const blocked = useSyncExternalStore(volumeStore.subscribe, volumeStore.blocked);
   const speakerQuiet = useSyncExternalStore(speakerQuietStore.subscribe, speakerQuietStore.on);
+  const speakerSilent = useSyncExternalStore(speakerSilentStore.subscribe, speakerSilentStore.on);
   const phone = engineAvailable();
   const top = Math.round(max * 100);
   const pct = muted ? 0 : Math.min(top, Math.round(level * 100));
@@ -67,8 +69,27 @@ export function VolumeSetting() {
           </label>
           <p className="note" id="speaker-quiet-help">
             When nothing is plugged in or connected, the phone&rsquo;s own speaker plays 95% quieter. Headphones,
-            Bluetooth and Android Auto always play at the volume above. Turn off to play the phone&rsquo;s speaker at
-            that volume too.
+            USB-C audio, Bluetooth and Android Auto always play at the volume above. Turn off to play the
+            phone&rsquo;s speaker at that volume too.
+          </p>
+          {/*
+            SPEAKER-SILENT-001 (owner, 2026-12-08): "give a check box to have the app play music at 0% volume when
+            on speakers and not connected to headphones, USB c audio, bluetooth audio, or Android auto". Off by
+            default, and it wins over the 95% switch above.
+          */}
+          <label className="chk discovery-settings__toggle volset__silent">
+            <input
+              type="checkbox"
+              checked={speakerSilent}
+              aria-describedby="speaker-silent-help"
+              onChange={(e) => speakerSilentStore.set(e.target.checked)}
+            />
+            <span className="box" aria-hidden="true" />
+            <span>Silent on the phone&rsquo;s own speaker</span>
+          </label>
+          <p className="note" id="speaker-silent-help">
+            Plays nothing at all out of the phone&rsquo;s own speaker. Headphones, USB-C audio, Bluetooth and Android
+            Auto still play at the volume above. With this on, the 95% setting above does not apply.
           </p>
         </>
       )}

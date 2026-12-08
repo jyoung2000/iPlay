@@ -97,7 +97,8 @@ describe('the phone speaker switch (SPEAKER-QUIET-002)', () => {
   it('is sent to the Android engine, which applies it at the one master gain', () => {
     const player = src('Player.tsx');
     expect(player).toMatch(/useSyncExternalStore\(speakerQuietStore\.subscribe, speakerQuietStore\.on\)/);
-    expect(player).toMatch(/if \(native\) engineSend\(\{ op: 'settings', speakerQuiet: speakerQuiet \}\);/);
+    // SPEAKER-SILENT-001 sends its switch on the same settings message.
+    expect(player).toMatch(/if \(native\) engineSend\(\{ op: 'settings', speakerQuiet: speakerQuiet, speakerSilent: speakerSilent \}\);/);
     expect(src('engine/native-engine.ts')).toMatch(/speakerQuiet\?: boolean/);
   });
 });

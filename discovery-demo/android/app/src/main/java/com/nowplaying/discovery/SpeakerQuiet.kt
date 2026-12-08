@@ -24,6 +24,14 @@ object SpeakerQuiet {
   /** What is left of the level asked for when only the phone's own speaker is listening. */
   const val GAIN = 1.0 - REDUCTION
 
+  /**
+   * SPEAKER-SILENT-001 (owner, 2026-12-08): *"give a check box to have the app play music at 0% volume when on
+   * speakers and not connected to headphones, USB c audio, bluetooth audio, or Android auto"*. Nothing at all comes
+   * out of the phone's own speaker. It is a second switch beside the 95% one, off unless the listener turns it on,
+   * and it wins when both are on -- silence is what was asked for, not 5%.
+   */
+  const val SILENT_GAIN = 0.0
+
   /** VOLUME-BOOST-001's ceiling, so a reduced level still fits the engine's own clamp. */
   private const val MAX = 2.0
 
@@ -33,13 +41,22 @@ object SpeakerQuiet {
   /** The Settings switch as the engine saved it: on unless it is a real `false` (missing or broken reads as on). */
   fun enabled(saved: Any?): Boolean = saved != false
 
-  /** True when the switch is on, the phone's own speaker is the way out and no car is listening. */
-  fun applies(speakerOnly: Boolean, carConnected: Boolean, enabled: Boolean = true): Boolean =
-    enabled && speakerOnly && !carConnected
+  /** The silence switch as the engine saved it: off unless it is a real `true`, so nothing is muted by surprise. */
+  fun silent(saved: Any?): Boolean = saved == true
+
+  /** What is left of the asked-for level once the switches have had their say. */
+  fun gainFor(enabled: Boolean, silent: Boolean): Double = if (silent) SILENT_GAIN else if (enabled) GAIN else 1.0
+
+  /**
+   * True when either switch is on, the phone's own speaker is the way out and no car is listening. Headphones, USB-C
+   * audio, Bluetooth and Android Auto are all "not speaker only" ([AudioRoute]), so none of them is ever touched.
+   */
+  fun applies(speakerOnly: Boolean, carConnected: Boolean, enabled: Boolean = true, silent: Boolean = false): Boolean =
+    (enabled || silent) && speakerOnly && !carConnected
 
   /** What the engine is told to play at. */
-  fun effective(v: Double, speakerOnly: Boolean, carConnected: Boolean, enabled: Boolean = true): Double {
+  fun effective(v: Double, speakerOnly: Boolean, carConnected: Boolean, enabled: Boolean = true, silent: Boolean = false): Double {
     val want = requested(v)
-    return if (applies(speakerOnly, carConnected, enabled)) want * GAIN else want
+    return if (applies(speakerOnly, carConnected, enabled, silent)) want * gainFor(enabled, silent) else want
   }
 }
