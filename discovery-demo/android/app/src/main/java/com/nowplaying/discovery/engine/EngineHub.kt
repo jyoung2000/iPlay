@@ -13,6 +13,7 @@ import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.Streams
 import com.nowplaying.discovery.CarVolume
 import com.nowplaying.discovery.CarSettings
+import com.nowplaying.discovery.SpeakerQuiet
 import org.json.JSONObject
 
 /**
@@ -77,10 +78,42 @@ object EngineHub {
     val next = CarVolume.next(volume())
     carVolume.carSet(next)
     mergeSettings(JSONObject().put("volume", next))
-    player?.setVolume(next)
+    applyVolume()
     Log.i(TAG, "car volume ${CarVolume.percent(next)}%")
     resendCarVolume()
     return next
+  }
+
+  /* ---------------------------------------------------------------- SPEAKER-QUIET-001
+   * The owner (2026-12-08): "the app on Android plays volume at 95% less volume when no Bluetooth or headphones are
+   * plugged in and not on android auto". The level the listener chose is kept — the car's button and the page's slider
+   * still read it — and only what reaches the mixer is reduced while the phone's own speaker is the way out. */
+  private var speakerOnly = false
+  private var carListening = false
+
+  /** Told by the service when the way out changes: a headset plugged in, a Bluetooth speaker joining, the car arriving. */
+  fun routeChanged(speakerOnly: Boolean) = main.post {
+    if (this.speakerOnly == speakerOnly) return@post
+    this.speakerOnly = speakerOnly
+    Log.i(TAG, if (speakerOnly) "the phone's own speaker is the way out" else "a headset or Bluetooth is the way out")
+    applyVolume()
+  }
+
+  /** Told by the service when Android Auto's own controller connects or goes, so the car never inherits the reduction. */
+  fun carAttached(on: Boolean) = main.post {
+    if (carListening == on) return@post
+    carListening = on
+    Log.i(TAG, if (on) "Android Auto is listening" else "Android Auto has gone")
+    applyVolume()
+  }
+
+  /** What the engine is playing at, against the level the listener asked for. Main thread. */
+  fun effectiveVolume(): Double = SpeakerQuiet.effective(volume(), speakerOnly, carListening)
+
+  private fun applyVolume() {
+    val v = effectiveVolume()
+    player?.setVolume(v)
+    if (v != volume()) Log.i(TAG, "playing at ${CarVolume.percent(v)}% of the ${CarVolume.percent(volume())}% asked for")
   }
 
   private fun resendCarVolume() {
@@ -155,6 +188,8 @@ object EngineHub {
     player = p
     p.page = page
     if (settings.length() > 0) applySettings(p, settings)
+    // SPEAKER-QUIET-001: even with nothing saved, the way out decides what may reach the mixer.
+    applyVolume()
     // NATIVE-COLD-STATE-001: a cold start (no page list yet) carries on the saved queue, paused.
     if (MediaHub.state.queue.isEmpty()) NativeLibraryState.nativeState()?.let { runCatching { p.restoreNativeState(it) } }
     p.observer = { json -> nativeChanged(p, json) }
@@ -289,7 +324,8 @@ object EngineHub {
     if (s.has("eq")) p.setEq(EqJson.parse(s.optJSONObject("eq")))
     if (s.has("mix")) p.setMix(s.optDouble("mix", 0.0).let { if (it.isFinite()) Math.round(it).toInt() else 0 })
     if (s.has("playThrough")) p.setPlayThrough(s.optDouble("playThrough", 95.0).let { if (it.isFinite()) Math.round(it).toInt() else 95 })
-    if (s.has("volume")) p.setVolume(s.optDouble("volume", 1.0).let { if (it.isFinite()) it else 1.0 })
+    // SPEAKER-QUIET-001: the volume the page sent is the level asked for; the engine is told what may reach the mixer.
+    if (s.has("volume")) p.setVolume(effectiveVolume())
   }
 
   /** One line per settings change, so a device log shows what the engine was told and when. */

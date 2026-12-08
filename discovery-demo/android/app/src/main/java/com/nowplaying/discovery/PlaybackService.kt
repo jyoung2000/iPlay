@@ -263,6 +263,8 @@ class PlaybackService : MediaLibraryService() {
   private val catalogStart = CatalogStartGate()
   // CAR-WARM-001: the car binds before the posted engine start restores the queue, so the warm retries until it lands.
   private val carWarm = CarWarmGate()
+  /** SPEAKER-QUIET-001: watches for a headset, a Bluetooth speaker or the car taking over the sound. */
+  private var routeWatcher: AudioRoute.Watcher? = null
   private val warmForCar = object : Runnable {
     override fun run() {
       if (player.warmRestored()) carWarm.warmed()
@@ -311,6 +313,9 @@ class PlaybackService : MediaLibraryService() {
       // SC-STREAM-001: SoundCloud songs stream from their HLS pieces instead of waiting for the download.
       scStream = { page -> ScHls.open(this, page).let { opened -> runCatching { ScHlsSource(this, page, opened) }.onFailure { opened.close() }.getOrThrow() } },
     )
+    // SPEAKER-QUIET-001 (owner, 2026-12-08): the phone's own speaker plays 95% less; a headset, Bluetooth or the car
+    // is untouched. Watched from here, so the level follows the way out even with the phone page never opened.
+    routeWatcher = AudioRoute.Watcher.of(this, mainHandler) { speakerOnly -> EngineHub.routeChanged(speakerOnly) }?.also { it.start() }
     MediaHub.addListener(libraryListener)
     val open = PendingIntent.getActivity(
       this,
@@ -361,6 +366,8 @@ class PlaybackService : MediaLibraryService() {
 
   override fun onDestroy() {
     catalogStart.destroy()
+    routeWatcher?.stop()
+    routeWatcher = null
     mainHandler.removeCallbacks(startCatalog)
     WebViewWarmup.cancel(startCatalogWeb)
     RadioCatalog.removeListener(radioListener)
@@ -1082,6 +1089,8 @@ class PlaybackService : MediaLibraryService() {
 
   private inner class LibraryCallback : MediaLibrarySession.Callback {
     override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+      // SPEAKER-QUIET-001: the car is the louder surface; the phone's reduced level is for the phone's own speaker.
+      if (controller.packageName == CarInstall.ANDROID_AUTO) EngineHub.carAttached(true)
       // CAR-WARM-001: the car opening this app starts the first song loading on the phone, silently and still paused.
       if (controller.packageName == CarInstall.ANDROID_AUTO && carWarm.carConnected()) mainHandler.post(warmForCar)
       return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -1090,6 +1099,11 @@ class PlaybackService : MediaLibraryService() {
         )
         .setMediaButtonPreferences(carButtons())
         .build()
+    }
+
+    /** SPEAKER-QUIET-001: the car's controller going means the phone is on its own again. */
+    override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+      if (controller.packageName == CarInstall.ANDROID_AUTO) EngineHub.carAttached(false)
     }
 
     /** CAR-SCRUB-001: the car's and the steering wheel's Next/Previous keys; a hold scrubs at twice real time. */

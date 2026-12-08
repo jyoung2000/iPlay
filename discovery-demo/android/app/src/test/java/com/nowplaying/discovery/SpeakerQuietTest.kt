@@ -1,0 +1,48 @@
+package com.nowplaying.discovery
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * SPEAKER-QUIET-001 (owner, 2026-12-08): "ensure the app on Android plays volume at 95% less volume when no Bluetooth
+ * or headphones are plugged in and not on android auto". The phone speaking for itself is 95% quieter; anything wired
+ * or wireless, and the car, play at the level the listener asked for.
+ */
+class SpeakerQuietTest {
+  @Test fun thePhonesOwnSpeakerPlays95PercentQuieter() {
+    assertEquals(0.05, SpeakerQuiet.effective(1.0, speakerOnly = true, carConnected = false), 1e-9)
+    assertEquals(0.10, SpeakerQuiet.effective(2.0, true, false), 1e-9)
+    assertEquals(0.035, SpeakerQuiet.effective(0.7, true, false), 1e-9)
+  }
+
+  @Test fun headphonesAndBluetoothPlayAtTheLevelAsked() {
+    assertEquals(1.0, SpeakerQuiet.effective(1.0, speakerOnly = false, carConnected = false), 1e-9)
+    assertEquals(1.75, SpeakerQuiet.effective(1.75, false, false), 1e-9)
+  }
+
+  @Test fun androidAutoPlaysAtTheLevelAskedEvenIfTheSpeakerIsTheWayOut() {
+    assertEquals(1.5, SpeakerQuiet.effective(1.5, true, carConnected = true), 1e-9)
+    assertTrue(SpeakerQuiet.applies(true, carConnected = false))
+    assertFalse(SpeakerQuiet.applies(true, carConnected = true))
+    assertFalse(SpeakerQuiet.applies(false, carConnected = false))
+  }
+
+  @Test fun silenceStaysSilentAndTheLevelIsStillClamped() {
+    assertEquals(0.0, SpeakerQuiet.effective(0.0, true, false), 1e-9)
+    assertEquals(0.1, SpeakerQuiet.effective(3.0, true, false), 1e-9)
+    assertEquals(2.0, SpeakerQuiet.effective(3.0, false, false), 1e-9)
+  }
+
+  @Test fun aBrokenNumberReadsAsOneHundredPercent() {
+    assertEquals(0.05, SpeakerQuiet.effective(Double.NaN, true, false), 1e-9)
+    assertEquals(0.05, SpeakerQuiet.effective(Double.NEGATIVE_INFINITY, true, false), 1e-9)
+    assertEquals(1.0, SpeakerQuiet.effective(Double.NaN, false, false), 1e-9)
+  }
+
+  @Test fun theReductionIsTheOwners95Percent() {
+    assertEquals(0.95, SpeakerQuiet.REDUCTION, 1e-9)
+    assertEquals(0.05, SpeakerQuiet.GAIN, 1e-9)
+  }
+}
