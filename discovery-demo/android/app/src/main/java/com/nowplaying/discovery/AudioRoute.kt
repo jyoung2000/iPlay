@@ -12,14 +12,14 @@ import android.os.Handler
  *
  * "Connected" is the honest test for this phone: an output device that is not the phone's own speaker or earpiece is
  * only listed while it is really attached, so a paired-but-away Bluetooth car keeps the reduction. Android Auto is a
- * separate signal from the session ([EngineHub.carConnected]): the car's own controller connecting is what says a
- * driver is listening, and the owner asked for the reduction *not* to apply there.
+ * separate signal ([CarProjection]): the car's own projection connection is what says a driver is listening, and the
+ * owner asked for the reduction *not* to apply there.
  */
 internal object AudioRoute {
   /**
    * Every way out that is not the phone speaking for itself. The numbers the API does not expose below this project's
-   * minimum (BLE speakers, HDMI eARC) are written as their documented values, which is what the framework constants
-   * hold anyway.
+   * minimum (BLE headsets/speakers, HDMI eARC, BLE broadcast) are written as their documented values, which is what the
+   * framework constants hold anyway.
    */
   private val AWAY = setOf(
     AudioDeviceInfo.TYPE_WIRED_HEADSET,      // 3
@@ -39,15 +39,33 @@ internal object AudioRoute {
     26,                                      // AudioDeviceInfo.TYPE_BLE_HEADSET
     27,                                      // AudioDeviceInfo.TYPE_BLE_SPEAKER
     29,                                      // AudioDeviceInfo.TYPE_HDMI_EARC
+    30,                                      // AudioDeviceInfo.TYPE_BLE_BROADCAST: LE audio announced by a speaker or car
   )
+
+  /**
+   * What to assume when the audio service cannot be asked or the read throws. A failed read must not un-quiet the
+   * phone's own speaker, so the default is the reduction: speaker-only.
+   */
+  const val FAILURE_SPEAKER_ONLY = true
+
+  /** True when [type] is anything but the phone speaking for itself. Pure, so the set is testable on the JVM. */
+  fun isAway(type: Int): Boolean = type in AWAY
 
   /** True when nothing but the phone's own speaker or earpiece is attached. */
   fun speakerOnly(am: AudioManager): Boolean =
-    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in AWAY }
+    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { isAway(it.type) }
+
+  /**
+   * [read]'s answer, or [FAILURE_SPEAKER_ONLY] when it throws. Kept pure so the failure default is a tested decision
+   * rather than a device-only one.
+   */
+  fun reduceOnFailure(read: () -> Boolean): Boolean = runCatching(read).getOrDefault(FAILURE_SPEAKER_ONLY)
 
   /**
    * Calls [onChanged] with the current answer and again whenever a device comes or goes. The callback runs on the main
-   * thread: it only re-reads the level, so it is a cheap, synchronous decision.
+   * thread: it only re-reads the level, so it is a cheap, synchronous decision. [stop] both unregisters the callback
+   * and marks the watcher inactive, so a report that was already posted when the stop arrived is dropped rather than
+   * waking the level after the service is gone.
    */
   class Watcher(
     private val manager: AudioManager,
@@ -59,16 +77,24 @@ internal object AudioRoute {
       override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = report()
     }
 
+    /** False once [stop] has run; every delivery checks it, so a change racing the stop is dropped. */
+    @Volatile private var active = false
+
     fun start() {
+      if (active) return
+      active = true
       manager.registerAudioDeviceCallback(callback, handler)
       report()
     }
 
-    fun stop() = manager.unregisterAudioDeviceCallback(callback)
+    fun stop() {
+      active = false
+      manager.unregisterAudioDeviceCallback(callback)
+    }
 
     private fun report() {
-      val only = runCatching { speakerOnly(manager) }.getOrElse { false }
-      handler.post { onChanged(only) }
+      val only = reduceOnFailure { speakerOnly(manager) }
+      handler.post { if (active) onChanged(only) }
     }
 
     companion object {

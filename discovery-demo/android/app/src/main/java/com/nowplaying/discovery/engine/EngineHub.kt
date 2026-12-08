@@ -88,7 +88,12 @@ object EngineHub {
    * The owner (2026-12-08): "the app on Android plays volume at 95% less volume when no Bluetooth or headphones are
    * plugged in and not on android auto". The level the listener chose is kept — the car's button and the page's slider
    * still read it — and only what reaches the mixer is reduced while the phone's own speaker is the way out. */
-  private var speakerOnly = false
+  /* "Reduced until told otherwise": the service reports the way out on start and on every device change, but a car
+   * can start playback in the same breath as the service (autoplay) — a first moment at full volume on a phone
+   * sitting on a desk is exactly what the owner asked to avoid. So a cold start reduces, and the first report
+   * raises it again if a headset or Bluetooth is really attached. The same default covers a device whose audio
+   * service never answers, which is the answer [AudioRoute] gives in that case too. */
+  private var speakerOnly = true
   private var carListening = false
 
   /** Told by the service when the way out changes: a headset plugged in, a Bluetooth speaker joining, the car arriving. */

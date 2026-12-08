@@ -46,8 +46,8 @@ android {
     applicationId = "com.nowplaying.discovery"
     minSdk = 26
     targetSdk = 35
-    versionCode = 141
-    versionName = "0.20.78"
+    versionCode = 142
+    versionName = "0.20.79"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // The universal APK keeps x86_64 for emulators. An optional phone-only release removes those
     // native libraries without removing offline models or changing signing/version metadata.
@@ -115,6 +115,10 @@ dependencies {
   implementation("androidx.media3:media3-session:1.9.3")
   implementation("androidx.media3:media3-common:1.9.3")
   implementation("androidx.media3:media3-exoplayer:1.9.3")
+  // SPEAKER-QUIET-001: the Car App Library's CarConnection is the official signal for a real Android
+  // Auto projection (CONNECTION_TYPE_PROJECTION), so a gearhead MediaSession controller browsing on the
+  // phone is not mistaken for a car head unit.
+  implementation("androidx.car.app:app:1.4.0")
   testImplementation("junit:junit:4.13.2")
   // android.jar's org.json is a stub on the JVM; the engine's JSON (EqJsonTest) needs the real one.
   testImplementation("org.json:json:20240303")
