@@ -37,6 +37,7 @@ vi.mock('./api', async orig => {
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn().mockResolvedValue({ state: {}, taste: null }), last: vi.fn(),
     playlists: vi.fn(), saved: vi.fn(), impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    queueAdd: vi.fn(),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
 });
@@ -62,6 +63,12 @@ beforeEach(() => {
   localStorage.setItem('airwave.shuffle', 'on'); localStorage.setItem('airwave.repeat', 'off');
   vi.spyOn(Math, 'random').mockReturnValue(0);
   vi.mocked(api.last).mockResolvedValue({ items: rows, count: tracks.length, asked: tracks.length, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult);
+  vi.mocked(api.queueAdd).mockImplementation(async (item, after) => {
+    const rest = rows.filter((r) => r.track.key !== item.track.key);
+    const index = after ? rest.findIndex((r) => r.track.key === after) : -1;
+    const items = [...rest.slice(0, index + 1), item, ...rest.slice(index + 1)];
+    return { items, count: items.length, asked: items.length, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult;
+  });
   vi.mocked(api.playlists).mockResolvedValue({ lists } as never);
   vi.mocked(api.saved).mockResolvedValue({ items: tracks.map(track => ({ track })) } as never);
 });
@@ -117,9 +124,10 @@ describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song',
     click('Saved p as queue');
     await waitFor(() => expect(current()).toBe('b'));
   });
-  it('then moves on only to loaded songs, each once', () => {
+  it('then moves on only to loaded songs, each once', async () => {
     shell.ready.add('c'); shell.ready.add('d');
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); await screen.findByRole('button', { name: 'Queue a' });
+    click('Open artist'); click('Artist play all');
     expect(current()).toBe('c');
     click('Fixture Next'); expect(current()).toBe('d');
     // Automatic advance stops at the end of the loaded songs, but an explicit Next opens a new round (owner 2026-11-28).

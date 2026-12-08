@@ -15,18 +15,19 @@ authored in this session by `gpt-6-astra-900k` in the slot the twin convention g
 unreachable from this runtime; both reconnaissance passes ran on `deepseek-v4.1-flash` because the runtime exposes no
 model pin). Every file:line below was re-verified against the tree before being written here.
 
-**Status:** design only. Nothing here is built or tested yet; no rule below has a passing test.
+**Status:** ONE-QUEUE-001 and QUEUE-PLUS-001 are implemented and tested on the local `fix/discover-queue-add-play` branch (not published). The starred-artist preload lane, press-to-sound targets and page-less car add rules below remain design proposals, not verified features. The owner's later rule supersedes the album clauses below: **playing from an album or saved playlist keeps that ordered context**, while playing from search, artist pages, radio songs or All saved joins Discover.
 
 ---
 
 ## Where both agreed — this is the spec
 
-**One queue.** There is a single now-playing queue: what the listener hears, what the skip buttons walk, what the
-preloader loads, what the car sees, and what a tap edits. A song played from search, an artist page or an album page
-**joins that queue at the top** — directly after the song playing, or first when nothing plays — and plays from there.
-Today that is the `+` button's action alone (`queueNext` → `insertAfter`, `App.tsx:1187-1196`,
-`engine/queue-context.ts:74-80`); a plain tap instead replaces the queue via `playingContext = '@search'`
-(`App.tsx:1977-1978, 854-856`).
+**One Discover queue for ordinary picks.** A song played from search, an artist page, radio identification or All saved
+joins the persisted Discover queue **at the top** and plays there; its preloaded rows remain behind it. `+` adds without
+playing, directly after the current song (or at the top if nothing plays), and successive presses keep tap order. An
+album or saved-playlist Play stays in its own ordered context. If a saved playlist had temporarily replaced Discover as
+the queue, an ordinary search/artist pick restores the earlier Discover queue before joining it. Shuffle, listening mood
+and readiness can deliberately move the next playable row; manually added rows retain their order. The older
+`SEARCH_CONTEXT` remains for album order, not for ordinary search playback.
 
 **Preload the listener's stars.** The active algorithm's starred artists already drive discovery
 (`favArtistsStore`, ARTIST-FAV-001; `local-api.ts:1938-1945, 2765-2770`) but never reach the preload feed
@@ -63,10 +64,10 @@ claimed until it is measured; the in-repo precedent figures are 4,624 ms / 622 m
 
 | ID | Rule |
 | --- | --- |
-| **ONE-QUEUE-001** | A song played from search, an artist page or an album page joins the single now-playing queue at the top (after the song playing, or first) and plays there. Those screens no longer set a queue scope of their own. |
-| **ONE-QUEUE-002** | "Play songs by &lt;artist&gt;" and an album's Play all enqueue that list after the current song (bounded), then play its first row; the block is leaveable with Next. |
-| **ONE-QUEUE-003** | A saved list keeps its own order as the queue (PLAYLIST-QUEUE-001) — a deliberate exception, pinned by its tests. |
-| **ONE-QUEUE-004** | Every queue row records its provenance (`added`, `seed`, saved-list id) so the queue can explain itself without screen scopes. |
+| **ONE-QUEUE-001** | Play from search, artist pages, radio songs or All saved moves that song to the top of the persisted Discover queue (without duplicating it), starts it, and leaves the preloaded tail available for Next. |
+| **ONE-QUEUE-002** | "Play songs by &lt;artist&gt;" chooses one song from the artist page and joins Discover with it; an album's Play all keeps album order in its own playback context. |
+| **ONE-QUEUE-003** | Album and saved-playlist playback keep their own order. An ordinary Play from search while a saved list is serving as the queue restores the previous Discover queue before adding that chosen song. |
+| **ONE-QUEUE-004** | A queue row moved or inserted by hand is marked `added`, stays pinned during mood moves, and is not duplicated; richer provenance remains future work. |
 | **PRELOAD-FAV-001** | The preload feed includes the active algorithm's starred artists' top songs via `api.artistSongs`: 2 per artist, ≤12 artists, ≤24 songs, round-robin. |
 | **PRELOAD-FAV-002** | The lane is ordered after the song playing and the visible Up Next and before the rest of the queue; the GB cap and a paused metered allowance still win. |
 | **PRELOAD-FAV-003** | Per-artist answers are cached keyed by artist (7 days, `fullSong`-style), so an algorithm switch re-selects the lane without re-downloading it. |
@@ -84,9 +85,10 @@ claimed until it is measured; the in-repo precedent figures are 4,624 ms / 622 m
 
 | Rule | Test |
 | --- | --- |
-| ONE-QUEUE-001/004 | new `queue-one.test.tsx` (a search tap and an artist tap each grow the queue by exactly 1, keep `activeItems`' preloaded rows, and leave the scope alone); rewrite `search-add.test.tsx`, `engine/search-queue.test.ts` |
-| ONE-QUEUE-002 | `queue-one.test.tsx` (Play all appends the list's first N after the current song) |
-| ONE-QUEUE-003 | existing `playlist-queue.integration.test.ts`, `saved-list-queue.test.tsx` must keep passing untouched |
+| ONE-QUEUE-001/004 | `queue-one.test.tsx` (Play versus +, top placement, rapid adds in tap order, restored playlist-backed queue, album/saved-list exceptions); `shuffle-round.test.tsx` and `shuffle-start.test.tsx` (Next and loaded-only shuffle); `engine/playlist-queue.integration.test.ts` (persisted move/rank) |
+| ONE-QUEUE-002 | `shuffle-start.test.tsx` (artist Play all starts one chosen song); `queue-one.test.tsx` (album Play stays scoped) |
+| ONE-QUEUE-003 | `queue-one.test.tsx`, `playlist-queue.integration.test.ts`, `saved-list-queue.test.tsx` |
+| QUEUE-PLUS-001 | `queue-one.test.tsx`, `search-add.test.tsx`, `play-progress-ui.test.tsx`, `engine/search-queue.test.ts` |
 | preload feed | `engine/queue-context.test.ts` (order: current → Up Next → fav lane → queue), `engine/open-fill.test.ts` |
 | PRELOAD-FAV-001..004 | new `engine/preload-fav.test.ts` (cap, round-robin, cache-key by artist, allowance deferral, the settings roundtrip) |
 | FAST-SOUND-001..005 | `engine/full-song-chain.test.ts` (press budget, preview first), `next-dry-fetchable.test.tsx`, a new `press-sound.test.tsx`, and the disclosure assertion |
@@ -100,8 +102,8 @@ claimed until it is measured; the in-repo precedent figures are 4,624 ms / 622 m
 | A1 | Press → first sound on a held file ≤400 ms (median of 5) |
 | A2 | Press → first sound on a starred artist's row ≤1.5 s with the lane, ≤3 s without |
 | A3 | Press → first sound on a cold search hit with a preview ≤3 s |
-| A4 | A search/artist tap changes the queue scope not at all and grows the queue by exactly 1 |
-| A5 | After A4 the 100 preloaded rows are still in `activeItems` |
+| A4 | A search/artist Play joins Discover at the top and starts that song; it inserts one or moves an existing row, never duplicates it. Album/saved-playlist Play remains scoped. |
+| A5 | The preloaded Discover rows remain behind a newly played song; two rapid `+` presses remain in tap order, including in persisted storage. |
 | A6 | The fav lane requests ≤24 songs, ≤2 per artist, and the queue's own next song still outranks them |
 | A7 | Car, page live: Find similar grows the queue and the next press plays one of the new songs |
 | A8 | A paused allowance ⇒ the fav lane defers and requests nothing |

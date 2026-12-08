@@ -62,7 +62,7 @@ describe('the Saved page list switcher (PLAYLISTS-001)', () => {
 
   it('passes the list a play came from, so the engine applies that list’s rule', () => {
     expect(view).toMatch(/onPreview\(track, current\?\.id\)/);
-    expect(app).toMatch(/playingListRef\.current = listId \?\? null;/);
+    expect(app).toMatch(/const playFromSaved = \(t: Track, listId\?: string\) => \{[\s\S]*?if \(!listId\) \{[\s\S]*?playingListRef\.current = null;[\s\S]*?return;[\s\S]*?playingListRef\.current = listId;/);
     expect(app).toMatch(/list_id: playingListRef\.current \?\? undefined/);
     // Playing from the queue must drop the list, or the queue would inherit its stricter rule.
     expect(app).toMatch(/playingListRef\.current = null;/);

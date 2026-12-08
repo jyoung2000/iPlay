@@ -1,0 +1,208 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { App } from './App';
+import { api, type RecItem, type RecResult, type Track } from './api';
+import { playbackRows } from './engine/queue-context';
+
+// ONE-QUEUE-001 / QUEUE-PLUS-001: real App handlers, mocked persistence only.
+vi.mock('./api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./api')>();
+  return { ...actual, api: { ...actual.api,
+    seeds: vi.fn().mockResolvedValue({ seeds: [] }),
+    putSeeds: vi.fn().mockResolvedValue({ seeds: [] }),
+    settings: vi.fn().mockResolvedValue(null),
+    feedbackState: vi.fn().mockResolvedValue({ state: {} }),
+    feedback: vi.fn().mockResolvedValue({ ok: true }), playlistEdit: vi.fn(),
+    playlists: vi.fn().mockResolvedValue({ lists: [] }),
+    last: vi.fn(), queueAdd: vi.fn(), restoreQueue: vi.fn(), search: vi.fn(), saved: vi.fn(), album: vi.fn(),
+    searchAlbums: vi.fn().mockResolvedValue({ albums: [] }),
+    searchArtists: vi.fn().mockResolvedValue({ artists: [] }),
+    searchLyrics: vi.fn().mockResolvedValue({ results: [] }),
+    impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    health: vi.fn(() => new Promise(() => {})),
+    status: vi.fn(() => new Promise(() => {})),
+  } };
+});
+
+const song = (key: string): Track => ({
+  key, title: `Song ${key}`, artist: 'Test artist', artists: ['Test artist'],
+  provider: 'ytmusic', platform_id: key, duration: 180, url: `https://music.youtube.com/watch?v=${key}`,
+} as Track);
+const base = [song('queued-a'), song('queued-b')];
+const chosen = song('found');
+const row = (track: Track): RecItem => playbackRows([track])[0]!;
+const result = (tracks: Track[]): RecResult => ({
+  items: tracks.map((track, index) => ({ ...row(track), rank: index + 1 })),
+  count: tracks.length, asked: tracks.length, phase: 'final', sources: {}, transfer: {},
+} as unknown as RecResult);
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.clearAllMocks();
+  vi.mocked(api.seeds).mockResolvedValue({ seeds: [] });
+  vi.mocked(api.saved).mockResolvedValue({ items: [] });
+  vi.mocked(api.playlists).mockResolvedValue({ lists: [] });
+  vi.mocked(api.playlistEdit).mockResolvedValue({ lists: [] } as never);
+  vi.mocked(api.last).mockResolvedValue(result(base));
+  vi.mocked(api.restoreQueue).mockResolvedValue({ seeds: [], playlist: null, can_restore: false } as never);
+  vi.mocked(api.queueAdd).mockResolvedValue(result([chosen, ...base]));
+  vi.mocked(api.search).mockResolvedValue({ query: 'chosen', results: [chosen], sources: {}, ms: 1 } as never);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function findSong() {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+  render(<App />);
+  await within(await screen.findByRole('list', { name: 'Now playing queue' })).findByText('Song queued-a');
+  const box = await screen.findByRole('searchbox');
+  fireEvent.change(box, { target: { value: 'chosen' } });
+  fireEvent.submit(box.closest('form')!);
+  return screen.findByRole('button', { name: 'Play Song found' });
+}
+
+describe('a found song joins the existing Discover queue', () => {
+  it('Play adds the chosen song, then starts that song without replacing preloaded rows', async () => {
+    const play = await findSong();
+    fireEvent.click(play);
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(chosen.key);
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    await waitFor(() => expect(queue.textContent).toContain(chosen.title));
+    expect(queue.textContent).toContain(base[0]!.title);
+    expect(queue.textContent).toContain(base[1]!.title);
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(chosen.title)).toBeTruthy());
+  });
+
+  it('Play from search puts the chosen song at the top even when another queue song is playing', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    const queue = await screen.findByRole('list', { name: 'Now playing queue' });
+    fireEvent.click(within(queue).getAllByRole('button', { name: 'Play Song queued-a' }).at(-1)!);
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'chosen' } });
+    fireEvent.submit(box.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+    expect([...queue.querySelectorAll('li.rec')].map((li) => li.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Song found')]));
+    const titles = [...queue.querySelectorAll('li.rec .rec__title')].map((el) => el.textContent);
+    expect(titles.slice(0, 3)).toEqual(['Song found', 'Song queued-a', 'Song queued-b']);
+  });
+
+  it('two quick Add presses preserve tap order and serialize their persisted writes', async () => {
+    const later = song('later');
+    vi.mocked(api.search).mockResolvedValue({ query: 'chosen', results: [chosen, later], sources: {}, ms: 1 } as never);
+    let finishFirst!: (r: RecResult) => void;
+    vi.mocked(api.queueAdd).mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    await findSong();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Song found to Now playing queue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Song later to Now playing queue' }));
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    const titles = () => [...queue.querySelectorAll('li.rec .rec__title')].map((el) => el.textContent);
+    expect(titles().slice(0, 4)).toEqual(['Song found', 'Song later', 'Song queued-a', 'Song queued-b']);
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    finishFirst(result([chosen, ...base]));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.queueAdd).mock.calls[1]![1]).toBe(chosen.key);
+  });
+
+  it('Add to queue inserts the chosen song without starting playback and keeps the existing rows', async () => {
+    await findSong();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Song found to Now playing queue' }));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    await waitFor(() => expect(queue.textContent).toContain(chosen.title));
+    expect(queue.textContent).toContain(base[0]!.title);
+    expect(queue.textContent).toContain(base[1]!.title);
+    expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).toBeNull();
+  });
+
+  it('a failed Add reports the error and restores the queue without a false starting song', async () => {
+    vi.mocked(api.queueAdd).mockRejectedValueOnce(new Error('offline'));
+    await findSong();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Song found to Now playing queue' }));
+    await screen.findByText(/Could not add that: offline/);
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Now playing queue', hidden: true }).textContent).not.toContain(chosen.title));
+    expect(api.putSeeds).not.toHaveBeenCalled();
+  });
+
+  it('Play from search leaves a playlist-backed queue and joins the previous Discover queue in order', async () => {
+    const listSeed = song('list-seed');
+    vi.mocked(api.seeds).mockResolvedValue({ seeds: [listSeed], playlist: { id: 'L1', name: 'Late night' }, can_restore: true } as never);
+    vi.mocked(api.last).mockResolvedValue(result(base));
+    await findSong();
+    fireEvent.click(screen.getByRole('button', { name: 'Play Song found' }));
+    await waitFor(() => expect(api.restoreQueue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.restoreQueue).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.queueAdd).mock.invocationCallOrder[0]!);
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    await waitFor(() => expect([...queue.querySelectorAll('li.rec .rec__title')].map((x) => x.textContent).slice(0, 3)).toEqual([
+      'Song found', 'Song queued-a', 'Song queued-b',
+    ]));
+    expect(queue.textContent).not.toContain(listSeed.title);
+  });
+
+  it('All saved is not a playlist: Play adds the song to Discover', async () => {
+    vi.mocked(api.saved).mockResolvedValue({ items: [{ track: chosen, ts: 1 }] } as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(chosen.key);
+  });
+
+  it('Play from an album keeps album order and never inserts it into Discover', async () => {
+    const albumTrack = { ...chosen, album: 'Test Release' };
+    const nextTrack = { ...song('album-second'), album: 'Test Release' };
+    vi.mocked(api.search).mockResolvedValue({ query: 'chosen', results: [albumTrack], sources: {}, ms: 1 } as never);
+    vi.mocked(api.album).mockResolvedValue({ album: {
+      id: 'release-1', title: 'Test Release', artist: 'Test artist', kind: 'album', provider: 'ytmusic',
+      tracks: [albumTrack, nextTrack], artwork: null, duration: 360, year: 2025,
+    } } as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'chosen' } });
+    fireEvent.submit(box.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the album Test Release' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play album' }));
+    expect(api.queueAdd).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(chosen.title)).toBeTruthy();
+  });
+
+  it('Play from a saved playlist stays in that playlist rather than adding to Discover', async () => {
+    const list = { id: 'L1', name: 'Late night', count: 1, unplayed: 1, items: [{ key: chosen.key, track: chosen, played: false }] };
+    vi.mocked(api.saved).mockResolvedValue({ items: [{ track: chosen, ts: 1 }] } as never);
+    vi.mocked(api.playlists).mockResolvedValue({ lists: [list] } as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Late night/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
+    expect(api.queueAdd).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(chosen.title)).toBeTruthy();
+  });
+
+  it('Add while playing a saved playlist edits that playlist rather than Discover', async () => {
+    const list = { id: 'L1', name: 'Late night', count: 1, unplayed: 1, items: [{ key: chosen.key, track: chosen, played: false }] };
+    const later = song('later');
+    vi.mocked(api.saved).mockResolvedValue({ items: [{ track: chosen, ts: 1 }] } as never);
+    vi.mocked(api.playlists).mockResolvedValue({ lists: [list] } as never);
+    vi.mocked(api.playlistEdit).mockResolvedValue({ lists: [list] } as never);
+    vi.mocked(api.search).mockResolvedValue({ query: 'later', results: [later], sources: {}, ms: 1 } as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Late night/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'later' } });
+    fireEvent.submit(box.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Song later to “Late night”' }));
+    await waitFor(() => expect(api.playlistEdit).toHaveBeenCalledWith('add', { ids: ['L1'], key: later.key }));
+    expect(api.queueAdd).not.toHaveBeenCalled();
+  });
+});

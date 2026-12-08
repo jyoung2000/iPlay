@@ -24,6 +24,7 @@ vi.mock('./api', async orig => {
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn().mockResolvedValue({ state: {}, taste: null }), last: vi.fn(),
     playlists: vi.fn(), saved: vi.fn(), impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    queueAdd: vi.fn(),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
 });
@@ -54,20 +55,30 @@ beforeEach(() => {
   localStorage.setItem('airwave.shuffle', 'on'); localStorage.setItem('airwave.repeat', 'all');
   vi.spyOn(Math, 'random').mockReturnValue(0);
   vi.mocked(api.last).mockResolvedValue({ items: rows, count: tracks.length, asked: tracks.length, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult);
+  vi.mocked(api.queueAdd).mockImplementation(async (item, after) => {
+    const rest = rows.filter((r) => r.track.key !== item.track.key);
+    const index = after ? rest.findIndex((r) => r.track.key === after) : -1;
+    const items = [...rest.slice(0, index + 1), item, ...rest.slice(index + 1)];
+    return { items, count: items.length, asked: items.length, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult;
+  });
   vi.mocked(api.playlists).mockResolvedValue({ lists } as never);
   vi.mocked(api.saved).mockResolvedValue({ items: tracks.map(track => ({ track })) } as never);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
-  it('does not shuffle to an unready search hit inside an installed shell', () => {
+  it('does not shuffle to an unready song after a search pick joins Discover', async () => {
     shell.on = true; ['a', 'c', 'd'].forEach(k => shell.ready.add(k));
-    render(<App />); click('Search a'); click('Fixture Next'); expect(current()).toBe('c');
-    click('Fixture Next'); expect(current()).toBe('d');
+    render(<App />); await screen.findByRole('button', { name: 'Queue a' });
+    click('Search a'); click('Fixture Next');
+    const first = current();
+    expect(['c', 'd']).toContain(first);
+    click('Fixture Next'); expect(current()).toBe(first === 'c' ? 'd' : 'c');
   });
-  it('keeps ordinary sequential search Next available to fetch its selected full song', () => {
+  it('keeps ordinary sequential Discover Next available to fetch a song after a search pick', async () => {
     shell.on = true; shell.ready.add('a'); localStorage.setItem('airwave.shuffle', 'off');
-    render(<App />); click('Search a'); click('Fixture Next'); expect(current()).toBe('b');
+    render(<App />); await screen.findByRole('button', { name: 'Queue a' });
+    click('Search a'); click('Fixture Next'); expect(current()).toBe('b');
   });
   it('does not forget a played song when the current saved row is tapped again', async () => {
     await savedStart(); click('Fixture Next'); expect(current()).toBe('b');
@@ -75,10 +86,13 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
     click('Fixture Next'); expect(current()).toBe('c');
     click('Fixture Next'); expect(current()).toBe('d');
   });
-  it('does not forget played search-list songs on another tap in that same list', async () => {
-    render(<App />); click('Search a'); click('Fixture Next'); expect(current()).toBe('b');
-    click('Search b'); click('Fixture Next'); expect(current()).toBe('c');
-    click('Fixture Next'); expect(current()).toBe('d');
+  it('joining Discover from search keeps played songs accounted for on another pick', async () => {
+    render(<App />); await screen.findByRole('button', { name: 'Queue a' });
+    click('Search a'); click('Fixture Next'); expect(current()).toBe('b');
+    click('Search b'); click('Fixture Next');
+    const first = current();
+    expect(['c', 'd']).toContain(first);
+    click('Fixture Next'); expect(current()).toBe(first === 'c' ? 'd' : 'c');
   });
   it('starts a separate round on switching from a saved list to the queue', async () => {
     await savedStart(); click('Fixture Next'); expect(current()).toBe('b');

@@ -122,7 +122,8 @@ describe('double-tapping a search song puts it next in Now playing (SEARCH-DBL-N
   });
   it('the app inserts it after the playing song and leaves the playing song where it is', () => {
     const app = readFileSync(`${process.cwd()}/src/App.tsx`, 'utf8').replace(/\r/g, '');
-    expect(app).toMatch(/const queueNext = \(t: Track\) => \{[\s\S]*?insertAfter\(prev\.items, row, after\)/);
+    expect(app).toMatch(/const queueNext = \(t: Track\) => \{[\s\S]*?addToDiscoverQueue\(t\)/);
+    expect(app).toMatch(/const addToDiscoverQueue = \(t: Track,[\s\S]*?insertAfter\(prev\.items, row, after\)/);
     expect(app).toMatch(/onQueueNext=\{queueNext\}/);
     expect(readFileSync(`${process.cwd()}/src/Search.tsx`, 'utf8')).toMatch(/const common = \{[^}]*onQueueNext/);
   });

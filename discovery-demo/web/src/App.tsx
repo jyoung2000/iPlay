@@ -817,6 +817,58 @@ export function App() {
     setPlaying({ track: it.track, playback: it.playback });
     setFocusKey(it.track.key);
   };
+  const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
+  const queueWriteRef = useRef<Promise<void>>(Promise.resolve());
+  /** ONE-QUEUE-001: Play takes the head; successive + presses follow the current song in tap order. */
+  const addToDiscoverQueue = (t: Track, placement: 'play' | 'next' = 'next') => {
+    const row = result?.items.find((x) => x.track.key === t.key) ?? addedRow(t);
+    const current = playing?.track.key ?? null;
+    const tail = queueAddTailRef.current;
+    const after = placement === 'play' ? null : tail?.current === current ? tail.last : current;
+    queueAddTailRef.current = placement === 'next' ? { current, last: t.key } : null;
+    setResult((prev) => {
+      if (!prev) return prev;
+      const next = insertAfter(prev.items, row, after);
+      return { ...prev, items: next, count: next.length };
+    });
+    // The engine stores one queue snapshot per write. Concurrent requests could persist out of tap order.
+    const write = queueWriteRef.current.then(() => api.queueAdd(row, after));
+    queueWriteRef.current = write.then(() => undefined, () => undefined);
+    return write.then(
+      (saved) => { setResult((prev) => prev ?? saved); return true; },
+      (e: Error) => {
+        if (queueAddTailRef.current?.last === t.key) queueAddTailRef.current = null;
+        flash(`Could not add that: ${e.message}`);
+        // A rejected write must not leave a false "in queue" badge.
+        void api.last().then(applyResult, () => setResult((prev) => {
+          if (!prev) return prev;
+          const restored = result?.items ?? [];
+          return { ...prev, items: restored, count: restored.length };
+        }));
+        return false;
+      },
+    );
+  };
+  const restoreListForPlayRef = useRef<Promise<void> | null>(null);
+  useEffect(() => { if (!queueList) restoreListForPlayRef.current = null; }, [queueList]);
+  /** A search/artist/All saved pick leaves a playlist-backed queue before joining Discover. */
+  const addPlayedSong = (t: Track) => {
+    if (queueList && canRestore && !restoreListForPlayRef.current) {
+      restoreListForPlayRef.current = queueWriteRef.current.then(() => api.restoreQueue()).then(async (restored) => {
+        const previous = await api.last().catch(() => null);
+        setSeeds(restored.seeds);
+        setQueueList(null);
+        setCanRestore(false);
+        setResult(previous);
+      });
+    }
+    if (restoreListForPlayRef.current) {
+      void restoreListForPlayRef.current.then(
+        () => { void addToDiscoverQueue(t, 'play'); },
+        (e: Error) => { restoreListForPlayRef.current = null; flash(`Could not return to Discover: ${e.message}`); },
+      );
+    } else void addToDiscoverQueue(t, 'play');
+  };
   const previewTrack = (t: Track) => {
     if (t.provider === 'radio' && t.radio_station) { tune(t.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => previewTrack(t)); return; }
@@ -824,27 +876,52 @@ export function App() {
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key); setPlaying({ track: t, playback: playbackOfTrack(t) });
   };
+  const playDiscoverTrack = (t: Track) => {
+    // A visible starting song may not be in the persisted result yet; Play must put it there too.
+    if (!queueList && !result?.items.some((x) => x.track.key === t.key)) addPlayedSong(t);
+    playingListRef.current = null;
+    setAlbumPlaying(false);
+    enterPlayingContext(null);
+    prioritisePress(t);
+    heardRef.current.add(t.key);
+    pushHistory(t.key);
+    previewTrack(t);
+  };
   /** A radio song or artist name was clicked: leave the live stream and play the real catalogue song. */
   const playFromRadio = (t: Track) => {
     const go = () => playFromSearch(t, [t]);
     if (radioSession.get().station) { void radioSession.stop().then(go); } else { go(); }
   };
-  /** SEARCH-QUEUE-001: a song played from a search list, with that list as what the skip buttons walk. */
+  /** ONE-QUEUE-001: ordinary song picks join Discover; album playback keeps its own order. */
   const playFromSearch = (t: Track, list: Track[], o?: { album?: boolean }) => {
     playingListRef.current = null;
     setAlbumPlaying(Boolean(o?.album));
-    setSearchList(list.length ? list : [t]);
+    setSearchList(o?.album ? (list.length ? list : [t]) : []);
     // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     prioritisePress(t);
-    enterPlayingContext(SEARCH_CONTEXT);
+    if (!o?.album) addPlayedSong(t);
+    enterPlayingContext(o?.album ? SEARCH_CONTEXT : null);
     heardRef.current.add(t.key);
     pushHistory(t.key);
     previewTrack(t);
   };
   /** A song played from the Saved view; `listId` is the list it came from, so that list's rule judges it. */
   const playFromSaved = (t: Track, listId?: string) => {
-    playingListRef.current = listId ?? null;
+    if (!listId) {
+      // All saved is a view, not a playlist: the chosen song joins the same Discover queue.
+      playingListRef.current = null;
+      setAlbumPlaying(false);
+      setSearchList([]);
+      prioritisePress(t);
+      addPlayedSong(t);
+      enterPlayingContext(null);
+      heardRef.current.add(t.key);
+      pushHistory(t.key);
+      previewTrack(t);
+      return;
+    }
+    playingListRef.current = listId;
     setAlbumPlaying(Boolean(listId && lists.find((l) => l.id === listId)?.album));
     prioritisePress(t);
     enterPlayingContext(listId ?? 'all');
@@ -894,7 +971,7 @@ export function App() {
     startList(queuePlayRows.map((x) => x.track), (t) => {
       const it = queueRows.find((x) => x.track.key === t.key);
       if (it && found.has(t.key)) play(it);
-      else previewTrack(t);
+      else playDiscoverTrack(t);
     });
   };
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
@@ -1204,32 +1281,25 @@ export function App() {
    * keeps playing and stays in the player; the + button with the queue chosen does the same.
    */
   const queueNext = (t: Track) => {
-    const row = addedRow(t);
-    const after = playingKey && queueRows.some((x) => x.track.key === playingKey) ? playingKey : null;
-    setResult((prev) => {
-      if (!prev) return prev;
-      const next = insertAfter(prev.items, row, after);
-      return { ...prev, items: next, count: next.length };
-    });
-    api.queueAdd(row, after).then((r) => setResult((prev) => prev ?? r), (e: Error) => flash(`Could not add that: ${e.message}`));
-    flash(`Added \u201c${t.title}\u201d to your now playing queue.`);
     // SEARCH-DL-001: a searched song added to the queue is fetched too, or it can never play from there.
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
-    // QUEUE-SEED-001: a song put in the queue by hand is a starting song too, so one added song is
-    // enough to discover from — the listener should not have to find a second control for that.
-    if (!seeds.some((x) => x.key === t.key)) {
-      const next = [...seeds, { ...t, emphasis: t.emphasis ?? 1 }];
-      setSeeds(next);
-      void (async () => {
-        try {
-          await api.putSeeds(next);
-          // A discovery already under way is reading these same seeds; let it finish.
-          if (!running) await run(true);
-        } catch (e) {
-          flash(`Could not start from that song: ${(e as Error).message}`);
-        }
-      })();
-    }
+    void addToDiscoverQueue(t).then((added) => {
+      if (!added) return;
+      flash(`Added \u201c${t.title}\u201d to your now playing queue.`);
+      // QUEUE-SEED-001: one hand-added song is enough to discover from it. Do not seed a failed add.
+      if (!seeds.some((x) => x.key === t.key)) {
+        const next = [...seeds, { ...t, emphasis: t.emphasis ?? 1 }];
+        setSeeds(next);
+        void (async () => {
+          try {
+            await api.putSeeds(next);
+            if (!running) await run(true);
+          } catch (e) {
+            flash(`Could not start from that song: ${(e as Error).message}`);
+          }
+        })();
+      }
+    });
   };
 
   const addToListening = (t: Track) => {
@@ -1381,7 +1451,7 @@ export function App() {
   const playFromService = (id: string, seq: number) => {
     api.carContext(id).then((ctx) => {
       const hit = pickCarContext(ctx, id);
-      if (hit && seq === carContextSeq.current) playFromSearch(hit.track, hit.tracks);
+      if (hit && seq === carContextSeq.current) playFromSearch(hit.track, hit.tracks, { album: Boolean(decodeCarAlbumId(id)) });
     }, () => undefined);
   };
   const playById = (id: string) => {
@@ -1389,7 +1459,7 @@ export function App() {
         // ALBUM-CAR-001: an album's song from a car search plays the album around it, in album order.
         if (decodeCarAlbumId(id)) {
           const hit = carCatalog.albumOf(id);
-          if (hit) playFromSearch(hit.track, hit.tracks);
+          if (hit) playFromSearch(hit.track, hit.tracks, { album: true });
           else playFromService(id, seq); // A stale/forged car id must not play an unrelated song.
           return;
         }
@@ -1416,8 +1486,7 @@ export function App() {
         const inActive = activeItems.find((x) => x.track.key === id);
         if (inActive) { play(inActive, { keepList: true }); return; }
         const t = trackById(id);
-        const row = t ? playbackRows([t])[0] : undefined;
-        if (row) play(row, { keepList: true });
+        if (t) playFromSearch(t, [t]);
         else playFromService(id, seq);
   };
   useEffect(() => {
@@ -1435,8 +1504,7 @@ export function App() {
         const pool = [...activeItems.map((x) => x.track), ...lists.flatMap((l) => savedTracks(saved, lists, l.id))];
         const hit = pool.find((t) => `${t.title} ${artistOf(t)}`.toLowerCase().includes(ql));
         if (!hit) return;
-        const row = activeItems.find((x) => x.track.key === hit.key) ?? playbackRows([hit])[0];
-        if (row) play(row, { keepList: true });
+        playFromSearch(hit, [hit]);
       },
       shuffle: (on) => { if (on !== shuffle) toggleShuffle(); },
       // CAR-ACTIONS-001: the car's Star and Dislike buttons teach the same taste as the app's own.
@@ -2276,7 +2344,7 @@ export function App() {
                       flags={flags}
                       onFocus={setFocusKey}
                       onPlay={play}
-                      onPlayTrack={previewTrack}
+                      onPlayTrack={playDiscoverTrack}
                       onFeedback={onFeedback}
                       onSimilar={sample ? undefined : (t) => void findSimilar(t)}
                       similarBusy={similarBusy}
