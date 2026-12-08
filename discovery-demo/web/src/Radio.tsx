@@ -100,15 +100,31 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
   const liveBroadcast = activeStation ? activeNow?.broadcast ?? (session.broadcast && freshBroadcast(session.broadcast).state === 'current' ? session.broadcast : null) : null;
   // A found station whose own feed names no song keeps showing the song it was found by (TuneIn's answer).
   const foundSaid = new Map<string, Broadcast>();
-  const onAir = !saved && query ? [...(activeNow ? [activeNow.station] : []), ...(playing && playing.query === query ? playing.rows.filter(r => r.station.id !== activeStation?.id).filter(r => {
+  /**
+   * RADIO-FILTERS-001 (owner, 2026-12-08): "adding and removing filters doesn't accurately update the radio stations.
+   * Ensure radio filtering works and radio search accurately works with filters and the user has currently applied".
+   *
+   * A station is excluded only when what it says about itself contradicts the filter. The on-air finds come from
+   * TuneIn, which reports no genre, country or language at all (radio-tunein.ts builds them with empty fields), so a
+   * strict test would delete every result of a song search the moment any filter was on -- worse than the fault being
+   * fixed. Unknown is therefore kept and a known mismatch goes. Genres are compared without case, as the directory
+   * spells them however the broadcaster did.
+   */
+  const matchesFilters = (s: RadioStation): boolean =>
+    (chosen.length
+      ? (!s.countryCode && s.latitude == null ? true : chosen.some(p => stationInPlace(s, p)))
+      : !country || !s.countryCode || s.countryCode === country)
+    && (!language || !s.language || s.language.toLowerCase().includes(language.toLowerCase()))
+    && (!tag || !s.tags.length || s.tags.some(t => t.toLowerCase() === tag.toLowerCase()));
+  const onAir = (!saved && query ? [...(activeNow ? [activeNow.station] : []), ...(playing && playing.query === query ? playing.rows.filter(r => r.station.id !== activeStation?.id).filter(r => {
     const b = info[r.station.id] ? freshBroadcast(info[r.station.id]!) : null;
     const songNow = !!b && b.state === 'current' && b.kind === 'song' && !!b.artist;
     if (!songNow) foundSaid.set(r.station.id, r.broadcast);
     return !songNow || playingMatches({ artist: b!.artist!, title: b!.title }, query);
-  }).map(r => r.station) : [])] : [];
+  }).map(r => r.station) : [])] : []).filter(matchesFilters);
   const onAirIds = new Set(onAir.map(s => s.id));
-  const matchingStars = stars.filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query) && (chosen.length ? chosen.some(p => stationInPlace(s, p)) : !country || s.countryCode === country) && (!language || s.language.toLowerCase().includes(language.toLowerCase())) && (!tag || s.tags.includes(tag)));
-  const listed = (saved ? matchingStars : [...new Map([...matchingStars, ...stations].map(s => [s.id, s])).values()]).filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query));
+  const matchingStars = stars.filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query) && matchesFilters(s));
+  const listed = (saved ? matchingStars : [...new Map([...matchingStars, ...stations].map(s => [s.id, s])).values()]).filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query) && matchesFilters(s));
   if (letter) listed.sort(compareStations); // RADIO-AZ-ALL-001: one worldwide order, accents and case folded, id breaks ties
   const shown = onAir.length ? [...onAir, ...listed.filter(s => !onAirIds.has(s.id))] : listed;
   useEffect(() => { let live = true; const read = () => { void favouriteStations().then(v => { if (live) setStars(v); }); }; read(); window.addEventListener('airwave-radio-favourites', read); return () => { live = false; window.removeEventListener('airwave-radio-favourites', read); }; }, []);
