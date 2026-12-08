@@ -116,12 +116,33 @@ export interface LocalResponse {
   body: unknown;
 }
 
+/**
+ * A field a provider handed over in its `extra` bag, read from wherever it ended up.
+ *
+ * POP-SLIDER-001 (owner, 2026-12-08): `makeTrack` (track.ts) does `Object.assign(t, p.extra)`, so `extra` is FLATTENED
+ * onto the track and `track.extra` exists on no song the app builds. Every reader that reached for `track.extra`
+ * therefore found nothing: the Deezer track rank and the SoundCloud play count never reached the
+ * Underground↔Mainstream slider (leaving it only the artist's follower count — one reading for every song by that
+ * artist), and an Apple song's named genre never became its tag. Both shapes are accepted, so a song built by
+ * `makeTrack`, restored from disk or constructed in a test all read alike.
+ *
+ * A `null` or missing value at the top level falls through to the nested bag; `0` is a real reading and is kept.
+ */
+export function extraField(t: unknown, key: string): unknown {
+  const d = t as Dict | null | undefined;
+  const flat = d?.[key];
+  if (flat !== undefined && flat !== null) return flat;
+  const nested = d?.['extra'] as Dict | undefined;
+  const inner = nested?.[key];
+  return inner !== undefined && inner !== null ? inner : flat;
+}
+
 /** What the listing shows about a song: its measured characteristics and how it fits the listening. */
 export function characteristicsOf(c: Dict, taste: TasteProfile | null): Dict {
   // NAMESAKE-001: artist tags that belong to someone else with the same name are not this song's.
   let tags = currentTags(((c['tags'] as Tag[] | undefined) ?? [])) as unknown as Dict[];
   // Apple Music names one genre per song (`primaryGenreName`) and sends no tag list: use it as the song's tag.
-  const named = (c['extra'] as Dict | undefined)?.['genre'];
+  const named = extraField(c, 'genre');
   if (!tags.length && typeof named === 'string' && named) {
     const tag = makeTag(named, 'Apple Music genre', 'track', 0.7);
     if (tag) tags = [tag as unknown as Dict];
@@ -152,7 +173,7 @@ export function characteristicsOf(c: Dict, taste: TasteProfile | null): Dict {
     explicit: c['explicit'] ?? null,
     duration: typeof c['duration'] === 'number' ? Math.round(c['duration'] as number) : null,
     release_year: typeof (c['release'] as Dict | undefined)?.['date'] === 'string' ? String((c['release'] as Dict)['date']).slice(0, 4) : null,
-    popularity: typeof (c['extra'] as Dict | undefined)?.['popularity'] === 'number' ? (c['extra'] as Dict)['popularity'] : null,
+    popularity: typeof extraField(c, 'popularity') === 'number' ? extraField(c, 'popularity') : null,
     taste_fit: tf ? round(tf.value, 2) : null,
   };
 }
@@ -1840,10 +1861,9 @@ export class LocalApi {
     const log01 = (v: number, lo: number, hi: number): number => Math.min(1, Math.max(0, (Math.log10(v) - lo) / (hi - lo)));
     return (t) => {
       const d = t as unknown as Dict;
-      const extra = d['extra'] as Dict | undefined;
-      const rank = Number(extra?.['popularity']);
+      const rank = Number(extraField(t, 'popularity'));
       if (Number.isFinite(rank) && rank > 0) return log01(rank, 3, 6); // Deezer rank: ~1k obscure .. 1M chart-topping
-      const plays = Number(extra?.['plays']);
+      const plays = Number(extraField(t, 'plays'));
       if (Number.isFinite(plays) && plays > 0) return log01(plays, 2, 7); // SoundCloud plays: 100 .. 10M
       const dz = (d['artist_ids'] as Dict | undefined)?.['deezer'];
       const name = String(t.artists?.[0] ?? d['artist'] ?? '');
