@@ -950,6 +950,19 @@ export function App() {
   };
   const playAll = (list: Track[]) => startList(list, (t) => playFromSearch(t, list));
   const playAlbum = (list: Track[]) => startList(list, (t) => playFromSearch(t, list, { album: true }));
+  /**
+   * ONE-QUEUE-002 (owner, 2026-12-08): "When I play a song from search or a single from artist page it should go to
+   * the top of the discover now playing queue, right now that doesn't happen."
+   *
+   * A release page keeps its own order -- and so stays out of the Discover queue -- only when it really is a record
+   * with a running order. A single is one song: the artist page's Singles shelf says so ([AlbumTarget.single]), and a
+   * release that turns out to hold one track says so by itself, whichever shelf it came from. Playing either is
+   * playing a song, so it joins the top of the one queue exactly like a search pick.
+   */
+  const keepsOwnOrder = (target: AlbumTarget | ArtistTarget, list: Track[] | null | undefined): boolean => {
+    if ('single' in target && target.single) return false;
+    return (list?.length ?? 0) > 1;
+  };
   const playAllSaved = (list: Track[], listId: string) => startList(list, (t) => playFromSaved(t, listId));
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
@@ -2080,7 +2093,7 @@ export function App() {
             onBack={closeAlbum}
             onPreview={playFromSearch}
             onPlayAll={playAll}
-            onOpenAlbum={(a) => openAlbum({ id: a.id })}
+            onOpenAlbum={(a, single) => openAlbum({ id: a.id, single })}
             onOpenArtist={openArtist}
             seedKeys={new Set(seeds.map((s) => s.key))}
             onAdd={onAdd}
@@ -2101,8 +2114,8 @@ export function App() {
             target={top.page.target}
             onOpenArtist={openArtist}
             onBack={closeAlbum}
-            onPreview={(t, list) => playFromSearch(t, list, { album: true })}
-            onPlayAll={playAlbum}
+            onPreview={(t, list) => playFromSearch(t, list, { album: keepsOwnOrder(top.page.target, list) })}
+            onPlayAll={(list) => startList(list, (t) => playFromSearch(t, list, { album: keepsOwnOrder(top.page.target, list) }))}
             seedKeys={new Set(seeds.map((s) => s.key))}
             onAdd={onAdd}
             onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}

@@ -39,7 +39,7 @@ interface Props {
   onPreview: (t: Track, list: Track[]) => void;
   /** SHUFFLE-START-001: play the whole list; the app chooses the song it starts on. */
   onPlayAll?: (list: Track[]) => void;
-  onOpenAlbum: (a: AlbumSummary) => void;
+  onOpenAlbum: (a: AlbumSummary, single?: boolean) => void;
   onOpenArtist: (t: ArtistTarget) => void;
   seedKeys: Set<string>;
   onAdd: (t: Track) => void;
@@ -567,7 +567,7 @@ export function ArtistView({ target, onBack, onPreview, onPlayAll, onOpenAlbum, 
               )}
             </div>
             {showing('albums') && albums.length > 0 && <AlbumShelf albums={albums} query={a.name} onOpen={onOpenAlbum} title="Albums and EPs" label={`Albums by ${a.name}`} folded={dq ? 999 : 6} noun="albums" />}
-            {showing('singles') && singles.length > 0 && <AlbumShelf albums={singles} query={a.name} onOpen={onOpenAlbum} title="Singles" label={`Singles by ${a.name}`} folded={dq ? 999 : 6} noun="singles" />}
+            {showing('singles') && singles.length > 0 && <AlbumShelf albums={singles} query={a.name} onOpen={onOpenAlbum} title="Singles" label={`Singles by ${a.name}`} folded={dq ? 999 : 6} noun="singles" single />}
             {showing('features') && (feats.length > 0 || (!dq && (featsWaiting || featsShort))) && (
               <>
                 <h3 className="albums__h">Features{feats.length > 0 ? ` (${feats.length})` : ''}</h3>

@@ -16,7 +16,12 @@ import './album-spacing.css';
 export { AlbumShelf, albumSource } from './AlbumShelf';
 
 /** What to open: an album found by a search, or the album a song is on. */
-export type AlbumTarget = { id: string } | { track: Track };
+/**
+ * A release to open. `single` marks it as a single rather than an album (ONE-QUEUE-002): playing a single is playing
+ * a song, so it joins the Discover queue instead of keeping a release's own order. It is not part of the key, because
+ * the same release is the same page however it was reached.
+ */
+export type AlbumTarget = { id: string; single?: boolean } | { track: Track };
 
 export const albumTargetKey = (t: AlbumTarget): string => ('id' in t ? t.id : `track:${t.track.key}`);
 

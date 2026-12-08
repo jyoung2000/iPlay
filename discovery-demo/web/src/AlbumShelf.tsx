@@ -31,15 +31,20 @@ export function albumFrom(a: Pick<AlbumSummary, 'provider' | 'official'>): strin
  * ALBUM-SEARCH-001. The albums a plain search finds, shown with the songs: each row opens the album
  * like a list. Three show at first so the songs stay in reach; the rest unfold on request.
  */
-export function AlbumShelf({ albums, query, onOpen, title = 'Albums', label, folded = SHELF_FOLDED, noun = 'albums' }: {
+export function AlbumShelf({ albums, query, onOpen, title = 'Albums', label, folded = SHELF_FOLDED, noun = 'albums', single = false }: {
   albums: AlbumSummary[];
   query: string;
-  onOpen: (a: AlbumSummary) => void;
+  onOpen: (a: AlbumSummary, single?: boolean) => void;
   /** ARTIST-PAGE-001: the artist page lists "Albums and EPs" and "Singles" with the same rows. */
   title?: string;
   label?: string;
   folded?: number;
   noun?: string;
+  /**
+   * ONE-QUEUE-002: this shelf holds singles, not albums. The rows look the same, but playing what opens from here is
+   * playing a song, so the release page must put it on the Discover queue rather than keep an album's own order.
+   */
+  single?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const shown = all ? albums : albums.slice(0, folded);
@@ -49,7 +54,7 @@ export function AlbumShelf({ albums, query, onOpen, title = 'Albums', label, fol
       <ul className="well tracks albums__list" aria-label={label ?? `Albums for ${query}`}>
         {shown.map((a) => (
           <li key={a.id} className="track album-row">
-            <button type="button" className="album-row__open" onClick={() => onOpen(a)} aria-label={`Open the album ${a.title} by ${a.artist}`}>
+            <button type="button" className="album-row__open" onClick={() => (single ? onOpen(a, true) : onOpen(a))} aria-label={`Open the album ${a.title} by ${a.artist}`}>
               <Art src={a.artwork} size={44} />
               <span className="track__text">
                 <span className="track__title">{a.title}</span>

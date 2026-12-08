@@ -209,6 +209,83 @@ describe('a found song joins the existing Discover queue', () => {
 });
 
 /**
+ * ONE-QUEUE-002 (owner, 2026-12-08): "When I play a song from search or a single from artist page it should go to
+ * the top of the discover now playing queue, right now that doesn't happen."
+ *
+ * A single is not an album. The artist page lists singles in the same shelf markup as albums, so opening one lands
+ * on the release page and playing it took the album path -- which deliberately keeps its own order and never touches
+ * Discover. For a release that is one song that is simply wrong: playing it is playing a song, so it must go to the
+ * top of the one Discover queue like a search pick. Real multi-track albums and EPs are unchanged.
+ */
+describe('a single played from the artist page joins the Discover queue', () => {
+  const single = { ...song('the-single'), album: 'The Single' };
+
+  async function openReleaseFromArtistPage(tracks = [single], shelf: 'singles' | 'albums' = 'singles') {
+    const summary = { id: 'rel-single', title: 'The Single', artist: 'Test artist', kind: shelf === 'singles' ? 'single' : 'album', provider: 'ytmusic', artwork: null, year: 2025, tracks: tracks.length };
+    vi.mocked(api.artist).mockResolvedValue({ artist: {
+      id: 'A1', name: 'Test artist', picture: null, detail: null,
+      songs: [], features: [],
+      albums: shelf === 'albums' ? [summary] : [],
+      singles: shelf === 'singles' ? [summary] : [],
+      links: {}, sources: {},
+    } } as never);
+    vi.mocked(api.artistSongs).mockResolvedValue({ songs: [], features: [], opened: 1, failed: 0, featuresComplete: true } as never);
+    vi.mocked(api.artistFeatures).mockResolvedValue({ features: [], complete: true } as never);
+    vi.mocked(api.artistSources).mockResolvedValue({} as never);
+    vi.mocked(api.album).mockResolvedValue({ album: {
+      id: 'rel-single', title: 'The Single', artist: 'Test artist', kind: 'single', provider: 'ytmusic',
+      tracks, artwork: null, duration: 180, year: 2025,
+    } } as never);
+    vi.mocked(api.search).mockResolvedValue({ query: 'chosen', results: [chosen], sources: {}, ms: 1 } as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    await within(await screen.findByRole('list', { name: 'Now playing queue' })).findByText('Song queued-a');
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'chosen' } });
+    fireEvent.submit(box.closest('form')!);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Open the artist Test artist' }))[0]!);
+    await screen.findByRole('button', { name: /Open the album The Single/ });
+    fireEvent.click(screen.getByRole('button', { name: /Open the album The Single/ }));
+    return screen.findByRole('button', { name: 'Play album' });
+  }
+
+  it('goes to the top of the Discover queue as the current song', async () => {
+    vi.mocked(api.queueAdd).mockResolvedValue(result([single, ...base]));
+    fireEvent.click(await openReleaseFromArtistPage());
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(single.key);
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(single.title)).toBeTruthy());
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    const titles = [...queue.querySelectorAll('li.rec .rec__title')].map((el) => el.textContent);
+    expect(titles[0]).toBe(single.title);
+    expect(titles).toContain(base[0]!.title);
+  });
+
+  it('a single that carries a remix is still a single, not an album', async () => {
+    const remix = { ...song('the-remix'), album: 'The Single' };
+    vi.mocked(api.queueAdd).mockResolvedValue(result([single, ...base]));
+    fireEvent.click(await openReleaseFromArtistPage([single, remix], 'singles'));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+  });
+
+  it('a real album from the Albums shelf still keeps its own order and stays out of Discover', async () => {
+    const second = { ...song('album-second'), album: 'The Single' };
+    fireEvent.click(await openReleaseFromArtistPage([single, second], 'albums'));
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(single.title)).toBeTruthy());
+    expect(api.queueAdd).not.toHaveBeenCalled();
+  });
+
+  it('a one-track release from the Albums shelf is a song, so it joins Discover', async () => {
+    vi.mocked(api.queueAdd).mockResolvedValue(result([single, ...base]));
+    fireEvent.click(await openReleaseFromArtistPage([single], 'albums'));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+  });
+});
+
+/**
  * ONE-QUEUE-001, the artist page (owner, 2026-12-08): "Ensure songs from search and on the artist page that are played
  * are added to the now playing discover queue as the current song instead of an independent new queue."
  *
