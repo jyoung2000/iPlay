@@ -18,6 +18,24 @@ button keep reading 100%..200%. A silent level (0) stays silent; a broken number
 "95% less" is taken literally as a 95% *reduction*. If the owner meant 95% of normal, `SpeakerQuiet.REDUCTION` is the
 one number to change (0.95 → 0.05).
 
+## The switch (SPEAKER-QUIET-002)
+
+Owner, 2026-12-08: *"Add a toggle button for the 95% volume reduction when playing from speakers"*.
+
+- **Where:** Settings → Volume card, right under the app volume slider: a checkbox, **Quieter on the phone's own
+  speaker**, with a help line that says what it does. Same `chk discovery-settings__toggle` control as every other
+  Settings switch; Settings search finds it by its name and its help words with no index change.
+- **Only in the Android app.** The reduction happens in the native engine, so on Windows or in a browser a switch
+  would do nothing; it is drawn only where `engineAvailable()` is true.
+- **On by default**, the owner's rule. Off plays the phone's own speaker at the volume above, like headphones.
+  Headphones, Bluetooth and Android Auto are not affected either way.
+- **Remembered twice:** on the page (`localStorage['airwave.speakerQuiet']`, `speaker-quiet-store.ts`), and by the
+  engine with the rest of the sound (`NativeStateCodec.SETTINGS_KEYS`, a real boolean only), so a car that starts the
+  app with no phone page open obeys it too. Anything but a real `false` reads as on.
+- **Wire:** `Player.tsx` sends `{op:"settings", speakerQuiet}` on start and on every change;
+  `EngineHub.mergeSettings` keeps it and `applySettings` re-applies the master gain at once, mid-song, with no
+  restart. Settings → Reset turns it back on.
+
 ## How it is decided
 
 - **`SpeakerQuiet.kt`** — the arithmetic, pure and JVM-testable: `requested()`, `applies()`, `effective()`.
@@ -36,7 +54,7 @@ one number to change (0.95 → 0.05).
   `AudioDeviceCallback` on the main handler and reports now and on every device added or removed; a read that throws
   counts as speaker-only (`FAILURE_SPEAKER_ONLY`), and a device change posted after `stop()` is dropped rather than
   applied to a released service.
-- **`EngineHub`** — holds `speakerOnly` and `carListening`, and applies `effectiveVolume()` wherever the player's
+- **`EngineHub`** — holds `speakerOnly`, `carListening` and the switch (`speakerQuietOn()`, SPEAKER-QUIET-002), and applies `effectiveVolume()` wherever the player's
   level is set: the car's Volume button, the page's settings, and once when a player attaches (so a cold start with
   nothing saved is reduced too). `volume()` still answers the level asked for, which is what the car's label reads.
 - **`PlaybackService`** — starts the route watcher and the car-projection watcher in `onCreate` (so the level follows

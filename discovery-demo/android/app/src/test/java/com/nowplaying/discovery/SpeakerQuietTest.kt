@@ -45,4 +45,22 @@ class SpeakerQuietTest {
     assertEquals(0.95, SpeakerQuiet.REDUCTION, 1e-9)
     assertEquals(0.05, SpeakerQuiet.GAIN, 1e-9)
   }
+
+  /** SPEAKER-QUIET-002: the Settings switch. Off, the phone's own speaker plays at the level asked for too. */
+  @Test fun theSwitchTurnedOffLeavesThePhonesSpeakerAtTheLevelAsked() {
+    assertEquals(1.0, SpeakerQuiet.effective(1.0, speakerOnly = true, carConnected = false, enabled = false), 1e-9)
+    assertEquals(1.6, SpeakerQuiet.effective(1.6, true, false, enabled = false), 1e-9)
+    assertFalse(SpeakerQuiet.applies(true, carConnected = false, enabled = false))
+    // On (the default) is the rule as before.
+    assertEquals(0.05, SpeakerQuiet.effective(1.0, true, false, enabled = true), 1e-9)
+    assertTrue(SpeakerQuiet.applies(true, carConnected = false))
+  }
+
+  /** SPEAKER-QUIET-002: the saved switch reads as on unless it is a real `false`. */
+  @Test fun aMissingOrBrokenSwitchReadsAsOn() {
+    assertTrue(SpeakerQuiet.enabled(null))
+    assertTrue(SpeakerQuiet.enabled("yes"))
+    assertTrue(SpeakerQuiet.enabled(true))
+    assertFalse(SpeakerQuiet.enabled(false))
+  }
 }

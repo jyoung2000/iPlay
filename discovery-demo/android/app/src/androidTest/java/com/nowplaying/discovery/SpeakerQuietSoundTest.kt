@@ -109,7 +109,7 @@ class SpeakerQuietSoundTest {
    * Plays the tone through a fresh service player on [EngineHub] with the rule set to [speakerOnly]/[carConnected],
    * the way the service sets it, and returns what the engine wrote to its output.
    */
-  private fun levelAsHeard(speakerOnly: Boolean, carConnected: Boolean): Heard {
+  private fun levelAsHeard(speakerOnly: Boolean, carConnected: Boolean, switchOn: Boolean = true): Heard {
     val rec = Recorder()
     val song = MediaHub.Song("sq", "sq", "Test", null, null, 0, ready = true, source = "x:sq")
     val prevPlayer = hubField("player").get(EngineHub) as EnginePlayer?
@@ -130,7 +130,8 @@ class SpeakerQuietSoundTest {
     }
     try {
       EngineHub.attachPlayer(player.get())
-      EngineHub.fromPage(JSONObject().put("op", "settings").put("volume", 1.0).put("mix", 0).toString())
+      // SPEAKER-QUIET-002: the Settings switch rides the same settings op the page sends.
+      EngineHub.fromPage(JSONObject().put("op", "settings").put("volume", 1.0).put("mix", 0).put("speakerQuiet", switchOn).toString())
       instr.waitForIdleSync()
       instr.runOnMainSync {
         askedFor.set(EngineHub.volume())
@@ -240,5 +241,18 @@ class SpeakerQuietSoundTest {
     val ratio = car.level / loud.level
     android.util.Log.i("SpeakerQuietSoundTest", "Android Auto ${car.level} vs headphone/Bluetooth ${loud.level}: ratio $ratio")
     assertEquals("the car is not quieter than the level asked for", 1.0, ratio, 0.01)
+  }
+
+  /** SPEAKER-QUIET-002: with the Settings switch off, the phone's own speaker plays at the level asked for. */
+  @Test fun withTheSwitchOffThePhonesOwnSpeakerIsHeardAtTheLevelAsked() {
+    val off = levelAsHeard(speakerOnly = true, carConnected = false, switchOn = false)
+    val loud = levelAsHeard(speakerOnly = false, carConnected = false)
+    val ratio = off.level / loud.level
+    android.util.Log.i("SpeakerQuietSoundTest", "switch off: phone speaker ${off.level} vs headphone/Bluetooth ${loud.level}: ratio $ratio")
+    assertEquals("the engine is handed the level asked for", 1.0, off.handed, 1e-9)
+    assertEquals("the phone's own speaker is not reduced", 1.0, ratio, 0.01)
+    // And back on: the same speaker is reduced again, without a restart.
+    val on = levelAsHeard(speakerOnly = true, carConnected = false, switchOn = true)
+    assertEquals("on again, the engine is handed 5%", SpeakerQuiet.GAIN, on.handed, 1e-9)
   }
 }

@@ -15,6 +15,7 @@ import './player-big.css';
 import './dock-centre.css';
 import { PlayingArtistHeart } from './FavArtists';
 import { volumeStore } from './volume-store';
+import { speakerQuietStore } from './speaker-quiet-store';
 import { VOLUME_MAX, elementVolume } from './engine/volume-boost';
 import { PlayerActions, type TrackActionProps } from './PlayerActions';
 import { Wheel } from './Wheel';
@@ -225,6 +226,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const volValue = useSyncExternalStore(volumeStore.subscribe, volumeStore.level);
   const volMuted = useSyncExternalStore(volumeStore.subscribe, volumeStore.muted);
   const vol = useMemo(() => ({ value: volValue, muted: volMuted }), [volValue, volMuted]);
+  // SPEAKER-QUIET-002: the Settings switch for the phone speaker's 95% reduction.
+  const speakerQuiet = useSyncExternalStore(speakerQuietStore.subscribe, speakerQuietStore.on);
   const yt = useRef<YTPlayer | null>(null);
   const [ytReady, setYtReady] = useState(false);
   const ended = useRef(false);
@@ -1423,6 +1426,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   useEffect(() => {
     if (native) engineSend({ op: 'settings', volume: isSilent(vol) ? 0 : vol.value });
   }, [native, vol]);
+  // SPEAKER-QUIET-002: the engine applies the reduction at its one master gain, and saves the switch for a car start.
+  useEffect(() => {
+    if (native) engineSend({ op: 'settings', speakerQuiet: speakerQuiet });
+  }, [native, speakerQuiet]);
   // MEDIA-NATIVE-001: the lock screen, Bluetooth and Android Auto drive play/pause/seek through here.
   useEffect(() => {
     if (!mediaNativeAvailable()) return;

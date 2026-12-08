@@ -32,7 +32,8 @@ object NativeStateCodec {
   const val MAX_CHARS = 4_000_000
   const val MAX_TRACK_CHARS = 16_000
 
-  val SETTINGS_KEYS = listOf("eq", "mix", "playThrough", "volume")
+  /** SPEAKER-QUIET-002: `speakerQuiet` is the phone speaker switch, a real boolean or nothing. */
+  val SETTINGS_KEYS = listOf("eq", "mix", "playThrough", "volume", "speakerQuiet")
 
   /** Key/value storage, injectable so the store is tested on the JVM; production is SharedPreferences. */
   interface Io {
@@ -86,6 +87,7 @@ object NativeStateCodec {
       val v = o.get(k)
       when (k) {
         "eq" -> if (v is JSONObject) out.put(k, JSONObject(v.toString()))
+        "speakerQuiet" -> if (v is Boolean) out.put(k, v)
         else -> if (v is Number && v.toDouble().isFinite()) out.put(k, v)
       }
     }

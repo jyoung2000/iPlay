@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { volumeStore } from './volume-store';
+import { speakerQuietStore } from './speaker-quiet-store';
+import { engineAvailable } from './engine/native-engine';
 import './volume-setting.css';
 
 /**
@@ -8,12 +10,18 @@ import './volume-setting.css';
  * player control". The app's volume: a slider always on show at the top of Settings, the level beside it and a mute
  * button. It runs to 200% where the player can boost (VOLUME-BOOST-001): a tick marks the normal maximum and the fill
  * turns amber past it.
+ *
+ * SPEAKER-QUIET-002 (owner, 2026-12-08): "Add a toggle button for the 95% volume reduction when playing from speakers".
+ * Under the slider, the switch for SPEAKER-QUIET-001. Drawn only in the Android app: its native engine is the only
+ * place the reduction happens, so on Windows or in a browser a switch would do nothing.
  */
 export function VolumeSetting() {
   const level = useSyncExternalStore(volumeStore.subscribe, volumeStore.level);
   const muted = useSyncExternalStore(volumeStore.subscribe, volumeStore.muted);
   const max = useSyncExternalStore(volumeStore.subscribe, volumeStore.max);
   const blocked = useSyncExternalStore(volumeStore.subscribe, volumeStore.blocked);
+  const speakerQuiet = useSyncExternalStore(speakerQuietStore.subscribe, speakerQuietStore.on);
+  const phone = engineAvailable();
   const top = Math.round(max * 100);
   const pct = muted ? 0 : Math.min(top, Math.round(level * 100));
   const boosted = pct > 100;
@@ -45,6 +53,25 @@ export function VolumeSetting() {
           ? 'How loud jPlay plays, for songs and radio. Past the mark at 100% the sound is boosted, up to 200%. Your phone or computer volume still applies on top.'
           : 'How loud jPlay plays, for songs and radio. Your phone or computer volume still applies on top.'}
       </p>
+      {phone && (
+        <>
+          <label className="chk discovery-settings__toggle volset__quiet">
+            <input
+              type="checkbox"
+              checked={speakerQuiet}
+              aria-describedby="speaker-quiet-help"
+              onChange={(e) => speakerQuietStore.set(e.target.checked)}
+            />
+            <span className="box" aria-hidden="true" />
+            <span>Quieter on the phone&rsquo;s own speaker</span>
+          </label>
+          <p className="note" id="speaker-quiet-help">
+            When nothing is plugged in or connected, the phone&rsquo;s own speaker plays 95% quieter. Headphones,
+            Bluetooth and Android Auto always play at the volume above. Turn off to play the phone&rsquo;s speaker at
+            that volume too.
+          </p>
+        </>
+      )}
     </section>
   );
 }

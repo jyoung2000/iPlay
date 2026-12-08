@@ -139,6 +139,24 @@ class NativeStateCodecTest {
     assertFalse(saved.has("theme"))
   }
 
+  /**
+   * SPEAKER-QUIET-002: the phone speaker switch is saved with the sound, so a car that starts the app with no phone
+   * page open still obeys it. Only a real boolean is kept: a broken value is dropped, and the engine reads "on".
+   */
+  @Test fun theSpeakerSwitchIsSavedAsARealBooleanOnly() {
+    val io = MapIo()
+    val s = NativeStateCodec.Store(io)
+    assertTrue(s.recordSettings(JSONObject().put("volume", 0.8).put("speakerQuiet", false)))
+    assertEquals(false, NativeStateCodec.Store(io).settings()!!.get("speakerQuiet"))
+    assertTrue(s.recordSettings(JSONObject().put("speakerQuiet", true)))
+    assertEquals(true, NativeStateCodec.Store(io).settings()!!.get("speakerQuiet"))
+    // A string, a number or null never lands on disk, and never overwrites the saved switch.
+    assertFalse(s.recordSettings(JSONObject().put("speakerQuiet", "false")))
+    assertFalse(s.recordSettings(JSONObject().put("speakerQuiet", 0)))
+    assertEquals(true, NativeStateCodec.Store(io).settings()!!.get("speakerQuiet"))
+    assertEquals(0.8, NativeStateCodec.Store(io).settings()!!.getDouble("volume"), 1e-9)
+  }
+
   @Test fun pageSettingsWinOverSavedOnes() {
     // EngineHub.init: saved settings only fill keys the page has not already sent in this process.
     NativeLibraryState.initForTest(MapIo())
