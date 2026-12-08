@@ -16,6 +16,7 @@ vi.mock('./api', async (importOriginal) => {
     feedback: vi.fn().mockResolvedValue({ ok: true }), playlistEdit: vi.fn(),
     playlists: vi.fn().mockResolvedValue({ lists: [] }),
     last: vi.fn(), queueAdd: vi.fn(), restoreQueue: vi.fn(), search: vi.fn(), saved: vi.fn(), album: vi.fn(),
+    artist: vi.fn(), artistSongs: vi.fn(), artistFeatures: vi.fn(), artistSources: vi.fn(),
     searchAlbums: vi.fn().mockResolvedValue({ albums: [] }),
     searchArtists: vi.fn().mockResolvedValue({ artists: [] }),
     searchLyrics: vi.fn().mockResolvedValue({ results: [] }),
@@ -204,5 +205,66 @@ describe('a found song joins the existing Discover queue', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add Song later to “Late night”' }));
     await waitFor(() => expect(api.playlistEdit).toHaveBeenCalledWith('add', { ids: ['L1'], key: later.key }));
     expect(api.queueAdd).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * ONE-QUEUE-001, the artist page (owner, 2026-12-08): "Ensure songs from search and on the artist page that are played
+ * are added to the now playing discover queue as the current song instead of an independent new queue."
+ *
+ * The artist page's own songs are not an album and not a saved playlist, so a song played there behaves exactly like a
+ * search pick: it goes to the TOP of the persisted Discover queue, becomes the song playing, and the preloaded rows
+ * stay behind it. Play-all plays its first song the same way.
+ */
+describe('a song played on the artist page joins the Discover queue', () => {
+  const theirs = [song('artist-top'), song('artist-second')];
+
+  /** Open the artist's page from the artist name on a search row. */
+  async function openArtistPage() {
+    vi.mocked(api.artist).mockResolvedValue({ artist: {
+      id: 'A1', name: 'Test artist', picture: null, detail: null,
+      songs: theirs, features: [], albums: [], singles: [], links: {}, sources: {},
+    } } as never);
+    vi.mocked(api.artistSongs).mockResolvedValue({ songs: theirs, features: [], opened: 1, failed: 0, featuresComplete: true } as never);
+    vi.mocked(api.artistFeatures).mockResolvedValue({ features: [], complete: true } as never);
+    vi.mocked(api.artistSources).mockResolvedValue({} as never);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
+    render(<App />);
+    await within(await screen.findByRole('list', { name: 'Now playing queue' })).findByText('Song queued-a');
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'chosen' } });
+    fireEvent.submit(box.closest('form')!);
+    // The artist name on the found row opens their page (SONG-CREDITS-001: it never starts playback).
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Open the artist Test artist' }))[0]!);
+    return screen.findByRole('list', { name: 'Songs by Test artist' });
+  }
+
+  it('a song row played on the artist page becomes the current song of the Discover queue', async () => {
+    const top = theirs[0]!;
+    vi.mocked(api.queueAdd).mockResolvedValue(result([top, ...base]));
+    const songs = await openArtistPage();
+    fireEvent.click(within(songs).getAllByRole('button', { name: `Play ${top.title}` }).at(-1)!);
+    // It joined the one queue, at the top (after = null), not a new independent queue.
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(top.key);
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+    // It is the song playing, and the preloaded rows are still behind it.
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(top.title)).toBeTruthy());
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    const titles = [...queue.querySelectorAll('li.rec .rec__title')].map((el) => el.textContent);
+    expect(titles.slice(0, 3)).toEqual([top.title, base[0]!.title, base[1]!.title]);
+  });
+
+  it("the artist page's Play songs button starts its first song in the Discover queue too", async () => {
+    const top = theirs[0]!;
+    vi.mocked(api.queueAdd).mockResolvedValue(result([top, ...base]));
+    await openArtistPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Play songs by Test artist' }));
+    await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(top.key);
+    expect(vi.mocked(api.queueAdd).mock.calls[0]![1]).toBeNull();
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(top.title)).toBeTruthy());
+    const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
+    expect(queue.textContent).toContain(base[0]!.title);
   });
 });
