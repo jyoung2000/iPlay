@@ -170,6 +170,12 @@ export function stepQueue(
   hidden: Set<string>,
   o: {
     shuffle: boolean; repeat: RepeatMode; heard: ReadonlySet<string>; rand?: () => number; ready?: (track: Track) => boolean; prefer?: ReadonlyMap<string, number>; mood?: ShuffleMood | null; inOrder?: boolean;
+    /**
+     * QUEUE-PLAY-ALL-001: the looser readiness test used only once no song [ready] accepts is left unplayed — a song
+     * that can start now from a platform link while its download runs ([inOrderReady]). Without it, a queue whose
+     * downloads are behind reports itself dry with unplayed songs still in it.
+     */
+    readyLater?: (track: Track) => boolean;
     /** ARTIST-RUN-001: artist credits of the songs played, oldest first (the Discover queue's shuffle only). */
     recentArtists?: readonly string[];
     /** An explicit Next (button, swipe, car, lock screen), not automatic advance. It may open a new round or wrap, as Android's findNext(manual). */
@@ -216,6 +222,20 @@ export function stepQueue(
       const kept = !o.inOrder && shuffleNext && shuffleNext.from === fromKey && shuffleNext.heard === o.heard && !shuffleNext.wrapped ? fresh.find((x) => x.track.key === shuffleNext!.key) : undefined;
       const item = kept ?? pick(fresh);
       shuffleNext = { from: fromKey, key: item.track.key, heard: o.heard, wrapped: false };
+      return { item, wrapped: false };
+    }
+    /**
+     * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
+     * needing to wait to find more songs". With every held song played, an unplayed song that can stream takes its
+     * turn rather than the round being declared over: the queue is only out of songs when it really is. Songs already
+     * held go first (above), so this costs nothing while the downloads keep up — it only replaces a stall.
+     */
+    const later = o.readyLater
+      ? breakRun(playable.filter((x) => x.track.key !== fromKey && !o.heard.has(x.track.key) && o.readyLater!(x.track)))
+      : [];
+    if (later.length) {
+      const item = pick(later);
+      if (!o.peek) shuffleNext = { from: fromKey, key: item.track.key, heard: o.heard, wrapped: false };
       return { item, wrapped: false };
     }
     if (o.repeat !== 'all' && !o.manual) return null;

@@ -636,6 +636,14 @@ class PlayQueue<T>(
       // SHUFFLE-STAY-001: songs already played this round wait, they are not taken out of the queue.
       val open = preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) })
       (open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull())?.let { return it to false }
+      /**
+       * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
+       * needing to wait to find more songs". With no song on the phone left unplayed, a song that can stream takes its
+       * turn instead of the round being called over, so the queue is only out of songs when it really is. The songs on
+       * the phone are taken first (above), so this costs nothing while the downloads keep up — it replaces a stall.
+       */
+      val later = preferFresh(order.filter { !isPlayable(items[it]) && canStream(items[it]) && !playedThisRound(it) })
+      (later.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: later.firstOrNull())?.let { return it to false }
       if (!wrap) return null
       // SHUFFLE-STAY-001: automatic advance waits at an exhausted round. AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04:
       // "Ensure no songs repeat on android auto while shuffle is on"): an explicit Next does not open a new round

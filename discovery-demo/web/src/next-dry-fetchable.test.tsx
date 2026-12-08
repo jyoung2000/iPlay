@@ -9,7 +9,8 @@
  * whose whole file is already held (`readyFilter`). So once the round's downloaded songs had played, Next went dead on
  * Windows while Android moved on: the exact divergence this file pins.
  *
- * Automatic advance is NOT part of this: it still waits for a downloaded song (SHUFFLE-STAY-001 / SEAMLESS-NEXT-001).
+ * Automatic advance reaches those songs too since QUEUE-PLAY-ALL-001 (see queue-plays-all-app.test.tsx); it still
+ * prefers songs already held (SHUFFLE-STAY-001 / SEAMLESS-NEXT-001). This file is about the Next press.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';

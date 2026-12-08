@@ -1086,6 +1086,14 @@ export function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const orderReady = useMemo(() => inOrderReady(ready, activeItems, (t) => (queueAudio as { sourceHint?: (x: Track) => string | null }).sourceHint?.(t) ?? null), [ready !== undefined, activeItems]);
   const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, orderReady);
+  /**
+   * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
+   * needing to wait to find more songs". Shuffle steps between held files (SHUFFLE-START-001), but once no held song
+   * is left unplayed it took the round to be over and the queue asked for more while unplayed songs sat in it. This is
+   * the looser test it falls back to then — the same one in-order playback uses, so the song streams while it
+   * downloads. Held songs still go first, so nothing changes while the downloads keep up.
+   */
+  const laterReady = stepReady && shuffle ? orderReady : undefined;
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
   // SHUFFLE-ORDER-001: in the Discover queue the shuffled order is in the list itself, and playback walks it.
@@ -1093,7 +1101,7 @@ export function App() {
   discoverShuffleRef.current = discoverShuffle;
   // ARTIST-RUN-001 (owner, 2026-11-24): the Discover queue's shuffle never plays one artist more than four times in a row
   // while another artist's song is there to play.
-  const queueOpts = { shuffle, repeat, heard: heardNow(), ready: stepReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
+  const queueOpts = { shuffle, repeat, heard: heardNow(), ready: stepReady, readyLater: laterReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
   /**
    * FORWARD-HISTORY-001: the song one step forward along the trail — the one the listener left behind by pressing
    * Back (Back walks the trail only while shuffled, so Forward does the same). While it exists it IS the queue's next
@@ -1153,7 +1161,7 @@ export function App() {
     // Recheck the shell's current local-file answer at the moment of transition: eviction can
     // happen after Up Next was rendered. A stale pick must never become a spinner or preview.
     const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
-    const held = live && (!stepReady || stepReady(live.item.track)) ? live : null;
+    const held = live && (!stepReady || stepReady(live.item.track) || (laterReady?.(live.item.track) ?? false)) ? live : null;
     const chosen = manual === true ? pressStep(held, false) : held;
     // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): a
     // Next press with every song of the shuffled Discover queue already played does not start the queue over. It finds
@@ -1345,11 +1353,19 @@ export function App() {
     const ordered = nextKey ? [...rest.filter((x) => x.track.key === nextKey), ...rest.filter((x) => x.track.key !== nextKey)] : rest;
     // PLAY-IN-ORDER-001: the same test as Next, so the cued and blended song is the list's own next song.
     const follow = followReady(shuffle, ready, orderReady);
-    return ordered
-      .filter(x => playable(x) && (!follow || follow(x.track)))
+    /**
+     * QUEUE-PLAY-ALL-001: the same two tiers the Next step uses (stepQueue), so the queue never promises a song the
+     * button will not play (QUEUE-NEXT-001). Held songs are cued first; a song that can stream while it downloads is
+     * cued only once no held song is left unplayed, instead of the queue showing nothing to come.
+     */
+    const tier = (x: RecItem) => (!follow || follow(x.track) ? 0 : laterReady?.(x.track) ? 1 : 2);
+    const pinned = nextKey ? ordered.filter((x) => x.track.key === nextKey) : [];
+    const others = ordered.filter((x) => x.track.key !== nextKey);
+    return [...pinned, ...others.filter((x) => tier(x) === 0), ...others.filter((x) => tier(x) === 1)]
+      .filter(x => playable(x) && tier(x) < 2)
       .slice(0, 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady]);
+  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady, laterReady]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   const cacheTracks = useMemo(() => preparationTracks(playing?.track ?? null, upNext.flatMap(x => x.track ? [x.track] : []),
     activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
