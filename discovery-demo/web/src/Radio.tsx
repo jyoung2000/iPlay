@@ -21,6 +21,7 @@ import { PlayDisc } from './RowPlay';
 import { ROW_COVER } from './row-cover';
 import './radio.css';
 import './song-row.css';
+import { QueueTop } from './QueueTop';
 const countryName = (code: string) => { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code; } catch { return code; } };
 const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
 /** Directory country/language words arrive lowercase ('french', 'united states'); show them as names. */
@@ -252,6 +253,8 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
   };
   const toggle = async (s: RadioStation) => { const next = stars.some(x => x.id === s.id) ? stars.filter(x => x.id !== s.id) : [...stars, s]; try { setStars(await saveFavouriteStations(next)); } catch { setError('The favourite station could not be saved. Try again.'); } };
   return <section className="card radio-page" aria-labelledby="radio-h">
+    {/* RADIO-TOP-001: Back to the top, once the station search box has scrolled away. */}
+    <QueueTop headingId="radio-h" showAfterId="radio-q" />
     <header className="radio-page__header"><div><div className="eyebrow">LIVE AROUND THE WORLD</div><h1 id="radio-h" className="radio-page__title">Radio{/* RADIO-REFRESH-ICON-001 (owner, 2026-11-22): "the refresh stations button should just be a spining arrow icon thats inline with the label". It turns while the stations are being read again. */}<button className="iconbtn radio-page__refresh" type="button" aria-label="Refresh stations" title="Refresh stations" aria-busy={busy || refreshing} disabled={busy} onClick={() => { if (!saved) void load(0); void poller.current?.tick(); refreshArt(); }}><RadioRefreshGlyph size={16} className={busy || refreshing ? 'radio-refresh__icon' : 'radio-refresh__still'} /></button></h1><p>Find a place. Hear what’s happening there.</p></div></header>
     <form className={`search__form radio-search${draft ? ' has-text' : ''}`} role="search" onSubmit={e => { e.preventDefault(); setQuery(draft.trim()); }}>
       <label className="sr" htmlFor="radio-q">Search radio stations worldwide, or the artist or song on air now</label>
