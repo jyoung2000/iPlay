@@ -2,20 +2,21 @@ import { Glyph } from '@now-playing/aqua-ui/icons';
 
 /**
  * One search field for a page's own content (the Profile, an artist's discography): the Search tab's bar, with its
- * magnifier, placeholder, Escape-to-clear and the clear button that appears while there is text. Submitting does
- * nothing: the list follows the typing.
+ * magnifier, placeholder, Escape-to-clear and the clear button that appears while there is text. The list follows the
+ * typing; `onSubmit` is for a field that also does something on Enter (Your artists adds the artist named).
  */
-export function SearchField({ id, label, placeholder, value, onChange, className = '' }: {
+export function SearchField({ id, label, placeholder, value, onChange, onSubmit, className = '' }: {
   id: string;
   /** Read by screen readers; the placeholder is what is seen. */
   label: string;
   placeholder: string;
   value: string;
   onChange: (v: string) => void;
+  onSubmit?: () => void;
   className?: string;
 }) {
   return (
-    <form className={`search__form${value ? ' has-text' : ''}${className ? ` ${className}` : ''}`} role="search" onSubmit={(e) => e.preventDefault()}>
+    <form className={`search__form${value ? ' has-text' : ''}${className ? ` ${className}` : ''}`} role="search" onSubmit={(e) => { e.preventDefault(); onSubmit?.(); }}>
       <label className="sr" htmlFor={id}>{label}</label>
       <span className="search__field">
         <span className="search__icon" aria-hidden="true"><Glyph name="search" size={16} /></span>

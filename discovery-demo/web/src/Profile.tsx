@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
-import { api, type Profile } from './api';
+import { api, type ArtistTarget, type Profile } from './api';
 import { CardIcon, PROFILE_SECTIONS, ProfileFilter, SECTION_LABEL, matchesQuery, toggleSection, type ProfileSection } from './ProfileFilter';
 import { favArtistsStore } from './fav-artists-store';
 import { classNames, fmtBytes, ledgerLabel } from './util';
@@ -8,7 +8,7 @@ import { TastePicker, type TrailPoint } from './TastePicker';
 import { familyName, placeGenre, placeSong } from './taste-map';
 import { Art } from './Art';
 import { AlgorithmManager } from './AlgorithmManager';
-import { FavArtistsSettings } from './FavArtists';
+import { FavArtistsCard } from './FavArtists';
 import { PARAM_FIELDS, formulaText, getParam } from './engine/algorithms';
 import { useAlgorithms } from './useAlgorithms';
 import { useAlgorithmDraft } from './useAlgorithmDraft';
@@ -102,7 +102,7 @@ function engineNow(p: Profile, path: string): number | undefined {
 }
 
 /** "Your profile": everything the recommender tracks, what it learned, and how it uses it. Read-only. */
-export function ProfileView() {
+export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTarget) => void } = {}) {
   const [p, setP] = useState<Profile | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -436,8 +436,9 @@ export function ProfileView() {
       </section>
       )}
 
-      {/* ARTIST-FAV-ALGO-001: the active algorithm's starred artists, removable here. */}
-      {favShown && <FavArtistsSettings where="profile" query={q} />}
+      {/* ARTIST-FAV-ALGO-001 / ARTIST-LIST-PROFILE-001: the active algorithm's starred artists live here, as rows
+          that open the artist's page. */}
+      {favShown && <FavArtistsCard query={q} onOpenArtist={onOpenArtist} />}
 
       {(artistsShown.length > 0 || albumsShown.length > 0 || songsShown.length > 0) && (
         <section className="card" aria-labelledby="pf-fb">

@@ -18,7 +18,6 @@ import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, classNames, fmtBytes } 
 import './discovery-settings.css';
 import { SIMILAR_DEFAULT, SIMILAR_MAX, SIMILAR_MIN } from './engine/similar-sound';
 import { NumberField } from './NumberField';
-import { FavArtistsSettings } from './FavArtists';
 import { VolumeSetting } from './VolumeSetting';
 import { CarKeep } from './CarKeep';
 
@@ -344,7 +343,6 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             Applies from the 13th song on, so the first 12 never change. Off leaves the queue's genre order alone.
           </p>
         </section>
-        <FavArtistsSettings />
         <section className="discovery-settings" aria-labelledby="similar-h">
           <h3 id="similar-h">Similar sound</h3>
           <div className="discovery-settings__heading">

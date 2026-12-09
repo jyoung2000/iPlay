@@ -2498,7 +2498,7 @@ export function App() {
           </div>
         )}
 
-        {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><ProfileView /></div>}
+        {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><ProfileView onOpenArtist={openArtist} /></div>}
 
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>

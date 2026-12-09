@@ -3,13 +3,14 @@
  * find my next favorite button ... take these artist into account ... let the user see and edit their artist list in
  * the settings".
  */
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { api, type ArtistSummary } from './api';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { api, type ArtistSummary, type ArtistTarget } from './api';
 import { Art } from './Art';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { favArtistsStore } from './fav-artists-store';
 import { ArtistHeartGlyph } from './icons';
-import { CardIcon, matchesQuery } from './ProfileFilter';
+import { CardIcon } from './ProfileFilter';
+import { SearchField, matchesQuery } from './SearchField';
 import './fav-artists.css';
 
 const useStarred = (name: string): boolean => useSyncExternalStore(favArtistsStore.subscribe, () => favArtistsStore.has(name));
@@ -74,117 +75,106 @@ export function PlayingArtistHeart({ artists, variant = 'quiet' }: { artists: re
 }
 
 /**
- * Every starred artist of the active algorithm, each with a remove button, and a field to add one by name. Shown in
- * Settings and on the Profile tab (ARTIST-FAV-ALGO-001: "ensure in the profile tab users can remove artist from there
- * artist list"); the two are the same list.
+ * Every starred artist of the active algorithm, as rows on the Profile tab: their picture, a name that opens their
+ * artist page, and the button that takes them off the list (ARTIST-FAV-ALGO-001). The search sits above the list and
+ * does both jobs — it narrows the list to the names typed, and it finds real artists to add, carrying the right
+ * artist and its size (ARTIST-ADD-SEARCH-001).
+ *
+ * ARTIST-LIST-PROFILE-001 (owner, 2026-12-09): "move the your artist section from settings to profile, add the
+ * searchbar ontop and have each artist be row in a scrollable list with a max height, also add the artist image and
+ * link to there artist page in the row". The list scrolls inside its own box instead of running the page long.
  */
-export function FavArtistsSettings({ where = 'settings', query = '' }: { where?: 'settings' | 'profile'; query?: string }) {
+export function FavArtistsCard({ query = '', onOpenArtist }: {
+  /** The Profile's own search bar: it narrows every card, this one included (PROFILE-FILTER-001). */
+  query?: string;
+  /** Opens an artist's page; the row's name is that link. */
+  onOpenArtist?: (target: ArtistTarget) => void;
+}) {
   const all = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
-  // PROFILE-FILTER-001: the Profile's search bar narrows this list to the artists named.
-  const list = query ? all.filter((a) => matchesQuery(query, a.name)) : all;
   const algName = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.algorithmName);
-  const [name, setName] = useState('');
+  const [typed, setTyped] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const id = (s: string) => `${s}-${where}`;
-  // ARTIST-ADD-SEARCH-001 (owner, 2026-11-22): "ensure the add artist ui and ux fits with the rest of the app and looks
-  // like the other search boxes". The same search box as Discover and Radio; as you type it suggests real artists
-  // (picture and fans), so the star carries the right artist and its size; Enter adds the exact match or the words.
   const [found, setFound] = useState<ArtistSummary[]>([]);
-  useEffect(() => {
-    const q = name.trim();
-    if (q.length < 2) { setFound([]); return; }
-    const c = new AbortController();
-    const t = window.setTimeout(() => {
-      Promise.resolve().then(() => api.searchArtists(q, c.signal)).then((r) => { if (!c.signal.aborted) setFound(r.artists.slice(0, 5)); }, () => undefined);
-    }, 350);
-    return () => { window.clearTimeout(t); c.abort(); };
-  }, [name]);
+  const id = useId();
+  const list = all.filter((a) => matchesQuery(query, a.name) && matchesQuery(typed, a.name));
   const addArtist = async (a: { name: string; pageId?: string | null; fans?: number | null; picture?: string | null }) => {
     setError(null);
-    try { await favArtistsStore.add(a); setName(''); setFound([]); } catch { setError(`${a.name} could not be added. Try again.`); }
+    try { await favArtistsStore.add(a); setTyped(''); setFound([]); } catch { setError(`${a.name} could not be added. Try again.`); }
   };
   const add = async () => {
-    const n = name.trim();
+    const n = typed.trim();
     if (!n) return;
     const exact = found.find((a) => a.name.trim().toLowerCase() === n.toLowerCase());
     await addArtist(exact ? { name: exact.name, pageId: exact.id, fans: exact.fans ?? null, picture: exact.picture } : { name: n });
   };
-  const body = (
-    <>
-      {where === 'settings' && (
-        <p className="note">
-          Artists you star (the star on an artist page or an artist in search, or added here) are starting points for
-          Find my next favorite and your discovery: their songs, their related artists, and artists of a similar size.
-          {algName ? <> They belong to the algorithm <strong>“{algName}”</strong>: each algorithm has its own list, and it
-          is exported and imported with it.</> : null}
-        </p>
-      )}
-      {list.length === 0 ? (
-        <p className="note fav-artists__empty">{all.length ? 'No starred artist matches.' : 'No starred artists yet. Star one on its artist page, or add one below.'}</p>
-      ) : (
-        <ul className="fav-artists__list" aria-label="Your starred artists">
-          {list.map((a) => (
-            <li key={a.name} className="fav-artists__row">
-              <Glyph name="heart-filled" size={14} className="fav-artists__mark" />
-              <span className="fav-artists__name">{a.name}</span>
-              <button type="button" className="btn fav-artists__remove" aria-label={`Remove ${a.name} from your artists`} title={`Remove ${a.name}`}
-                onClick={() => void favArtistsStore.remove(a.name).catch(() => setError(`${a.name} could not be removed. Try again.`))}>
-                <Glyph name="close" size={12} />
+  // As you type, real artists are suggested (picture and fans), so the star carries the right artist and its size.
+  const words = typed.trim();
+  useEffect(() => {
+    if (words.length < 2) { setFound([]); return; }
+    const c = new AbortController();
+    const t = window.setTimeout(() => {
+      Promise.resolve().then(() => api.searchArtists(words, c.signal)).then((r) => { if (!c.signal.aborted) setFound(r.artists.slice(0, 5)); }, () => undefined);
+    }, 350);
+    return () => { window.clearTimeout(t); c.abort(); };
+  }, [words]);
+  const suggestions = found.filter((a) => !favArtistsStore.has(a.name));
+  return (
+    <section className="card fav-artists" aria-labelledby={id}>
+      <div className="card__head">
+        <CardIcon section="artists" />
+        <h2 id={id}>Your artists</h2>
+        <span className="note">
+          {algName ? `Starred for “${algName}”` : 'Starred artists'}
+          {all.length ? ` · ${list.length === all.length ? all.length : `${list.length} of ${all.length}`}` : ''}
+        </span>
+      </div>
+      {/* ARTIST-LIST-PROFILE-001: the search bar sits above the list, in the app's own search-box look. */}
+      <SearchField id={`${id}-q`} label="Search or add an artist" placeholder="Search or add an artist" value={typed}
+        onChange={setTyped} onSubmit={() => void add()} className="fav-artists__search" />
+      {suggestions.length > 0 && (
+        <ul className="well tracks fav-artists__found" aria-label="Artists to add">
+          {suggestions.map((a) => (
+            <li key={a.id} className="track album-row">
+              <span className="artist-pic"><Art src={a.picture} size={44} /></span>
+              <span className="track__text">
+                <span className="track__title">{a.name}</span>
+                <span className="track__meta">Artist{a.detail ? ` · ${a.detail}` : ''}</span>
+              </span>
+              <button type="button" className="iconbtn artist__star artist__star--row"
+                aria-label={`Add ${a.name} to your artists`} title={`Add ${a.name}`}
+                onClick={() => void addArtist({ name: a.name, pageId: a.id, fans: a.fans ?? null, picture: a.picture })}>
+                <Glyph name="heart" size={16} />
               </button>
             </li>
           ))}
         </ul>
       )}
-      <form className={`search__form fav-artists__add${name ? ' has-text' : ''}`} role="search" onSubmit={(e) => { e.preventDefault(); void add(); }}>
-        <label className="sr" htmlFor={id('fav-artist-add')}>Add an artist to your artists</label>
-        <span className="search__field">
-          <span className="search__icon" aria-hidden="true"><Glyph name="search" size={16} /></span>
-          <input id={id('fav-artist-add')} className="field" type="search" inputMode="search" enterKeyHint="done" value={name} maxLength={200}
-            placeholder="Add an artist" autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && name) { e.preventDefault(); setName(''); } }} />
-          {name && <button className="search__clear" type="button" aria-label="Clear artist search" onClick={() => { setName(''); document.getElementById(id('fav-artist-add'))?.focus(); }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>}
-        </span>
-      </form>
-      {found.length > 0 && (
-        <ul className="well tracks fav-artists__found" aria-label="Artists to add">
-          {found.map((a) => {
-            const on = list.some((x) => x.name.trim().toLowerCase() === a.name.trim().toLowerCase());
-            return (
-              <li key={a.id} className="track album-row">
+      {list.length === 0 ? (
+        <p className="note fav-artists__empty" role="status">
+          {all.length ? 'No starred artist matches.' : 'No starred artists yet. Star one on its artist page, or search for one above.'}
+        </p>
+      ) : (
+        <ul className="tracks fav-artists__rows" aria-label="Your starred artists">
+          {list.map((a) => (
+            <li key={a.name} className="track album-row fav-artists__row">
+              <button type="button" className="album-row__open fav-artists__open"
+                aria-label={`Open the artist ${a.name}`} title={`Open the artist ${a.name}`}
+                onClick={() => onOpenArtist?.({ ...(a.pageId ? { id: a.pageId } : {}), name: a.name })}>
                 <span className="artist-pic"><Art src={a.picture} size={44} /></span>
                 <span className="track__text">
-                  <span className="track__title">{a.name}</span>
-                  <span className="track__meta">Artist{a.detail ? ` \u00b7 ${a.detail}` : ''}</span>
+                  <span className="track__title fav-artists__name">{a.name}</span>
+                  <span className="track__meta">{a.fans ? `Artist · ${a.fans.toLocaleString()} fans` : 'Artist'}</span>
                 </span>
-                <button type="button" className="iconbtn artist__star artist__star--row" aria-pressed={on} disabled={on}
-                  aria-label={on ? `${a.name} is in your artists` : `Add ${a.name} to your artists`}
-                  onClick={() => void addArtist({ name: a.name, pageId: a.id, fans: a.fans ?? null, picture: a.picture })}>
-                  <Glyph name={on ? 'heart-filled' : 'heart'} size={16} />
-                </button>
-              </li>
-            );
-          })}
+              </button>
+              <button type="button" className="iconbtn fav-artists__remove" aria-label={`Remove ${a.name} from your artists`} title={`Remove ${a.name}`}
+                onClick={() => void favArtistsStore.remove(a.name).catch(() => setError(`${a.name} could not be removed. Try again.`))}>
+                <Glyph name="close" size={14} />
+              </button>
+            </li>
+          ))}
         </ul>
       )}
       {error && <p className="note" role="alert">{error}</p>}
-    </>
-  );
-  return where === 'profile' ? (
-    <section className="card fav-artists" aria-labelledby={id('fav-artists-h')}>
-      {/* PROFILE-UNIFORM-001: the same heading row as every Profile card; the long explanation stays in Settings. */}
-      <div className="card__head">
-        <CardIcon section="artists" />
-        <h2 id={id('fav-artists-h')}>Your artists</h2>
-        <span className="note">{algName ? `Starred for “${algName}”` : 'Starred artists'}{all.length ? ` · ${all.length}` : ''}</span>
-      </div>
-      {body}
-    </section>
-  ) : (
-    <section className="discovery-settings fav-artists" aria-labelledby={id('fav-artists-h')}>
-      <h3 id={id('fav-artists-h')}>Your artists</h3>
-      {body}
     </section>
   );
 }

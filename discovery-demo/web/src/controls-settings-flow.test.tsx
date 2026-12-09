@@ -97,8 +97,10 @@ it('reset clears the volume/microphone/custom choices and reloads starred artist
  volumeStore.set(.23);localStorage.setItem('airwave.mic','external-mic');
  localStorage.setItem(CUSTOM_KEY,JSON.stringify({artists:[],genres:['trap'],count:11,adventurous:.4,era:0,artistSources:{}}));
  const reset=vi.spyOn(api,'reset').mockImplementation(async()=>{vi.mocked(api.favArtists).mockResolvedValue({artists:[]});return {ok:true} as never;});
+ await waitFor(()=>expect(favArtistsStore.get().map(a=>a.name)).toEqual(['Sade']));
+ // ARTIST-LIST-PROFILE-001: the starred list is drawn on the Profile tab now, so what reset reloads is checked
+ // through the store it shares with every star button (the list itself: fav-artists-ui.test.tsx).
  await mount();fireEvent.click(screen.getByRole('button',{name:'Settings'}));
- await screen.findByRole('button',{name:'Remove Sade from your artists'});
  fireEvent.click(screen.getByRole('button',{name:'Reset the app to defaults'}));
  fireEvent.click(screen.getByRole('button',{name:'Reset everything'}));
  await waitFor(()=>expect(reset).toHaveBeenCalledTimes(1));
@@ -106,6 +108,5 @@ it('reset clears the volume/microphone/custom choices and reloads starred artist
  await waitFor(()=>expect(localStorage.getItem('airwave.mic')).toBeNull());
  expect(localStorage.getItem(CUSTOM_KEY)).toBeNull();
  await waitFor(()=>expect(favArtistsStore.get()).toEqual([]));
- expect(screen.queryByRole('button',{name:'Remove Sade from your artists'})).toBeNull();
  reset.mockRestore();
 });

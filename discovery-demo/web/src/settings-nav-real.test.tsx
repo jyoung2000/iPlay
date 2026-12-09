@@ -36,7 +36,7 @@ describe('Settings search and section menu on the real page', () => {
     show();
     const tiles = within(screen.getByRole('navigation', { name: 'Settings sections' })).getAllByRole('button');
     const names = tiles.map((t) => t.textContent);
-    for (const want of ['Volume', 'Discovery', 'Your artists', 'Similar sound', 'Audio', 'Equalizer', 'Algorithm', 'Data allowance', 'History import', 'Sources']) expect(names).toContain(want);
+    for (const want of ['Volume', 'Discovery', 'Similar sound', 'Audio', 'Equalizer', 'Algorithm', 'Data allowance', 'History import', 'Sources']) expect(names).toContain(want);
     expect(new Set(names).size).toBe(names.length);
     const audio = screen.getByRole('heading', { name: 'Audio' });
     audio.scrollIntoView = vi.fn();

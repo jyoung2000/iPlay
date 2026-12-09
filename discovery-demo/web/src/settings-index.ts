@@ -32,7 +32,6 @@ export interface SettingEntry {
 export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: SettingsIcon }[] = [
   { test: /^volume$/i, short: 'Volume', icon: 'volume' },
   { test: /^discovery$/i, short: 'Discovery', icon: 'discover' },
-  { test: /^your artists$/i, short: 'Your artists', icon: 'artists' },
   { test: /^similar sound$/i, short: 'Similar sound', icon: 'similar' },
   { test: /^audio$/i, short: 'Audio', icon: 'audio' },
   { test: /equali[sz]er$/i, short: 'Equalizer', icon: 'eq' },
