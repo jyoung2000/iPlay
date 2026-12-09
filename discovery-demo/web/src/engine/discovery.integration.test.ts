@@ -162,7 +162,8 @@ describe('listening discovery', () => {
   it('rejects a cap outside the slider and leaves the saved one alone', async () => {
     const { api } = await open();
     await api.handle('PUT', '/api/settings', { queue_size: 12 });
-    for (const bad of [4, 61, 'many', null]) {
+    // DISCOVERY-MAX-001: the slider reaches 100 songs now, so one past that is the refused value.
+    for (const bad of [4, 101, 'many', null]) {
       expect((await api.handle('PUT', '/api/settings', { queue_size: bad })).status).toBe(400);
     }
     expect((await api.handle('GET', '/api/settings', null)).body).toMatchObject({ queue_size: 12 });

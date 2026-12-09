@@ -875,3 +875,32 @@ it('look() stops asking when its time is up and answers with what it has, so a l
   expect(r.asked.length).toBeGreaterThan(before);
   r.loader.dispose();
 });
+
+// QUEUE-CACHE-LIMIT-001 (owner, 2026-12-09): "fix the queue cache problem". The size the listener sets in Settings
+// must reach the shell as soon as the app knows it, NOT only while a song plays. Measured on Windows before this:
+// the slider was raised to 20 GB while the queue preloaded and the shell's own limit stayed at 1 GB, so songs past
+// the old size were refused ("Cache full · Raise the cache limit") long after it had been raised.
+it('sets the cache size with nothing playing, and leaves the live decks it was told to protect alone', async () => {
+  const r = rig(); r.loader.update(tracks(4)); await tick();
+  await r.loader.protect(2, ['url:t1']);
+  expect(r.configure).toHaveBeenLastCalledWith(2, ['url:t1'], expect.any(Array), 2);
+  // The Settings push: a size, no decks named. The decks the player protected must survive it.
+  await r.loader.protect(6); await tick();
+  expect(r.configure).toHaveBeenLastCalledWith(6, ['url:t1'], expect.any(Array), 2);
+  // A player that names decks still replaces the set, including naming none.
+  await r.loader.protect(6, []); await tick();
+  expect(r.configure).toHaveBeenLastCalledWith(6, [], expect.any(Array), 2);
+  r.loader.dispose();
+});
+it('a size that arrives with nothing playing unblocks a full cache and starts the queue again', async () => {
+  const r = rig(); r.loader.update(tracks(5)); await tick();
+  r.fail('url:t0', 'Cache limit cannot fit this song without removing a protected song.'); await tick();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(r.loader.snapshot().blocked).toBe(true);
+  const started = r.started.length;
+  await r.loader.protect(8); await tick();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(r.loader.snapshot().blocked).toBe(false);
+  expect(r.started.length).toBeGreaterThan(started);
+  r.loader.dispose();
+});

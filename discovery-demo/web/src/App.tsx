@@ -2571,6 +2571,7 @@ export function App() {
 
       <aside className="rail" aria-label="Player">
         {!radioStation && <QueuePreparation tracks={cacheTracks} parallel={settings?.dl_parallel ?? 0}
+          cacheGb={settings?.cache_gb ?? 1}
           preload={{ target: settings?.preload_target ?? 'count', count: settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}

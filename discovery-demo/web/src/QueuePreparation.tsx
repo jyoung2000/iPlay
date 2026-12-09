@@ -6,11 +6,13 @@ import { parallelRange, type PreloadSetting } from './engine/queue-controls';
 import { shellPlatform } from './engine/shell';
 
 /** Fetch the selected preload count before Play; only deck audio becomes an in-memory Blob. */
-export function QueuePreparation({ tracks, parallel, preload }: {
+export function QueuePreparation({ tracks, parallel, preload, cacheGb }: {
   tracks: Track[];
   /** 0 or absent = this device's own default (see parallelRange), stated to the shell explicitly. */
   parallel?: number;
   preload?: PreloadSetting;
+  /** The queue-audio storage limit from Settings, in GB. */
+  cacheGb?: number;
 }) {
   const enabled = downloadsAvailable();
   // PARALLEL-STATE-001: an unset setting is the device's default, and the shell is told the number either
@@ -24,6 +26,15 @@ export function QueuePreparation({ tracks, parallel, preload }: {
     // Settings arrive after the first paint, so the limits are applied when they land.
     void queueAudio.limits({ parallel: slots, ...(preload ? { preload } : {}) }).catch(() => undefined);
   }, [slots, preload?.target, preload?.count]);
+  useEffect(() => {
+    // QUEUE-CACHE-LIMIT-001 (owner, 2026-12-09): the queue-audio storage limit is a Settings value, so it reaches
+    // the shell as soon as the app knows it — with nothing playing as much as while a song plays. Measured before
+    // this: raising it left the shell at its old size while the queue preloaded, so songs were refused as "Cache
+    // full · Raise the cache limit" even after it had been raised. A size names no decks, so the player's own
+    // protection of the live decks is untouched.
+    if (cacheGb === undefined) return;
+    void queueAudio.protect(cacheGb).catch(() => undefined);
+  }, [cacheGb]);
   useEffect(() => {
     const online = () => queueAudio.retryFailed();
     window.addEventListener('online', online);

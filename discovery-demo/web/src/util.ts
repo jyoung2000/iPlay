@@ -463,7 +463,7 @@ export function classNames(...xs: (string | false | null | undefined)[]): string
 
 /** How many new songs one discovery run may add. Mirrors QUEUE_SIZE_MIN/MAX in engine/local-api.ts, which enforces it. */
 export const QUEUE_SIZE_MIN = 5;
-export const QUEUE_SIZE_MAX = 60;
+export const QUEUE_SIZE_MAX = 100;
 /** START-QUEUE-100-001: the queue the app opens with. Mirrors START_QUEUE_TARGET in engine/local-api.ts. */
 export const START_QUEUE_TARGET = 100;
 

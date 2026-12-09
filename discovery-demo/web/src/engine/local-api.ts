@@ -192,10 +192,10 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 1, dl_parallel: 0, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
-export const QUEUE_SIZE_MAX = 60;
+export const QUEUE_SIZE_MAX = 100;
 /** START-QUEUE-100-001 (owner, 2026-12-06): the app opens with at least this many songs ready to pick from. */
 export const START_QUEUE_TARGET = 100;
 /** At the five-song minimum, four batches cannot fill an empty queue. Bound work by the configured batch size. */

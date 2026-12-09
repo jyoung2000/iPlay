@@ -354,11 +354,14 @@ export class ServiceActor {
         return reply({}, tracks);
       case 'protect': {
         const gb = b.gb, urls = b.urls;
-        if (typeof gb !== 'number' || !Number.isFinite(gb) || gb <= 0 || !Array.isArray(urls) || urls.length > 16 || !urls.every(u => typeof u === 'string' && u.length <= 4096)) return bad();
+        if (typeof gb !== 'number' || !Number.isFinite(gb) || gb <= 0) return bad();
+        // QUEUE-CACHE-LIMIT-001: the Settings page states the size with nothing playing, naming no decks; that must
+        // not clear the ones the car or the player is protecting.
+        if (urls !== undefined && (!Array.isArray(urls) || urls.length > 16 || !urls.every(u => typeof u === 'string' && u.length <= 4096))) return bad();
         this.d.cars.setGb(gb);
         // While the car plays, its current/neighbour files stay protected; the UI only sets the size.
         const applied = !this.d.cars.owned();
-        if (applied) await q.protect(gb, urls as string[]);
+        if (applied) await (urls === undefined ? q.protect(gb) : q.protect(gb, urls as string[]));
         return reply({ applied });
       }
       case 'limits': {

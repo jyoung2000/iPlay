@@ -45,9 +45,11 @@ describe('Settings discovery controls', () => {
     expect(container.textContent!.indexOf('Discovery')).toBeLessThan(
       container.textContent!.indexOf('Ranking engine'),
     );
+    // DISCOVERY-MAX-001: the ceiling is the queue the app fills on its own (START_QUEUE_TARGET = 100 songs), so a
+    // listener can ask one discovery for the whole queue.
     expect([slider().min, slider().max, slider().step, slider().value]).toEqual([
       '5',
-      '60',
+      '100',
       '1',
       '30',
     ]);
@@ -101,7 +103,7 @@ describe('Settings discovery controls', () => {
     expect(onSettings).not.toHaveBeenCalled();
   });
 
-  it.each([5, 31, 60])('saves %i immediately on change, without pointer-up or blur', (value) => {
+  it.each([5, 31, 60, 100])('saves %i immediately on change, without pointer-up or blur', (value) => {
     const onSettings = vi.fn();
     const { rerender } = render(<SettingsView {...props(saved, onSettings)} />);
     fireEvent.change(slider(), { target: { value: String(value) } });

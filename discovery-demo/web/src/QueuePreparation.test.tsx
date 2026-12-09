@@ -4,12 +4,12 @@ import { act } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueuePreparation } from './QueuePreparation';
 import type { Track } from './api';
-const rig = vi.hoisted(() => ({ states: new Map<string, string>(), started: [] as string[], changed: () => {} }));
+const rig = vi.hoisted(() => ({ states: new Map<string, string>(), started: [] as string[], changed: () => {}, configures: [] as { gb: number; protected_: string[]; wanted: number; parallel: number }[] }));
 vi.mock('./engine/downloads', () => ({ downloadsAvailable: () => true }));
 vi.mock('./engine/queue-audio', async () => {
   const { QueuePreloader } = await import('./engine/queue-preload');
   return { queueAudio: new QueuePreloader({
-    configure: async () => undefined,
+    configure: async (gb: number, protected_: string[], wanted: string[], parallel: number) => { rig.configures.push({ gb, protected_, wanted: wanted.length, parallel }); },
     resolve: async t => t.key,
     library: {
       subscribe: f => { rig.changed = f; return () => {}; },
@@ -31,4 +31,25 @@ it('starts without pressing Play and reaches far rows, drawing nothing above the
   }
   expect(new Set(rig.started).size).toBe(8);
   expect(container.textContent).toBe('');
+});
+
+// QUEUE-CACHE-LIMIT-001 (owner, 2026-12-09): "fix the queue cache problem". The queue-audio storage limit is a
+// Settings value, so it must reach the shell as soon as the app knows it — with nothing playing, which is exactly
+// when the queue is preloading. It was only stated by the player while a song played, so a raised limit stayed at
+// the shell's old size and songs were refused as "Cache full · Raise the cache limit".
+it('states the queue-cache size with nothing playing, and again when the listener moves it', async () => {
+  const tracks = Array.from({ length: 3 }, (_, i) => ({ key: `s${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
+  const { rerender } = render(<QueuePreparation tracks={tracks} parallel={2} cacheGb={1} />);
+  await waitFor(() => expect(rig.configures.some((c) => c.gb === 1)).toBe(true));
+  rerender(<QueuePreparation tracks={tracks} parallel={2} cacheGb={9} />);
+  await waitFor(() => expect(rig.configures.some((c) => c.gb === 9)).toBe(true));
+  // No song was ever played in this test: `started` holds background prefetch only, and the size still arrived.
+  expect(rig.configures.at(-1)!.gb).toBe(9);
+});
+it('says nothing about the size when the page has not loaded settings yet', async () => {
+  rig.configures.length = 0;
+  const tracks = [{ key: 's0', title: 'Song', artist: 'Test' } as Track];
+  render(<QueuePreparation tracks={tracks} parallel={2} />);
+  await waitFor(() => expect(rig.started.length).toBeGreaterThan(0));
+  expect(rig.configures.some((c) => c.gb === 0 || Number.isNaN(c.gb))).toBe(false);
 });

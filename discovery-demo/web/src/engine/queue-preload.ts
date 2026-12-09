@@ -290,9 +290,20 @@ export class QueuePreloader {
     this.schedule(); this.emit();
   }
   /** All cache-config calls go through one serial writer; an old response cannot cancel a newer list. */
-  protect(gb: number, urls: string[]): Promise<unknown> {
+  /**
+   * The cache size, and — when they are named — the live decks the shell must never evict.
+   *
+   * QUEUE-CACHE-LIMIT-001 (owner, 2026-12-09): "fix the queue cache problem". The size the listener sets in
+   * Settings must reach the shell as soon as the app knows it, NOT only while a song plays. Measured on Windows
+   * before this change: the slider was raised to 20 GB while the queue preloaded and the shell's own limit stayed
+   * at 1 GB, so every song past the old size was refused ("Cache full · Raise the cache limit") long after it had
+   * been raised. `urls` is optional for that reason — a size arriving with nothing playing must not clear the
+   * decks the player is protecting.
+   */
+  protect(gb: number, urls?: readonly string[]): Promise<unknown> {
     if (gb !== this.gb) this.unblock();
-    this.gb = gb; this.protectedUrls = [...new Set(urls)].slice(0, 3);
+    this.gb = gb;
+    if (urls) this.protectedUrls = [...new Set(urls)].slice(0, 3);
     this.schedule();
     return this.configure();
   }
