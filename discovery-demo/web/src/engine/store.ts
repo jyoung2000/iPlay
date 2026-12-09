@@ -246,6 +246,21 @@ export class Store {
     this.kv.set(k, c);
     this.write(() => this.be.put('kv', k, c));
   }
+  /**
+   * QUEUE-GENRES-STALE-001: read-modify-write against the value as it is at the moment of writing, never an earlier
+   * copy. `fn` runs after the disk check, in the same turn as the write, so nothing can change the value between the
+   * read and the write. Return undefined to leave it as it is. A caller that read a value, awaited other work, then
+   * put its old copy back would undo whatever happened meanwhile (a Clear brought the whole cleared queue back).
+   */
+  async update<T>(k: string, fn: (current: T | undefined) => T | undefined): Promise<boolean> {
+    await this.guard();
+    const next = fn(this.kv.has(k) ? (structuredClone(this.kv.get(k)) as T) : undefined);
+    if (next === undefined) return false;
+    const c = structuredClone(next);
+    this.kv.set(k, c);
+    this.write(() => this.be.put('kv', k, c));
+    return true;
+  }
   /** Publish related saved-list keys in memory only after their backend transaction commits. */
   async putBatch(entries: [string, unknown][]): Promise<void> {
     await this.guard();

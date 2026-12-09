@@ -400,6 +400,14 @@ export class LocalApi {
    */
   private lastCleared: Set<string> = new Set();
   private refillAvoid = new Map<string, Set<string>>();
+  /**
+   * QUEUE-GENRES-STALE-001: a job's write to the queue (or its candidate pool) lands only while the job is still
+   * wanted, decided at the moment of writing. Every store write first waits on a disk check, so a job that passed its
+   * cancel check could otherwise land after a Clear had dropped the queue and put the cleared songs back.
+   */
+  private async putFor(job: Job, key: 'last_result' | 'last_pool', value: Dict): Promise<boolean> {
+    return this.store.update<Dict>(key, () => (job.token.cancelled ? undefined : value));
+  }
   /** A song the refill job `job` may offer: anything except a song just cleared. */
   private notCleared(job: string): (t: Dict) => boolean {
     const avoid = this.refillAvoid.get(job);
@@ -1589,7 +1597,27 @@ export class LocalApi {
       items[i] = newTags ? this.labelled({ ...item, track: dated }, tags, taste) : this.labelled({ ...item, track: dated }, (track['tags'] as Tag[] | undefined) ?? [], taste);
       stored = true;
     }
-    if (stored) await this.store.put('last_result', { ...last, items });
+    // QUEUE-GENRES-STALE-001: the look-ups above can take seconds, and the queue may have been cleared, refilled or
+    // changed meanwhile. Put the tagged rows into the queue as it is NOW, by key; a row no longer there stays gone, and
+    // a cleared queue stays cleared. Writing `{ ...last, items }` back here undid every change made in the meantime.
+    if (stored) {
+      const tagged = new Map<string, Dict>();
+      for (const x of items) {
+        const k = String(((x['track'] as Dict | undefined) ?? {})['key'] ?? '');
+        if (k) tagged.set(k, x);
+      }
+      await this.store.update<Dict>('last_result', (now) => {
+        if (!now) return undefined;
+        let changed = false;
+        const rows = ((now['items'] ?? []) as Dict[]).map((x) => {
+          const t = tagged.get(String(((x['track'] as Dict | undefined) ?? {})['key'] ?? ''));
+          if (!t || t === x) return x;
+          changed = true;
+          return { ...t, rank: x['rank'] };
+        });
+        return changed ? { ...now, items: rows } : undefined;
+      });
+    }
     // Every row that now shows something else: the ones looked up, and any whose estimate moved with them.
     const after = shown(items);
     const fill = this.genreFiller(items);
@@ -2160,7 +2188,7 @@ export class LocalApi {
       });
       const next = this.withKnownGenres({ ...current, phase: 'final', items: [...before, ...items], count: before.length + items.length, saved_at: unixNow() });
       job.token.check();
-      if (items.length) await this.store.put('last_result', next);
+      if (items.length && !(await this.putFor(job, 'last_result', next))) job.token.check();
       job.result = {
         added: items.length, asked: crit.count, candidates: res.candidates, missed: res.missed,
         reason: customOutcome(items.length, crit.count, job.sources as Record<string, { state: string }>, res.missed, { genres: crit.genres.length, artists: crit.artists.map((a) => a.name), queued: res.queued }),
@@ -2239,7 +2267,7 @@ export class LocalApi {
     const next = this.withKnownGenres({ ...current, phase: 'final', items: [...previous, ...freshItems], count: previous.length + freshItems.length, saved_at: unixNow() });
     // A list replacement or cancellation in mid-search cannot be undone by this late completion.
     job.token.check();
-    await this.store.put('last_result', next);
+    if (!(await this.putFor(job, 'last_result', next))) job.token.check();
     const reached = matches.filter((m) => !m.below && !m.unmeasured).length;
     const below = matches.filter((m) => m.below).length;
     const unmeasured = matches.filter((m) => m.unmeasured).length;
@@ -2701,7 +2729,7 @@ export class LocalApi {
           sources: {}, audio: {}, timings: {}, transfer: { ...job.meter!.counts },
           discovery: { added: items.length - previous.length, limit: START_QUEUE_TARGET, trigger: 'open' },
         };
-        await this.store.put('last_result', { ...job.result, saved_at: unixNow() });
+        if (!(await this.putFor(job, 'last_result', { ...job.result, saved_at: unixNow() }))) job.token.check();
       };
       await addChart(0, START_QUEUE_TARGET);
       // One chart can contain two versions of the same recording. The queue de-duplicates them, so a nominal
@@ -3090,8 +3118,9 @@ export class LocalApi {
       const poolRelated = unionRelated(relMap, oldPool?.ctx.relatedArtists ?? null);
       const poolSeeds = unionSeeds(seedViews as Dict[], (oldPool?.ctx.seeds as unknown as Dict[] | undefined) ?? null, 40);
       const poolCands = carried.cands;
+      job.token.check();
       this.pool = { cands: poolCands, ctx: { ...ctx, seeds: poolSeeds as never, relatedArtists: poolRelated }, job };
-      await this.store.put('last_pool', {
+      await this.putFor(job, 'last_pool', {
         cands: poolCands, bench: carried.bench, seeds: poolSeeds, related: [...poolRelated].map(([k, v]) => [k, [...v]]), settings: es, weights: settings['weights'] ?? null,
         // ERA-FIT-001: the run's period, so a re-rank after an app restart still matches it.
         era_band: eraBand ?? null,
@@ -3099,7 +3128,10 @@ export class LocalApi {
         // reference plus the cached follower counts rebuild it with no provider call.
         size_ref: sizeRef ?? null,
       });
-      await this.store.put('last_result', { ...job.result, saved_at: unixNow() });
+      if (!(await this.putFor(job, 'last_result', { ...job.result, saved_at: unixNow() }))) {
+        if (this.pool?.job === job) this.pool = null;
+        job.token.check();
+      }
       await settleFlow(Number(((job.result as Dict | null)?.['discovery'] as Dict | undefined)?.['added'] ?? 0));
     } catch (e) {
       job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`;

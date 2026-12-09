@@ -188,4 +188,106 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     expect(keys.length).toBeGreaterThanOrEqual(START_QUEUE_TARGET);
     expect(keys.filter((k) => Number(k.slice(3)) <= 100)).toEqual([]);
   });
+
+  // Found on the rendered app (1 in 6 clears, real mouse): "Dracula" -> empty -> "Dracula". Every store write first
+  // waits on an async free-disk check (Store.guard), so a fill that passed its cancel check before Clear could land
+  // its write AFTER Clear had dropped the queue, putting the cleared songs back for the refill to build on. The
+  // memory backend in the tests above has no disk check, which is why they could not see it.
+  it('a fill still writing when Clear lands cannot put the cleared songs back (store writes wait on a disk check)', async () => {
+    let seed = 7;
+    const jitter = () => { seed = (seed * 48271) % 2147483647; return seed % 23; };
+    const store = await Store.open(new MemoryBackend(), { freeFloor: 1, freeBytes: () => new Promise((r) => setTimeout(() => r(1e12), jitter())) });
+    const api = new LocalApi({ store, port, encoder: null });
+    const playable = (n: number) => ({ ...song(n), preview: `https://cdn.example/${n}.mp3` });
+    // The public chart repeats one recording, so it gives 99 playable songs and the fill keeps going for the 100th.
+    const top = [...Array.from({ length: 99 }, (_, i) => playable(1 + i)), playable(1)];
+    const dz = (api as unknown as { dz: Record<string, unknown> }).dz;
+    dz['genreChart'] = async (genre: number, limit: number) => {
+      await new Promise((r) => setTimeout(r, jitter()));
+      return genre === 0 ? top : Array.from({ length: limit }, (_, i) => playable(genre * 1000 + i));
+    };
+    dz['genreIds'] = async () => ({ Pop: 132, Rock: 152, Jazz: 129, Soul: 169, Rap: 116, Dance: 113 });
+    const keys = () => ((store.get('last_result') as { items?: { track: { key: string } }[] } | null)?.items ?? []).map((x) => x.track.key);
+    const open = (await api.handle('POST', '/api/recommend', { trigger: 'open' })).body as { job: string };
+    for (let i = 0; i < 400 && keys().length < 99; i++) await new Promise((r) => setTimeout(r, 2));
+    void open;
+    const comeBack: number[] = [];
+    for (let round = 0; round < 12; round++) {
+      // Clear as soon as the list looks full, as a listener would; the fill behind it may still be running.
+      const cleared = new Set(keys());
+      await api.handle('POST', '/api/queue/clear', {});
+      const r = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null };
+      expect(r.job).toBeTruthy();
+      for (let i = 0; i < 600 && keys().length < 99; i++) await new Promise((res) => setTimeout(res, 2));
+      comeBack.push(keys().filter((k) => cleared.has(k)).length);
+    }
+    expect(comeBack).toEqual(Array(12).fill(0));
+  }, 30_000);
+
+  // ROOT CAUSE of the rendered "Dracula -> empty -> Dracula": the genre look-up for the queue's rows read the queue,
+  // spent seconds asking services, then wrote its old copy back over whatever the queue had become. The public
+  // chart's rows arrive with no genres, so that look-up is nearly always running while they are on screen.
+  describe('a genre look-up that finishes after the queue changed (QUEUE-GENRES-STALE-001)', () => {
+    const slowGenres = (api: LocalApi) => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      Object.assign(api, {
+        lookUpGenres: async (track: Record<string, unknown>) => { await gate; return { tags: [{ name: 'Pop', weight: 1 }], track }; },
+        askArtist: async () => undefined,
+        deezerFacts: async () => ({}),
+        wantsArtist: () => false,
+        wantsYear: () => false,
+      });
+      return () => release();
+    };
+    const untagged = (n: number) => ({ track: { ...song(n), genres: [], tags: [] }, playback: item(n).playback });
+
+    it('does not bring back a queue that was cleared while it was looking', async () => {
+      const store = await Store.open(new MemoryBackend());
+      await store.put('last_result', { items: Array.from({ length: 8 }, (_, i) => untagged(i)) });
+      const api = new LocalApi({ store, port, encoder: null });
+      const finish = slowGenres(api);
+      const looking = api.handle('POST', '/api/queue/genres', {});
+      await new Promise((r) => setTimeout(r, 5));
+      await api.handle('POST', '/api/queue/clear', {});
+      finish();
+      await looking;
+      expect(((store.get('last_result') as { items?: unknown[] } | null)?.items ?? []).length).toBe(0);
+    });
+
+    it('tags only the rows still in the queue, and keeps the songs that replaced the rest', async () => {
+      const store = await Store.open(new MemoryBackend());
+      await store.put('last_result', { items: Array.from({ length: 8 }, (_, i) => untagged(i)) });
+      const api = new LocalApi({ store, port, encoder: null });
+      const finish = slowGenres(api);
+      const looking = api.handle('POST', '/api/queue/genres', {});
+      await new Promise((r) => setTimeout(r, 5));
+      // Meanwhile the queue became row 3 plus three new songs.
+      await store.put('last_result', { items: [untagged(3), item(900), item(901), item(902)] });
+      finish();
+      await looking;
+      const now = (store.get('last_result') as { items: { track: { key: string; tags?: { name: string }[] } }[] }).items;
+      expect(now.map((x) => x.track.key)).toEqual(['dz:3', 'dz:900', 'dz:901', 'dz:902']);
+      expect(now[0]!.track.tags?.map((t) => t.name)).toContain('Pop');
+    });
+  });
+
+  // The same window in every job: a run that passed its cancel check, then waited on the disk check to write.
+  it('a job cancelled while its write waits on the disk check does not write (runs, catalog fills, custom, similar)', async () => {
+    let open!: () => void;
+    const slow = new Promise<void>((r) => { open = r; });
+    const store = await Store.open(new MemoryBackend(), { freeFloor: 1, freeBytes: async () => { await slow; return 1e12; } });
+    const api = new LocalApi({ store, port, encoder: null });
+    const { Job } = await import('./pipeline');
+    const job = new Job('j-late');
+    const putFor = (api as unknown as { putFor(j: unknown, k: string, v: unknown): Promise<boolean> }).putFor.bind(api);
+    const writing = putFor(job, 'last_result', { items: [item(1)] });
+    job.token.cancel('the list was cleared');
+    open();
+    expect(await writing).toBe(false);
+    expect(store.get('last_result')).toBeUndefined();
+    const live = new Job('j-live');
+    expect(await putFor(live, 'last_result', { items: [item(2)] })).toBe(true);
+    expect((store.get('last_result') as { items: unknown[] }).items).toHaveLength(1);
+  });
 });
