@@ -1,6 +1,7 @@
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
+import { QueueTop } from './QueueTop';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { Radio } from './Radio';
@@ -660,7 +661,12 @@ export function App() {
     setJob(null);
   };
 
-  /** Empty the song list (starting songs + queue). Taste, history and settings stay. */
+  /**
+   * Empty the song list (starting songs + queue). Taste, history and settings stay.
+   * QUEUE-CLEAR-REFILL-001 (owner, 2026-12-08): "when the user presses the clear queue button it should automatically
+   * find and load 100 more songs for the user based on their current 3 slider settings, listening algorithm, and
+   * listening mood". Only once the old queue is really gone, a new one is asked for and followed like any run.
+   */
   const clearList = () => {
     jobRef.current = null;
     api.clearQueue().then(
@@ -673,7 +679,19 @@ export function App() {
         setRunErr(null);
         setFocusKey(null);
         setHidden(new Set());
-        flash('Now playing queue cleared. Your listening history and settings are kept.');
+        flash('Now playing queue cleared. Finding 100 new songs from your sliders, your listening and your mood\u2026');
+        void (async () => {
+          try {
+            await settingWrites.current;
+            const { job: id, reason } = await api.refill();
+            if (id) {
+              if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
+              await follow(id);
+            } else if (reason) setRunErr(reason);
+          } catch (e) {
+            setRunErr(`Could not find new songs: ${(e as Error).message}`);
+          }
+        })();
       },
       (e: Error) => flash(`Could not clear the now playing queue: ${e.message}`),
     );
@@ -2274,6 +2292,8 @@ export function App() {
             )}
 
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
+              {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
+              <QueueTop headingId="queue-h" />
               {queueList && (
                 <div className="banner banner--list" role="note">
                   <span>

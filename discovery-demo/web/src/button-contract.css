@@ -108,6 +108,16 @@ summary:active {
   .search__clear:hover:not([disabled]) {
     background: rgba(0, 0, 0, 0.05);
   }
+  /* SEARCH-BACK-001: the Back arrow in the search bar, the same pointer-over as the clear ✕ beside it. */
+  .search__back:hover:not([disabled]) {
+    background: rgba(0, 0, 0, 0.05);
+    color: var(--ink);
+  }
+  /* QUEUE-TOP-001: the same edge the round icon buttons show. */
+  .queue-top:hover {
+    color: var(--ink);
+    border-color: #c6c3bb;
+  }
   .sound__head:hover {
     background-color: var(--btn-hover-tint);
   }

@@ -15,6 +15,7 @@ vi.mock('./api', async (importOriginal) => {
     playlists: vi.fn().mockResolvedValue({ lists: [] }),
     impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
     clearQueue: vi.fn().mockResolvedValue({ ok: true }),
+    refill: vi.fn().mockResolvedValue({ job: null }), job: vi.fn(),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
 });
@@ -24,6 +25,7 @@ beforeEach(() => {
   // Unrelated app background reads must not reach a real sidecar or the network.
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No sidecar in queue UI tests')));
   vi.mocked(api.clearQueue).mockClear();
+  vi.mocked(api.refill).mockReset().mockResolvedValue({ job: null });
   vi.mocked(api.seeds).mockResolvedValue({ seeds: [track] });
   vi.mocked(api.last).mockRejectedValue(new Error('No previous discovery'));
 });
@@ -85,7 +87,54 @@ describe('Now playing queue shared Windows / Android UI', () => {
     expect(api.clearQueue).not.toHaveBeenCalled();
     fireEvent.click(clear);
     await waitFor(() => expect(api.clearQueue).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText('Now playing queue cleared. Your listening history and settings are kept.')).toBeTruthy();
+    expect(await screen.findByText(/^Now playing queue cleared\. Finding 100 new songs from your sliders, your listening and your mood/)).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Now playing queue' })).toBeNull();
+  });
+});
+
+// QUEUE-CLEAR-REFILL-001 (owner, 2026-12-08): "when the user presses the clear queue button it should automatically
+// find and load 100 more songs for the user based on their current 3 slider settings, listening algorithm, and
+// listening mood".
+describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () => {
+  it('asks for a new queue only after the old one is cleared', async () => {
+    const order: string[] = [];
+    vi.mocked(api.clearQueue).mockImplementation(async () => { order.push('clear'); return { ok: true }; });
+    vi.mocked(api.refill).mockImplementation(async () => { order.push('refill'); return { job: null }; });
+    render(<App />);
+    await screen.findByText(track.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
+    await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(['clear', 'refill']);
+  });
+
+  it('follows the new run, so the hundred songs it finds land in the queue', async () => {
+    const fresh = { key: 'refill-fixture', title: 'Found after the clear', artist: 'New artist', provider: 'deezer', platform_id: '9' } as Track;
+    const result = { items: [{ rank: 1, track: fresh, score: 1, reasons: [], playback: { open: [], preview: 'https://cdn.example/9.mp3', embed: null } }], count: 1, asked: 100, phase: 'final', sources: {}, transfer: {} } as unknown as RecResult;
+    vi.mocked(api.refill).mockResolvedValue({ job: 'job-refill' });
+    vi.mocked(api.job).mockResolvedValue({ job: 'job-refill', phase: 'done', progress: '', done: true, error: null, result, elapsed_ms: 1, sources: {} } as never);
+    render(<App />);
+    await screen.findByText(track.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
+    await waitFor(() => expect(api.job).toHaveBeenCalledWith('job-refill'));
+    const list = await screen.findByRole('list', { name: 'Now playing queue' });
+    await waitFor(() => expect(list.textContent).toContain('Found after the clear'));
+    expect(list.textContent).not.toContain(track.title);
+  });
+
+  it('says why when no new queue could be started', async () => {
+    vi.mocked(api.refill).mockResolvedValue({ job: null, reason: 'Finding songs is paused to save mobile data.' });
+    render(<App />);
+    await screen.findByText(track.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
+    expect(await screen.findByText(/Finding songs is paused to save mobile data\./)).toBeTruthy();
+  });
+
+  it('a failed clear does not ask for a new queue', async () => {
+    vi.mocked(api.clearQueue).mockRejectedValue(new Error('disk full'));
+    render(<App />);
+    await screen.findByText(track.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
+    expect(await screen.findByText(/Could not clear the now playing queue: disk full/)).toBeTruthy();
+    expect(api.refill).not.toHaveBeenCalled();
   });
 });

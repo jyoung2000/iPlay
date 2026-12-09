@@ -392,6 +392,19 @@ export class LocalApi {
     for (const listener of this.playlistListeners) { try { listener(); } catch { /* a view cannot fail a saved edit */ } }
   }
   private currentJob: string | null = null;
+  /**
+   * QUEUE-CLEAR-REFILL-001: the songs in the queue when it was last cleared, and, per refill job, the ones it must not
+   * offer back. The same sliders and history ask the same sources and rank the same way, so without this a refill
+   * hands back the very songs that were just cleared; the owner asked for "100 more songs". Held only for that one
+   * refill, never for good.
+   */
+  private lastCleared: Set<string> = new Set();
+  private refillAvoid = new Map<string, Set<string>>();
+  /** A song the refill job `job` may offer: anything except a song just cleared. */
+  private notCleared(job: string): (t: Dict) => boolean {
+    const avoid = this.refillAvoid.get(job);
+    return (t) => !avoid || !avoid.has(String(t['key'] ?? ''));
+  }
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
   private health: Dict = {};
@@ -565,7 +578,7 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/recommend') {
         // ALLOWANCE-ARCH-001: a top-up decides on the connection as it is now (the phone may have joined Wi-Fi since).
-        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue' || body?.['trigger'] === 'open') await this.syncNetwork();
+        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue' || body?.['trigger'] === 'open' || body?.['trigger'] === 'refill') await this.syncNetwork();
         return this.recommend(body ?? {});
       }
       if (m === 'POST' && path === '/api/recommend/active') {
@@ -1931,6 +1944,33 @@ export class LocalApi {
       void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings));
       return ok({ job: job.id });
     }
+    // QUEUE-CLEAR-REFILL-001 (owner, 2026-12-08): "when the user presses the clear queue button it should
+    // automatically find and load 100 more songs for the user based on their current 3 slider settings, listening
+    // algorithm, and listening mood". The opening fill's chained batches towards START_QUEUE_TARGET, with three
+    // differences: the listening mood leads (MOOD-DEFAULT-001, so "Follow my listening mood" off means none), it
+    // is interactive work because the listener pressed a button, and it replaces whatever run was going instead of
+    // being refused by it. The sliders and the ranking choice ride in `settings` to every batch, and each top-up
+    // batch also asks the listener's own artists (QUEUE-DATA-FLOW-001), so all of it is theirs.
+    if (body['trigger'] === 'refill') {
+      if (this.openFillNeed() <= 0) return ok({ job: null, reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
+      const allowance = this.budget.state();
+      if (allowance.paused) return ok({ job: null, reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
+      const mood = this.moodStartSeeds(settings);
+      const seen = new Set<string>();
+      const refillSeeds = [...(mood?.seeds ?? []), ...lastSessionSeeds(this.store.feedback() as never), ...seeds]
+        .filter((t) => { const k = String(t['key']); if (seen.has(k)) return false; seen.add(k); return true; });
+      const bootstrap = !refillSeeds.length && !this.coldStarters().length;
+      const running = this.currentJob ? this.jobs.get(this.currentJob) : undefined;
+      if (running && !running.done) running.token.cancel('the queue was cleared and is being filled again');
+      const job = new Job(newId());
+      this.jobs.set(job.id, job);
+      this.currentJob = job.id;
+      this.refillAvoid.set(job.id, this.lastCleared);
+      this.lastCleared = new Set();
+      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)))
+        .finally(() => this.refillAvoid.delete(job.id));
+      return ok({ job: job.id, ...(mood ? { mood: mood.leading } : {}) });
+    }
     // AA-TOPUP-60-002: 'queue' is the share-of-the-queue top-up; it runs as a listening top-up.
     const queueShare = body['trigger'] === 'queue';
     const listening = body['trigger'] === 'listening' || queueShare;
@@ -2640,7 +2680,9 @@ export class LocalApi {
         const tracks = await this.dz.genreChart(genreId, limit, c);
         job.token.check();
         const previous = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+        const fresh = this.notCleared(job.id);
         const ready = tracks.filter((raw) => {
+          if (!fresh(raw as unknown as Dict)) return false;
           const playback = playbackFor(raw as unknown as Dict);
           return Boolean(playback.preview || playback.embed?.url);
         });
@@ -2686,7 +2728,7 @@ export class LocalApi {
    * progress chip follows the whole fill. Each batch meters like a listening top-up; a batch that adds
    * nothing new ends the fill (the services have no more to give right now).
    */
-  private async runOpenFill(job: Job, seeds: Dict[], settings: Dict): Promise<void> {
+  private async runOpenFill(job: Job, seeds: Dict[], settings: Dict, lane: Lane = 'background', moodStarts = false): Promise<void> {
     try {
       for (let batch = 0; batch < openFillBatches(Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)); batch++) {
         if (job.token.cancelled || this.currentJob !== job.id) return;
@@ -2695,7 +2737,7 @@ export class LocalApi {
           return;
         }
         const before = this.openFillNeed();
-        await this.runJob(job, seeds, settings, 'open', 'background', false, false);
+        await this.runJob(job, seeds, settings, 'open', lane, moodStarts, false);
         if (job.error) return;
         const after = this.openFillNeed();
         if (after <= 0 || after >= before) return;
@@ -2755,7 +2797,8 @@ export class LocalApi {
     // QUEUE-DATA-FLOW-001: a top-up never offers a song the listener has already finished or skipped.
     // WP8 / D1: a manual run ('search') leaves out songs still resting (30 days, starred 14); a top-up never re-offers a heard song.
     const heardBefore = discoveryHeardTest(trigger === 'search' ? 'search' : 'listening', this.store.feedback() as never, unixNow());
-    const unheard = (t: Dict): boolean => !heardBefore || !heardBefore(t);
+    const fresh = this.notCleared(job.id);
+    const unheard = (t: Dict): boolean => (!heardBefore || !heardBefore(t)) && fresh(t);
     try {
       const cfg = { ...engineFromSettings(settings), queueSize: Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize) };
       const es = E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] } as Partial<E.Settings>);
@@ -4319,6 +4362,9 @@ export class LocalApi {
   /** Empty the song list: starting songs and the remembered queue. Taste, history and settings stay. */
   private async clearQueue(): Promise<LocalResponse> {
     for (const j of this.jobs.values()) j.token.cancel('the list was cleared');
+    // QUEUE-CLEAR-REFILL-001: what was on the list, so the refill that follows finds new songs rather than these.
+    const was = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track?: Dict }[];
+    this.lastCleared = new Set([...was.map((x) => String(x?.track?.['key'] ?? '')), ...(this.store.seeds() as Dict[]).map((t) => String(t['key'] ?? ''))].filter(Boolean));
     await this.store.setSeeds([]);
     // Forget the pool too, or the next batch would compare against a list that no longer exists
     // and a re-rank could bring the cleared songs back.

@@ -660,9 +660,31 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
           {label}
         </label>
         <span className="search__field">
-          <span className="search__icon" aria-hidden="true">
-            {view.kind === 'loading' || refreshing ? <span className="search__spin" /> : <Glyph name="search" size={16} />}
-          </span>
+          {/* SEARCH-BACK-001 (owner, 2026-12-08): "when the user enters text in the search bar the magnifying glass
+              should turn to a back arrow that gets rid of search when clicked". While there is text the magnifier
+              is the app's Back chevron, a real button: it clears the words and the results and leaves the field, so
+              the phone's keyboard goes away. It stays put while results load, so it never moves from under a finger. */}
+          {q ? (
+            <button
+              className="search__back"
+              type="button"
+              aria-label="Leave search"
+              title="Leave search"
+              disabled={busyAudio}
+              onClick={() => {
+                setQ('');
+                cancel();
+                setView({ kind: 'idle' });
+                input.current?.blur();
+              }}
+            >
+              <Glyph name="chevron-left" size={18} />
+            </button>
+          ) : (
+            <span className="search__icon" aria-hidden="true">
+              {view.kind === 'loading' || refreshing ? <span className="search__spin" /> : <Glyph name="search" size={16} />}
+            </span>
+          )}
           <input
             ref={input}
             id="q"
