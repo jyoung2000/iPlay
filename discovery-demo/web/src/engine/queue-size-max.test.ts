@@ -5,6 +5,7 @@
 // queue to START_QUEUE_TARGET (100), so the listener could not ask for the queue the app fills on its own.
 import { describe, expect, it, vi } from 'vitest';
 import { LocalApi, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN } from './local-api';
+import { PRESS_MIN_SONGS } from './discovery';
 import { QUEUE_SIZE_MAX as QUEUE_SIZE_MAX_UI } from '../util';
 import { makeTrack, type Track } from './track';
 import { MemoryBackend, Store } from './store';
@@ -67,9 +68,13 @@ describe('the most songs a listener can ask one discovery for (DISCOVERY-MAX-001
     expect(await oneDiscovery(QUEUE_SIZE_MAX)).toBe(QUEUE_SIZE_MAX);
   });
 
-  it('and the default still fills its own size', { timeout: 60_000 }, async () => {
-    expect(await oneDiscovery(30)).toBe(30);
+  // PRESS-MIN-50-001 (owner, 2026-12-09): "the find my favorite button should get atleast 50 songs each time". A press
+  // is an explicit ask, so it no longer fills only the slider's thirty — while a top-up still sizes itself by the
+  // slider, and the ceiling is unchanged.
+  it('a press at the default thirty brings the fifty it promises', { timeout: 60_000 }, async () => {
+    expect(await oneDiscovery(30)).toBe(PRESS_MIN_SONGS);
   });
+
 });
 
   // QUEUE-CACHE-LIMIT-001: a fresh install must be able to HOLD the queue it fills. The queue cache is the only

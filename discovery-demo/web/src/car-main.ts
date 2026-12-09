@@ -39,6 +39,8 @@ interface ServiceBridge {
   engineFailed?: (opened: boolean) => void;
   apiReply?: (id: string, json: string) => void;
   library?: () => string;
+  /** FIND-OFFSCREEN-001: keep the CPU awake while a handed-off discovery run finishes here, screen off. */
+  discoveryWake?: (on: boolean) => void;
   catalogReady?: () => void;
 }
 
@@ -169,6 +171,7 @@ async function startService(n: FullBridge): Promise<void> {
       acknowledgePending: () => api.finishDiscoveryHandoff(),
       activeRecommend: (currentKey) => api.activeRecommend(currentKey),
       cancelJob: (id) => api.cancelJob(id),
+      discoveryWake: (on: boolean) => (window as unknown as ServiceWindow).AirwaveNative?.discoveryWake?.(on),
       last: () => api.last().catch(() => null),
       song: carSong,
       append: pushQueueTopUp,

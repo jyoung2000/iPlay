@@ -190,7 +190,10 @@ describe('it stays out of the way', () => {
 });
 
 describe('handoff from Find my next favorite when the phone UI closes', () => {
-  it('appends only the new rows of a completed button job, once', async () => {
+  it('appends only the new rows of a completed button job, once — with nothing playing at all', async () => {
+    // FIND-OFFSCREEN-001 (owner, 2026-12-09): "Ensure the find my favorite button works with the app in the
+    // background and the screen off". A pressed Find used to wait for a song to be playing before the service
+    // would take it over, so a phone put down while the run was in flight never finished it.
     const current = track('k1');
     const fresh = track('n1');
     const pendingJob = vi.fn(async () => ({
@@ -201,7 +204,7 @@ describe('handoff from Find my next favorite when the phone UI closes', () => {
     const s = new ServiceListening(d);
     s.onState(state({ playing: false }));
     await s.idle();
-    expect(d.appended).toEqual([]);
+    expect(d.appended).toEqual([['n1']]);
     s.onState(state({}));
     await s.idle();
     expect(d.appended).toEqual([['n1']]);
@@ -255,5 +258,68 @@ describe('the listen id', () => {
   it('is the same one the phone page uses for the same engine event, so the store keeps one copy', () => {
     expect(engineEventId('complete', 'k0', end(7))).toBe(`complete:k0:engine-7-${end(7).at}`);
     expect(engineEventId('complete', 'x'.repeat(90), end(7)).length).toBeLessThanOrEqual(80);
+  });
+});
+
+describe('a pressed Find with the phone put down (FIND-OFFSCREEN-001)', () => {
+  // owner, 2026-12-09: "Ensure the find my favorite button works with the app in the background and the screen off".
+  // The phone page is frozen the moment the app leaves the screen, so the run has to be the service's — and it is
+  // an explicit ask, so it must not wait for a song to be playing the way the listening top-up does.
+  it('is taken over by the service even when nothing is playing', async () => {
+    const resumePending = vi.fn(async () => ({ job: 'p1', done: false }));
+    const d = deps({ pendingJob: vi.fn(async () => ({ job: null, done: false })), resumePending, wait: () => new Promise(() => {}) });
+    const s = new ServiceListening(d);
+    s.onState(state({ playing: false, pageLive: false, id: '', mediaId: '' }));
+    await s.idle();
+    expect(resumePending).toHaveBeenCalled();
+    s.dispose();
+  });
+
+  it('keeps the CPU awake while that run is in flight, and lets go the moment it lands', async () => {
+    let done = false;
+    const wake: boolean[] = [];
+    const d = deps({
+      pendingJob: vi.fn(async () => (done
+        ? { job: 'p1', done: true, error: null, result: { items: [{ track: track('n1') }], discovery: { added: 1 } } }
+        : { job: 'p1', done: false })),
+      acknowledgePending: vi.fn(async () => ({})),
+      discoveryWake: (on: boolean) => { wake.push(on); },
+      wait: () => new Promise(() => {}),
+    });
+    const s = new ServiceListening(d);
+    s.onState(state({ playing: false, pageLive: false, id: '', mediaId: '' }));
+    await s.idle();
+    expect(wake[0]).toBe(true); // in flight: the device must not sleep through it
+    done = true;
+    s.onState(state({ playing: false, pageLive: false, id: '', mediaId: '' }));
+    await s.idle();
+    expect(wake[wake.length - 1]).toBe(false); // landed: nothing left to keep awake
+    s.dispose();
+  });
+
+  it('lets go of it as soon as the phone page is back', async () => {
+    const wake: boolean[] = [];
+    const d = deps({ discoveryWake: (on: boolean) => { wake.push(on); }, wait: () => new Promise(() => {}) });
+    const s = new ServiceListening(d);
+    s.onState(state({ playing: false, pageLive: false, id: '', mediaId: '' }));
+    await s.idle();
+    s.onState(state({ playing: false, pageLive: true }));
+    expect(wake[wake.length - 1]).toBe(false);
+    s.dispose();
+  });
+
+  it('appends the songs it found while the app was closed and nothing was playing', async () => {
+    const appended: string[][] = [];
+    const d = deps({
+      pendingJob: vi.fn(async () => ({ job: 'p1', done: true, error: null, result: { items: ['n1', 'n2', 'n3'].map((k) => ({ track: track(k) })), discovery: { added: 3 } } })),
+      acknowledgePending: vi.fn(async () => ({})),
+      append: (songs) => { appended.push(songs.map((x) => x.id)); },
+      wait: () => new Promise(() => {}),
+    });
+    const s = new ServiceListening(d);
+    s.onState(state({ playing: false, pageLive: false, id: '', mediaId: '' }));
+    await s.idle();
+    expect(appended).toEqual([['n1', 'n2', 'n3']]);
+    s.dispose();
   });
 });

@@ -21,6 +21,13 @@ export function newDiscoveryTracks<T extends Track>(candidates: T[], existing: T
   });
 }
 
+/**
+ * PRESS-MIN-50-001 (owner, 2026-12-09): "the find my favorite button should get atleast 50 songs each time".
+ * A press is an explicit ask, so it asks for at least this many songs even when the Settings slider ("New songs per
+ * discovery") sits lower. A slider set higher still wins, up to its own maximum.
+ */
+export const PRESS_MIN_SONGS = 50;
+
 export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], limit: number): T[] {
   const fresh = new Set(
     newDiscoveryTracks(

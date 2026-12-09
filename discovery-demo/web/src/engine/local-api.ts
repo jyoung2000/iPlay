@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_MIN_SONGS } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2834,7 +2834,10 @@ export class LocalApi {
     // WP4 (A5) never-dry escape (QUEUE-NEVER-DRY-001): a batch that would come back with fewer than NEVER_DRY_MIN songs
     // is chosen again without the recent listens. select() itself is unchanged.
     const choose = (sc: Parameters<typeof E.select>[0], c: E.Context) => selectNeverDry((l) => E.select(sc, { ...c, artistLoad: l }), load, waiting);
-    const limit = Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize);
+    // PRESS-MIN-50-001: a press of Find my next favorite asks for at least PRESS_MIN_SONGS songs; a slider set
+    // higher still wins, and the slider's maximum still caps it. A top-up or an opening fill keeps its own size.
+    const configured = Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize);
+    const limit = trigger === 'search' ? Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, configured)) : configured;
     const merge = (batch: Dict): Dict => {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.
@@ -2852,7 +2855,7 @@ export class LocalApi {
     const fresh = this.notCleared(job.id);
     const unheard = (t: Dict): boolean => (!heardBefore || !heardBefore(t)) && fresh(t);
     try {
-      const cfg = { ...engineFromSettings(settings), queueSize: Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize) };
+      const cfg = { ...engineFromSettings(settings), queueSize: limit };
       const es = E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] } as Partial<E.Settings>);
       // QUEUE-DATA-FLOW-001: a top-up while listening is never refused for the allowance when the queue is running
       // dry, so on mobile data each one is held to a small ceiling instead (Budget.topUpCap).

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -260,6 +261,10 @@ class CatalogEngine(private val context: Context) {
       return out.toString().takeIf { it.length <= NativeStateCodec.MAX_CHARS } ?: "{\"library\":null,\"tracks\":[]}"
     }
 
+    /** FIND-OFFSCREEN-001: the service page says whether a handed-off discovery run is in flight. */
+    @JavascriptInterface
+    fun discoveryWake(on: Boolean) = holdDiscoveryWake(on)
+
     /** Sent by car-main once its engine and handlers are installed. */
     @JavascriptInterface
     fun catalogReady() {
@@ -267,5 +272,27 @@ class CatalogEngine(private val context: Context) {
     }
   }
 
-  private companion object { const val TAG = "AirwaveCatalog" }
-}
+  /**
+   * FIND-OFFSCREEN-001 (owner, 2026-12-09): "Ensure the find my favorite button works with the app in the background
+   * and the screen off". The phone page freezes the moment the app leaves the screen, so the service finishes the run
+   * it handed over; with the screen off and nothing playing, this lock is what keeps the CPU awake long enough for
+   * the run's timers to fire. The timeout is the backstop — a run that never reports back must not pin the device.
+   */
+  private val discoveryLock: PowerManager.WakeLock? = runCatching {
+    (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Airwave:discovery").apply { setReferenceCounted(false) }
+  }.getOrNull()
+
+  /** Taken when a handed-off Find starts here, released the moment it lands (or the phone page comes back). */
+  fun holdDiscoveryWake(on: Boolean) {
+    runCatching {
+      if (on) discoveryLock?.acquire(DISCOVERY_WAKE_TIMEOUT_MS)
+      else discoveryLock?.let { if (it.isHeld) it.release() }
+    }
+  }
+
+  private companion object {
+    const val TAG = "AirwaveCatalog"
+    /** Long enough for a cold run over slow services, short enough that a stuck run cannot pin the device. */
+    const val DISCOVERY_WAKE_TIMEOUT_MS = 20 * 60 * 1000L
+  }}

@@ -34,6 +34,11 @@ export interface ListeningDeps<S extends { id: string } = { id: string; [k: stri
   acknowledgePending?: () => Promise<unknown>;
   activeRecommend?: (currentKey: string) => Promise<{ job: string | null }>;
   cancelJob?: (id: string) => Promise<unknown>;
+  /**
+   * FIND-OFFSCREEN-001: hold the CPU awake while a run the page handed off is finishing here. With the screen off
+   * and nothing playing, nothing else keeps the device from sleeping, and a sleeping device runs no timers.
+   */
+  discoveryWake?: (on: boolean) => void;
   wait(ms: number): Promise<void>;
 }
 
@@ -75,10 +80,17 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     if (!o || typeof o !== 'object') return;
     this.latestState = o;
     this.ticker.update(o);
-    if (o['pageLive'] !== false) return;
+    if (o['pageLive'] !== false) {
+      // The page is back and can drive its own run again; nothing here needs the CPU kept awake.
+      this.d.discoveryWake?.(false);
+      return;
+    }
     const playing = o['playing'] === true;
     const mediaId = typeof o['mediaId'] === 'string' ? (o['mediaId'] as string) : '';
-    if (playing && !mediaId.includes('/') && !mediaId.startsWith('radio:')) this.adoptPending();
+    // FIND-OFFSCREEN-001 (owner, 2026-12-09): a Find the page started is the service's the moment the page is
+    // gone, whether or not a song is playing. The listening top-up below still needs playback; this does not.
+    if (this.adoptable()) this.adoptPending();
+    else if (playing && !mediaId.includes('/') && !mediaId.startsWith('radio:')) this.adoptPending();
     const ev = o['event'] as Event | undefined;
     if (!ev || typeof ev.seq !== 'number' || !ev.from || typeof ev.from.id !== 'string' || !ev.from.id) return;
     if (mediaId.includes('/') || ev.from.id.includes('/')) return;
@@ -96,7 +108,7 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     return this.chain;
   }
 
-  dispose(): void { this.ticker.dispose(); }
+  dispose(): void { this.ticker.dispose(); this.d.discoveryWake?.(false); }
 
   private async handle(ev: Event, played: string[], current: string): Promise<void> {
     const listen = listenFromEvent(ev);
@@ -145,33 +157,35 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     this.adopting = true;
     this.chain = this.chain.then(async () => {
       const current = await this.d.pendingJob?.();
-      if (!this.isLiveDiscover() || !current) return;
+      if (!this.adoptable() || !current) { this.d.discoveryWake?.(false); return; }
       if (!current.job) {
         const resumed = await this.d.resumePending?.();
-        if (resumed?.job || resumed?.reason) this.schedulePendingPoll();
+        if (resumed?.job || resumed?.reason) { this.d.discoveryWake?.(true); this.schedulePendingPoll(); }
+        else this.d.discoveryWake?.(false);
         return;
       }
       if (current.job === this.adoptedJob) return;
-      if (!current.done) { this.schedulePendingPoll(); return; }
+      if (!current.done) { this.d.discoveryWake?.(true); this.schedulePendingPoll(); return; }
       this.adoptedJob = current.job;
       try {
         if (current.error || !current.result?.items) return;
         const addedRaw = Number(current.result.discovery?.added);
         const added = Number.isFinite(addedRaw) ? Math.max(0, Math.min(current.result.items.length, Math.trunc(addedRaw))) : 0;
         const fresh = current.result.items.slice(-added).map((item) => item.track).filter((track) => track?.key);
-        if (fresh.length && this.isLiveDiscover()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
+        if (fresh.length && this.adoptable()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
       } finally {
         await this.d.acknowledgePending?.();
+        this.d.discoveryWake?.(false);
       }
     }).catch(() => undefined).finally(() => { this.adopting = false; });
   }
 
   private schedulePendingPoll(): void {
-    if (this.pendingPoll || !this.isLiveDiscover()) return;
+    if (this.pendingPoll || !this.adoptable()) return;
     this.pendingPoll = true;
     void this.d.wait(POLL_MS).then(async () => {
       this.pendingPoll = false;
-      if (!this.isLiveDiscover()) return;
+      if (!this.adoptable()) return;
       const current = await this.d.pendingJob?.();
       if (current?.job && current.done) this.adoptPending();
       else if (!current?.job) {
@@ -179,6 +193,27 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
         if (resumed?.job || resumed?.reason) this.schedulePendingPoll();
       } else this.schedulePendingPoll();
     }).catch(() => { this.pendingPoll = false; });
+  }
+
+  /** FIND-OFFSCREEN-001: the phone page is gone (app closed, backgrounded, or the screen off), so a run it
+   * started is the service's to finish. Unlike [isLiveDiscover] this does not require a song to be playing. */
+  private pageGone(): boolean {
+    return this.latestState?.['pageLive'] === false;
+  }
+
+  /** The Discover queue, or nothing at all: saved lists use "list/track" ids and radio has its own. */
+  private onDiscoverQueue(): boolean {
+    const id = this.latestState?.['mediaId'];
+    return typeof id === 'string' && !id.includes('/') && !id.startsWith('radio:');
+  }
+
+  /**
+   * A handed-off Find is taken over whenever the page is gone and the engine is not playing a saved list or a radio
+   * station — those have their own queues, and a Discover find must never be appended into them. Nothing playing
+   * (the phone put down, the screen off) is the ordinary case this exists for.
+   */
+  private adoptable(): boolean {
+    return this.pageGone() && this.onDiscoverQueue();
   }
 
   private isLiveDiscover(): boolean {
