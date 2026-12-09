@@ -46,7 +46,7 @@ class PlaybackService : MediaLibraryService() {
    */
   private var carListsShown = 0
   private fun refreshCarLists() {
-    val now = listOf(MediaHub.playlists.map { f -> listOf(f.id, f.title, f.album, f.songs.map { it.id }) }, MediaHub.phoneSongs().map { it.id }, MediaHub.songs.map { it.id }).hashCode()
+    val now = listOf(MediaHub.playlists.map { f -> listOf(f.id, f.title, f.album, f.songs.map { it.id }) }, MediaHub.phoneSongs().map { it.id }, EngineHub.queueForCar().map { it.id }).hashCode()
     if (now == carListsShown) return
     val first = carListsShown == 0
     carListsShown = now
@@ -156,7 +156,7 @@ class PlaybackService : MediaLibraryService() {
     if (takes && listPick && song != null) return pickRows(song)
     val picker: (() -> MediaItem)? = if (takes && song != null) ({ pickerRow(song) }) else null
     return when {
-      parentId == FOLDER_SONGS -> pagedSongs(MediaHub.songs, { it.id }, picker, page, pageSize)
+      parentId == FOLDER_SONGS -> pagedSongs(EngineHub.queueForCar(), { it.id }, picker, page, pageSize)
       parentId == FOLDER_ALBUMS -> pagedAlbums(MediaHub.savedAlbums(), picker, page, pageSize)
       // ALBUM-CAR-001: an album a car search found, its songs in album order.
       parentId.startsWith(CAR_ALBUM_PREFIX) && !parentId.contains("/track/") ->
@@ -345,6 +345,9 @@ class PlaybackService : MediaLibraryService() {
       mainHandler.post { if (moodDiscoverBusy) tellDriver("Still finding more songs for your mood\u2026") else startMoodDiscover() }
     }
     // VOLUME-BOOST-001: the car's Volume button follows the phone's slider too.
+    // CAR-QUEUE-SYNC-001 (owner, 2026-12-09): the car's queue list follows the engine's queue, so a top-up or a
+    // car-chosen single shows up there at once instead of leaving the car a list the app no longer plays.
+    EngineHub.onQueueChanged = { mainHandler.post { session?.notifyChildrenChanged(FOLDER_SONGS, EngineHub.queueForCar().size.coerceAtLeast(1), null) } }
     EngineHub.onCarLabels = { refreshCarButtons(); mainHandler.post { for ((id, n) in listOf(CarSettings.ROOT to 3, CarSettings.EQ to CarSettings.PRESETS.size + 1, CarSettings.DISCOVERY to CarSettings.LEVELS.size, FOLDER_PLAYLISTS to 8)) session?.notifyChildrenChanged(id, n, null) } }
     RadioCatalog.addListener(radioListener)
     RadioCatalog.load(this).addListener({ mainHandler.post { refreshCarButtons() } }, MoreExecutors.directExecutor())
@@ -381,6 +384,7 @@ class PlaybackService : MediaLibraryService() {
     MediaHub.removeListener(libraryListener)
     player.removeListener(carButtonListener)
     EngineHub.onCarLabels = null
+    EngineHub.onQueueChanged = null
     listenExec.shutdownNow()
     restoreExec.shutdownNow()
     catalog?.destroy()

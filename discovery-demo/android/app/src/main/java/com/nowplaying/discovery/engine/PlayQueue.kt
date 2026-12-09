@@ -44,6 +44,17 @@ class PlayQueue<T>(
    * [keyOf] still addresses entries for callers (select, remove, media3); this decides what counts as played.
    */
   private val identityOf: (T) -> String = keyOf,
+  /**
+   * SHUFFLE-WINDOW-001 (owner, 2026-12-09): "Once a song has played by shuffle ensure that song can't be played again
+   * for atleast 20-30 minutes, even if the app is closed or restarted or on android auto." When this song last played
+   * under shuffle (wall clock), out of the persisted ledger; null when it never did.
+   */
+  private val shuffledAt: (T) -> Long? = { null },
+  /** SHUFFLE-WINDOW-001: records a song made current while shuffle is on. */
+  private val onShuffled: (T) -> Unit = {},
+  /** SHUFFLE-WINDOW-001: the window itself; 0 turns it off. */
+  private val shuffleWindowMs: Long = 0L,
+  private val clock: () -> Long = System::currentTimeMillis,
 ) {
   /** ARTIST-RUN-001: the artists (artistKey) of the last songs made current, oldest first. */
   private val playedArtists = ArrayDeque<String>()
@@ -81,6 +92,9 @@ class PlayQueue<T>(
   private fun played(i: Int, at: Int = -1) {
     // One song is one play, however many paths (set, select, advance) make it current.
     val key = identityOf(items[i])
+    // SHUFFLE-WINDOW-001: the ledger is written here, the one place every path (page, car, Next, auto-advance)
+    // passes through, so a skip counts as a play and nothing reaches the listener twice inside the window.
+    if (shuffle) onShuffled(items[i])
     sessionPlayed += key
     if (at >= 0) trailAt = at
     else if (trail.getOrNull(trailAt) != key) {
@@ -136,6 +150,34 @@ class PlayQueue<T>(
   private var firstRound = true
   /** SHUFFLE-STAY-001: this song has had its turn in this round, so another song goes first. It stays in [items]. */
   private fun playedThisRound(i: Int): Boolean = identityOf(items[i]) in heard || (firstRound && heardBefore(items[i]))
+
+  /**
+   * SHUFFLE-WINDOW-001: a song that played under shuffle inside the window waits, however fresh its round looks —
+   * a new round resets the heard set, which is exactly how a short queue started repeating within minutes.
+   */
+  private fun windowBlocked(i: Int): Boolean = windowBlocked(identityOf(items[i]))
+
+  private fun windowBlocked(identity: String): Boolean {
+    if (!shuffle || shuffleWindowMs <= 0L) return false
+    val i = indexOf(identity)
+    if (i < 0) return false // not in the queue at all: the ledger has nothing to say about it
+    val whenPlayed = shuffledAt(items[i]) ?: return false
+    return clock() - whenPlayed < shuffleWindowMs
+  }
+
+  /** The item carrying [identity], for callers that hold only a key. */
+  private fun indexOf(identity: String): Int = items.indexOfFirst { identityOf(it) == identity }
+
+  /**
+   * SHUFFLE-WINDOW-001: [candidates] with the songs still inside the window left out. When that leaves nothing, the
+   * ones still in it come back oldest first — a Next press must find a song, never a dead end, and the least recent
+   * is the fair choice.
+   */
+  private fun outsideWindow(candidates: List<Int>): List<Int> {
+    if (!shuffle || shuffleWindowMs <= 0L) return candidates
+    val fresh = candidates.filterNot { windowBlocked(it) }
+    return fresh.ifEmpty { candidates.sortedBy { shuffledAt(items[it]) ?: 0L } }
+  }
   /** ONE is the old id for infinite song repeat; ALL survives only for legacy saved states. */
   enum class Repeat { OFF, ONE, ALL, ONCE, TWICE }
 
@@ -434,7 +476,8 @@ class PlayQueue<T>(
    * session). A cue from a page that is behind (it planned its next song before the engine moved on) must not bring
    * such a song back: on the owner's phone a backgrounded page re-sent one stale cue and Next replayed it three times.
    */
-  fun alreadyPlayed(identity: String): Boolean = shuffle && (identity in heard || identity in sessionPlayed)
+  fun alreadyPlayed(identity: String): Boolean =
+    shuffle && (identity in heard || identity in sessionPlayed || windowBlocked(identity))
 
   fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else trailForward()?.first ?: findNext(repeat == Repeat.ALL)?.first
 
@@ -531,7 +574,8 @@ class PlayQueue<T>(
     if (items.isEmpty()) return null
     val ahead = if (shuffle) order.filter { it != index && !playedThisRound(it) }
       else order.indexOf(index).let { pos -> (pos + 1 until order.size).map { order[it] } }
-    val open = ahead.filter { it in items.indices && canFetch(items[it]) }.let { if (shuffle) preferFresh(it) else it }
+    val open = ahead.filter { it in items.indices && canFetch(items[it]) }
+      .let { if (shuffle) outsideWindow(preferFresh(it)) else it }
     val run = if (once) runArtist() else ""
     val i = open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull() ?: return null
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
@@ -634,7 +678,7 @@ class PlayQueue<T>(
       // while another artist's song is left to play.
       val run = if (once) runArtist() else ""
       // SHUFFLE-STAY-001: songs already played this round wait, they are not taken out of the queue.
-      val open = preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) })
+      val open = outsideWindow(preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) }))
       (open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull())?.let { return it to false }
       /**
        * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
@@ -642,7 +686,7 @@ class PlayQueue<T>(
        * turn instead of the round being called over, so the queue is only out of songs when it really is. The songs on
        * the phone are taken first (above), so this costs nothing while the downloads keep up — it replaces a stall.
        */
-      val later = preferFresh(order.filter { !isPlayable(items[it]) && canStream(items[it]) && !playedThisRound(it) })
+      val later = outsideWindow(preferFresh(order.filter { !isPlayable(items[it]) && canStream(items[it]) && !playedThisRound(it) }))
       (later.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: later.firstOrNull())?.let { return it to false }
       if (!wrap) return null
       // SHUFFLE-STAY-001: automatic advance waits at an exhausted round. AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04:

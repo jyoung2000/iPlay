@@ -174,11 +174,22 @@ class EnginePlayer(
 
   // AA-SHUFFLE-ONCE-001: addressed by mediaId (media3, page commands), counted as played by the song itself,
   // so the same song arriving scoped from a car browse and plain from a page push is one play, not two.
+  /**
+   * SHUFFLE-WINDOW-001 (owner, 2026-12-09): "Once a song has played by shuffle ensure that song can't be played again
+   * for atleast 20-30 minutes, even if the app is closed or restarted or on android auto." Twenty-five minutes, kept
+   * beside the queue state so the page, the car and a restarted app all read one record.
+   */
+  private val playedWindow = PlayedWindow().apply { restore(loadPlayedWindow()) }
+
   private val queue = PlayQueue<Entry>(
     keyOf = { it.mediaId }, isPlayable = { it.song.source != null && it.song.ready }, heardBefore = { it.song.heard },
     artistOf = { it.song.artist }, identityOf = { it.song.id },
     // PLAY-IN-ORDER-001: in order, a song still downloading plays in its turn, streamed from its platform.
     canStream = { Streams.streamable(it.song.source) },
+    // SHUFFLE-WINDOW-001: what played under shuffle in the last twenty-five minutes, and where that is recorded.
+    shuffledAt = { playedWindow.lastAt(it.song.id) },
+    onShuffled = { playedWindow.mark(it.song.id); savePlayedWindow() },
+    shuffleWindowMs = PlayedWindow.WINDOW_MS,
   )
   private val repeatSync = RepeatSync()
   private var repeatFromPage = false
@@ -1363,7 +1374,19 @@ class EnginePlayer(
 
   /* -------------------------------------------------------------- telling the page */
 
-  private fun nativeChange() { rev++ }
+  /**
+   * CAR-QUEUE-SYNC-001 (owner, 2026-12-09): "The android auto queue sometimes doesn't match the android app queue and
+   * sometimes android auto plays songs that have already been played in the queue." The car's queue is this one, not
+   * the copy the page pushed — that copy goes stale the moment a top-up, a car-chosen single or a mood rearrangement
+   * changes the queue while the page is not open to hear about it.
+   */
+  fun queueSongs(): List<MediaHub.Song> = queue.items.map { it.song }
+
+  private fun nativeChange() {
+    rev++
+    // CAR-QUEUE-SYNC-001: the car reloads its queue list on this, so what it lists is what plays.
+    EngineHub.onQueueChanged?.invoke()
+  }
 
   private fun heardNow(): AudioEngine.Heard {
     val s = engine.snapshot
@@ -1504,6 +1527,21 @@ class EnginePlayer(
     }
   }
 
+  private fun loadPlayedWindow(): Map<String, Long> = runCatching {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PLAYED_WINDOW, null)
+    if (raw.isNullOrEmpty()) emptyMap() else JSONObject(raw).let { o ->
+      o.keys().asSequence().associateWith { o.optLong(it) }
+    }
+  }.getOrDefault(emptyMap())
+
+  private fun savePlayedWindow() {
+    runCatching {
+      val o = JSONObject()
+      playedWindow.snapshot().forEach { (id, at) -> o.put(id, at) }
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PLAYED_WINDOW, o.toString()).apply()
+    }
+  }
+
   init {
     queue.onRepeatChanged = { queueRepeatChanged() }
     main.post(ticker)
@@ -1522,6 +1560,9 @@ class EnginePlayer(
     private const val MAX_PLAYED_SENT = 500
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+    /** SHUFFLE-WINDOW-001: where the shuffle ledger is kept, so it outlives the process. */
+    private const val PREFS = "played-window"
+    private const val KEY_PLAYED_WINDOW = "shuffle"
     private val COMMANDS = Player.Commands.Builder()
       .addAll(
         Player.COMMAND_PLAY_PAUSE,

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.nowplaying.discovery.Downloads
+import com.nowplaying.discovery.CarQueueView
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeLibraryState
 import com.nowplaying.discovery.NativeStateCodec
@@ -303,6 +304,15 @@ object EngineHub {
    * queue (EnginePlayer.appendFound ignores this while a page is open and drops songs already queued). Main thread.
    */
   fun appendFound(songs: List<MediaHub.Song>): Int = player?.appendFound(songs) ?: 0
+
+  /**
+   * CAR-QUEUE-SYNC-001: the engine's queue changed (a top-up, a car pick, a mood rearrangement, a Next). The service
+   * tells the car to reload the list it calls the queue.
+   */
+  var onQueueChanged: (() -> Unit)? = null
+
+  /** CAR-QUEUE-SYNC-001: the queue the car lists — the engine's own, and the page's pushed copy only before it exists. */
+  fun queueForCar(): List<MediaHub.Song> = CarQueueView.shown(player?.queueSongs(), MediaHub.songs)
 
   /** A song the page sent. Its file is trusted only through an allowed download link, and only when ready. */
   private fun songFrom(o: JSONObject?): MediaHub.Song? {
