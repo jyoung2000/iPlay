@@ -46,8 +46,8 @@ android {
     applicationId = "com.nowplaying.discovery"
     minSdk = 26
     targetSdk = 35
-    versionCode = 144
-    versionName = "0.20.81"
+    versionCode = 145
+    versionName = "0.20.82"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // The universal APK keeps x86_64 for emulators. An optional phone-only release removes those
     // native libraries without removing offline models or changing signing/version metadata.
