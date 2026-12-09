@@ -413,6 +413,22 @@ export class LocalApi {
     const avoid = this.refillAvoid.get(job);
     return (t) => !avoid || !avoid.has(String(t['key'] ?? ''));
   }
+  /**
+   * X-REMOVED-001 (owner, 2026-12-09): "Ensure songs that are x'd aren't recommended again after being removed".
+   * True for a song the listener X'd (a dislike) or removed, read from the feedback as it is now, so taking the X
+   * back (which deletes the dislike) or liking the song frees it again (REMOVE-FOREVER-001). A song's key already
+   * folds the copies of one recording together — another service, Remastered, Clean or Explicit, feat. — so those
+   * are refused too, while a remix, live or sped-up version, another song by the same artist, or a song of the same
+   * name by someone else stays welcome. The ranked run already drops these (engine `choose`) and so does Find similar
+   * (SIMILAR-REMOVED-001); the public-catalog fill and Customize discovery use this.
+   */
+  private refusedTest(): (t: Dict) => boolean {
+    const fb = E.buildFeedback2(this.store.feedback() as never, unixNow());
+    return (t) => {
+      const k = String(t['key'] ?? '');
+      return Boolean(k) && (fb.excluded.has(k) || fb.hidden.has(k));
+    };
+  }
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
   private health: Dict = {};
@@ -2075,6 +2091,10 @@ export class LocalApi {
         if (typeof t?.['key'] === 'string') exclude.add(t['key']);
         if (t?.['title']) excludeSongs.add(songIdOf(t as { title: string; artists?: string[]; artist?: string }));
       }
+      // X-REMOVED-001: the page only sends what it has on screen, which after a Clear or a restart no longer holds
+      // the songs the listener X'd. Every song X'd or removed is refused here from the feedback itself.
+      const fbNow = E.buildFeedback2(this.store.feedback() as never, unixNow());
+      for (const k of [...fbNow.excluded, ...fbNow.hidden]) exclude.add(k);
       const providers = [
         ['deezer', this.dz], ['ytmusic', this.ytm], ['soundcloud', this.sc], ['bandcamp', this.bandcamp],
         ['audius', this.audius], ['hearthis', this.hearthis], ['internet-archive', this.archive],
@@ -2170,7 +2190,8 @@ export class LocalApi {
       const current = this.store.get<Dict>('last_result') ?? lastAtStart ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
       const before = (current['items'] as Dict[] | undefined) ?? [];
       const have = new Set(before.map((it) => (it['track'] as Dict | undefined)?.['key']));
-      const fresh = res.picked.filter((pk) => !have.has(pk.track.key));
+      const refusedNow = this.refusedTest();
+      const fresh = res.picked.filter((pk) => !have.has(pk.track.key) && !refusedNow(pk.track as unknown as Dict));
       const items = fresh.map((pk, i) => {
         const track = pk.track as unknown as Dict;
         // CUSTOM-EVIDENCE-001: these rows used to claim full coverage and "moderate" evidence whatever was known
@@ -2709,8 +2730,11 @@ export class LocalApi {
         job.token.check();
         const previous = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
         const fresh = this.notCleared(job.id);
+        const refused = this.refusedTest();
         const ready = tracks.filter((raw) => {
           if (!fresh(raw as unknown as Dict)) return false;
+          // X-REMOVED-001: a chart pick the listener X'd or removed never comes back.
+          if (refused(raw as unknown as Dict)) return false;
           const playback = playbackFor(raw as unknown as Dict);
           return Boolean(playback.preview || playback.embed?.url);
         });
