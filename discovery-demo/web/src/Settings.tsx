@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { QueueTop } from './QueueTop';
 import './settings-buttons.css';
 import './settings-rhythm.css';
 import { SettingsNav } from './SettingsNav';
@@ -202,6 +203,8 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
 
   return (
     <div className="settings">
+      {/* SETTINGS-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
+      <QueueTop headingId="set-h" />
       <section className="card" aria-labelledby="set-h">
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}

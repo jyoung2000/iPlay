@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type ArtistTarget, type Profile } from './api';
+import { QueueTop } from './QueueTop';
 import { CardIcon, PROFILE_SECTIONS, ProfileFilter, SECTION_LABEL, matchesQuery, toggleSection, type ProfileSection } from './ProfileFilter';
 import { favArtistsStore } from './fav-artists-store';
 import { classNames, fmtBytes, ledgerLabel } from './util';
@@ -143,6 +144,8 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
   if (!p) {
     return (
       <div className="profile">
+        {/* PROFILE-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
+        <QueueTop headingId="pf-h" />
         {filter}
         {manager}
         <section className="card" aria-labelledby="pf-h">
@@ -288,6 +291,8 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
 
   return (
     <div className="profile">
+      {/* PROFILE-TOP-001: the same button once the Your profile heading has scrolled away. */}
+      <QueueTop headingId="pf-h" />
       {filter}
       {manager}
       {!anyShown && q && <p className="pfilter__none" role="status">Nothing in your profile matches “{q}”.</p>}

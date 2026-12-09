@@ -3,6 +3,7 @@ import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
+import { QueueTop } from './QueueTop';
 
 import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistSummary, type SavedItem, type Track } from './api';
 import { Art } from './Art';
@@ -179,6 +180,8 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
 
   return (
     <section className="card" aria-labelledby="saved-h">
+      {/* SAVED-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
+      <QueueTop headingId="saved-h" />
       <h2 id="saved-h">Saved</h2>
 
       <div className="lists" role="group" aria-label="Your saved lists">
