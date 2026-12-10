@@ -134,6 +134,17 @@ const MAX_PAGES = 12;
 // SESSION-RESET-001: the launch check runs once per page load, before any restore.
 const launchFresh = beginFreshSession(localStorage, Date.now());
 
+/**
+ * PRESS-PROGRESS-001: an estimate in the words a person uses for it. Under a minute it is rounded to five seconds, so it
+ * does not twitch, and never promises more precision than a pass time gives.
+ */
+function about(seconds: number): string {
+  const s = Math.max(5, Math.round(seconds / 5) * 5);
+  if (s < 60) return `${s} seconds`;
+  const m = Math.round(s / 60);
+  return `${m} minute${m === 1 ? '' : 's'}`;
+}
+
 export function App() {
   const [tab, setTab] = useState<Tab>('discover');
   const tabRef = useRef<Tab>('discover');
@@ -2241,7 +2252,7 @@ export function App() {
                 {/* DISCOVER-TIDY-001 (owner): one row, Find my next favorite 75% and Customize discovery 25% as an icon. */}
                 <div className="go__pair">
                   <button className="push push--default push--big" type="button" disabled={running || startingDiscovery || customStatus.running || similarBusy || !loaded} aria-describedby="go-why" onClick={findNext}>
-                    {running || startingDiscovery || customStatus.running ? 'Finding…' : 'Find my next favorite'}
+                    {running || startingDiscovery || customStatus.running ? 'Finding…' : 'Find new music'}
                   </button>
                   <button className="push push--big go__custom" type="button" disabled={!loaded} aria-haspopup="dialog" aria-expanded={customOpen}
                     aria-label="Customize discovery" title="Customize discovery" onClick={() => setCustomOpen(true)}>
@@ -2253,9 +2264,31 @@ export function App() {
                     Stop
                   </button>
                 )}
+                {/* PRESS-PROGRESS-001 (owner, 2026-12-10): a bar that means something — how many of the fifty songs are
+                    in, and how long the rest should take, from what the finished passes actually cost. */}
+                {running && job?.found && job.found.target > 0 && (
+                  <div className="go__progress">
+                    <div
+                      className="meter go__meter"
+                      role="progressbar"
+                      aria-label="Finding new music"
+                      aria-valuemin={0}
+                      aria-valuemax={job.found.target}
+                      aria-valuenow={Math.min(job.found.added, job.found.target)}
+                      aria-valuetext={`${job.found.added} of ${job.found.target} songs`}
+                    >
+                      <span style={{ width: `${Math.min(100, Math.round((job.found.added / job.found.target) * 100))}%` }} />
+                    </div>
+                    <p className="go__progline">
+                      {job.found.added} of {job.found.target} songs
+                      {job.found.eta_s == null ? ' · usually under a minute' : job.found.eta_s <= 0 ? '' : ` · about ${about(job.found.eta_s)} left`}
+                      {job.found.passes > 1 ? ` · pass ${job.found.pass} of ${job.found.passes}` : ''}
+                    </p>
+                  </div>
+                )}
                 <span id="go-why" className="go__why" aria-live="polite">
                   {/* NEXT-FAV-COLD-001: when a run had no starting song, the line under the button says what it read. */}
-                  {customStatus.text && (customStatus.running || !customOpen) ? customStatus.text : running ? job?.progress : result?.started_from ?? ''}
+                  {customStatus.text && (customStatus.running || !customOpen) ? customStatus.text : running ? (job?.found ? '' : job?.progress) : result?.started_from ?? ''}
                 </span>
                 {customStatus.running && !customOpen && (
                   <button className="push push--big" type="button" onClick={stopCustom}>Stop</button>
@@ -2458,14 +2491,14 @@ export function App() {
                     onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}
                     cacheOf={cardCache}
                   />
-                  <p className="queue__foot">Press “Find my next favorite” to add songs to your now playing queue.</p>
+                  <p className="queue__foot">Press “Find new music” to add songs to your now playing queue.</p>
                 </>
               ) : (
                 <div className="empty empty--hero">
                   <span className="empty__art" aria-hidden="true">
                     <Glyph name="note" size={28} />
                   </span>
-                  <p>Press “Find my next favorite” and this reads your starred artists, your listening and your sound. Or search for a song you love and press Add to start from it.</p>
+                  <p>Press “Find new music” and this reads your starred artists, your listening and your sound. Or search for a song you love and press Add to start from it.</p>
                 </div>
               )}
             </section>

@@ -125,7 +125,7 @@ describe('one flat button, two weights (FLAT-BTN-001)', () => {
     const buttons = [...row.matchAll(/<button className="([^"]*)"/g)].map((m) => m[1]);
     // DISCOVER-TIDY-001: Find (75%) and the Customize icon (25%) side by side, then Stop.
     expect(buttons).toEqual(['push push--default push--big', 'push push--big go__custom', 'push push--big']);
-    expect(row).toMatch(/Find my next favorite/);
+    expect(row).toMatch(/Find new music/);
     expect(row).toMatch(/Stop/);
     // Same height, so the pair reads as one control group.
     expect(own('.push--big')).toMatch(/height: var\(--flat-h-big\);/);

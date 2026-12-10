@@ -25,10 +25,10 @@ const rule = (css: string, sel: string) => { const i = css.indexOf(sel + ' {'); 
 afterEach(cleanup);
 
 describe('Discover: one row of discovery buttons, a quiet loaded count', () => {
-  it('Find my next favorite takes 90% and an icon-only Customize button 10%, side by side (DISCOVER-TIDY-002)', () => {
+  it('Find new music takes 90% and an icon-only Customize button 10%, side by side (DISCOVER-TIDY-002)', () => {
     const app = src('App.tsx');
     const pair = app.slice(app.indexOf('className="go__pair"'), app.indexOf('id="go-why"'));
-    expect(pair).toMatch(/Find my next favorite/);
+    expect(pair).toMatch(/Find new music/);
     const custom = pair.slice(pair.indexOf('go__custom'));
     expect(custom).toMatch(/aria-label="Customize discovery"/);
     expect(custom.slice(0, custom.indexOf('</button>'))).not.toMatch(/>\s*Customize discovery\s*</);

@@ -51,7 +51,47 @@ export const PRESS_SOURCE_CAP = 120;
  */
 export const PRESS_DATA_BYTES = 60 * 1024 * 1024;
 
-/** PRESS-DATA-001: below this a pass has too little left to ask wide, so it asks what a single run would. */
+/**
+ * PRESS-PROGRESS-001 (owner, 2026-12-10): "a progress bar that accurately updates and gives the user a real expectation
+ * of how long it will take". Songs arrive in whole passes, not smoothly, so the estimate is built from what the
+ * finished passes actually took rather than from elapsed time divided by songs: after one pass we know how long a pass
+ * costs and how many songs one brings, and the rest is arithmetic. Before a pass has finished there is nothing honest
+ * to predict from, so the answer is null and the button says "usually under a minute".
+ */
+export interface PressFound {
+  /** Songs this press has added so far. */
+  added: number;
+  /** The fifty (or the slider's higher number) it is trying to add. */
+  target: number;
+  /** The pass being worked on, counting from one. */
+  pass: number;
+  /** How many passes this press may run at most. */
+  passes: number;
+  /** Seconds still to go, or null before the first pass has finished. */
+  eta_s: number | null;
+}
+
+/** PRESS-PROGRESS-001: an estimate below this is noise, and above it is an excuse. */
+export const PRESS_ETA_MIN_S = 4;
+export const PRESS_ETA_MAX_S = 240;
+
+export function pressEta(input: { added: number; target: number; passSecs: readonly number[]; passElapsedS?: number }): number | null {
+  const left = Math.max(0, Math.round(input.target) - Math.round(input.added));
+  if (left === 0) return 0;
+  const done = input.passSecs.length;
+  // Nothing has finished yet: say nothing rather than guess.
+  if (done === 0) return null;
+  const perPass = Math.round(input.added) / done;
+  if (!(perPass > 0)) return null;
+  const passesLeft = Math.ceil(left / perPass);
+  const avg = input.passSecs.reduce((a, b) => a + b, 0) / done;
+  // The pass in flight has already spent part of its own time; do not charge for it twice.
+  const spentNow = Math.max(0, Math.min(avg, input.passElapsedS ?? 0));
+  const total = Math.max(0, avg * passesLeft - spentNow);
+  return Math.min(PRESS_ETA_MAX_S, Math.max(PRESS_ETA_MIN_S, Math.round(total)));
+}
+
+/** PRESS-DATA-001: below this a pass has too little left to ask wide, so it asks what a single run would ask. */
 export const PRESS_DATA_MIN_BYTES = 12 * 1024 * 1024;
 
 export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], limit: number): T[] {

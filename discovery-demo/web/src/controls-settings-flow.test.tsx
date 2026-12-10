@@ -74,9 +74,9 @@ describe('settings and discovery actions use one current state',()=>{
  it('waits for a setting write before discovering, and rejects duplicate presses before a job ID exists',async()=>{
  await mount();let finish!:(value:any)=>void;vi.mocked(api.putSettings).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
  fireEvent.change(screen.getByRole('slider',{name:'Familiar to adventurous'}),{target:{value:'0.2'}});
- const button=screen.getByRole('button',{name:'Find my next favorite'});fireEvent.click(button);fireEvent.click(button);
+ const button=screen.getByRole('button',{name:'Find new music'});fireEvent.click(button);fireEvent.click(button);
  expect(api.recommend).not.toHaveBeenCalled();await waitFor(()=>expect(api.putSettings).toHaveBeenCalledTimes(1));await act(async()=>{finish({...settings,adventurous:.2});});
- await waitFor(()=>expect(api.recommend).toHaveBeenCalledTimes(1));await screen.findByText('Choose an artist first.');expect((screen.getByRole('button',{name:'Find my next favorite'}) as HTMLButtonElement).disabled).toBe(false);
+ await waitFor(()=>expect(api.recommend).toHaveBeenCalledTimes(1));await screen.findByText('Choose an artist first.');expect((screen.getByRole('button',{name:'Find new music'}) as HTMLButtonElement).disabled).toBe(false);
  });
  it('honors Stop during Customize startup and does not leave Find my next favorite disabled',async()=>{
  localStorage.setItem(CUSTOM_KEY,JSON.stringify({artists:[],genres:['trap'],count:11,adventurous:.4,era:0,artistSources:{}}));await mount();
@@ -84,7 +84,7 @@ describe('settings and discovery actions use one current state',()=>{
  fireEvent.click(screen.getByRole('button',{name:'Customize discovery'}));fireEvent.click(screen.getByRole('button',{name:'Find 11 songs'}));
  await waitFor(()=>expect(api.discoverCustom).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'Stop'}));
  await act(async()=>{finish({job:'late-id'});});await waitFor(()=>expect(api.cancelJob).toHaveBeenCalledWith('late-id'));
- await screen.findByText('Stopped. Nothing was added.');fireEvent.click(screen.getByRole('button',{name:'Close custom discovery'}));expect((screen.getByRole('button',{name:'Find my next favorite'}) as HTMLButtonElement).disabled).toBe(false);
+ await screen.findByText('Stopped. Nothing was added.');fireEvent.click(screen.getByRole('button',{name:'Close custom discovery'}));expect((screen.getByRole('button',{name:'Find new music'}) as HTMLButtonElement).disabled).toBe(false);
  });
 });
 

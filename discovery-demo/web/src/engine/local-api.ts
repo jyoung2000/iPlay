@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2599,7 +2599,7 @@ export class LocalApi {
   private jobStatus(id: string): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
-    return ok({ job: j.id, phase: j.phase, progress: j.progress, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
+    return ok({ job: j.id, phase: j.phase, progress: j.progress, found: j.found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
 
   private async trackPendingJob(id: string): Promise<LocalResponse> {
@@ -2814,6 +2814,20 @@ export class LocalApi {
       // PRESS-DATA-001: one budget for the whole press, so the passes cannot multiply what a press costs on mobile
       // data, and the run can say plainly when data rather than music is what stopped it.
       const pressMeter = this.budget.meter(lane, PRESS_DATA_BYTES);
+      // PRESS-PROGRESS-001: the bar has something to draw from the first moment, and the estimate has real pass times
+      // to work from as soon as one pass is behind it.
+      const passSecs: number[] = [];
+      let passStarted = unixNow();
+      const report = (batch: number) => {
+        job.found = {
+          added: Math.max(0, size() - start),
+          target,
+          pass: Math.min(batch + 1, batches),
+          passes: batches,
+          eta_s: pressEta({ added: Math.max(0, size() - start), target, passSecs, passElapsedS: unixNow() - passStarted }),
+        };
+      };
+      report(0);
       for (let batch = 0; batch < batches; batch++) {
         if (job.token.cancelled || this.currentJob !== job.id) return;
         if (batch > 0 && pressMeter.remaining() < PRESS_DATA_MIN_BYTES) {
@@ -2828,7 +2842,9 @@ export class LocalApi {
         // allowance the way a background top-up is. The run meters itself and a spent interactive lane ends the
         // chain below instead of failing the press.
         const before = size() - start;
+        passStarted = unixNow();
         await this.runJob(job, passSeeds(), settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0, pressMeter);
+        passSecs.push(Math.max(0.5, unixNow() - passStarted));
         if (job.error) {
           // A later batch can be refused by the allowance after the first has already delivered songs: keep them and
           // stop, rather than turning a partly successful press into a failed one.
@@ -2850,19 +2866,23 @@ export class LocalApi {
             if (extras.length >= 3) break;
           }
         } else if (best) job.result = best;
+        report(batch + 1);
         if (after >= target) {
           job.progress = `${after} songs found`;
+          if (job.found) job.found.eta_s = null;
           return;
         }
         dry = after > before ? 0 : dry + 1;
         if (dry >= 2) {
           job.progress = `${after} of ${target} songs found; no more like these right now`;
+          if (job.found) job.found.eta_s = null;
           return;
         }
         job.progress = `${after} of ${target} songs found; looking for more`;
       }
       // The batch cap ran out with the press still short: say what it reached rather than showing a half-filled run.
       if (after > 0) job.progress = `${after} of ${target} songs found; no more like these right now`;
+      if (job.found) job.found.eta_s = null;
     } finally {
       // PRESS-MIN-50-001: each batch merges only its own count, so a press that ended on a silent batch would report
       // nothing found. The total is what this press added to the list, which is what the button tells the listener.

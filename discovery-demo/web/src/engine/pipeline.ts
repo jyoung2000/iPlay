@@ -48,6 +48,11 @@ export class Job {
   token = new CancelToken();
   phase = 'starting';
   progress = '';
+  /**
+   * PRESS-PROGRESS-001: a press reports how many of the songs it owes are in, which pass it is on and how long the
+   * rest should take — what the bar under the button draws. Null for every other run.
+   */
+  found: Dict | null = null;
   result: Dict | null = null;
   error: string | null = null;
   started = Date.now() / 1000;

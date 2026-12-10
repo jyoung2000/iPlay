@@ -1335,6 +1335,23 @@ a.push {
 .go__why {
   color: var(--ink-2);
 }
+/* PRESS-PROGRESS-001: the bar reads as part of the button row — it takes the row's width under the button, and its
+   line is the same small print as the "why" line it replaces while a press runs. */
+.go__progress {
+  flex-basis: 100%;
+  display: grid;
+  gap: 6px;
+  margin-top: 2px;
+}
+.go__meter {
+  height: 8px;
+}
+.go__progline {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
 .go__sample {
   margin-left: auto;
   font-size: 12px;

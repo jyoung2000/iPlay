@@ -444,11 +444,22 @@ export interface JobStatus {
   job: string;
   phase: string;
   progress: string;
+  /** PRESS-PROGRESS-001: songs found so far out of the target, which pass is running, and seconds left. */
+  found?: PressFound | null;
   done: boolean;
   error: string | null;
   result: RecResult | null;
   elapsed_ms: number;
   sources: Record<string, SourceState>;
+}
+
+/** PRESS-PROGRESS-001: what the bar under Find new music draws. */
+export interface PressFound {
+  added: number;
+  target: number;
+  pass: number;
+  passes: number;
+  eta_s: number | null;
 }
 
 export interface Settings {
