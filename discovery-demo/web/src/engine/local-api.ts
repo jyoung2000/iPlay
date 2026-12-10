@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2811,13 +2811,24 @@ export class LocalApi {
       // pass can only add the few songs that are new. On a queue with little in it the first pass already brings what
       // there is, and extra passes would change nothing but the cost, so that case stays exactly one pass.
       const batches = start >= PRESS_MIN_SONGS ? PRESS_BATCHES : 1;
+      // PRESS-DATA-001: one budget for the whole press, so the passes cannot multiply what a press costs on mobile
+      // data, and the run can say plainly when data rather than music is what stopped it.
+      const pressMeter = this.budget.meter(lane, PRESS_DATA_BYTES);
       for (let batch = 0; batch < batches; batch++) {
         if (job.token.cancelled || this.currentJob !== job.id) return;
+        if (batch > 0 && pressMeter.remaining() < PRESS_DATA_MIN_BYTES) {
+          job.progress = after > 0
+            ? `${after} of ${target} songs found; the data limit for this press ran out`
+            : 'The data limit for this press ran out before any songs were found';
+          if (after > 0) return;
+          job.error = job.error ?? 'the data limit for this press ran out';
+          return;
+        }
         // ALLOWANCE-ARCH-001: a press is the listener asking by hand, so it is never refused by the mobile-data
         // allowance the way a background top-up is. The run meters itself and a spent interactive lane ends the
         // chain below instead of failing the press.
         const before = size() - start;
-        await this.runJob(job, passSeeds(), settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0);
+        await this.runJob(job, passSeeds(), settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0, pressMeter);
         if (job.error) {
           // A later batch can be refused by the allowance after the first has already delivered songs: keep them and
           // stop, rather than turning a partly successful press into a failed one.
@@ -2908,7 +2919,7 @@ export class LocalApi {
     return Math.max(0, START_QUEUE_TARGET - seen.size);
   }
 
-  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false): Promise<void> {
+  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false, pressMeter?: Meter): Promise<void> {
     const p = this.pipeline;
     const t0 = performance.now();
     const since = () => Math.round(performance.now() - t0);
@@ -2953,16 +2964,20 @@ export class LocalApi {
       // target changes nothing else in the engine. Only a follow-on pass — one that exists because fifty was not
       // reached — asks each source wider, because forty per starting point clips the pool before it can reach fifty.
       const baseCfg = engineFromSettings(settings);
-      const cfg = widen
+      // PRESS-DATA-001: ask wide only while there is budget for it. A pass with almost nothing left asks what a single
+      // run asks, so it lands what it can instead of being clipped when the last megabytes run out.
+      const cfg = widen && (job.meter?.remaining() ?? 0) > PRESS_DATA_MIN_BYTES
         ? { ...baseCfg, queueSize: limit, perSourceCap: Math.max(baseCfg.perSourceCap, Math.min(PRESS_SOURCE_CAP, limit * 2)) }
         : { ...baseCfg, queueSize: limit };
       const es = E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] } as Partial<E.Settings>);
       // QUEUE-DATA-FLOW-001: a top-up while listening is never refused for the allowance when the queue is running
       // dry, so on mobile data each one is held to a small ceiling instead (Budget.topUpCap).
       const topUp = trigger !== 'search';
-      job.meter = topUp
+      // PRESS-DATA-001: a press hands one meter to every pass, so its whole data cost is bounded once and reported
+      // once. Every other run pays for itself the way it always did.
+      job.meter = pressMeter ?? (topUp
         ? this.budget.meter(lane, this.budget.topUpCap(Math.trunc(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6)))
-        : this.jobMeter(settings, lane);
+        : this.jobMeter(settings, lane));
       job.phase = 'profiling';
       job.progress = 'Looking up your starting songs';
       // PLAYLIST-QUEUE-001: a long list of starting songs (a saved list sent to the queue) is asked

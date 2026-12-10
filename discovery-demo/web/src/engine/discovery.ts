@@ -43,6 +43,17 @@ export const PRESS_BATCHES = 4;
  */
 export const PRESS_SOURCE_CAP = 120;
 
+/**
+ * PRESS-DATA-001: the most one press may read, every pass together. Each pass used to get its own per-request cap, so
+ * a four-pass press could read four times it on mobile data — and each pass was still clipped at that cap, which is
+ * how a press on data ended short. One budget for the whole press: enough for fifty songs and their previews, bounded
+ * so a press on mobile data costs no more than this.
+ */
+export const PRESS_DATA_BYTES = 60 * 1024 * 1024;
+
+/** PRESS-DATA-001: below this a pass has too little left to ask wide, so it asks what a single run would. */
+export const PRESS_DATA_MIN_BYTES = 12 * 1024 * 1024;
+
 export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], limit: number): T[] {
   const fresh = new Set(
     newDiscoveryTracks(
