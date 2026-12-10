@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_MIN_SONGS } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_MIN_SONGS } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2052,7 +2052,13 @@ export class LocalApi {
     this.jobs.set(job.id, job);
     this.currentJob = job.id;
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
-    void this.runJob(job, seeds, settings, listening ? 'listening' : 'search', lane, moodStarts);
+    if (listening) {
+      void this.runJob(job, seeds, settings, 'listening', lane, moodStarts);
+    } else {
+      // PRESS-MIN-50-001: a press owes at least PRESS_MIN_SONGS, or the slider's larger size.
+      const want = Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)));
+      void this.runPress(job, seeds, settings, lane, moodStarts, want);
+    }
     return ok(moodLead ? { job: job.id, mood: moodLead } : { job: job.id });
   }
 
@@ -2776,6 +2782,69 @@ export class LocalApi {
   }
 
   /**
+   * PRESS-MIN-50-001 (owner, 2026-12-09): "the find my favorite button should get atleast 50 songs each time" — and
+   * later, "The find my next favorite button only found 3 songs in my last run, not 50". Asking for fifty was not
+   * enough: one batch adds only what is genuinely new, and a listener whose queue already holds that neighbourhood
+   * gets a handful. So a press is driven like the opening fill — batches on one job, each one excluding what the
+   * queue already holds — until it owes nothing, a batch adds nothing (the services have no more right now), or the
+   * batch cap is reached. The progress line says how many of the target it has, so a short press explains itself.
+   */
+  private async runPress(job: Job, seeds: Dict[], settings: Dict, lane: Lane, moodStarts: boolean, target: number): Promise<void> {
+    const size = () => (this.store.get<Dict>('last_result')?.['items'] ?? []).length;
+    // The total this press added, read by the finally below as well as by the loop.
+    let after = 0;
+    // The last batch that actually brought songs. A later batch that finds nothing new writes a "no new songs this
+    // time" result — true of that batch, wrong for the press — so its result is put back.
+    let best: Dict | null = null;
+    try {
+      const start = size();
+      // A batch that adds nothing is not yet proof the services are dry: each run moves the colour cursor and the
+      // related-artist walk, so the next one asks about different songs. Two in a row is.
+      let dry = 0;
+      for (let batch = 0; batch < PRESS_BATCHES; batch++) {
+        if (job.token.cancelled || this.currentJob !== job.id) return;
+        // ALLOWANCE-ARCH-001: a press is the listener asking by hand, so it is never refused by the mobile-data
+        // allowance the way a background top-up is. The run meters itself and a spent interactive lane ends the
+        // chain below instead of failing the press.
+        const before = size() - start;
+        await this.runJob(job, seeds, settings, 'search', lane, moodStarts, false, Math.max(1, target - before));
+        if (job.error) {
+          // A later batch can be refused by the allowance after the first has already delivered songs: keep them and
+          // stop, rather than turning a partly successful press into a failed one.
+          if (after > 0 && /BudgetExceeded|allowance/i.test(job.error)) job.error = null;
+          if (job.error) return;
+          break;
+        }
+        after = size() - start;
+        if (after > before) best = (job.result as Dict | null) ?? best;
+        else if (best) job.result = best;
+        if (after >= target) {
+          job.progress = `${after} songs found`;
+          return;
+        }
+        dry = after > before ? 0 : dry + 1;
+        if (dry >= 2) {
+          job.progress = `${after} of ${target} songs found; no more like these right now`;
+          return;
+        }
+        job.progress = `${after} of ${target} songs found; looking for more`;
+      }
+      // The batch cap ran out with the press still short: say what it reached rather than showing a half-filled run.
+      if (after > 0) job.progress = `${after} of ${target} songs found; no more like these right now`;
+    } finally {
+      // PRESS-MIN-50-001: each batch merges only its own count, so a press that ended on a silent batch would report
+      // nothing found. The total is what this press added to the list, which is what the button tells the listener.
+      const r = job.result as Dict | null;
+      if (r) {
+        const d = (r['discovery'] as Dict | undefined) ?? {};
+        r['discovery'] = { ...d, added: Math.max(after, Number(d['added'] ?? 0)) };
+      }
+      job.done = true;
+      job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+    }
+  }
+
+  /**
    * START-QUEUE-100-001: fill the queue towards the target in chained batches on one job, so the page's
    * progress chip follows the whole fill. Each batch meters like a listening top-up; a batch that adds
    * nothing new ends the fill (the services have no more to give right now).
@@ -2818,7 +2887,7 @@ export class LocalApi {
     return Math.max(0, START_QUEUE_TARGET - seen.size);
   }
 
-  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true): Promise<void> {
+  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number): Promise<void> {
     const p = this.pipeline;
     const t0 = performance.now();
     const since = () => Math.round(performance.now() - t0);
@@ -2837,7 +2906,11 @@ export class LocalApi {
     // PRESS-MIN-50-001: a press of Find my next favorite asks for at least PRESS_MIN_SONGS songs; a slider set
     // higher still wins, and the slider's maximum still caps it. A top-up or an opening fill keeps its own size.
     const configured = Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize);
-    const limit = trigger === 'search' ? Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, configured)) : configured;
+    // PRESS-MIN-50-001: a chained press passes what it still owes (pressSize), so one press lands on its target
+    // instead of overshooting by a whole batch.
+    const limit = trigger === 'search'
+      ? Math.min(QUEUE_SIZE_MAX, Math.min(pressSize ?? Number.POSITIVE_INFINITY, Math.max(PRESS_MIN_SONGS, configured)))
+      : configured;
     const merge = (batch: Dict): Dict => {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.

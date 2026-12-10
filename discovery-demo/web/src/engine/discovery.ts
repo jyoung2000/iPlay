@@ -28,6 +28,14 @@ export function newDiscoveryTracks<T extends Track>(candidates: T[], existing: T
  */
 export const PRESS_MIN_SONGS = 50;
 
+/**
+ * PRESS-MIN-50-001: how many batches one press may run to reach its target. Each batch is a full pass over the
+ * services, excluding what the queue already holds, so a press over a neighbourhood the listener has heard through
+ * costs more than one pass. Four passes reach the target from a pool of roughly a fifth, and a dry pool stops on the
+ * first batch that adds nothing long before this cap.
+ */
+export const PRESS_BATCHES = 4;
+
 export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], limit: number): T[] {
   const fresh = new Set(
     newDiscoveryTracks(

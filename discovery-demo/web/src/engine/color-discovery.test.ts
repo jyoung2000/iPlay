@@ -176,7 +176,7 @@ describe('a second run still brings new songs (COLOR-DISCOVERY-001)', () => {
     preview: `https://p/${id}.mp3`, readable: true, rank: 500000, link: `https://www.deezer.com/track/${id}`,
   });
 
-  it('keeps growing the queue from the colours after the starting song has nothing left', { timeout: 120_000 }, async () => {
+  it('keeps growing the queue from the colours after the starting song has nothing left', { timeout: 300_000 }, async () => {
     let searches = 0;
     const port = {
       async request(req: { url: string }) {
@@ -216,7 +216,9 @@ describe('a second run still brings new songs (COLOR-DISCOVERY-001)', () => {
       const started = (await api.handle('POST', '/api/recommend', {})).body as Record<string, unknown>;
       const id = String(started['job'] ?? '');
       expect(id).toBeTruthy();
-      for (let i = 0; i < 200; i++) {
+      // PRESS-MIN-50-001: one press now runs up to PRESS_BATCHES passes to reach fifty songs, so a press over the
+      // colour sources (which yield a few songs each) takes several times as long as a single pass did.
+      for (let i = 0; i < 600; i++) {
         const st = (await api.handle('GET', `/api/jobs/${id}`)).body as Record<string, unknown>;
         if (st['done']) return (st['result'] ?? {}) as Record<string, unknown>;
         await new Promise((r) => setTimeout(r, 100));
