@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_MIN_SONGS } from './discovery';
+import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2801,13 +2801,23 @@ export class LocalApi {
       // A batch that adds nothing is not yet proof the services are dry: each run moves the colour cursor and the
       // related-artist walk, so the next one asks about different songs. Two in a row is.
       let dry = 0;
-      for (let batch = 0; batch < PRESS_BATCHES; batch++) {
+      // PRESS-MIN-50-001: every pass after the first starts from the songs the last one found, so it asks about artists
+      // this listener's queue has not already taken its fill of. Without this each pass asked the same neighbourhood,
+      // found only songs already held (or over the per-artist cap) and added nothing — the owner's sixteen-song run.
+      const asked = new Set(seeds.map((x) => String(x['key'])));
+      let extras: Dict[] = [];
+      const passSeeds = () => [...seeds, ...extras];
+      // PRESS-MIN-50-001: the chain exists for one failure — a queue that already holds this neighbourhood, so one
+      // pass can only add the few songs that are new. On a queue with little in it the first pass already brings what
+      // there is, and extra passes would change nothing but the cost, so that case stays exactly one pass.
+      const batches = start >= PRESS_MIN_SONGS ? PRESS_BATCHES : 1;
+      for (let batch = 0; batch < batches; batch++) {
         if (job.token.cancelled || this.currentJob !== job.id) return;
         // ALLOWANCE-ARCH-001: a press is the listener asking by hand, so it is never refused by the mobile-data
         // allowance the way a background top-up is. The run meters itself and a spent interactive lane ends the
         // chain below instead of failing the press.
         const before = size() - start;
-        await this.runJob(job, seeds, settings, 'search', lane, moodStarts, false, Math.max(1, target - before));
+        await this.runJob(job, passSeeds(), settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0);
         if (job.error) {
           // A later batch can be refused by the allowance after the first has already delivered songs: keep them and
           // stop, rather than turning a partly successful press into a failed one.
@@ -2816,8 +2826,19 @@ export class LocalApi {
           break;
         }
         after = size() - start;
-        if (after > before) best = (job.result as Dict | null) ?? best;
-        else if (best) job.result = best;
+        if (after > before) {
+          best = (job.result as Dict | null) ?? best;
+          // The songs just found become starting points for the next pass: their artists are new to the run, so their
+          // neighbours are songs this press has not seen. The newest three are kept.
+          for (const row of ((best?.['items'] ?? []) as Dict[])) {
+            const track = row['track'] as Dict | undefined;
+            const key = String(track?.['key'] ?? '');
+            if (!track || !key || asked.has(key)) continue;
+            asked.add(key);
+            extras = [...extras.slice(-2), track];
+            if (extras.length >= 3) break;
+          }
+        } else if (best) job.result = best;
         if (after >= target) {
           job.progress = `${after} songs found`;
           return;
@@ -2887,7 +2908,7 @@ export class LocalApi {
     return Math.max(0, START_QUEUE_TARGET - seen.size);
   }
 
-  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number): Promise<void> {
+  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false): Promise<void> {
     const p = this.pipeline;
     const t0 = performance.now();
     const since = () => Math.round(performance.now() - t0);
@@ -2928,7 +2949,13 @@ export class LocalApi {
     const fresh = this.notCleared(job.id);
     const unheard = (t: Dict): boolean => (!heardBefore || !heardBefore(t)) && fresh(t);
     try {
-      const cfg = { ...engineFromSettings(settings), queueSize: limit };
+      // PRESS-MIN-50-001: the first pass of a press asks exactly what it asked before, so a press that lands its
+      // target changes nothing else in the engine. Only a follow-on pass — one that exists because fifty was not
+      // reached — asks each source wider, because forty per starting point clips the pool before it can reach fifty.
+      const baseCfg = engineFromSettings(settings);
+      const cfg = widen
+        ? { ...baseCfg, queueSize: limit, perSourceCap: Math.max(baseCfg.perSourceCap, Math.min(PRESS_SOURCE_CAP, limit * 2)) }
+        : { ...baseCfg, queueSize: limit };
       const es = E.normaliseSettings({ adventurous: settings['adventurous'], newness: settings['newness'], popularity: settings['popularity'] } as Partial<E.Settings>);
       // QUEUE-DATA-FLOW-001: a top-up while listening is never refused for the allowance when the queue is running
       // dry, so on mobile data each one is held to a small ceiling instead (Budget.topUpCap).

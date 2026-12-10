@@ -20,10 +20,16 @@ const SEED = t(-1);
  * A press where each pass over the services returns the next batch: a rich pool answers everything at once, a heard
  * neighbourhood answers a trickle per pass, and a dry one answers a trickle and then nothing.
  */
-async function pressOver(batches: number[], queueSize = 30) {
+async function pressOver(batches: number[], queueSize = 30, prefill = 60) {
   const store = await Store.open(new MemoryBackend());
   await store.put('settings', { queue_size: queueSize, cache_gb: 2 });
   await store.setSeeds([SEED as unknown as Dict]);
+  // PRESS-MIN-50-001: the chain exists for a queue that already holds the neighbourhood, so these scenarios start
+  // from one. The songs are by their own artists, so nothing here overlaps what gather returns.
+  if (prefill) {
+    const held = Array.from({ length: prefill }, (_, i) => ({ track: t(900_000 + i), rank: i + 1 }));
+    await store.put('last_result', { phase: 'final', items: held, count: held.length });
+  }
   const api = new LocalApi({ store, port, encoder: null });
   let next = 0;
   let cursor = 0;
@@ -51,12 +57,12 @@ async function pressOver(batches: number[], queueSize = 30) {
     await new Promise((r) => setTimeout(r, 20));
   }
   const items = ((store.get('last_result') as Dict | undefined)?.['items'] ?? []) as unknown[];
-  return { added: items.length, passes: next, progress };
+  return { added: items.length - prefill, passes: next, progress };
 }
 
 describe('one press reaches fifty (PRESS-MIN-50-001)', () => {
   it('a pool that answers in one pass still gives fifty', { timeout: 120_000 }, async () => {
-    const r = await pressOver([400]);
+    const r = await pressOver([400], 30, 0);
     expect(r.added).toBeGreaterThanOrEqual(PRESS_MIN_SONGS);
     expect(r.passes).toBe(1);
   });

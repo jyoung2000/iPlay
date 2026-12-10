@@ -36,6 +36,13 @@ export const PRESS_MIN_SONGS = 50;
  */
 export const PRESS_BATCHES = 4;
 
+/**
+ * PRESS-MIN-50-001: the most songs a press asks any one source for, per starting point. A press is the listener asking
+ * by hand for fifty, and forty per source (the default the background runs use) clips the pool before the search has
+ * begun. Capped so one press cannot walk off with the whole catalogue.
+ */
+export const PRESS_SOURCE_CAP = 120;
+
 export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], limit: number): T[] {
   const fresh = new Set(
     newDiscoveryTracks(
