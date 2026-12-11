@@ -43,8 +43,8 @@ describe('Find new music: the name and its progress bar (PRESS-PROGRESS-001 / FI
   it('tells the time in plain words, and says nothing it cannot back up', () => {
     const line = between(app, 'className="go__progline"', '</p>');
     expect(line).toMatch(/\{job\.found\.added\} of \{job\.found\.target\} songs/);
-    // No estimate yet: say what is typical rather than invent a countdown.
-    expect(line).toMatch(/usually under a minute/);
+    // No estimate yet: be honest until the live run provides enough data.
+    expect(line).toMatch(/estimating remaining time/);
     // An estimate: rounded to something a person reads.
     expect(line).toMatch(/about \$\{about\(job\.found\.eta_s\)\} left/);
     // While it chains, say which pass is running — the reason songs arrive in bursts.

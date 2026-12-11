@@ -53,6 +53,8 @@ export class Job {
    * rest should take — what the bar under the button draws. Null for every other run.
    */
   found: Dict | null = null;
+  /** PRESS-PROGRESS-001: per-pass wall time, so a status poll can age the ETA while a pass is still in flight. */
+  pressTiming: { passStartedAt: number; passSecs: number[] } | null = null;
   result: Dict | null = null;
   error: string | null = null;
   started = Date.now() / 1000;

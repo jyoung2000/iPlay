@@ -2599,7 +2599,15 @@ export class LocalApi {
   private jobStatus(id: string): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
-    return ok({ job: j.id, phase: j.phase, progress: j.progress, found: j.found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
+    const found = j.found;
+    const timing = j.pressTiming;
+    if (found && timing && !j.done) {
+      // PRESS-PROGRESS-001: status is polled continuously. Recompute from the actual wall time of this press so waits
+      // on mobile provider pacing/retries are reflected, and the ETA moves even while no songs arrive.
+      const elapsedS = unixNow() - j.started;
+      found.eta_s = pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
+    }
+    return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
 
   private async trackPendingJob(id: string): Promise<LocalResponse> {
@@ -2798,34 +2806,37 @@ export class LocalApi {
     let best: Dict | null = null;
     try {
       const start = size();
-      // A batch that adds nothing is not yet proof the services are dry: each run moves the colour cursor and the
-      // related-artist walk, so the next one asks about different songs. Two in a row is.
+      // PRESS-MIN-50-001: even an empty/small queue needs more than one search pass if the sources return a trickle.
+      // The shared data cap and two dry passes are the meaningful stops; the batch count is only a safety bound.
       let dry = 0;
-      // PRESS-MIN-50-001: every pass after the first starts from the songs the last one found, so it asks about artists
-      // this listener's queue has not already taken its fill of. Without this each pass asked the same neighbourhood,
-      // found only songs already held (or over the per-artist cap) and added nothing — the owner's sixteen-song run.
-      const asked = new Set(seeds.map((x) => String(x['key'])));
+      // Each follow-on pass starts at songs this press actually added, never songs it was already asked about or that
+      // were already waiting in the queue. The queue's existing rows used to leak into extras because job.result contains
+      // the whole queue; that made "snowball" passes start from familiar songs again and could not widen the pool.
+      const heldAtStart = ((this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]).map((x) => String(x.track?.['key'] ?? ''));
+      const asked = new Set([...seeds.map((x) => String(x['key'])), ...heldAtStart].filter(Boolean));
       let extras: Dict[] = [];
       const passSeeds = () => [...seeds, ...extras];
-      // PRESS-MIN-50-001: the chain exists for one failure — a queue that already holds this neighbourhood, so one
-      // pass can only add the few songs that are new. On a queue with little in it the first pass already brings what
-      // there is, and extra passes would change nothing but the cost, so that case stays exactly one pass.
-      const batches = start >= PRESS_MIN_SONGS ? PRESS_BATCHES : 1;
+      // A press keeps searching until it reaches the target, reaches the shared data boundary, has two genuinely dry
+      // passes or hits the last-resort batch ceiling. The ceiling is not evidence that the pool is dry.
+      const batches = PRESS_BATCHES;
       // PRESS-DATA-001: one budget for the whole press, so the passes cannot multiply what a press costs on mobile
       // data, and the run can say plainly when data rather than music is what stopped it.
       const pressMeter = this.budget.meter(lane, PRESS_DATA_BYTES);
       // PRESS-PROGRESS-001: the bar has something to draw from the first moment, and the estimate has real pass times
       // to work from as soon as one pass is behind it.
       const passSecs: number[] = [];
-      let passStarted = unixNow();
+      const startedAt = unixNow();
+      let passStarted = startedAt;
       const report = (batch: number) => {
+        const added = Math.max(0, size() - start);
         job.found = {
-          added: Math.max(0, size() - start),
+          added,
           target,
           pass: Math.min(batch + 1, batches),
           passes: batches,
-          eta_s: pressEta({ added: Math.max(0, size() - start), target, passSecs, passElapsedS: unixNow() - passStarted }),
+          eta_s: pressEta({ added, target, passSecs, passElapsedS: unixNow() - passStarted, elapsedS: unixNow() - startedAt }),
         };
+        job.pressTiming = { passStartedAt: passStarted, passSecs: [...passSecs] };
       };
       report(0);
       for (let batch = 0; batch < batches; batch++) {
@@ -2855,10 +2866,13 @@ export class LocalApi {
         after = size() - start;
         if (after > before) {
           best = (job.result as Dict | null) ?? best;
-          // The songs just found become starting points for the next pass: their artists are new to the run, so their
-          // neighbours are songs this press has not seen. The newest three are kept.
-          for (const row of ((best?.['items'] ?? []) as Dict[])) {
-            const track = row['track'] as Dict | undefined;
+          // Only the rows appended by THIS pass become follow-on starting points. `job.result.items` is the whole queue,
+          // not a batch, so walking it leaked pre-existing queue songs back into the snowball and kept asking the old
+          // neighbourhood. The new slice is run-only and starts from actual fresh additions.
+          const queueItems = ((this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]);
+          const newlyAdded = queueItems.slice(start + before, start + after);
+          for (const row of newlyAdded) {
+            const track = row.track;
             const key = String(track?.['key'] ?? '');
             if (!track || !key || asked.has(key)) continue;
             asked.add(key);

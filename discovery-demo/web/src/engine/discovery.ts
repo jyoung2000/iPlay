@@ -29,12 +29,12 @@ export function newDiscoveryTracks<T extends Track>(candidates: T[], existing: T
 export const PRESS_MIN_SONGS = 50;
 
 /**
- * PRESS-MIN-50-001: how many batches one press may run to reach its target. Each batch is a full pass over the
- * services, excluding what the queue already holds, so a press over a neighbourhood the listener has heard through
- * costs more than one pass. Four passes reach the target from a pool of roughly a fifth, and a dry pool stops on the
- * first batch that adds nothing long before this cap.
+ * PRESS-MIN-50-001: how many batches one press may run to reach its target. The cap is deliberately above four because
+ * the owner saw nine additions in pass four and the press stopped below fifty; four passes are not evidence the source
+ * neighbourhood is dry. Eight passes let a slow provider trickle continue, while the shared data budget and two dry
+ * passes stop it sooner when appropriate.
  */
-export const PRESS_BATCHES = 4;
+export const PRESS_BATCHES = 8;
 
 /**
  * PRESS-MIN-50-001: the most songs a press asks any one source for, per starting point. A press is the listener asking
@@ -73,19 +73,24 @@ export interface PressFound {
 
 /** PRESS-PROGRESS-001: an estimate below this is noise, and above it is an excuse. */
 export const PRESS_ETA_MIN_S = 4;
-export const PRESS_ETA_MAX_S = 240;
+export const PRESS_ETA_MAX_S = 1800;
 
-export function pressEta(input: { added: number; target: number; passSecs: readonly number[]; passElapsedS?: number }): number | null {
-  const left = Math.max(0, Math.round(input.target) - Math.round(input.added));
+export function pressEta(input: { added: number; target: number; passSecs: readonly number[]; passElapsedS?: number; elapsedS?: number }): number | null {
+  const found = Math.max(0, Math.round(input.added));
+  const left = Math.max(0, Math.round(input.target) - found);
   if (left === 0) return 0;
+  // On a live phone, wall time includes provider lookups, pacing, audio work and native retries. Pass duration alone
+  // misses all the waiting outside the measured gather call and clamps a slow press into a false four-minute promise.
+  // Once at least one song has arrived, use the complete observed press rate; job polling ages this estimate every tick.
+  if (input.elapsedS !== undefined && found > 0 && input.elapsedS > 0) {
+    return Math.min(PRESS_ETA_MAX_S, Math.max(PRESS_ETA_MIN_S, Math.round((left * input.elapsedS) / found)));
+  }
   const done = input.passSecs.length;
-  // Nothing has finished yet: say nothing rather than guess.
   if (done === 0) return null;
-  const perPass = Math.round(input.added) / done;
+  const perPass = found / done;
   if (!(perPass > 0)) return null;
   const passesLeft = Math.ceil(left / perPass);
   const avg = input.passSecs.reduce((a, b) => a + b, 0) / done;
-  // The pass in flight has already spent part of its own time; do not charge for it twice.
   const spentNow = Math.max(0, Math.min(avg, input.passElapsedS ?? 0));
   const total = Math.max(0, avg * passesLeft - spentNow);
   return Math.min(PRESS_ETA_MAX_S, Math.max(PRESS_ETA_MIN_S, Math.round(total)));

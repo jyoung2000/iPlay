@@ -63,7 +63,7 @@ async function phoneLikePress() {
     await new Promise((r) => setTimeout(r, 20));
   }
   const items = ((store.get('last_result') as Dict | undefined)?.['items'] ?? []) as unknown[];
-  return { added: items.length - 70, passes: seedCalls.length, seedCalls, caps };
+  return { added: items.length - 70, passes: seedCalls.length, seedCalls, caps, addedKeys: items.slice(70).map((x) => String((x as Dict)['track'] && ((x as Dict)['track'] as Dict)['key'])), foundKeys: new Set(FAR.map((t) => String(t.key))) };
 }
 
 describe('a press over a neighbourhood the queue already holds (PRESS-MIN-50-001)', () => {
@@ -73,6 +73,16 @@ describe('a press over a neighbourhood the queue already holds (PRESS-MIN-50-001
     // Proof it snowballed rather than re-asking: a later pass was given a starting point that is not the seed.
     const original = String(SEED.key);
     expect(r.seedCalls.some((keys, i) => i > 0 && keys.some((k) => k !== original))).toBe(true);
+  });
+
+  it('starts follow-on passes from new findings, not songs the queue already holds', { timeout: 180_000 }, async () => {
+    const r = await phoneLikePress();
+    const original = String(SEED.key);
+    const alreadyQueued = new Set(Array.from({ length: 70 }, (_, i) => String(mk(i).key)));
+    const followOn = r.seedCalls.slice(1).flat().filter((k) => k !== original);
+    expect(followOn.length).toBeGreaterThan(0);
+    expect(followOn.every((key) => r.addedKeys.includes(key))).toBe(true);
+    expect(followOn.some((key) => !alreadyQueued.has(key))).toBe(true);
   });
 
   it('asks a follow-on pass wider than the first, or the pool is clipped before it can reach fifty', { timeout: 180_000 }, async () => {

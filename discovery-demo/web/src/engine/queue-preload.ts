@@ -473,7 +473,8 @@ export class QueuePreloader {
     // with the songs they pressed by hand in front of it. Retries keep their place. Sorting by "fewest attempts first"
     // (which this did) pushed a song that hiccupped once behind every song that had never been tried, so on a long queue
     // it was demoted for good and never preloaded at all: the songs that "skipped" loading. A flapping song cannot
-    // monopolise a slot without the sort, because RETRY_DELAYS spaces its next attempt (5 s, 30 s, 2 min, 5 min).
+    // monopolise a slot without the sort, because RETRY_DELAYS spaces its next attempt (0 s once, then 2.5 s, 5 s,
+    // 15 s, 30 s).
     const pending = [...this.entries].sort(([a], [b]) =>
       Number(this.manualKeys.has(b)) - Number(this.manualKeys.has(a)));
     if (!this.blocked) for (const [key, e] of pending) {

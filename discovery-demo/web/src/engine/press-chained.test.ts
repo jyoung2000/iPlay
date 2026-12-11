@@ -3,8 +3,8 @@
 //
 // Raising the ask was not enough. One pass over the services adds only what is genuinely new, and a listener whose
 // queue already holds that neighbourhood gets a handful — three, in his case. A press is now driven in chained
-// batches on one job, each excluding what the queue already holds, until it owes nothing, a batch adds nothing, or
-// the batch cap is reached.
+// batches on one job, each excluding what the queue already holds, until it owes nothing, two batches add nothing, or
+// the shared data budget stops the work.
 import { describe, expect, it, vi } from 'vitest';
 import { LocalApi } from './local-api';
 import { PRESS_BATCHES, PRESS_MIN_SONGS } from './discovery';
@@ -85,6 +85,20 @@ describe('one press reaches fifty (PRESS-MIN-50-001)', () => {
     // gives the services a second chance before calling it dry.
     expect(r.passes).toBe(3);
     expect(r.progress[r.progress.length - 1]).toMatch(/no more like these right now/);
+  });
+
+  it('a press on an empty queue chains passes until the target is reached', { timeout: 240_000 }, async () => {
+    const r = await pressOver([15, 15, 15, 15], 30, 0);
+    expect(r.added).toBeGreaterThanOrEqual(PRESS_MIN_SONGS);
+    expect(r.passes).toBeGreaterThan(1);
+  });
+
+  it('keeps going when a slow-returning service pool can still reach fifty beyond the old four-pass cap', { timeout: 240_000 }, async () => {
+    // The phone added nine songs in pass four and then stopped. At this rate it needs six passes; stopping at four
+    // returns 36 of 50 and falsely calls the neighbourhood dry although every later pass still has new songs.
+    const r = await pressOver(Array.from({ length: 9 }, () => 10));
+    expect(r.added).toBeGreaterThanOrEqual(PRESS_MIN_SONGS);
+    expect(r.passes).toBeGreaterThan(4);
   });
 
   it('never runs more than the batch cap', { timeout: 180_000 }, async () => {

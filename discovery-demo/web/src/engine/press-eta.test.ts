@@ -40,7 +40,21 @@ describe('how long the rest of a press should take (PRESS-PROGRESS-001)', () => 
     expect(pressEta({ added: 0, target: 50, passSecs: [12] })).toBeNull();
   });
 
-  it('never promises less than a few seconds or more than four minutes', () => {
+  it('ages an on-device ETA with observed whole-press time when the count is stalled', () => {
+    const early = pressEta({ added: 18, target: 50, passSecs: [10, 10, 10], elapsedS: 40 }) as number;
+    const later = pressEta({ added: 18, target: 50, passSecs: [10, 10, 10], elapsedS: 60 }) as number;
+    expect(early).toBe(71);
+    expect(later).toBe(107);
+    expect(later).toBeGreaterThan(early);
+  });
+
+  it('re-estimates down as songs arrive after a slow start', () => {
+    const early = pressEta({ added: 18, target: 50, passSecs: [10], elapsedS: 40 }) as number;
+    const later = pressEta({ added: 27, target: 50, passSecs: [10, 10, 10, 10], elapsedS: 70 }) as number;
+    expect(later).toBeLessThan(early);
+  });
+
+  it('never promises less than a few seconds or more than thirty minutes', () => {
     expect(pressEta({ added: 49, target: 50, passSecs: [90] })).toBeGreaterThanOrEqual(PRESS_ETA_MIN_S);
     expect(pressEta({ added: 1, target: 50, passSecs: [120] })).toBe(PRESS_ETA_MAX_S);
   });

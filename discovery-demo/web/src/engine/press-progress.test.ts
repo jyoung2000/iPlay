@@ -12,7 +12,7 @@ const port = { request: async () => { throw new Error('no network'); } } as neve
 const mk = (i: number): Track => ({ ...makeTrack({ provider: 'deezer', platformId: String(50_000 + i), title: `Song ${i}`, artists: [`Artist ${300 + i}`], url: `https://x/${i}`, duration: 200 }), preview: `https://cdn.example/${i}.mp3` }) as Track;
 const SEED = mk(-1);
 
-async function watchPress({ songsPerCall }: { songsPerCall: number }) {
+async function watchPress({ songsPerCall, gatherDelayMs = 60 }: { songsPerCall: number; gatherDelayMs?: number }) {
   const store = await Store.open(new MemoryBackend());
   await store.put('settings', { queue_size: 30, cache_gb: 2 });
   await store.setSeeds([SEED as unknown as Dict]);
@@ -26,7 +26,7 @@ async function watchPress({ songsPerCall }: { songsPerCall: number }) {
   vi.spyOn(api.pipeline, 'gather').mockImplementation((async (job: { meter?: Meter | null }) => {
     job.meter?.add('gather', 1_000_000);
     // Each pass takes a beat, so the estimate has a real pass time to work from.
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, gatherDelayMs));
     const from = 7000 + call++ * 1000;
     return { cands: Array.from({ length: songsPerCall }, (_, i) => mk(from + i)), related: new Map() };
   }) as never);
@@ -78,9 +78,24 @@ describe('what a running press reports for the bar (PRESS-PROGRESS-001)', () => 
     expect(final === null || final['eta_s'] === null || final['eta_s'] === 0).toBe(true);
   });
 
+  it('uses the observed phone wall-time rate to estimate through provider wait, and ages it on status polls', { timeout: 120_000 }, async () => {
+    const r = await watchPress({ songsPerCall: 20, gatherDelayMs: 300 });
+    const timed = r.seen.filter((f) => typeof f['eta_s'] === 'number');
+    const pairs = new Map<string, number[]>();
+    for (const f of timed) {
+      const key = `${f['added']}:${f['pass']}`;
+      const values = pairs.get(key) ?? [];
+      values.push(Number(f['eta_s']));
+      pairs.set(key, values);
+    }
+    const stalled = [...pairs.values()].find((values) => values.length > 1 && values.at(-1)! > values[0]!);
+    expect(stalled, 'when the same count/pass remains visible, ETA should grow with elapsed wall time').toBeTruthy();
+    expect(Math.max(...timed.map((f) => Number(f['eta_s'])))).toBeGreaterThan(4);
+  });
+
   it('never claims a target it cannot pay for: the press keeps its own data budget', { timeout: 120_000 }, async () => {
     const r = await watchPress({ songsPerCall: 20 });
-    expect(Number((r.seen[0] as Dict)['passes'])).toBeLessThanOrEqual(4);
+    expect(Number((r.seen[0] as Dict)['passes'])).toBeLessThanOrEqual(8);
     expect(PRESS_DATA_BYTES).toBeGreaterThan(0);
   });
 });
