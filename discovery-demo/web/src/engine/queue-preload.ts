@@ -469,9 +469,13 @@ export class QueuePreloader {
     }
     let active = this.snapshot().active;
     // A lowered limit never cancels work in flight; it just stops new starts until active drops.
-    // Within each priority, fresh songs run before retries so a fast failure cannot monopolise slots.
-    const pending = [...this.entries].sort(([a, ea], [b, eb]) =>
-      Number(this.manualKeys.has(b)) - Number(this.manualKeys.has(a)) || ea.attempts - eb.attempts);
+    // PRELOAD-ORDER-001 (owner, 2026-12-10): work starts in the queue's own order — the order the listener will hear it —
+    // with the songs they pressed by hand in front of it. Retries keep their place. Sorting by "fewest attempts first"
+    // (which this did) pushed a song that hiccupped once behind every song that had never been tried, so on a long queue
+    // it was demoted for good and never preloaded at all: the songs that "skipped" loading. A flapping song cannot
+    // monopolise a slot without the sort, because RETRY_DELAYS spaces its next attempt (5 s, 30 s, 2 min, 5 min).
+    const pending = [...this.entries].sort(([a], [b]) =>
+      Number(this.manualKeys.has(b)) - Number(this.manualKeys.has(a)));
     if (!this.blocked) for (const [key, e] of pending) {
       if (active >= this.parallel) break;
       if ((e.phase !== 'waiting' && e.phase !== 'failed') || e.after > Date.now() || !this.wantedKeys.has(key)) continue;
