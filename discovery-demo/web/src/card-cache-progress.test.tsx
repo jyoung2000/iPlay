@@ -39,6 +39,7 @@ vi.mock('./engine/queue-audio', () => ({
   },
 }));
 import { FINISH_HOLD_MS, POLL_BUSY_MS, useCardCache } from './useCardCache';
+import { useSongCard } from './card-cache-context';
 import { FETCH_GRACE_MS, songSources } from './engine/song-sources';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -47,7 +48,7 @@ const kept = new Set<string>();
 let seen: (CardCache | null)[] = [];
 function Probe({ tracks }: { tracks: Track[] }) {
   const of = useCardCache(tracks, kept);
-  seen.push(of('deezer:1'));
+  seen.push(useSongCard('deezer:1', of));
   return null;
 }
 let root: Root, host: HTMLDivElement;
@@ -89,7 +90,7 @@ describe('the ring follows a download to its end and never goes back', () => {
 
   it('shows the percent of a song the player itself is fetching, though the loader only has it queued', async () => {
     const other = { ...deezer, id: 'deezer:9', key: 'deezer:9' } as Track;
-    function P() { const of = useCardCache([other], kept); seen.push(of('deezer:9')); return null; }
+    function P() { const of = useCardCache([other], kept); seen.push(useSongCard('deezer:9', of)); return null; }
     queue.status = 'queued';
     songSources.set('deezer:9', 'https://music.youtube.com/watch?v=clicked9');
     jobs.list = [{ url: 'https://music.youtube.com/watch?v=clicked9', state: 'running', percent: 41 }];
@@ -241,4 +242,26 @@ describe('a finished download turns the button blue, and it does not reset', () 
     await tick(FINISH_HOLD_MS + 2000);
     expect(seen.at(-1)).toMatchObject({ state: 'queued' });
   });
+});
+
+it('updates just the affected row, leaving its parent and sibling alone', async () => {
+  const renders = { parent: 0, first: 0, second: 0 };
+  function Row({ id, of }: { id: 'first' | 'second'; of: ReturnType<typeof useCardCache> }) {
+    renders[id]++;
+    return <span>{useSongCard(id === 'first' ? 'deezer:1' : 'other', of)?.progress}</span>;
+  }
+  function Parent() {
+    renders.parent++;
+    const of = useCardCache([deezer], kept);
+    return <><Row id="first" of={of} /><Row id="second" of={of} /></>;
+  }
+  const url = 'https://music.youtube.com/watch?v=matched1';
+  jobs.list = [{ url, state: 'running', percent: 12 }];
+  await act(async () => root.render(<Parent />));
+  await tick(0);
+  const before = { ...renders };
+  jobs.list = [{ url, state: 'running', percent: 42 }];
+  await tick(POLL_BUSY_MS);
+  expect(renders).toEqual({ ...before, first: before.first + 1 });
+  expect(host.firstChild?.textContent).toBe('42');
 });

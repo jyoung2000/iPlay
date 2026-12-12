@@ -47,7 +47,7 @@ interface Backend {
 }
 interface Entry {
   track: Track; url?: string; phase: 'waiting' | 'preparing' | 'downloading' | 'ready' | 'failed' | 'expired';
-  attempts: number; after: number; space?: number; probedSpace?: boolean;
+  attempts: number; skippedQuickRetry?: boolean; after: number; space?: number; probedSpace?: boolean;
   /** Links that failed for this song, so the resolver can be asked for a different source. */
   dead?: string[];
   /** Set only by an explicit age refusal for a YouTube URL, and retained for this selection's recovery. */
@@ -76,8 +76,8 @@ const MAINTENANCE_INTERVAL = 2500;
  */
 const CAPACITY_INTERVAL = 30_000;
 const MIN_HEADROOM = 16 * 1024 * 1024;
-// First retry is immediate; persistent failures back off briefly, never for minutes.
-const RETRY_DELAYS = [0, 2500, 5000, 15_000, 30_000];
+// PRELOAD-FAIR-001: only a transient download failure deserves an immediate retry.
+const RETRY_DELAYS = [0, 5000, 30_000, 120_000, 300_000];
 /**
  * A link the source will refuse however many times it is asked, so the loader stops asking and goes
  * looking for another upload of the song (SOURCE-SWAP-001).
@@ -121,6 +121,7 @@ export class QueuePreloader {
   private stopped = false;
   private gb = 1;
   private parallel = 2;
+  private lastWasRetry = false;
   private preload: PreloadSetting = { target: 'count', count: 100 };
   private wantedKeys = new Set<string>();
   private automaticKeys = new Set<string>();
@@ -395,7 +396,8 @@ export class QueuePreloader {
         this.setExpired(e.track.key, true);
         return;
       }
-      e.after = Date.now() + RETRY_DELAYS[Math.min(RETRY_DELAYS.length - 1, Math.max(0, e.attempts - 1))]!;
+      if (e.attempts === 1) e.skippedQuickRetry = !e.url || rejectedLink(error);
+      e.after = Date.now() + RETRY_DELAYS[Math.min(RETRY_DELAYS.length - 1, e.attempts - (e.skippedQuickRetry ? 0 : 1))]!;
       // Explicit rejection skips the link immediately; a transient error gets one quick retry.
       // Remember the failed link so the resolver actually tries a different upload/source.
       const terminalAge = e.url ? youtubeAgeRefusal(e.url, error) : false;
@@ -469,17 +471,24 @@ export class QueuePreloader {
     }
     let active = this.snapshot().active;
     // A lowered limit never cancels work in flight; it just stops new starts until active drops.
-    // PRELOAD-ORDER-001 (owner, 2026-12-10): work starts in the queue's own order — the order the listener will hear it —
-    // with the songs they pressed by hand in front of it. Retries keep their place. Sorting by "fewest attempts first"
-    // (which this did) pushed a song that hiccupped once behind every song that had never been tried, so on a long queue
-    // it was demoted for good and never preloaded at all: the songs that "skipped" loading. A flapping song cannot
-    // monopolise a slot without the sort, because RETRY_DELAYS spaces its next attempt (0 s once, then 2.5 s, 5 s,
-    // 15 s, 30 s).
-    const pending = [...this.entries].sort(([a], [b]) =>
-      Number(this.manualKeys.has(b)) - Number(this.manualKeys.has(a)));
-    if (!this.blocked) for (const [key, e] of pending) {
+    // PRELOAD-FAIR-001: keep listening order within each group. Reserve a lane for
+    // new songs while any are waiting. A single lane alternates after a retry.
+    const pending = [...this.entries.values()].filter(e =>
+      (e.phase === 'waiting' || e.phase === 'failed') && e.after <= Date.now() && this.wantedKeys.has(e.track.key));
+    if (this.manualKeys.size) pending.sort((a, b) =>
+      Number(this.manualKeys.has(b.track.key)) - Number(this.manualKeys.has(a.track.key)));
+    let fresh = pending.filter(e => !e.attempts).length;
+    let retries = 0;
+    for (const e of this.entries.values()) {
+      if ((e.phase === 'preparing' || e.phase === 'downloading') && e.attempts > 1) retries++;
+    }
+    if (!this.blocked) for (const e of pending) {
       if (active >= this.parallel) break;
-      if ((e.phase !== 'waiting' && e.phase !== 'failed') || e.after > Date.now() || !this.wantedKeys.has(key)) continue;
+      const retry = e.attempts > 0;
+      if (retry && fresh && (this.parallel === 1 ? this.lastWasRetry : retries >= this.parallel - 1)) continue;
+      if (retry) retries++;
+      else fresh--;
+      this.lastWasRetry = retry;
       e.phase = 'preparing'; e.attempts++; active++;
       e.firstTry ??= Date.now();
       void this.prepare(e);

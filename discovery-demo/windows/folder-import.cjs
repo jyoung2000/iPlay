@@ -214,7 +214,12 @@ function createFolderImport(cfg) {
   const indexPath = cfg.indexPath;
   const exts = cfg.exts || IMPORT_EXTS;
 
+  let knownFolders;
   function loadFolders() {
+    knownFolders ??= readFolders();
+    return knownFolders.slice();
+  }
+  function readFolders() {
     try {
       const raw = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
       const list = Array.isArray(raw && raw.folders) ? raw.folders : [];
@@ -228,7 +233,8 @@ function createFolderImport(cfg) {
     fs.mkdirSync(path.dirname(indexPath), { recursive: true });
     const tmp = `${indexPath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ folders }), 'utf8');
-    fs.renameSync(tmp, indexPath); // atomic: a crash mid-write never corrupts the list
+    fs.renameSync(tmp, indexPath);
+    knownFolders = folders.slice(); // atomic: a crash mid-write never corrupts the list
   }
 
   const audioFile = (name) => exts.includes(path.extname(name).slice(1).toLowerCase());
@@ -264,7 +270,7 @@ function createFolderImport(cfg) {
     return songs;
   }
 
-  function addFolder(folder) {
+  function register(folder) {
     if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error('Not a folder path.');
     const full = path.resolve(folder);
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) throw new Error('That folder does not exist.');
@@ -273,7 +279,24 @@ function createFolderImport(cfg) {
       folders.push(full);
       saveFolders(folders);
     }
+    return full;
+  }
+
+  function addFolder(folder) {
+    const full = register(folder);
     return { folder: full, name: path.basename(full) || full, songs: scan(full) };
+  }
+
+  // WIN-MAIN-001: only the main process writes the index. The worker sees one folder.
+  function addFolderAsync(folder) {
+    const full = register(folder);
+    const { Worker } = require('node:worker_threads');
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(path.join(__dirname.replace(/app\.asar$/, 'app.asar.unpacked'), 'folder-worker.cjs'), { workerData: { full, exts } });
+      worker.once('message', songs => resolve({ folder: full, name: path.basename(full) || full, songs }));
+      worker.once('error', reject);
+      worker.once('exit', code => { if (code) reject(new Error('Folder scan stopped.')); });
+    });
   }
 
   function removeFolder(folder) {
@@ -340,7 +363,7 @@ function createFolderImport(cfg) {
     return out;
   }
 
-  return { addFolder, removeFolder, list, scan, importedFile, dlAnswer, scrub, loadFolders };
+  return { addFolder, addFolderAsync, removeFolder, list, scan, importedFile, dlAnswer, scrub, loadFolders };
 }
 
 module.exports = { createFolderImport, titleArtist, readTags, IMPORT_EXTS, IMPORT_PREFIX };

@@ -35,6 +35,7 @@ export const BLOB_CACHE = 3;
 
 /** How often a running download is asked about. A song is a few megabytes; seconds, not minutes. */
 export const POLL_MS = 3000;
+const EVENT_FALLBACK_MS = 10_000;
 
 export interface LocalApi {
   /** What the shell holds for a link: a finished file, or whether a download for it is in flight. */
@@ -129,6 +130,10 @@ export class LocalLibrary {
     for (const url of urls) this.unhydrated.delete(url);
     const batch = urls.filter(url => !this.inFlight.has(url) && (this.status(url) === 'unknown' || this.unverified.has(url)));
     if (!batch.length) return;
+    await this.checkBatch(batch);
+  }
+
+  private async checkBatch(batch: string[]): Promise<void> {
     const before = new Map(batch.map(url => [url, this.entries.get(url)]));
     try {
       const { items } = await this.api.localBatch!(batch);
@@ -141,6 +146,7 @@ export class LocalLibrary {
         this.unverified.delete(url);
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
         const here = answer.cached || answer.kept;
+        if (this.entries.get(url)?.status === (here ? 'ready' : 'missing')) continue;
         this.entries.set(url, { status: here ? 'ready' : 'missing', error: null });
         if (here) this.memo.remember(url); else this.memo.forget(url);
         changed = true;
@@ -164,7 +170,7 @@ export class LocalLibrary {
       this.timer = null;
       this.polling = true;
       void this.poll().finally(() => { this.polling = false; this.schedule(); });
-    }, POLL_MS);
+    }, this.api === shellApi && typeof window !== 'undefined' && (window as unknown as { AirwaveNative?: { jobEvents?: unknown } }).AirwaveNative?.jobEvents ? EVENT_FALLBACK_MS : POLL_MS);
   }
 
   private async poll(): Promise<void> {
@@ -173,14 +179,23 @@ export class LocalLibrary {
     const batch: string[] = [];
     for (let i = 0; i < Math.min(12, candidates.length); i++) batch.push(candidates[(this.revalidateCursor + i) % candidates.length]!);
     this.revalidateCursor = candidates.length ? (this.revalidateCursor + batch.length) % candidates.length : 0;
-    const urls = [...running, ...batch];
+    // A local-batch answer only covers presence. Running and imported songs still
+    // need the individual operation (job error or external folder lookup).
+    const urls = [...running];
+    if (typeof document === 'undefined' || !document.hidden) {
+      if (this.api.localBatch && !this.batchDisabled) {
+        const normal = batch.filter(u => !u.startsWith('imported:'));
+        if (normal.length) await this.checkBatch(normal);
+        urls.push(...batch.filter(u => u.startsWith('imported:')));
+      } else urls.push(...batch);
+    }
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
       while (next < urls.length) await this.refresh(urls[next++]!);
     }));
   }
 
-  /** Discover held files without downloads; periodic revalidation stays at 12 URLs / 3s. */
+  /** Discover held files without downloads; periodic revalidation stays at 12 URLs per sweep. */
   observe(urls: readonly string[]): void {
     this.seed();
     for (const url of urls) if (!this.entries.has(url)) {
@@ -225,6 +240,9 @@ export class LocalLibrary {
    */
   src(url: string): string | null {
     if (this.status(url) !== 'ready') return null;
+    // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
+    if (this.api === shellApi && typeof window !== 'undefined' &&
+        (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) return localAudioUrl(url);
     const have = this.blobs.get(url);
     if (have) {
       // Freshen its place in the queue: the song being asked for is the one to keep.
@@ -289,6 +307,14 @@ export class LocalLibrary {
     this.scheduleHydration();
     this.schedule();
     return () => this.listeners.delete(fn);
+  }
+
+  // FILE-LANDED-001: a start reply or a lookup already in flight can report
+  // 'running' after the event. Wait for those before requesting fresh facts.
+  async jobEnded(url: string): Promise<void> {
+    await this.starting.get(url);
+    await this.inFlight.get(url);
+    await this.refresh(url);
   }
 
   /** Ask the shell about one link. Concurrent asks for the same link share one answer. */
@@ -358,3 +384,11 @@ export class LocalLibrary {
 
 /** The one library the app shares; tests build their own. */
 export const localLibrary = new LocalLibrary();
+
+
+if (typeof window !== 'undefined') window.__awDlEvent = json => {
+  try {
+    const { url, state } = JSON.parse(json);
+    if (typeof url === 'string' && (state === 'ready' || state === 'failed')) void localLibrary.jobEnded(url);
+  } catch { /* malformed events leave the fallback poll in charge */ }
+};

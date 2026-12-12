@@ -82,6 +82,10 @@ object Streams {
    * resolve never queues behind warms — it calls [resolve] directly and shares the cache.
    */
   private val cache = StreamCache()
+  private val downloads = DownloadStreams()
+  fun downloading(url: String): (String?) -> Unit = downloads.begin(url) { value ->
+    cache.put(url, value, System.currentTimeMillis())
+  }
 
   /**
    * One warm at a time, three waiting, and when they are full the *oldest* waiting one is dropped:
@@ -181,6 +185,7 @@ object Streams {
     cache.get(url, System.currentTimeMillis())?.let { return it }
     // A recent age-verification failure is answered without starting another yt-dlp run.
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
+    downloads.await(url, 8000)?.let { return it }
     val signIn = YtCookies.openFor(url)
     val cookies = signIn?.path
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
@@ -295,5 +300,31 @@ object Streams {
         resolve(link)
       }
     }
+  }
+}
+
+
+// ONE-RESOLVE-001: only join a download that is actually running. A failed,
+// segmented, or slow answer leaves the normal client and failure policy intact.
+internal class DownloadStreams {
+  private val offers = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Streams.Stream?>>()
+
+  fun begin(url: String, publish: (Streams.Stream) -> Unit = {}): (String?) -> Unit {
+    val answer = java.util.concurrent.CompletableFuture<Streams.Stream?>()
+    if (offers.putIfAbsent(url, answer) != null) return {}
+    return { raw ->
+      if (raw == null) {
+        offers.remove(url, answer)
+        answer.complete(null)
+      } else {
+        val checked = Streams.parse(raw)
+        if (answer.complete(checked) && checked != null) publish(checked)
+      }
+    }
+  }
+
+  fun await(url: String, timeoutMs: Long): Streams.Stream? {
+    val offer = offers[url] ?: return null
+    return runCatching { offer.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
   }
 }

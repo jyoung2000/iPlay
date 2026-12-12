@@ -112,19 +112,18 @@ describe('an earlier random pick never overrides the order shown', () => {
 
 describe('the Discover queue uses it', () => {
   const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
-  it('arranges the queue whenever shuffle, the list, the song playing or a new round changes', () => {
-    expect(app).toMatch(/SHUFFLE-ORDER-001[\s\S]{0,3200}arrangeShuffle\(result\.items, \{/);  // WP5 (plan step 4/5): the kept order and its seed sit in between
-    // SHUFFLE-CONTEXT-001: `shuffle` itself is in the deps, so turning the button off still restores the list's order.
-    expect(app).toMatch(/\}, \[shuffle, discoverShuffle, result\?\.items, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState\]\);/);  // WP5 (S8): a mood answer can re-deal the tail
+  it('builds a separate shuffle order and sends original rows to Results', () => {
+    expect(app).toContain('const r = arrangeShuffle(result.items, {');
+    expect(app).toContain('const keys = r.items.map(x => x.track.key)');
+    expect(app).toContain('setPlayOrder(prev =>');
+    expect(app).toMatch(/<Results plays=\{plays\}[\s\S]*?items=\{items\}/);
   });
-  it('only the shuffle button being off restores the list order; playing elsewhere freezes the queue', () => {
-    // Regression (owner, 2026-11-30): this branch used to read `!discoverShuffle`, which is also false while a saved
-    // list, album or search song plays, so the Discover queue was re-ordered and its kept deal dropped.
-    expect(app).toMatch(/if \(!shuffle\) \{\s*\n\s*if \(unshuffledRef\.current\) \{/);
-    expect(app).toMatch(/if \(!discoverShuffle\) return;\s*\n\s*if \(!unshuffledRef\.current\)/);
-    expect(app).not.toMatch(/if \(!discoverShuffle\) \{\s*\n\s*if \(unshuffledRef\.current\) \{/);
+  it('turning shuffle off restores playback order, playing elsewhere preserves the deal', () => {
+    expect(app).toMatch(/if \(!shuffle\) \{[^]*?forgetOrder\(\);\s*setPlayOrder\(\[\]\);/);
+    expect(app).toMatch(/if \(!discoverShuffle\) return;\s*let reshuffle/);
+    expect(app).toContain('shuffle && playOrder.length ? restoreOrder(items, playOrder) : items');
   });
-  it('playback follows the shown order, and the mood does not re-order a shuffled queue', () => {
+  it('playback follows the private deal, and the mood does not re-order a shuffled queue', () => {
     expect(app).toMatch(/inOrder: discoverShuffle/);
     expect(app).toMatch(/if \(!moodQueueScope \|\| discoverShuffleRef\.current\) return;/);
   });

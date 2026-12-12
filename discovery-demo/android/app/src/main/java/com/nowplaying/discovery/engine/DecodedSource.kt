@@ -63,6 +63,7 @@ class DecodedSource(
    * whenever the ring runs completely dry, so playback resumes in one piece instead of in scraps.
    */
   private var priming = true
+  private var firstFrameNs = 0L
 
   @Volatile private var failure: Throwable? = null
   @Volatile private var running = true
@@ -71,7 +72,6 @@ class DecodedSource(
   override val durationFrames: Long
   /** SC-STREAM-001: the first sample's time stamp (a later HLS piece may start at its own time, or at 0). */
   val firstSampleUs: Long
-  private val thread: Thread
 
   init {
     try {
@@ -99,7 +99,7 @@ class DecodedSource(
       runCatching { data?.close() }
       throw e
     }
-    thread = Thread({ decodeLoop() }, "AirwaveDecode").apply { isDaemon = true; start() }
+    Thread({ decodeLoop() }, "AirwaveDecode").apply { isDaemon = true; start() }
   }
 
   override val positionFrames: Long get() = synchronized(lock) { position }
@@ -146,6 +146,9 @@ class DecodedSource(
 
   override fun seekTo(frame: Long) = synchronized(lock) {
     val target = if (durationFrames > 0) frame.coerceIn(0, durationFrames) else max(0, frame)
+    // A newly opened or prebuffered deck is already at its first frame.
+    // Discarding it here used to flush the codec and prime the whole song twice.
+    if (target == 0L && generation == 0 && position == 0L && !ended) return@synchronized
     generation++
     pendingSeek = target
     head = 0
@@ -160,11 +163,6 @@ class DecodedSource(
   override fun close() {
     running = false
     synchronized(lock) { lock.notifyAll() }
-    thread.join(1000)
-    runCatching { codec.stop() }
-    runCatching { codec.release() }
-    runCatching { extractor.release() }
-    runCatching { data?.close() }
   }
 
   /* ------------------------------------------------------------------ decode thread */
@@ -247,6 +245,13 @@ class DecodedSource(
       }
     } catch (e: Throwable) {
       if (running) failure = e
+    } finally {
+      // Only the decoder uses these resources. Let it finish its last read,
+      // without making the main or audio thread join a blocking codec.
+      runCatching { codec.stop() }
+      runCatching { codec.release() }
+      runCatching { extractor.release() }
+      runCatching { data?.close() }
     }
   }
 
@@ -311,7 +316,14 @@ class DecodedSource(
         }
         count += n
         refill.filled(count)
+        // Only the initial fill may take the fast path, never a refill after starvation.
+        if (priming && plan.network && generation == 0 && firstFrameNs >= 0) {
+          val now = System.nanoTime()
+          if (firstFrameNs == 0L) firstFrameNs = now
+          if (SourceBuffering.fastStart(count, (now - firstFrameNs) / 1_000_000L)) priming = false
+        }
         if (refill.satisfied(count)) priming = false
+        if (!priming) firstFrameNs = -1L
         lock.notifyAll()
       }
     }

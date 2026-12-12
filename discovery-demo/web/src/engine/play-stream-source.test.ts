@@ -21,6 +21,18 @@ const PREVIEW_ROUTE = '/api/preview/deezer/123';
 const SOUNDCLOUD = 'https://soundcloud.com/artist/track';
 
 describe('PLAY-STREAM-001: the source the page hands the engine', () => {
+  it('passes the selected imported document straight to the native folder resolver', () => {
+    const url = 'imported:content://provider/tree/Music/document/Music%2Fa.mp3';
+    const file = track({ provider: 'imported' as Track['provider'], url, platform_id: 'a' });
+    expect(engineSong(file, false, url).source).toBe(url);
+    expect(engineSong(file, true, url).source).toBe(url);
+    expect(engineSong(file, true, url + 'other').source).toBeNull();
+    expect(engineSong(track(), false, url).source).toBe(WATCH);
+    for (const bad of ['imported:file:///a', url + ' ', url + 'x'.repeat(2000)]) {
+      expect(engineSong({ ...file, url: bad }, true, bad).source).toBeNull();
+    }
+  });
+
   it('derives the watch URL for a YouTube Music track the page holds no link for', () => {
     expect(sourceUrlFor('abcdefghijk')).toBe(WATCH);
     expect(engineSong(track(), false, null).source).toBe(WATCH);

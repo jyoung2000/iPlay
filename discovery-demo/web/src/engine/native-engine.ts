@@ -37,6 +37,10 @@ export function engineSong(track: Track, ready: boolean, link: string | null): E
  * Browser-only proxy routes and untrusted URLs still cannot become native sources.
  */
 function engineSource(track: Track, link: string | null): string | null {
+  // Imported songs already carry their exact document. The shell still checks
+  // the folder grant and opens the file itself. Never send this to a provider.
+  if (String(track.provider) === 'imported' && link && track.url === link && link.length <= 2000 &&
+      /^imported:content:\/\/[^\s\x00-\x1f]+$/.test(link)) return link;
   if (link && (streamableSource(link) || isPublicPreviewAudio(link))) return link;
   return (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
 }
@@ -102,9 +106,9 @@ type Command =
   | { op: 'ack'; seq: number }
   | { op: 'hello' };
 
-export function engineSend(cmd: Command): void {
+export function engineSend(cmd: Command): boolean {
   const b = bridge();
-  if (typeof b?.engine !== 'function') return;
+  if (typeof b?.engine !== 'function') return false;
   // AA-SHUFFLE-NO-REPEAT-001: the page adopting a song the engine chose loads it with the rev of the report that named
   // it, not the newest one: a page that woke late (a car's Next it did not answer) must not pull the engine back.
   if (cmd.op === 'load' && adopted) {
@@ -119,8 +123,9 @@ export function engineSend(cmd: Command): void {
   }
   try {
     b.engine(JSON.stringify(cmd));
+    return true;
   } catch {
-    /* a closed bridge or an unserialisable value: drop the command rather than break the page */
+    return false;
   }
 }
 

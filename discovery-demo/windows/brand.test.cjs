@@ -27,7 +27,8 @@ test('the update keeps the library: the profile folder is moved to jPlay before 
   // app.setName changes the default profile folder; brand-folders.cjs moves the earlier version's
   // folder to %APPDATA%\\jPlay (or keeps using it when it cannot move), unless a test passes --user-data-dir.
   assert.match(main, /app\.setPath\('userData', brandFolders\.moveProfile\(app\.getPath\('appData'\)\)\)/);
-  assert.ok(main.indexOf("app.setPath('userData'") < main.indexOf('requestSingleInstanceLock'));
+  assert.ok(main.indexOf('requestSingleInstanceLock') < main.indexOf("app.setPath('userData'"));
+  assert.match(main, /if \(!app\.requestSingleInstanceLock\(\)\) \{ app\.quit\(\); return; \}/);
   // Downloads move to Music\\jPlay and stay known (brand-folders.test.cjs).
   assert.match(main, /libraryDir: musicHome\(\)/);
   // A test profile never moves the owner's real music folder.

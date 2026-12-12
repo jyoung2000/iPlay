@@ -1,6 +1,6 @@
 import { memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { micPermission } from './mic-permission';
-import { CardCacheContext } from './card-cache-context';
+import { CardCacheContext, SongCard } from './card-cache-context';
 import { RowDownloadButton, RowPlayButton, playOnDoubleClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
 import './search-clean.css';
@@ -95,7 +95,7 @@ type View =
   | { kind: 'choice'; res: Extract<ResolveResponse, { kind: 'choice' }> }
   | { kind: 'error'; message: string };
 
-const AUTOCOMPLETE_MS = 450;
+const AUTOCOMPLETE_MS = 250;
 // On a phone the engine runs on the device, so the pause after the last key can be shorter.
 const AUTOCOMPLETE_PHONE_MS = 250;
 // Genius is slower and more rate limited than the catalogues, so typing-time lyric lookups start a little after the title ones.
@@ -1408,8 +1408,10 @@ export function TrackList({
                 knows how to look a song up, and how to download it when no player here can play it;
                 the row's job is to ask.
               */}
-              <RowPlayButton track={t} cache={cacheOf?.(t.key)} onPlay={() => onPreview(t, tracks)} />
-              {onDownload && <RowDownloadButton track={t} cache={cacheOf?.(t.key)} kept={keptHere.has(t.key)} onDownload={onDownload} />}
+              <SongCard id={t.key} lookup={cacheOf}>{cache => <>
+              <RowPlayButton track={t} cache={cache} onPlay={() => onPreview(t, tracks)} />
+              {onDownload && <RowDownloadButton track={t} cache={cache} kept={keptHere.has(t.key)} onDownload={onDownload} />}
+              </>}</SongCard>
               {/* QUEUE-ADD-001: the owner replaced the link out to the song's own service with this. */}
               {onQueueAdd && (() => {
                 const inIt = addedKeys?.has(t.key) ?? false;

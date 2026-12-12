@@ -37,6 +37,7 @@ export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: Settin
   { test: /equali[sz]er$/i, short: 'Equalizer', icon: 'eq' },
   { test: /^discovery algorithm$/i, short: 'Algorithm', icon: 'algorithm' },
   { test: /^mobile data allowance$/i, short: 'Data allowance', icon: 'data' },
+  { test: /^listening history$/i, short: 'Listening history', icon: 'history' },
   { test: /^import listening history/i, short: 'History import', icon: 'history' },
   { test: /^microphone$/i, short: 'Microphone', icon: 'mic' },
   { test: /^local music$/i, short: 'Local music', icon: 'music' },

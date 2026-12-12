@@ -152,6 +152,17 @@ describe('adding a song to the now playing queue (QUEUE-ADD-001)', () => {
     expect(last.count).toBe(3);
   });
 
+  it('playing a pick appends only missing songs and preserves every position across reloads', async () => {
+    const { api, store } = await open();
+    await store.put('last_result', { items: [row(1), row(2), row(3)], count: 3, phase: 'final' });
+    for (const n of [2, 4, 1, 4]) {
+      const r = await api.handle('POST', '/api/queue/add', { item: row(n), after: null, placement: 'append' });
+      expect(r.status).toBe(200);
+    }
+    const last = (await api.handle('GET', '/api/last')).body as { items: { track: { key: string } }[] };
+    expect(last.items.map(x => x.track.key)).toEqual([1, 2, 3, 4].map(n => song(n).key));
+  });
+
   it('starts a queue when there is none yet', async () => {
     const { api } = await open();
     const r = await api.handle('POST', '/api/queue/add', { item: row(5), after: null });

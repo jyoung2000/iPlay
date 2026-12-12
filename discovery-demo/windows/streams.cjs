@@ -132,6 +132,39 @@ function createStreams(cfg) {
   /** @type {Map<string, { at: number, value?: any, pending?: Promise<any> }>} */
   const known = new Map();
 
+  // ONE-RESOLVE-001: the downloader can offer its before_dl answer. Never
+  // cache raw output or let a stalled download hold up a foreground play.
+  const offers = new Map();
+  function downloading(url) {
+    if (!streamable(url) || offers.has(url) || known.get(url)?.pending) return null;
+    let finish;
+    const promise = new Promise(resolve => { finish = resolve; });
+    offers.set(url, promise);
+    return raw => {
+      if (offers.get(url) !== promise) return;
+      offers.delete(url);
+      let value = null;
+      try { value = parseStream(raw); } catch { /* segmented or failed: normal lookup */ }
+      if (value && !known.get(url)?.pending) {
+        known.set(url, { at: now(), value });
+        if (known.size > 64) known.delete(known.keys().next().value);
+      }
+      finish(value);
+    };
+  }
+
+  async function resolveShared(url) {
+    const offer = offers.get(url);
+    if (offer) {
+      let timer;
+      try {
+        const value = await Promise.race([offer, new Promise(done => { timer = setTimeout(done, 8000); })]);
+        if (value) return value;
+      } finally { clearTimeout(timer); }
+    }
+    return lookUp(url);
+  }
+
   function lookUp(url) {
     return new Promise((resolve, reject) => {
       // YT-COOKIES-001: the listener's YouTube sign-in for an age-restricted song (a private per-run file).
@@ -167,7 +200,7 @@ function createStreams(cfg) {
     const t = now();
     if (hit?.pending) return hit.pending;
     if (hit?.value && t - hit.at < STREAM_TTL_MS && (!hit.value.expiresAt || hit.value.expiresAt - t > 60_000)) return Promise.resolve(hit.value);
-    const pending = lookUp(url).then(
+    const pending = resolveShared(url).then(
       (value) => { known.set(url, { at: now(), value }); return value; },
       (e) => { known.delete(url); log(`no stream for ${url} after ${now() - t} ms: ${e && e.message || e}`); throw e; },
     );
@@ -205,7 +238,7 @@ function createStreams(cfg) {
     return new Response(r.body, { status: r.status, headers: out });
   }
 
-  return { resolve, serve, streamable };
+  return { resolve, serve, streamable, downloading, busy: () => [...known.values()].some(entry => entry.pending) };
 }
 
 module.exports = { createStreams, streamArgs, parseStream, streamable, isAgeRestricted, isYouTubeAgeFailure };

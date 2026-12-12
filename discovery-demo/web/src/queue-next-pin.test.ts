@@ -1,8 +1,4 @@
-// QUEUE-NEXT-001 (owner, 2026-11-20): "Ensure the discover now playing queue is updated accurately even if dynamic mood
-// is on. Right now the now playing queue says a different song is going to play next than the actual music player".
-// Reproduced on Windows: with shuffle on, the player's Up next was "Codeine Crazy" (the mood-weighted pick) while the
-// queue showed "Hell Yeah" right after the song playing. The song the player will play next now sits directly after
-// the song playing in the queue itself, ranks renumbered, and a mood re-arrangement keeps it there.
+// Legacy placement helpers remain covered separately from the visible queue.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -41,12 +37,14 @@ describe('pinNext', () => {
   });
 });
 
-describe('the Discover queue uses it', () => {
+describe('stable Now playing rows', () => {
   const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
-  it('pins the player\'s next song whenever it or the list changes', () => {
-    expect(app).toMatch(/QUEUE-NEXT-001[\s\S]{0,400}useEffect\(\(\) => \{[\s\S]{0,300}pinNext\(prev\.items, playingKey, nextKey\)[\s\S]{0,200}\}, \[nextKey, playingKey, result\?\.items, playingContext\]\);/);
+  it('prioritizes the next track for preparation without moving its row', () => {
+    expect(app).toContain('const pinned = nextKey ? ordered.filter');
+    expect(app).not.toContain('pinNext(');
   });
-  it('a mood re-arrangement keeps it pinned', () => {
-    expect(app).toMatch(/items: pinNext\(placeMood\(prev\.items, plan\.order\), playingKey, nextKeyRef\.current\)/);
+  it('retains the visible order when mood and feedback change', () => {
+    expect(app).not.toContain('placeMood(');
+    expect(app).toContain('mergeRerank(prev.items, r.items, playedRef.current, { keepPositions: true })');
   });
 });

@@ -210,6 +210,8 @@ class EnginePlayer(
 
   private fun checkWaitingFile() { main.removeCallbacks(fileWatch); main.post(fileWatch) }
   private var preparedNextKey: String? = null
+  private var preparedSource: String? = null
+  private var openingGeneration = -1
   private var mix = 0
   private var pendingStartMs = 0L
 
@@ -321,7 +323,7 @@ class EnginePlayer(
       // Reconsider the file not only while waiting: a stream attempt that failed leaves an error with
       // no loaded file, and the completed download (or a replacement link) must revive this song.
       val needFile = song.source != null && (waitingFor == song.id || error != null || loadedKey == null)
-      if (needFile) {
+      if (needFile && !(openingGeneration == loadGeneration && waitingSource == song.source)) {
         if (waitingSource != song.source || loadedKey == null) {
           playWhenReady = play
           loadCurrent(pendingStartMs, chosen = true)
@@ -472,9 +474,12 @@ class EnginePlayer(
     .put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT)))
 
   /** NATIVE-COLD-STATE-001: the queue, its shuffle round and the native millisecond position, to save. */
-  fun nativeState(): JSONObject = NativeStateCodec.nativeJson(
-    NativeStateCodec.NativeQueue(queue.items.map { it.mediaId to it.song }, queue.control(), positionMs(engine.snapshot), savedAtMs()),
+  internal fun queueSnapshot() = NativeStateCodec.NativeQueue(
+    queue.items.map { it.mediaId to it.song }, queue.control(), positionMs(engine.snapshot), savedAtMs(),
   )
+
+  fun nativeState(): JSONObject = NativeStateCodec.nativeJson(queueSnapshot())
+  internal fun positionTimestamp(): Long = savedAtMs()
 
   /**
    * Put back a saved queue (every entry, the current song, repeat, shuffle and its round), paused and
@@ -1059,7 +1064,9 @@ class EnginePlayer(
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
+    val reuse = startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
     val gen = ++loadGeneration
+    openingGeneration = gen
     previousPress.clear()
     waitingSource = song.source
     restored = false
@@ -1072,9 +1079,26 @@ class EnginePlayer(
     error = null
     sourceFailures.clear()
     if (cueFor != song.id) { cue = null; cueFor = null }
-    engine.setNext(null, null)
     invalidateState()
     emit(null)
+    if (reuse) {
+      engine.playPrepared(song.id, playWhenReady) { ok ->
+        main.post {
+          if (gen != loadGeneration) return@post
+          if (!ok) { openSelected(song, gen, chosen); return@post }
+          openingGeneration = -1
+          loadedKey = song.id
+          Log.i(TAG, "playing prepared deck")
+          invalidateState()
+          prepareNext()
+          emitSoon()
+        }
+      }
+    } else openSelected(song, gen, chosen)
+  }
+
+  private fun openSelected(song: MediaHub.Song, gen: Int, chosen: Boolean) {
+    engine.setNext(null, null)
     val requestedAt = SystemClock.elapsedRealtime()
     opener.execute {
       if (gen != loadGeneration) return@execute
@@ -1084,6 +1108,7 @@ class EnginePlayer(
         .getOrNull()
       main.post {
         if (gen != loadGeneration) { source?.close(); return@post }
+        openingGeneration = -1
         if (source == null) {
           // PLAY-IN-ORDER-001: in order, a song reached by advancing streams while its file downloads, like a chosen one.
           if (chosen || (!queue.shuffle && Streams.streamable(song.source))) {
@@ -1211,6 +1236,7 @@ class EnginePlayer(
     }
     if (next.id == preparedNextKey) return
     preparedNextKey = next.id
+    preparedSource = next.source
     val gen = loadGeneration
     preparer.execute {
       if (gen != loadGeneration) return@execute
@@ -1298,7 +1324,7 @@ class EnginePlayer(
   }
 
   /**
-   * A chosen song is waiting for its file ([waitingFor]). Look for it every second and start the
+   * A chosen song is waiting for its file ([waitingFor]). Look for it every five seconds and start the
    * song when it lands: the page that would otherwise say so may be asleep (app in the background,
    * a system dialog in front), and the listener asked for this song.
    */
@@ -1444,11 +1470,31 @@ class EnginePlayer(
       .apply { if (event != null) { put("event", event); put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT))) } }
   }
 
-  private fun emit(event: JSONObject?) {
+  private val starts = com.nowplaying.discovery.AudibleStarts()
+  private var lastHiddenTick = 0L
+  private var lastHiddenState: List<Any?>? = null
+  private fun emit(event: JSONObject?, tick: Boolean = false) {
+    val snap = engine.snapshot
+    val song = queue.current?.song
+    if (starts.observe(song?.id, snap.playing && !snap.buffering && snap.key == song?.id && !radioLive,
+        ended || radioLive || event?.optString("cause") == "repeat") && song != null) {
+      com.nowplaying.discovery.ListeningHistory.append(context, song)
+    }
     val p = page?.takeIf { it.live }
     val o = observer
     if (p == null && o == null) return
     val json = stateJson(event)
+    // ANDROID-MAIN-001: throttle only identical background heartbeats. Commands, transitions,
+    // listen events and the 60% queue top-up always flow at their original cadence.
+    if (tick && p == null) {
+      val at = json.optLong("at")
+      val state = listOf(rev, queue.version, json.optString("sounding"), json.optBoolean("soundingPlaying"),
+        json.optBoolean("playing"), json.optBoolean("waiting"), json.optBoolean("buffering"),
+        json.optBoolean("streaming"), json.optString("blending"), json.optLong("durationMs"))
+      if (state == lastHiddenState && at - lastHiddenTick in 0L..999L) return
+      lastHiddenState = state
+      lastHiddenTick = at
+    } else lastHiddenState = null
     if (o != null) runCatching { o(JSONObject(json.toString())) }
     if (p != null) runCatching { p.state(json) }
   }
@@ -1469,7 +1515,7 @@ class EnginePlayer(
     override fun run() {
       refresh()
       // Nothing moves once the song has ended: the end itself was reported when it happened.
-      if (playWhenReady && !ended) emit(null)
+      if (playWhenReady && !ended) emit(null, tick = true)
       main.postDelayed(this, TICK_MS)
     }
   }
@@ -1553,7 +1599,7 @@ class EnginePlayer(
     const val KEEP_PLAYING = "com.nowplaying.discovery.KEEP_PLAYING"
     private const val SAMPLE_RATE = 48000L
     private const val TICK_MS = 250L
-    private const val FILE_WATCH_MS = 1000L
+    private const val FILE_WATCH_MS = 5000L
     private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
     /** AA-TOPUP-60-002: the newest songs in the player sent with an event; a Discover queue holds at most 500. */

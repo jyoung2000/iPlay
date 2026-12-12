@@ -21,9 +21,11 @@ export { AlbumShelf, albumSource } from './AlbumShelf';
  * a song, so it joins the Discover queue instead of keeping a release's own order. It is not part of the key, because
  * the same release is the same page however it was reached.
  */
-export type AlbumTarget = { id: string; single?: boolean } | { track: Track };
+import { type AlbumTarget } from './view-targets';
+export { type AlbumTarget };
 
-export const albumTargetKey = (t: AlbumTarget): string => ('id' in t ? t.id : `track:${t.track.key}`);
+import { albumTargetKey } from './view-targets';
+export { albumTargetKey };
 
 interface Props {
   target: AlbumTarget;

@@ -28,8 +28,9 @@ module.exports = {
   productName: 'jPlay',
   directories: { output: 'release', app: __dirname },
   electronVersion: '44.1.1',
-  files: ['main.cjs', 'preload.cjs', 'bridge.cjs', 'metered.cjs', 'hosts.cjs', 'downloads.cjs', 'streams.cjs', 'hls.cjs', 'sc-hls.cjs', 'radio.cjs', 'folder-import.cjs', 'brand-folders.cjs', 'yt-cookies.cjs', 'ytdlp-tools.cjs', 'yt-sign-in.cjs', 'package.json', '../launcher/jplay.ico'],
+  files: ['main.cjs', 'preload.cjs', 'bridge.cjs', 'metered.cjs', 'hosts.cjs', 'downloads.cjs', 'streams.cjs', 'hls.cjs', 'sc-hls.cjs', 'radio.cjs', 'folder-import.cjs', 'folder-worker.cjs', 'brand-folders.cjs', 'yt-cookies.cjs', 'ytdlp-tools.cjs', 'yt-sign-in.cjs', 'package.json', '../launcher/jplay.ico'],
   asar: true,
+  asarUnpack: ['folder-worker.cjs', 'folder-import.cjs'],
   extraResources: [
     { from: '../web/dist', to: 'web', filter: ['**/*'] },
     { from: '../.data/models', to: 'models', filter: ['model_epoch_36.onnx', 'model_epoch_36.onnx.data'] },

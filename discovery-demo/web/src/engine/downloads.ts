@@ -100,6 +100,7 @@ export interface DlHealth {
 
 declare global {
   interface Window {
+    __awDlEvent?: (json: string) => void;
     __awDl?: (id: number, json: string) => void;
   }
 }
@@ -167,6 +168,7 @@ export interface YtCookieStatus { saved: boolean; count: number; saved_at: numbe
 export interface YtCookieTest { ok: boolean; verdict: string; message: string; tested_at: number }
 
 export const dl = {
+  listeningHistory: (clear: boolean) => call<{ plays: import('./listening-history').HistoryRow[] }>({ op: 'listening-history', clear }),
   /** `tools: true` waits for the tool check (the Downloads screen); otherwise the shell answers at once. */
   health: (opts: { tools?: boolean } = {}) => call<DlHealth>(opts.tools ? { op: 'health', tools: true } : { op: 'health' }),
   start: (url: string, tool: DlTool, format: DlFormat, label: string, cache = false, background = false) => call<{ job: DlJob }>({ op: 'start', url, tool, format, label, cache, background }),
@@ -186,7 +188,7 @@ export const dl = {
   cacheConfig: (limitGb: number, protectedUrls: string[], wanted?: string[], parallel?: number) => call<{ bytes: number; limitBytes: number }>({ op: 'cache-config', limitGb, protected: protectedUrls, ...(wanted ? { wanted } : {}), ...(parallel ? { parallel } : {}) }),
   exportJson: (name: string, text: string) => call<{ saved: boolean }>({ op: 'export-json', name, text }, 120_000),
   chooseFolder: () => call<{ saves_to: string }>({ op: 'choose-folder' }, 120_000),
-  jobs: () => call<{ jobs: DlJob[] }>({ op: 'jobs' }),
+  jobs: (active = false) => call<{ jobs: DlJob[] }>({ op: 'jobs', ...(active ? { active: true } : {}) }),
   cancel: (id: string) => call<{ ok: boolean }>({ op: 'cancel', id }),
   forget: (id: string) => call<{ ok: boolean }>({ op: 'forget', id }),
   reveal: (id: string) => call<{ ok: boolean }>({ op: 'reveal', id }),

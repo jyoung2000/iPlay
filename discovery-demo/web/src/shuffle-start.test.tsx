@@ -98,14 +98,14 @@ describe('SHUFFLE-START-001: which song a whole list starts on', () => {
 });
 
 describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song', () => {
-  it('Play songs on an artist page', () => {
+  it('Play songs on an artist page', async () => {
     shell.ready.add('c');
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('c');
   });
-  it('Play album on an album page', () => {
+  it('Play album on an album page', async () => {
     shell.ready.add('c');
-    render(<App />); click('Open album'); click('Album play all');
+    render(<App />); click('Open album'); fireEvent.click(await screen.findByRole('button', { name: 'Album play all' }));
     expect(current()).toBe('c');
   });
   it('Play album on a saved album', async () => {
@@ -127,24 +127,24 @@ describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song',
   it('then moves on only to loaded songs, each once', async () => {
     shell.ready.add('c'); shell.ready.add('d');
     render(<App />); await screen.findByRole('button', { name: 'Queue a' });
-    click('Open artist'); click('Artist play all');
+    click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('c');
     click('Fixture Next'); expect(current()).toBe('d');
     // Automatic advance stops at the end of the loaded songs, but an explicit Next opens a new round (owner 2026-11-28).
     expect(screen.getByRole('button', { name: 'Fixture Next' })).toHaveProperty('disabled', false);
   });
-  it('starts the first song at once when nothing in the list is loaded', () => {
-    render(<App />); click('Open artist'); click('Artist play all');
+  it('starts the first song at once when nothing in the list is loaded', async () => {
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('a');
   });
-  it('starts the first song when shuffle is off, even with another song loaded', () => {
+  it('starts the first song when shuffle is off, even with another song loaded', async () => {
     localStorage.setItem('airwave.shuffle', 'off'); shell.ready.add('c');
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('a');
   });
-  it('leaves a tapped row alone: the listener chose that song', () => {
+  it('leaves a tapped row alone: the listener chose that song', async () => {
     shell.ready.add('c');
-    render(<App />); click('Open artist'); click('Artist row a');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist row a' }));
     expect(current()).toBe('a');
   });
 });
@@ -153,23 +153,23 @@ describe('SHUFFLE-START-001: a list the app has not examined yet', () => {
   it('looks before it chooses, and starts on a held song it had not known about', async () => {
     const looked: string[][] = [];
     shell.look = async (list) => { looked.push(list.map(t => t.key)); shell.ready.add('c'); };
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     await waitFor(() => expect(current()).toBe('c'));
     expect(looked).toEqual([['a', 'b', 'c', 'd']]);
   });
   it('starts the first song when the look finds nothing held', async () => {
     shell.look = async () => {};
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     await waitFor(() => expect(current()).toBe('a'));
   });
   it('starts the first song when the look fails', async () => {
     shell.look = async () => { throw new Error('the service did not answer'); };
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     await waitFor(() => expect(current()).toBe('a'));
   });
   it('does not wait on a look that never answers', async () => {
     shell.look = () => new Promise<void>(() => {});
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('-');
     await waitFor(() => expect(current()).toBe('a'), { timeout: LIST_LOOK_MS + 1500 });
   });
@@ -178,21 +178,21 @@ describe('SHUFFLE-START-001: a list the app has not examined yet', () => {
     // "Play songs" chose from that one song and nothing seemed to happen.
     shell.ready.add('d');
     shell.look = async () => { shell.ready.add('b'); shell.ready.add('c'); };
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     await waitFor(() => expect(current()).toBe('b'));
   });
-  it('does not look when shuffle is off', () => {
+  it('does not look when shuffle is off', async () => {
     const look = vi.fn(async () => {});
     shell.look = look; shell.ready.add('c');
     localStorage.setItem('airwave.shuffle', 'off');
-    render(<App />); click('Open artist'); click('Artist play all');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' }));
     expect(current()).toBe('a');
     expect(look).not.toHaveBeenCalled();
   });
   it('lets a row tapped while it looks win', async () => {
     let done: (() => void) | undefined;
     shell.look = () => new Promise<void>((r) => { done = () => { shell.ready.add('c'); r(); }; });
-    render(<App />); click('Open artist'); click('Artist play all'); click('Artist row b');
+    render(<App />); click('Open artist'); fireEvent.click(await screen.findByRole('button', { name: 'Artist play all' })); click('Artist row b');
     expect(current()).toBe('b');
     // The look starts a moment after the press; wait for it, then let it answer.
     await waitFor(() => expect(done).toBeDefined());

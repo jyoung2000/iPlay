@@ -12,28 +12,71 @@ import org.json.JSONObject
  * until then reads are null and records are dropped. Synchronized: the engine page's bridge reads
  * the library off the main thread.
  */
+// ANDROID-MAIN-001: start disk reads before either the activity or media service asks for state.
+class JPlayApplication : android.app.Application() {
+  override fun onCreate() {
+    super.onCreate()
+    NativeLibraryState.writer.execute { NativeLibraryState.init(this); NativeLibraryState.settings() }
+  }
+}
+
+/** A per-key migration. A tombstone must not resurrect a deleted value from the old file. */
+internal class SplitStateIo(
+  private val legacy: (String) -> String?,
+  private val migrated: (String) -> Boolean,
+  private val current: NativeStateCodec.Io,
+) : NativeStateCodec.Io {
+  override fun get(key: String): String? {
+    if (migrated(key)) return current.get(key)
+    return legacy(key).also { current.put(key, it) }
+  }
+  override fun put(key: String, value: String?) = current.put(key, value)
+}
+
 object NativeLibraryState {
+  internal val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+  private var positionPrefs: android.content.SharedPreferences? = null
   private const val PREFS = "airwave_native_state"
   @Volatile private var store: NativeStateCodec.Store? = null
 
   @Synchronized fun init(context: Context) {
     if (store != null) return
-    val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    store = NativeStateCodec.Store(object : NativeStateCodec.Io {
-      override fun get(key: String): String? = prefs.getString(key, null)
-      override fun put(key: String, value: String?) {
-        prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+    val app = context.applicationContext
+    fun prefs(key: String) = app.getSharedPreferences(PREFS + "_" + key, Context.MODE_PRIVATE)
+    positionPrefs = prefs("position")
+    store = NativeStateCodec.Store(SplitStateIo(
+      { key -> app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key, null) },
+      { key -> prefs(key).getBoolean("migrated", false) },
+      object : NativeStateCodec.Io {
+        override fun get(key: String): String? = prefs(key).getString(key, null)
+        override fun put(key: String, value: String?) {
+          prefs(key).edit().putBoolean("migrated", true).putString(key, value).apply()
+        }
       }
-    })
+    ))
+  }
+
+  fun saveQueue(snapshot: NativeStateCodec.NativeQueue) {
+    writer.execute { recordNativeState(NativeStateCodec.nativeJson(snapshot)) }
+  }
+
+  fun savePosition(id: String, ms: Long, at: Long) {
+    writer.execute {
+      val json = JSONObject().put("id", id).put("positionMs", ms).put("savedAt", at)
+      positionPrefs?.edit()?.putString("last", json.toString())?.apply()
+    }
   }
 
   /** For JVM tests: the same store over injected key/value IO. */
-  @Synchronized internal fun initForTest(io: NativeStateCodec.Io?) { store = io?.let { NativeStateCodec.Store(it) } }
+  @Synchronized internal fun initForTest(io: NativeStateCodec.Io?) { positionPrefs = null; store = io?.let { NativeStateCodec.Store(it) } }
 
   @Synchronized fun library(): JSONObject? = store?.library()
   @Synchronized fun recordLibrary(snapshot: JSONObject): Boolean = store?.recordLibrary(snapshot) == true
   @Synchronized fun addToPlaylist(listId: String, song: JSONObject, startAs: String?): Boolean = store?.addToPlaylist(listId, song, startAs) == true
-  @Synchronized fun nativeState(): JSONObject? = store?.nativeState()
+  @Synchronized fun nativeState(): JSONObject? = store?.nativeState()?.let { saved ->
+    val position = runCatching { positionPrefs?.getString("last", null)?.let { JSONObject(it) } }.getOrNull()
+    mergePosition(saved, saved.optString("id"), position)
+  }
   @Synchronized fun recordNativeState(state: JSONObject) { store?.recordNativeState(state) }
   @Synchronized fun settings(): JSONObject? = store?.settings()
   @Synchronized fun recordSettings(settings: JSONObject) { store?.recordSettings(settings) }

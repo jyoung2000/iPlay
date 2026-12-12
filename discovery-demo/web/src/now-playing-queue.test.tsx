@@ -68,6 +68,7 @@ describe('Now playing queue shared Windows / Android UI', () => {
     render(<App />);
     await screen.findByText(track.title);
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await screen.findByRole('button', { name: 'Reset the app to defaults' });
     expect(document.getElementById('discovery-size-help')?.textContent).toMatch(/now playing queue ran low/);
     expect(document.getElementById('discovery-listening-help')?.textContent).toMatch(/finish one from your now playing queue/);
     fireEvent.click(screen.getByRole('button', { name: 'Reset the app to defaults' }));

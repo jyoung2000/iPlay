@@ -7,6 +7,8 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 const reply = (fn, id, out) => void webFrame.executeJavaScript(`window.${fn}(${id}, ${JSON.stringify(JSON.stringify(out))})`);
 
 contextBridge.exposeInMainWorld('AirwaveNative', {
+  localRanges: true,
+  jobEvents: true,
   version: () => ipcRenderer.sendSync('aw:version'),
   request: (id, json) => {
     const n = Number(id);
@@ -32,4 +34,9 @@ contextBridge.exposeInMainWorld('AirwaveNative', {
     if (!Number.isInteger(n) || typeof json !== 'string') return;
     ipcRenderer.invoke('aw:folders', json).then((out) => reply('__awFolders', n, out));
   },
+});
+
+ipcRenderer.on('aw:dl-event', (_, event) => {
+  const json = JSON.stringify(JSON.stringify(event));
+  void webFrame.executeJavaScript('window.__awDlEvent && window.__awDlEvent(' + json + ')').catch(() => {});
 });

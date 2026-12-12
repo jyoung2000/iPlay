@@ -25,10 +25,9 @@ async function bytes(url: string): Promise<Uint8Array> {
 /** The audio model ships next to the app (Android assets: web/models). Null when it is not there. */
 async function makeEncoder(): Promise<Analyser | null> {
   try {
-    for (const name of ['model_epoch_36.onnx', 'model_epoch_36.onnx.data']) {
-      const head = await fetch(`/models/${name}`, { method: 'HEAD' });
-      if (!head.ok) return null;
-    }
+    const checks = await Promise.all(['model_epoch_36.onnx', 'model_epoch_36.onnx.data'].map(
+      name => fetch('/models/' + name, { method: 'HEAD' })));
+    if (!checks.every(r => r.ok)) return null;
   } catch {
     return null;
   }
@@ -84,9 +83,10 @@ export function startLocal(): Promise<LocalApi> {
       if (n) console.info(`[boot] cache: let go of ${n} search answers more than a day out of date`);
     }), 30_000);
     void navigator.storage?.persist?.();
-    const encoder = await makeEncoder();
-    bootMark('encoder');
-    return new LocalApi({ store, port: defaultHttpPort(), encoder, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
+    // START-FAST-003: first paint, search and saved music don't need the model.
+    const api = new LocalApi({ store, port: defaultHttpPort(), encoder: null, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
+    void api.installModel().then(() => bootMark('encoder'), () => bootMark('model-unavailable'));
+    return api;
   })();
   return started;
 }

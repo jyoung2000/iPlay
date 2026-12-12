@@ -1233,8 +1233,11 @@ export class LocalApi {
     const key = String(track['key']);
     const after = typeof body['after'] === 'string' ? body['after'] : null;
     const last = this.store.get<Dict>('last_result') ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
-    const rest = ((last['items'] ?? []) as Dict[]).filter((x) => String((x['track'] as Dict)['key']) !== key);
-    const i = after ? rest.findIndex((x) => String((x['track'] as Dict)['key']) === after) : -1;
+    const current = (last['items'] ?? []) as Dict[];
+    const append = body['placement'] === 'append';
+    if (append && current.some(x => String((x['track'] as Dict)['key']) === key)) return ok(this.completed(last));
+    const rest = current.filter((x) => String((x['track'] as Dict)['key']) !== key);
+    const i = append ? rest.length - 1 : after ? rest.findIndex((x) => String((x['track'] as Dict)['key']) === after) : -1;
     // GENRE-LOAD-001: a song the listener adds never went through a discovery run, so its genres are
     // worked out here from what is already known. What is not known is looked up by /api/queue/genres.
     const added = this.withKnownGenres({ items: [{ ...item, added: true }] })['items'][0] as Dict;
@@ -2815,7 +2818,6 @@ export class LocalApi {
       const heldAtStart = ((this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]).map((x) => String(x.track?.['key'] ?? ''));
       const asked = new Set([...seeds.map((x) => String(x['key'])), ...heldAtStart].filter(Boolean));
       let extras: Dict[] = [];
-      const passSeeds = () => [...seeds, ...extras];
       // A press keeps searching until it reaches the target, reaches the shared data boundary, has two genuinely dry
       // passes or hits the last-resort batch ceiling. The ceiling is not evidence that the pool is dry.
       const batches = PRESS_BATCHES;
@@ -2854,7 +2856,7 @@ export class LocalApi {
         // chain below instead of failing the press.
         const before = size() - start;
         passStarted = unixNow();
-        await this.runJob(job, passSeeds(), settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0, pressMeter);
+        await this.runJob(job, seeds, settings, 'search', lane, moodStarts, false, Math.max(1, target - before), batch > 0, pressMeter, extras);
         passSecs.push(Math.max(0.5, unixNow() - passStarted));
         if (job.error) {
           // A later batch can be refused by the allowance after the first has already delivered songs: keep them and
@@ -2874,7 +2876,7 @@ export class LocalApi {
           for (const row of newlyAdded) {
             const track = row.track;
             const key = String(track?.['key'] ?? '');
-            if (!track || !key || asked.has(key)) continue;
+            if (!track || !key || track['unofficial'] || asked.has(key)) continue;
             asked.add(key);
             extras = [...extras.slice(-2), track];
             if (extras.length >= 3) break;
@@ -2953,7 +2955,7 @@ export class LocalApi {
     return Math.max(0, START_QUEUE_TARGET - seen.size);
   }
 
-  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false, pressMeter?: Meter): Promise<void> {
+  private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false, pressMeter?: Meter, followOn: Dict[] = []): Promise<void> {
     const p = this.pipeline;
     const t0 = performance.now();
     const since = () => Math.round(performance.now() - t0);
@@ -3057,6 +3059,18 @@ export class LocalApi {
       for (const f of favParts) profiles[String(f.seed['key'])] = f.profile;
       const seedViews = [...seeds.map((sd) => p.seedView(sd, profiles[sd['key']] as Dict)), ...favParts.map((f) => f.seed)];
       const gatherViews = seedViews.filter((sv) => asked.has(String(sv['key'])) || sv['fav_artist'] === true);
+      // DISCOVER-FAST-001: follow-on songs widen provider queries only. They are
+      // already queue members, not listener seeds (which ranking excludes).
+      // Reuse provider metadata from the pass that found them instead of
+      // profiling the same recording across catalogues again.
+      for (const track of followOn) {
+        const key = String(track['key']);
+        if (profiles[key]) continue;
+        const dz = track['provider'] === 'deezer' ? track : null;
+        const ytm_vid = track['provider'] === 'ytmusic' ? track['platform_id'] : null;
+        profiles[key] = { dz, ytm_vid, dz_uncertain: [] };
+        gatherViews.push(track);
+      }
       // ARTIST-SIZE-001: the size the list aims for, from the starting and starred artists' Deezer followers.
       const sizeRef = await this.sizeReference(job, seedViews, profiles, favs);
       job.timings['size_ref'] = sizeRef ?? 0;
@@ -3177,6 +3191,7 @@ export class LocalApi {
         try {
           // Previews are fetched only for the songs asked about this run; the rest use a stored vector.
           for (const sv of gatherViews) {
+            if (!seedViews.includes(sv)) continue;
             const did = sv['dz_preview_id'] || (sv['provider'] === 'deezer' ? sv['platform_id'] : null);
             const prof = (profiles[sv['key']] as Dict)['dz'] as Dict | null;
             if (did && !vectors.has(sv['key'])) {
@@ -4583,7 +4598,7 @@ export class LocalApi {
     return ok({ ok: true });
   }
 
-  private async installModel(): Promise<LocalResponse> {
+  async installModel(): Promise<LocalResponse> {
     if (this.encoder) return ok({ installed: true, downloaded: 0 });
     if (!this.loadEncoder) return fail(503, 'This engine has no audio model installer. Install the complete jPlay build, which includes the model.');
     this.installingModel ??= (async () => {

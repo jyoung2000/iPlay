@@ -369,6 +369,22 @@ object Downloads {
     return Triple(uri, size, type)
   }
   private val order = CopyOnWriteArrayList<String>()
+  private val history = JobHistory()
+  private val events = java.util.concurrent.CopyOnWriteArraySet<(String) -> Unit>()
+  fun onJobEvent(listener: (String) -> Unit): () -> Unit { events.add(listener); return { events.remove(listener) } }
+
+  private fun finished(job: Job) {
+    synchronized(libraryLock) {
+      if (jobs[job.id] !== job) return
+      history.finish(job.id, android.os.SystemClock.elapsedRealtime()).forEach { id ->
+        jobs.remove(id)
+        order.remove(id)
+      }
+    }
+    val out = JSONObject().put("url", job.url).put("state", if (job.state == "done") "ready" else "failed")
+      .put("error", job.error).toString()
+    events.forEach { runCatching { it(out) } }
+  }
   private val workers = Executors.newFixedThreadPool(DOWNLOAD_THREADS)
   private val queue = DownloadQueue { task -> workers.execute(task) }
   private val setup = Executors.newSingleThreadExecutor()
@@ -484,15 +500,19 @@ object Downloads {
     }
     "yt-cookies-test" -> YtCookies.test(context).json(System.currentTimeMillis())
     "yt-cookies-clear" -> { YtCookies.init(context); YtCookies.clear(); Streams.forgetAgeFailures(); cookieView(YtCookies.status()) }
+    "listening-history" -> ListeningHistory.list(context, req.optBoolean("clear"))
     "health" -> health(context)
     "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false))))
     "cache-config" -> configureCache(context, req)
     "cache-clear" -> clearCache(context)
     "evict" -> evict(context, req.optString("url"))
     "keep" -> keep(context, req.optString("url"))
-    "jobs" -> JSONObject().put("jobs", JSONArray().also { a -> order.mapNotNull { jobs[it] }.forEach { a.put(view(it)) } })
+    "jobs" -> JSONObject().put("jobs", JSONArray().also { a -> val now = android.os.SystemClock.elapsedRealtime()
+      val active = req.optBoolean("active")
+      order.forEach { id -> if (!active || history.recent(id, now)) jobs[id]?.let { a.put(view(it)) } }
+     })
     "cancel" -> JSONObject().put("ok", cancel(req.optString("id")))
-    "forget" -> { val id = req.optString("id"); cancel(id); order.remove(id); JSONObject().put("ok", jobs.remove(id) != null) }
+    "forget" -> { val id = req.optString("id"); cancel(id); history.forget(id); order.remove(id); JSONObject().put("ok", jobs.remove(id) != null) }
     "reveal" -> JSONObject().put("ok", reveal(context, req.optString("id")))
     "open-list" -> ListFolder.open(context, req)
     "save-list" -> ListSave.save(context, req)
@@ -555,6 +575,7 @@ object Downloads {
         if (!job.cancelled) fail(job, e.message ?: e.javaClass.simpleName)
       } finally {
         if (job.cancelled && job.state != "failed") job.state = "cancelled"
+        finished(job)
         runCatching { job.dir.deleteRecursively() }
       }
     }
@@ -584,6 +605,7 @@ object Downloads {
     // YT-COOKIES-001: the listener's YouTube sign-in for this job's runs (null when none or not a YouTube link).
     val signIn = YtCookies.openFor(job.url)
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
+    val offer = if (job.cache && signIn == null) Streams.downloading(job.url) else null
     val attempts = YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
     try { for ((i, clients) in attempts.withIndex()) {
       if (i > 0) {
@@ -599,7 +621,9 @@ object Downloads {
         YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path)), job.id) { progress, _, line ->
           if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
           val t = line.trim()
-          if (t.isNotEmpty()) {
+          if (t.startsWith("JPLAY_STREAM:")) {
+            offer?.invoke(t.removePrefix("JPLAY_STREAM:"))
+          } else if (t.isNotEmpty()) {
             if (BuildConfig.DEBUG && !t.startsWith("[download]  ")) Log.i(TAG, "$tag +${android.os.SystemClock.elapsedRealtime() - began} ms ${t.take(160)}")
             job.message = t.take(300)
             if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
@@ -615,7 +639,7 @@ object Downloads {
       problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
       Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
       if (problem == null || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break
-    } } finally { YtCookies.close(signIn, keep = problem == null) }
+    } } finally { offer?.invoke(null); YtCookies.close(signIn, keep = problem == null) }
     if (problem != null) return fail(job, problem)
     job.stage = "finalizing"
     val found = audioFiles(job)
@@ -674,6 +698,12 @@ object Downloads {
     r.addOption("--ignore-config")
     r.addOption("--no-colors")
     r.addOption("--newline")
+    if (job.cache && cookies == null) {
+      r.addOption("--print", "before_dl:JPLAY_STREAM:%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j")
+      r.addOption("--no-simulate")
+      r.addOption("--no-quiet")
+      r.addOption("--progress")
+    }
     r.addOption("--no-mtime")
     // YT-SIGNIN-FAST-001: signed-in runs keep yt-dlp's cache of solved player challenges (see Streams.options).
     val cache = YtCookies.cacheDir
@@ -767,7 +797,7 @@ object Downloads {
       j.cancelled = true
       j.queueTask?.let(queue::cancel)
       runCatching { YoutubeDL.getInstance().destroyProcessById(id) }
-      if (j.state == "queued") { j.state = "cancelled"; j.stage = "done"; j.dir.deleteRecursively() }
+      if (j.state == "queued") { j.state = "cancelled"; j.stage = "done"; finished(j); j.dir.deleteRecursively() }
     }
     return true
   }

@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { FAMILIES, SUBS } from './genre-table';
 import { classify } from './classify';
-import { chromaOf, readsKhaki, lightnessOf, SUB_DARKER_MAX, toneFamily, deltaE, familyColor, familyHalfBand, familyHue, hueGap, hueOf, PALETTE_FLOORS, subColorOf } from './genre-palette';
+import { buildSubColors, chromaOf, readsKhaki, lightnessOf, SUB_DARKER_MAX, toneFamily, deltaE, familyColor, familyHalfBand, familyHue, hueGap, hueOf, PALETTE_FLOORS, subColorOf } from './genre-palette';
 
 // TAGS-COLOR-001: every genre and subgenre colour is clearly its own, and still the Taste Picker's.
 describe('genre palette', () => {
+  it('ships the exact picker colour for every subgenre', () => {
+    const expected = buildSubColors();
+    expect(expected.size).toBe(SUBS.length);
+    for (const sub of SUBS) expect(subColorOf(sub.key), sub.key).toBe(expected.get(sub.key));
+    expect(subColorOf('unknown')).toBeNull();
+  });
+
   it('gives every family a colour clearly apart from every other family', () => {
     for (const a of FAMILIES) for (const b of FAMILIES) {
       if (a === b) continue;

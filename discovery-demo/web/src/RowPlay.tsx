@@ -2,7 +2,7 @@ import { useContext, type CSSProperties, type MouseEvent, type ReactNode } from 
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { Track } from './api';
 import type { CardCache } from './engine/queue-controls';
-import { CardCacheContext } from './card-cache-context';
+import { CardCacheContext, useListSnapshot } from './card-cache-context';
 import { listPlayState, songRing } from './engine/play-state';
 import './play-state.css';
 import './row-play.css';
@@ -90,7 +90,8 @@ export function ListPlayButton({ tracks, className, label, title, disabled, onCl
   const fromApp = useContext(CardCacheContext);
   const cacheOf = given ?? fromApp;
   const local = new Set(tracks.filter(isLocalTrack).map((t) => t.key));
-  const s = listPlayState(tracks.map((t) => t.key), cacheOf, (k) => local.has(k));
+  const keys = tracks.map(t => t.key);
+  const s = JSON.parse(useListSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k))))) as ReturnType<typeof listPlayState>;
   const words = s.ready ? 'every song downloaded' : `${s.done} of ${s.total} song${s.total === 1 ? '' : 's'} downloaded`;
   return (
     <button className={`${className} listplay`} type="button" disabled={disabled} onClick={onClick} aria-label={label}

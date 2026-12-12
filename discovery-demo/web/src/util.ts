@@ -297,7 +297,7 @@ export function inOrderReady(
   if (!ready) return undefined;
   const byKey = new Map(rows.map((x) => [x.track.key, x] as const));
   return (track: Track) => {
-    if (ready(track) || streamableNow(track, byKey.get(track.key)?.playback)) return true;
+    if ((String(track.provider) === 'imported' && track.url?.startsWith('imported:')) || ready(track) || streamableNow(track, byKey.get(track.key)?.playback)) return true;
     const hint = sourceHint?.(track);
     return Boolean(hint) && streamableNow({ url: hint ?? undefined }, null);
   };

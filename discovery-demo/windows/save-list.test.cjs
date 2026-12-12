@@ -14,11 +14,10 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createDownloads } = require('./downloads.cjs');
 
-const scratch = path.join(process.env.LOCALAPPDATA, 'hermes', 'cache', 'scratch');
+const scratch = require('node:os').tmpdir();
 const url = (id) => `https://music.youtube.com/watch?v=${id}`;
 
 function fixture(t) {
-  fs.mkdirSync(scratch, { recursive: true });
   const dir = fs.mkdtempSync(path.join(scratch, 'aw-save-test-'));
   fs.writeFileSync(path.join(dir, 'yt-dlp.exe'), 'fixture');
   fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'fixture');
@@ -65,15 +64,15 @@ test('puts an album in a folder of its own as its songs finish, in album order, 
   await download(dl, url('aaaaaaaaaaa'));
   const folder = path.join(dir, 'music', 'Albums', 'Ken Carson - A Great Chaos');
   // First call: one song is in, two are still coming.
-  const r1 = dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
+  const r1 = await dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
   assert.deepEqual(r1, { ok: true, held: 1, total: 3, folder });
   assert.deepEqual(listed(folder), ['01 Green Room - Ken Carson.opus', 'Ken Carson - A Great Chaos.m3u8']);
   assert.deepEqual(opened, [], 'saving does not open the folder by itself');
   // The rest arrive; the same call adds only what is new, numbered by the album's order, not arrival.
   await download(dl, url('ccccccccccc'));
-  dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
+  await dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
   await download(dl, url('bbbbbbbbbbb'));
-  const r2 = dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
+  const r2 = await dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs, total: 3 });
   assert.equal(r2.held, 3);
   assert.deepEqual(listed(folder), ['01 Green Room - Ken Carson.opus', '02 Jennifer\u2019s Body - Ken Carson.opus', '03 Singapore_ - Ken Carson.opus', 'Ken Carson - A Great Chaos.m3u8']);
   assert.equal(fs.readFileSync(path.join(folder, 'Ken Carson - A Great Chaos.m3u8'), 'utf8'),
@@ -84,7 +83,7 @@ test('puts an album in a folder of its own as its songs finish, in album order, 
   assert.equal(dl.handle({ op: 'local', url: url('aaaaaaaaaaa') }).kept, true);
   assert.equal(fs.readFileSync(path.join(folder, '01 Green Room - Ken Carson.opus'), 'utf8'), `audio of ${url('aaaaaaaaaaa')}`);
   // A later call that finds a song no longer held anywhere leaves the folder's copy alone.
-  const r3 = dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs: [{ ...songs[0], url: url('ddddddddddd') }, songs[1], songs[2]], total: 3 });
+  const r3 = await dl.handle({ op: 'save-list', kind: 'album', name: 'Ken Carson - A Great Chaos', songs: [{ ...songs[0], url: url('ddddddddddd') }, songs[1], songs[2]], total: 3 });
   assert.equal(r3.held, 3);
   assert.ok(fs.existsSync(path.join(folder, '01 Green Room - Ken Carson.opus')));
 });
@@ -94,7 +93,7 @@ test('saves a list under Lists, opens its folder on request, and says when there
   const empty = dl.handle({ op: 'open-saved', kind: 'list', name: 'Late night' });
   assert.deepEqual(empty, { ok: false, folder: path.join(dir, 'music', 'Lists', 'Late night') });
   await download(dl, url('aaaaaaaaaaa'));
-  const r = dl.handle({ op: 'save-list', kind: 'list', name: 'Late night', songs: [songs[0]], total: 1 });
+  const r = await dl.handle({ op: 'save-list', kind: 'list', name: 'Late night', songs: [songs[0]], total: 1 });
   const folder = path.join(dir, 'music', 'Lists', 'Late night');
   assert.equal(r.folder, folder);
   assert.deepEqual(dl.handle({ op: 'open-saved', kind: 'list', name: 'Late night' }), { ok: true, folder });
@@ -103,8 +102,8 @@ test('saves a list under Lists, opens its folder on request, and says when there
 
 test('refuses links the app does not download from, and names that climb out of the folder', async (t) => {
   const { dir, dl } = fixture(t);
-  const r = dl.handle({ op: 'save-list', kind: 'album', name: '..\\..\\Windows', songs: [{ url: 'https://evil.example/x', title: 'x', artist: 'y', n: 1 }], total: 1 });
+  const r = await dl.handle({ op: 'save-list', kind: 'album', name: '..\\..\\Windows', songs: [{ url: 'https://evil.example/x', title: 'x', artist: 'y', n: 1 }], total: 1 });
   assert.equal(r.held, 0);
   assert.ok(r.folder.startsWith(path.join(dir, 'music', 'Albums') + path.sep), r.folder);
-  assert.throws(() => dl.handle({ op: 'save-list', kind: 'nope', name: 'x', songs: [] }), /album or a list/);
+  await assert.rejects(dl.handle({ op: 'save-list', kind: 'nope', name: 'x', songs: [] }), /album or a list/);
 });

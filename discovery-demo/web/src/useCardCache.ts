@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import { publishCards } from './card-cache-context';
 import type { Track } from './api';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
@@ -64,20 +65,20 @@ export function nextRings(prev: Rings, jobs: readonly { id?: string; url: string
  */
 export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: string) => CardCache | null {
   const available = downloadsAvailable();
-  // PLAY-LIVE-001: counts files landing. It is part of the answer below, so every list re-reads its rows the moment
-  // a song finishes; without it the rows kept their old state until the listener did something else.
-  const [landed, bump] = useState(0);
-  const [rings, setRings] = useState<Rings>({});
   const held = useRef<Rings>({});
-
-  // The library tells us when a file lands; that is also when a card flips to ready.
-  useEffect(() => {
-    if (!available) return localLibrary.subscribe(() => undefined);
-    return localLibrary.subscribe(() => bump(n => n + 1));
-  }, [available]);
-
-  // The service's loader (Android) reports its songs through the queue view, not the page's library.
-  useEffect(() => (available ? queueAudio.subscribe(() => bump(n => n + 1)) : undefined), [available]);
+  const urls = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const t of tracks) {
+      const id = ownVideoId(t);
+      const url = id && sourceUrlFor(id);
+      if (url) m.set(t.key, url);
+    }
+    return m;
+  }, [tracks]);
+  const currentUrls = useRef(urls);
+  currentUrls.current = urls;
+  const source = (key: string) => currentUrls.current.get(key) ?? songSources.get(key)
+    ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
 
   // PLAY-RING-004: asked often while a file is moving (the ring follows the real percent), rarely when nothing is; and
   // asked at once when the loader says something changed, so a short download is not over before the first look.
@@ -93,14 +94,19 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       if (timer) clearTimeout(timer);
       let wait = POLL_IDLE_MS;
       try {
-        const { jobs } = await dl.jobs();
+        const { jobs } = await dl.jobs(true);
         if (!live) return;
         const before = held.current;
         const next = nextRings(before, jobs, Date.now());
         // A download just stopped: ask the shell whether it holds the file now. That answer, not the loader's list
         // (which was never asked about a song the player fetched itself), is what turns the button blue.
         for (const [u, r] of Object.entries(next)) if (r.over && !before[u]?.over) void localLibrary.refresh(u).catch(() => undefined);
-        if (!sameRings(before, next)) { held.current = next; setRings(next); }
+        if (!sameRings(before, next)) {
+          held.current = next;
+          const changed = new Set([...Object.keys(before), ...Object.keys(next)].filter(url =>
+            JSON.stringify(before[url]) !== JSON.stringify(next[url])));
+          publishCards(key => changed.has(source(key) ?? ''));
+        }
         // Idle lists must not poll often: nothing is moving, so nothing can change the number.
         // While the player is fetching a pressed song its download is about to appear: keep looking for it.
         wait = Object.keys(next).length || songSources.anyFetching() ? POLL_BUSY_MS : POLL_IDLE_MS;
@@ -115,18 +121,12 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
     void poll();
     return () => { live = false; kick.current = () => undefined; if (timer) clearTimeout(timer); };
   }, [available]);
-  useEffect(() => { if (landed) kick.current(); }, [landed]);
-  // The player found the link a pressed song is being fetched from: look for its job now.
-  useEffect(() => (available ? songSources.subscribe(() => bump(n => n + 1)) : undefined), [available]);
-
-  const urls = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const t of tracks) {
-      const u = (ownVideoId(t) ? sourceUrlFor(ownVideoId(t)) : null);
-      if (u) m.set(t.key, u);
-    }
-    return m;
-  }, [tracks]);
+  useEffect(() => {
+    if (!available) return localLibrary.subscribe(() => undefined);
+    const update = () => { publishCards(); kick.current(); };
+    const off = [localLibrary.subscribe(update), queueAudio.subscribe(update), songSources.subscribe(update)];
+    return () => off.forEach(fn => fn());
+  }, [available]);
 
   return useMemo(() => {
     if (!available) return () => null;
@@ -136,7 +136,7 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       // READY-FIRST-001: the link the page learned last time (the loader's or the service's own), so a row can be
       // coloured at first paint from the memories rather than waiting for this session's answer.
       const url = urls.get(key) ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
-      const ring = url ? rings[url] : undefined;
+      const ring = url ? held.current[url] : undefined;
       const card = queueAudio.cardOf(key, { kept: kept.has(key), percent: ring ? ring.percent : null });
       if (card.state === 'ready') return card;
       // RING-CLOSE-001: the shell holds this song's file (the player fetched it, or a download just finished). The
@@ -150,5 +150,5 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const p = ring.percent;
       return { ...card, state: 'downloading', glyph: '↓', text: p === null ? 'Caching' : `Caching · ${p}%`, progress: p ?? 0, indeterminate: p === null };
     };
-  }, [available, urls, kept, rings, landed]);
+  }, [available, urls, kept]);
 }

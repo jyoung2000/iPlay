@@ -13,7 +13,7 @@
  * slot is a real yt-dlp process); two foreground jobs, newest first, are always additional to them. Progress is real
  * (parsed from the tool's own output) or absent, never invented.
  */
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -156,7 +156,8 @@ function createDownloads(cfg) {
     for (const [url, entry] of Object.entries(JSON.parse(fs.readFileSync(cacheIndex, 'utf8')))) {
       if (urlAllowedFor('yt-dlp', url) && entry && typeof entry.name === 'string' && /^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(entry.name)) {
         const file = path.join(cacheDir, entry.name);
-        if (fs.existsSync(file) && fs.statSync(file).isFile()) cached.set(url, { name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0 });
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        if (stat?.isFile()) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0 });
       }
     }
   } catch { /* first run or invalid index */ }
@@ -174,13 +175,28 @@ function createDownloads(cfg) {
   /** url -> position in the listening order the page asked for. Rank 0 plays soonest. */
   let wantedRank = new Map();
   let backgroundParallel = PARALLEL_DEFAULT;
-  const cacheBytes = () => [...cached.values()].reduce((n, e) => n + fs.statSync(path.join(cacheDir, e.name)).size, 0);
+  // WIN-MAIN-001: validate the index once at startup. A maintenance beat does no disk scan.
+  let totalBytes = [...cached.values()].reduce((n, e) => n + e.bytes, 0);
+  const cacheBytes = () => totalBytes;
+  function dropCache(url) {
+    totalBytes -= cached.get(url)?.bytes ?? 0;
+    cached.delete(url);
+  }
   function persistCache() {
     const file = `${cacheIndex}.tmp`;
     fs.writeFileSync(file, JSON.stringify(Object.fromEntries(cached)), 'utf8');
     fs.renameSync(file, cacheIndex);
   }
-  // Planning and finalization are synchronous: concurrent processes cannot interleave quota/index writes.
+  // Async copies and list mutations share a writer so two finalizers cannot
+  // plan against the same free space or choose the same destination.
+  let writing = null;
+  function serialize(work) {
+    const result = (writing || Promise.resolve()).then(work);
+    const clear = () => { if (writing === tail) writing = null; };
+    const tail = result.then(clear, clear);
+    writing = tail;
+    return result;
+  }
   /**
    * Retention order, not plain LRU, because the cache rolls along the list being listened to:
    *  1. files that are no longer in `wanted` at all go first, least recently used among them;
@@ -202,7 +218,8 @@ function createDownloads(cfg) {
       if (!background) return true;
       return mine !== null && wantedRank.get(url) > mine;
     };
-    let bytes = cacheBytes();
+    let bytes = cacheBytes() - (cached.get(forUrl)?.bytes ?? 0);
+    if (bytes + extra <= limitBytes) return;
     const discard = [];
     const candidates = [...cached].filter(([url]) => evictable(url)).sort((a, b) => {
       const ra = rankOf(a[0]);
@@ -214,12 +231,12 @@ function createDownloads(cfg) {
     for (const [url, e] of candidates) {
       if (bytes + extra <= limitBytes) break;
       discard.push([url, e]);
-      bytes -= fs.statSync(path.join(cacheDir, e.name)).size;
+      bytes -= e.bytes;
     }
     if (bytes + extra > limitBytes) throw new Error('The wanted or protected songs and this download exceed the queue cache limit. Increase it in Settings.');
     for (const [url, e] of discard) {
       fs.unlinkSync(path.join(cacheDir, e.name));
-      cached.delete(url);
+      dropCache(url);
     }
     // ROLLING-CACHE-002: the page re-states the wanted order every couple of seconds so songs the
     // listener has passed get unloaded promptly. Writing the index on every one of those calls
@@ -230,7 +247,7 @@ function createDownloads(cfg) {
     const entry = cached.get(url);
     if (!entry) return null;
     const file = path.join(cacheDir, entry.name);
-    if (!fs.existsSync(file)) { cached.delete(url); persistCache(); return null; }
+    if (!fs.existsSync(file)) { dropCache(url); persistCache(); return null; }
     if (Date.now() - entry.at > 30_000) { entry.at = Date.now(); persistCache(); }
     return file;
   }
@@ -239,6 +256,18 @@ function createDownloads(cfg) {
   const run = cfg.spawnImpl || spawn;
   /** @type {Map<string, any>} */
   const jobs = new Map();
+  const completed = new Set();
+  function finished(j) {
+    if (jobs.get(j.id) !== j || completed.has(j.id)) return;
+    j.finishedAt = Date.now();
+    completed.add(j.id);
+    if (completed.size > 50) {
+      const oldest = completed.values().next().value;
+      completed.delete(oldest);
+      jobs.delete(oldest);
+    }
+    cfg.onJobEvent?.({ url: j.url, state: j.state === 'done' ? 'ready' : 'failed', error: j.error || undefined });
+  }
   const active = { background: 0, foreground: 0 };
   /** Two taps at once, newest first: a tap never waits behind the song the listener just left (DL-FAST-001). */
   const FOREGROUND_SLOTS = 2;
@@ -254,6 +283,7 @@ function createDownloads(cfg) {
         active[lane]++;
         j.dispatched = true;
         execute(j).catch(e => fail(j, e.message || String(e))).finally(() => {
+          finished(j);
           fs.rm(j.dir, { recursive: true, force: true }, () => undefined);
           active[lane]--;
           pump();
@@ -324,7 +354,7 @@ function createDownloads(cfg) {
     return { ready: tools.every((t) => t.present), runs_spotdl: true, tools, saves_to: saveDir, cache_bytes: cacheBytes(), cache_limit_bytes: limitBytes, stream: Boolean(cfg.streams) };
   }
 
-  function keep(url) {
+  async function keep(url) {
     if (!urlAllowedFor('yt-dlp', url)) throw new Error('Not a link this app downloads from.');
     const ongoing = [...jobs.values()].find((j) => j.url === url && (j.state === 'queued' || j.state === 'running'));
     if (ongoing) { ongoing.keep = true; return { job: view(ongoing) }; }
@@ -335,11 +365,12 @@ function createDownloads(cfg) {
       fs.mkdirSync(saveDir, { recursive: true });
       dest = uniqueIn(saveDir, cached.has(url) ? cached.get(url).display : safeName(path.basename(source)));
       // Copy first and index only after success: playback stays on its original file/blob.
-      fs.copyFileSync(source, dest);
+      await fs.promises.copyFile(source, dest);
       library.set(url, dest);
     }
     const j = { id: crypto.randomUUID(), url, tool: 'yt-dlp', format: 'original', label: path.basename(dest), state: 'done', stage: 'done', percent: 100, message: null, error: null, files: [{ name: path.basename(dest), path: dest, bytes: fs.statSync(dest).size }], saved_to: saveDir };
     jobs.set(j.id, j);
+    finished(j);
     return { job: view(j) };
   }
 
@@ -361,6 +392,8 @@ function createDownloads(cfg) {
     // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (YouTube links only).
     const signIn = tool === 'yt-dlp' ? cfg.cookies?.()?.openFor(j.url) ?? null : null;
     if (signIn) args.splice(0, args.length, ...withCookies(args, signIn.path, cfg.js ? cfg.js.arg : null, cfg.js?.cacheDir));
+    const offer = j.cache && !signIn ? cfg.downloading?.(j.url) : null;
+    if (offer) args.splice(args.indexOf('--'), 0, '--print', 'before_dl:JPLAY_STREAM:%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j', '--no-simulate', '--no-quiet', '--progress');
     const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1', ...(signIn && cfg.js ? cfg.js.env : {}) };
     const code = await new Promise((resolve) => {
       let child;
@@ -383,7 +416,15 @@ function createDownloads(cfg) {
           j.message = line.slice(0, 300);
         }
       };
-      child.stdout.on('data', onData);
+      // A signed media URL may span multiple chunks. Never put any of
+      // that line in the job message, the error tail, or a log.
+      if (offer) {
+        const lines = require('node:readline').createInterface({ input: child.stdout, crlfDelay: Infinity });
+        lines.on('line', line => {
+          if (line.startsWith('JPLAY_STREAM:')) offer(line.slice('JPLAY_STREAM:'.length));
+          else onData(line);
+        });
+      } else child.stdout.on('data', onData);
       child.stderr.on('data', onData);
       child.on('error', (e) => {
         j.errText = e.message;
@@ -394,11 +435,17 @@ function createDownloads(cfg) {
         resolve(c);
       });
     });
+    offer?.(null);
     j.child = null;
     cfg.cookies?.()?.close(signIn, code === 0);
     if (j.cancelled) return fail(j, 'cancelled');
     if (code !== 0) return fail(j, lastMeaningfulLine(j.errText) || `${tool} exited with code ${code}.`);
 
+    return serialize(() => finalize(j, tool));
+  }
+
+  async function finalize(j, tool) {
+    if (j.cancelled) return fail(j, 'cancelled');
     j.stage = 'finalizing';
     const found = [];
     const walk = (d, depth) => {
@@ -420,15 +467,19 @@ function createDownloads(cfg) {
       try { prune(bytes, j.background, j.url); } catch (e) { return fail(j, e.message); }
       const name = `${j.id}${path.extname(src).toLowerCase()}`;
       const dest = path.join(cacheDir, name);
-      try { fs.renameSync(src, dest); } catch { fs.copyFileSync(src, dest); }
-      cached.set(j.url, { name, display: safeName(path.basename(src)), at: Date.now() });
+      try { fs.renameSync(src, dest); } catch { await fs.promises.copyFile(src, dest); }
+      const replaced = cached.get(j.url);
+      dropCache(j.url);
+      totalBytes += bytes;
+      cached.set(j.url, { bytes, name, display: safeName(path.basename(src)), at: Date.now() });
       persistCache();
+      if (replaced) fs.rm(path.join(cacheDir, replaced.name), { force: true }, () => {});
       j.files.push({ name: path.basename(src), path: dest, bytes });
       j.saved_to = 'Queue cache (temporary)';
       if (j.keep) {
         const permanent = uniqueIn(saveDir, safeName(path.basename(src)));
         fs.mkdirSync(saveDir, { recursive: true });
-        fs.copyFileSync(dest, permanent);
+        await fs.promises.copyFile(dest, permanent);
         library.set(j.url, permanent);
         j.files = [{ name: path.basename(permanent), path: permanent, bytes }];
         j.saved_to = saveDir;
@@ -437,7 +488,7 @@ function createDownloads(cfg) {
       fs.mkdirSync(saveDir, { recursive: true });
       for (const src of found.sort()) {
         const dest = uniqueIn(saveDir, safeName(path.basename(src)));
-        try { fs.renameSync(src, dest); } catch { fs.copyFileSync(src, dest); }
+        try { fs.renameSync(src, dest); } catch { await fs.promises.copyFile(src, dest); }
         j.files.push({ name: path.basename(dest), path: dest, bytes: fs.statSync(dest).size });
       }
       j.saved_to = saveDir;
@@ -474,7 +525,9 @@ function createDownloads(cfg) {
   function killTree(child) {
     if (!child || !child.pid) return;
     // yt-dlp and spotDL are PyInstaller one-file programs: the visible process has a child.
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    if (process.platform !== 'win32') { child.kill(); return; }
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      .once('error', () => { try { child.kill(); } catch { /* already gone */ } });
   }
 
   function cancel(id) {
@@ -486,6 +539,7 @@ function createDownloads(cfg) {
       if (j.state === 'queued') {
         j.state = 'cancelled';
         j.stage = 'done';
+        finished(j);
       }
     }
     return true;
@@ -519,6 +573,13 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   }
 
   function handle(req) {
+    if (['keep', 'open-list', 'save-list'].includes(req.op) ||
+        (writing && ['cache-config', 'cache-clear', 'evict'].includes(req.op))) {
+      return serialize(() => dispatch(req));
+    }
+    return dispatch(req);
+  }
+  function dispatch(req) {
     switch (req.op) {
       case 'health':
         return health(req);
@@ -552,7 +613,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       case 'start':
         return { job: start(req) };
       case 'jobs':
-        return { jobs: [...jobs.values()].map(view) };
+        return { jobs: [...jobs.values()].filter(j => !req.active || j.finishedAt == null || Date.now() - j.finishedAt <= 10_000).map(view) };
       case 'cache-config': {
         const gb = Number(req.limitGb);
         if (!Number.isFinite(gb) || gb < 0.25 || gb > 20) throw new Error('Queue cache size must be between 0.25 and 20 GB.');
@@ -609,7 +670,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
             fs.rmSync(path.join(cacheDir, entry.name), { force: true });
             removed++;
           } catch { /* a file already gone is still a file gone */ }
-          cached.delete(url);
+          dropCache(url);
         }
         // Sweep anything the index had lost track of, so "cleared" means the directory is empty.
         for (const name of fs.readdirSync(cacheDir)) {
@@ -638,12 +699,13 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const entry = cached.get(url);
         if (!entry) return { removed: false };
         try { fs.unlinkSync(path.join(cacheDir, entry.name)); } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
-        cached.delete(url);
+        dropCache(url);
         persistCache();
         return { removed: true };
       }
       case 'forget': {
         cancel(String(req.id));
+        completed.delete(String(req.id));
         return { ok: jobs.delete(String(req.id)) };
       }
       case 'local-batch': {
@@ -709,7 +771,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
    * the drives differ). The folder's .airwave-list.json names what the app put there, so opening the
    * list again replaces only those and leaves anything the owner added.
    */
-  function openList(req) {
+  async function openList(req) {
     const name = safeName(String(req.name || 'Now playing queue')).slice(0, 80).replace(/^\.+/, '') || 'Now playing queue';
     const songs = Array.isArray(req.songs) ? req.songs.slice(0, 5000) : [];
     const root = path.join(saveDir, 'Song lists');
@@ -737,7 +799,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       const file = safeName(`${String(files.length + 1).padStart(2, '0')} ${label}`).slice(0, 150) + path.extname(src);
       const dest = path.join(folder, file);
       try {
-        try { fs.linkSync(src, dest); } catch (e) { if (e.code === 'EEXIST') { fs.rmSync(dest, { force: true }); fs.linkSync(src, dest); } else fs.copyFileSync(src, dest); }
+        try { await fs.promises.link(src, dest); } catch (e) { if (e.code === 'EEXIST') { fs.rmSync(dest, { force: true }); await fs.promises.link(src, dest); } else await fs.promises.copyFile(src, dest); }
       } catch { continue; }
       files.push(file);
       lines.push(`#EXTINF:-1,${artist ? `${artist} - ` : ''}${title}`.replace(/[\r\n]/g, ' '), file);
@@ -771,7 +833,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
    * never removed or replaced. The folder copy becomes the kept copy when the song had none, so it plays
    * offline and the cache limit cannot take it away.
    */
-  function saveList(req) {
+  async function saveList(req) {
     const folder = savedFolder(req);
     fs.mkdirSync(folder, { recursive: true });
     const manifest = path.join(folder, '.airwave-list.json');
@@ -798,7 +860,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       const dest = path.join(folder, file);
       try {
         if (!fs.existsSync(dest)) {
-          try { fs.linkSync(src, dest); } catch { fs.copyFileSync(src, dest); }
+          try { await fs.promises.link(src, dest); } catch { await fs.promises.copyFile(src, dest); }
         }
       } catch { continue; }
       held[link] = { file, n, title, artist };
@@ -823,7 +885,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   /** The file held for a link, for the shell to serve at the app origin; null when there is none. */
   const localFile = (url) => (urlAllowedFor('yt-dlp', url) ? library.get(url) || cachedFile(url) : null);
 
-  return { handle, health, shutdown, localFile };
+  return { handle, health, shutdown, localFile, busy: () => active.foreground > 0 || active.background > 0 };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

@@ -1,3 +1,4 @@
+import { SongCard } from './card-cache-context';
 import { radioTagBubbles, songTagBubbles } from './engine/display-tags';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
@@ -421,7 +422,6 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
         <>
         <ul className="well tracks tracks--saved">
           {rows.map(({ track, played, characteristics }) => {
-            const cache = cacheOf?.(track.key) ?? null;
             // IMPORT-GENRES-001 / SAVED-GENRES-001: every saved song the engine placed shows its genre bubbles.
             // RADIO-GENRES-001: a programme bookmark shows what its station broadcasts (a format, not a song genre).
             const station = (track as Track & { radio_station?: RadioStation }).radio_station;
@@ -429,6 +429,7 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
               ? radioTagBubbles(station, liveRadio.station?.id === station.id ? liveRadio : undefined)
               : songTagBubbles(characteristics, track.tags);
             return (
+            <SongCard key={track.key} id={track.key} lookup={cacheOf}>{cache => (
             <li key={track.key} className="track" data-dl={cache?.state} onDoubleClick={playOnDoubleClick(() => onPreview(track, current?.id))}
               style={cache ? ({ '--dl': `${cache.progress}%` } as CSSProperties) : undefined}>
               {cache && (
@@ -492,6 +493,7 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
                 </div>
               )}
             </li>
+            )}</SongCard>
             );
           })}
         </ul>

@@ -13,7 +13,8 @@ import './custom-discovery.css';
  * Familiar/Adventurous and Older/Newer. Layout and copy from the Astra design review (2026-11-19): a bottom sheet on a
  * phone, a centred dialog on a wide window (custom-discovery.css), fixed header and footer, one scrolling body.
  */
-export const CUSTOM_KEY = 'jplay.custom-discovery';
+import { CUSTOM_KEY, readCustom } from './custom-preferences';
+export { CUSTOM_KEY, readCustom };
 
 export interface CustomStatus {
   running: boolean;
@@ -36,14 +37,6 @@ interface Props {
 export function familyDisplay(name: string): string {
   const parts = name.split(/\s*\/\s*/);
   return parts.length < 2 ? name : `${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`;
-}
-
-export function readCustom(defaults: { count: number; adventurous: number; era?: number }): CustomCriteria {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_KEY);
-    if (raw) return normaliseCriteria(JSON.parse(raw));
-  } catch { /* fall through to the defaults */ }
-  return normaliseCriteria({ count: Math.min(CUSTOM_MAX_SONGS, defaults.count), adventurous: defaults.adventurous, era: defaults.era ?? 0 });
 }
 
 export function eraLabel(era: number): string {

@@ -1,3 +1,4 @@
+import { ListeningHistory } from './ListeningHistory';
 import { useEffect, useRef, useState } from 'react';
 import { QueueTop } from './QueueTop';
 import './settings-buttons.css';
@@ -304,14 +305,11 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             <span>Let the mood lean, not lock in</span>
           </label>
           <p className="note" id="mood-plan-help">
-            Passive listening leans the queue instead of holding it to one genre, and leaves some room for variety. Turn
-            off to go back to the previous mood order.
+            Allow more variety in mood recommendations as you listen. Turn off to use the earlier mood ranking.
           </p>
           <p className="note" id="mood-queue-help">
-            Re-arrange the songs still to come in your now playing queue, here and in Android Auto, to match what you
-            are listening to now: its genre, subgenre and sound. Starring a song, Find similar sound and dislikes count
-            most. Familiar keeps the queue close to your mood; Adventurous lets in more variety. Albums and saved
-            playlists keep their order unless shuffle is on. The song playing and songs you added yourself never move.
+            Use your recent listening, likes and skips to guide discovery and shuffle. Songs already in the
+            queue keep their positions. Adventurous lets in more variety.
           </p>
           <label className="chk discovery-settings__toggle">
             <input
@@ -322,10 +320,10 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               onChange={(e) => onSettings({ mood_lead: e.target.checked })}
             />
             <span className="box" aria-hidden="true" />
-            <span>Mood leads the queue</span>
+            <span>Prioritize mood matches</span>
           </label>
           <p className="note" id="mood-lead-help">
-            While you listen without starring, the first song that fits your mood may move to the front, two places at most.
+            Give a close match a small boost in mood recommendations. Your visible queue stays in order.
           </p>
           <label className="discovery-settings__field">
             <span>Longest run of one genre</span>
@@ -343,7 +341,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             </select>
           </label>
           <p className="note" id="genre-run-help">
-            Applies from the 13th song on, so the first 12 never change. Off leaves the queue's genre order alone.
+            Applies from the 13th mood recommendation onward. Choose Off to allow longer runs.
           </p>
         </section>
         <section className="discovery-settings" aria-labelledby="similar-h">
@@ -438,6 +436,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         <p className="note">
           In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
         </p>
+        <ListeningHistory />
         <div className="pref" aria-label="Listening history import">
           <span className="k">Import listening history (optional)</span>
           <p className="note">

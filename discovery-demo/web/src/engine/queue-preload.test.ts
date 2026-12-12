@@ -50,20 +50,24 @@ it('persists a timed-out discovery song across relaunch and allows an explicit r
   relaunched.loader.dispose();
 });
 
-it('immediately retries a missing source without waiting for the maintenance beat', async () => {
+it('backs off before retrying a missing source', async () => {
   const r = rig();
   r.resolve.mockResolvedValueOnce(null);
   r.loader.update(tracks(1)); await tick();
+  expect(r.started).toEqual([]);
+  await vi.advanceTimersByTimeAsync(5000);
   expect(r.started).toEqual(['url:t0']);
   expect(r.resolve).toHaveBeenLastCalledWith(tracks(1)[0], true, undefined);
   r.loader.dispose();
 });
 
-it('immediately replaces an explicitly unavailable link rather than downloading it twice', async () => {
+it('backs off then replaces an explicitly unavailable link rather than downloading it twice', async () => {
   const r = rig();
   r.resolve.mockResolvedValueOnce('url:dead').mockResolvedValue('url:alternative');
   r.loader.update(tracks(1)); await tick();
   r.fail('url:dead', 'Requested format is not available'); await tick();
+  expect(r.started).toEqual(['url:dead']);
+  await vi.advanceTimersByTimeAsync(5000);
   expect(r.started).toEqual(['url:dead', 'url:alternative']);
   expect(r.resolve).toHaveBeenLastCalledWith(tracks(1)[0], true, ['url:dead']);
   r.loader.dispose();
@@ -86,12 +90,11 @@ it.each(['reconnect', 'download all'])('%s bypasses cached misses immediately wi
 it('limits fast failures to bounded attempts rather than spinning at zero delay', async () => {
   const r = rig(); r.resolve.mockResolvedValue(null);
   r.loader.update(tracks(1)); await tick();
-  expect(r.resolve).toHaveBeenCalledTimes(2);
+  expect(r.resolve).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(2000);
-  expect(r.resolve).toHaveBeenCalledTimes(2);
+  expect(r.resolve).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(58_000);
-  expect(r.resolve.mock.calls.length).toBeGreaterThanOrEqual(6);
-  expect(r.resolve.mock.calls.length).toBeLessThanOrEqual(7);
+  expect(r.resolve).toHaveBeenCalledTimes(3); // 0, 5, 35 seconds
   r.loader.dispose();
 });
 
@@ -111,15 +114,16 @@ it('keeps maintaining the cache every ~2-3s with no library event at all', async
 });
 
 it('starts a due source retry within ~2-3s of it coming due, with no library event', async () => {
-  // Exhaust the immediate retry; the next short backoff must wake without a library event.
+  // The next short backoff must wake without a library event.
   const r = rig();
   r.resolve.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
   r.loader.update(tracks(1)); await tick();
   expect(r.loader.snapshot()).toMatchObject({ failed: 1 });
   const before = r.resolve.mock.calls.length;
-  // 2.5s backoff. Nothing notifies the library in this window.
-  await vi.advanceTimersByTimeAsync(2500);
+  // 5s backoff. Nothing notifies the library in this window.
+  await vi.advanceTimersByTimeAsync(5000);
   expect(r.resolve.mock.calls.length).toBeGreaterThan(before);
+  await vi.advanceTimersByTimeAsync(30000);
   expect(r.started).toContain('url:t0');
   r.loader.dispose();
 });
@@ -219,12 +223,12 @@ it('does not endlessly evict and re-download when the list exceeds the cache bud
   expect(r.started.length).toBeGreaterThan(2);
   r.loader.dispose();
 });
-it('retries immediately then backs off with a thirty-second cap while continuing other songs', async () => {
+it('retries immediately then backs off with a five-minute cap while continuing other songs', async () => {
   const r = rig(); r.loader.update(tracks(3)); await tick();
   r.finish('url:t1'); await tick(); r.finish('url:t2'); await tick();
   r.fail('url:t0', 'Network disconnected'); await tick();
   expect(r.started).toHaveLength(4); // first retry has no deliberate delay
-  for (const delay of [2500, 5000, 15_000, 30_000, 30_000]) {
+  for (const delay of [5000, 30_000, 120_000, 300_000]) {
     const count = r.started.length;
     r.fail('url:t0', 'Network disconnected'); await tick();
     await vi.advanceTimersByTimeAsync(delay - 20);
@@ -240,9 +244,11 @@ it('retries immediately then backs off with a thirty-second cap while continuing
 it('retries a missing source without clicks and bypasses negative resolution caches', async () => {
   const r = rig(); r.resolve.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
   r.loader.update(tracks(1)); await tick();
+  expect(r.resolve).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(5000);
   expect(r.resolve).toHaveBeenCalledTimes(2);
   expect(r.loader.snapshot()).toMatchObject({ failed: 1, queued: 0 });
-  await vi.advanceTimersByTimeAsync(2400);
+  await vi.advanceTimersByTimeAsync(29900);
   // The third argument is the dead-link list (SOURCE-SWAP-001); nothing has failed to DOWNLOAD
   // here — the source never resolved — so there is no link to exclude yet.
   expect(r.resolve).toHaveBeenLastCalledWith(tracks(1)[0], true, undefined);
@@ -391,7 +397,7 @@ it.each(['disposed', 'removed', 'outside COUNT'])('does not retry a failed sourc
     await r.loader.limits({ preload: { target: 'count', count: 1 } });
   }
   await vi.advanceTimersByTimeAsync(1_000_000);
-  expect(r.resolve.mock.calls.filter(([track]) => track.key === 't0')).toHaveLength(2); // initial + immediate retry only
+  expect(r.resolve.mock.calls.filter(([track]) => track.key === 't0')).toHaveLength(1); // removed before first retry
   expect(r.started).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
   r.loader.dispose();
@@ -406,7 +412,7 @@ it('preempts future retry timers on notifications without duplicate starts', asy
   r.loader.update(tracks(4)); await tick();
   expect(r.started).toEqual(['url:t1', 'url:t2', 'url:t3']);
   await vi.advanceTimersByTimeAsync(5000);
-  expect(r.resolve).toHaveBeenCalledTimes(5); // t0 failed twice, then waits while both slots are busy
+  expect(r.resolve).toHaveBeenCalledTimes(4); // t0 failed once, then waits while both slots are busy
   r.resolve.mockImplementation(async t => `url:${t.key}`);
   r.finish('url:t2'); await tick();
   expect(r.started).toEqual(['url:t1', 'url:t2', 'url:t3', 'url:t0']);
@@ -723,7 +729,7 @@ it('gives up on a song no source can supply after ten minutes, and stops the spi
   expect(r.loader.expiredKeys().has('t0')).toBe(false); // still trying at nine minutes
   expect(r.loader.snapshot().retrying).toBe(1);
   const attempts = r.resolve.mock.calls.length;
-  expect(attempts).toBeGreaterThan(5); // it really was retrying all that time
+  expect(attempts).toBe(5); // attempts at 0, 5, 35, 155, 455 seconds
   await vi.advanceTimersByTimeAsync(2 * 60_000);
   expect(r.loader.expiredKeys().has('t0')).toBe(true);
   expect(r.loader.snapshot()).toMatchObject({ retrying: 0, failed: 1, queued: 0 }); // unavailable, not 'Queued' for ever

@@ -1,3 +1,23 @@
+# jPlay 0.20.92 for Android and Windows
+
+- Now Playing stays in order when you listen, skip, go back, shuffle or replay a track. Shuffle changes the playback sequence. Up Next shows the upcoming picks.
+- Playing a new single from search, an artist or All saved appends it once. Playing a song already in your queue keeps its place. Use **+** to put a song next.
+- **Settings → Listening history** shows the most recent 500 starts on this device, including replays. Choose oldest or newest first, or clear history without changing the queue or recommendations. Recording begins with this version.
+- The phone player separates playback and song actions into two rows. Android sends local picks directly to the audio engine and can switch to a prepared track without reopening it.
+- Search starts sooner and shows results as they arrive. Discovery can check independent music sources in parallel. Follow-up searches keep the listener's original era and artist preferences.
+- Failed downloads share time with fresh tracks, so a few unavailable songs at the front of a queue no longer monopolize preloading.
+- Download progress and playback time update fewer controls. A completed download can wake the player immediately.
+- Secondary screens load when opened. Library access can start while the audio model is being checked.
+- Windows plays local files using byte ranges, scans music folders in a worker, and defers downloader maintenance while busy.
+- Android can start fast streams with less buffered audio. Imported files go straight to the native folder resolver. Tap a finished song to play it again.
+- Both platforms limit recovery attempts after a player page crash and bound completed download history. Active jobs stay visible.
+
+For the shortest Windows launches, install the x64 setup package. For an ARM64 phone, use the smaller ARM64 APK. The universal APK also supports x86_64. Both Android builds use version code 155.
+
+[Verification and limitations](discovery-demo/docs/plans/2026-12-12-perf-pass.md) · [Build instructions](BUILD.md)
+
+---
+
 # jPlay 0.20.28 — Android discovery and radio
 
 ## Changes

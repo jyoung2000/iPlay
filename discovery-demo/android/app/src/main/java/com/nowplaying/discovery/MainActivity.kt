@@ -95,6 +95,10 @@ class MainActivity : Activity() {
   private var mediaControllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val stopJobEvents = Downloads.onJobEvent { json ->
+    val script = "window.__awDlEvent && window.__awDlEvent(${JSONObject.quote(json)})"
+    mainHandler.post { web?.evaluateJavascript(script, null) }
+  }
   private val openAfterCreate = Runnable {
     if (!isFinishing && !isDestroyed) {
       NativeLibraryState.init(this)
@@ -129,7 +133,10 @@ class MainActivity : Activity() {
   /** SERVICE-API-001: the service engine's replies to this page's requests (`window.__awApi`). */
   private val apiReplies: (Int, String) -> Unit = { id, json ->
     val v = web
-    v?.post { if (web === v) v.evaluateJavascript("window.__awApi && window.__awApi($id, ${JSONObject.quote(json)})", null) }
+    if (v != null) pool.execute {
+      val script = "window.__awApi && window.__awApi($id, ${JSONObject.quote(json)})"
+      mainHandler.post { if (web === v) v.evaluateJavascript(script, null) }
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -269,6 +276,7 @@ class MainActivity : Activity() {
 
   @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
   private fun open() {
+    ServiceApi.core.toUi = apiReplies
     val view = WebView(this).apply {
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
@@ -325,6 +333,29 @@ class MainActivity : Activity() {
         }
       }
       webViewClient = object : WebViewClient() {
+        override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+          if (web !== v) return true
+          Log.w("AirwaveWeb", "Renderer lost, crashed=${detail.didCrash()}")
+          web = null
+          ServiceApi.releaseUi(v, apiReplies)
+          bridge?.dispose()
+          bridge = null
+          pendingFile = null
+          pendingMic = null
+          pendingFolderId = null
+          pendingImportId = null
+          pendingSignInId = null
+          root.removeView(v)
+          v.destroy()
+          val delay = restartBudget.nextDelay()
+          if (delay != null) mainHandler.postDelayed(openWeb, delay)
+          else root.addView(android.widget.TextView(this@MainActivity).apply {
+            text = "jPlay needs a restart"
+            gravity = android.view.Gravity.CENTER
+          })
+          return true
+        }
+
         override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
           val u = request.url
           if (u.scheme == "https" && u.host == APP_HOST) {
@@ -395,7 +426,8 @@ class MainActivity : Activity() {
     fun dispose() = clock.dispose()
 
     @JavascriptInterface
-    fun version(): String = BuildConfig.VERSION_NAME
+    fun jobEvents(): Boolean = true
+    @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
 
     /**
      * PRESS-FEEL-001: the phone's own touch tick, for a press on a player control. It follows the system's touch
@@ -413,7 +445,8 @@ class MainActivity : Activity() {
     /** Pacing/backoff waits that a hidden page's suspended DOM timers would stall. False = refused. */
     @JavascriptInterface
     fun delay(id: Int, ms: Int): Boolean = clock.schedule(id, ms.toLong()) { fired ->
-      if (web === view) view.evaluateJavascript("window.__awDelay && window.__awDelay($fired)", null)
+      val script = "window.__awDelay && window.__awDelay($fired)"
+      mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
     }
 
     @JavascriptInterface
@@ -503,7 +536,7 @@ class MainActivity : Activity() {
       }
       pool.execute {
         val out = try { FolderImport.handle(applicationContext, req) } catch (e: Exception) { JSONObject().put("error", e.message ?: e.javaClass.simpleName) }
-        view.post { replyFolders(view, id, out) }
+        replyFolders(view, id, out)
       }
     }
 
@@ -591,7 +624,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
           JSONObject().put("error", e.message ?: e.javaClass.simpleName)
         }
-        view.post { replyDownload(view, id, out) }
+        replyDownload(view, id, out)
       }
     }
 
@@ -600,7 +633,8 @@ class MainActivity : Activity() {
     fun request(id: Int, json: String) {
       pool.execute {
         val out = NativeHttp.perform(json)
-        view.post { if (web === view) view.evaluateJavascript("window.__awHttp($id, ${JSONObject.quote(out.toString())})", null) }
+        val script = "window.__awHttp($id, ${JSONObject.quote(out.toString())})"
+        mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
       }
     }
 
@@ -676,11 +710,13 @@ class MainActivity : Activity() {
   }
 
   private fun replyFolders(view: WebView, id: Int, result: JSONObject) {
-    if (web === view) view.evaluateJavascript("window.__awFolders && window.__awFolders($id, ${JSONObject.quote(result.toString())})", null)
+    val script = "window.__awFolders && window.__awFolders($id, ${JSONObject.quote(result.toString())})"
+    mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
   }
 
   private fun replyDownload(view: WebView, id: Int, result: JSONObject) {
-    if (web === view) view.evaluateJavascript("window.__awDl && window.__awDl($id, ${JSONObject.quote(result.toString())})", null)
+    val script = "window.__awDl && window.__awDl($id, ${JSONObject.quote(result.toString())})"
+    mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
   }
 
   override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -711,7 +747,7 @@ class MainActivity : Activity() {
           JSONObject().put("error", e.message ?: "Could not write the selected document.")
         }
         jsonExports.discard(pending.fileName)
-        web?.let { view -> view.post { replyDownload(view, pending.id, out) } }
+        web?.let { view -> replyDownload(view, pending.id, out) }
       }
       return
     }
@@ -725,7 +761,7 @@ class MainActivity : Activity() {
           RESULT_CANCELED -> JSONObject().put("cancelled", true)
           else -> JSONObject().put("error", error ?: "YouTube did not finish signing in.")
         }
-        web?.let { w -> w.post { replyDownload(w, id, out) } }
+        web?.let { w -> replyDownload(w, id, out) }
       }
       return
     }
@@ -787,6 +823,8 @@ class MainActivity : Activity() {
     EngineHub.fromPage("{\"op\":\"hello\"}")
   }
   override fun onDestroy() {
+    stopJobEvents()
+    mainHandler.removeCallbacks(openWeb)
     mainHandler.removeCallbacks(openAfterCreate)
     WebViewWarmup.cancel(openWeb)
     EngineHub.detachPage(enginePage)
@@ -802,6 +840,7 @@ class MainActivity : Activity() {
   }
 
   private companion object {
+    private val restartBudget = RendererRestarts()
     const val APP_HOST = AppAssets.HOST
     const val REQ_MIC = 41
     const val REQ_FILE = 42

@@ -45,6 +45,10 @@ class CatalogEngine(private val context: Context) {
   private val pool = Executors.newFixedThreadPool(4)
   private var clock: NativeClock? = null
   private var web: WebView? = null
+  private val stopJobEvents = Downloads.onJobEvent { json ->
+    val script = "window.__awDlEvent && window.__awDlEvent(${JSONObject.quote(json)})"
+    main.post { web?.evaluateJavascript(script, null) }
+  }
   private var stopped = false
   private var restarts = 0
   /** This page claimed the original database (until it is torn down). */
@@ -125,6 +129,7 @@ class CatalogEngine(private val context: Context) {
   }
 
   fun destroy() {
+    stopJobEvents()
     stopped = true
     ServiceApi.onUiReleased = null
     teardown()
@@ -147,6 +152,7 @@ class CatalogEngine(private val context: Context) {
 
   /** What the catalogue page can ask for: guarded HTTP, native waits, and reporting its answers. */
   private inner class Bridge(private val view: WebView, private val clock: NativeClock) {
+    @JavascriptInterface fun jobEvents(): Boolean = true
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
 
     @JavascriptInterface
@@ -161,7 +167,8 @@ class CatalogEngine(private val context: Context) {
       runCatching {
         pool.execute {
           val out = NativeHttp.perform(json)
-          main.post { if (web === view) view.evaluateJavascript("window.__awHttp($id, ${JSONObject.quote(out.toString())})", null) }
+          val script = "window.__awHttp($id, ${JSONObject.quote(out.toString())})"
+          main.post { if (web === view) view.evaluateJavascript(script, null) }
         }
       }
     }
@@ -249,7 +256,8 @@ class CatalogEngine(private val context: Context) {
     }
 
     private fun replyDownload(id: Int, out: JSONObject) {
-      main.post { if (web === view) view.evaluateJavascript("window.__awDl && window.__awDl($id, ${JSONObject.quote(out.toString())})", null) }
+      val script = "window.__awDl && window.__awDl($id, ${JSONObject.quote(out.toString())})"
+      main.post { if (web === view) view.evaluateJavascript(script, null) }
     }
 
     /** The saved library and the original Tracks the UI page last sent, for the engine's bootstrap. */

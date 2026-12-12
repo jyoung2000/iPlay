@@ -28,7 +28,8 @@ const PAGE_TYPES: readonly ResultType[] = ['singles', 'albums', 'features', 'son
 export type { ArtistTarget } from './api';
 export { ArtistCard, ArtistNames, artistTargetsOf, namesArtist } from './ArtistLinks';
 
-export const artistTargetKey = (t: ArtistTarget): string => t.id ?? `name:${(t.name ?? '').toLowerCase()}`;
+import { artistTargetKey } from './view-targets';
+export { artistTargetKey };
 
 /** Songs shown before "Show all": enough to start from, short enough that the albums stay in reach. */
 export const SONGS_FOLDED = 10;

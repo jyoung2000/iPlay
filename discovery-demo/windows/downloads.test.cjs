@@ -257,7 +257,7 @@ test('eviction never reaches a protected deck or a song kept in the Music folder
   const { dl, active, dir } = controlled(t);
   dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [url('a')], wanted: [url('a'), url('b')] });
   assert.equal((await fill(dl, active, 'a', 170 * MB)).state, 'done');
-  dl.handle({ op: 'keep', url: url('a') });
+  await dl.handle({ op: 'keep', url: url('a') });
   assert.equal(dl.handle({ op: 'local', url: url('a') }).kept, true);
   // b is the next song and has to come from somewhere, but a is a live deck: the download fails
   // rather than silently cutting the audio playing on it.
@@ -279,13 +279,14 @@ test('a change of list cancels only obsolete background work, never a manual dow
   const auto = start(dl, 'a');
   const manual = start(dl, 'b', false);
   const keeping = start(dl, 'c');
-  dl.handle({ op: 'keep', url: url('c') });
+  await dl.handle({ op: 'keep', url: url('c') });
   await settle();
   dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: [url('zzzzzzzzzzz')] });
   // A running job reaches 'cancelled' only once its killed process closes, so let every one finish:
   // a cancelled download discards its output, a surviving one completes.
   for (const a of active) if (!a.done) { a.done = true; a.finish(); }
   await settle();
+  await done(dl, keeping.id);
   const state = (id) => dl.handle({ op: 'jobs' }).jobs.find((j) => j.id === id).state;
   assert.equal(state(auto.id), 'cancelled', 'a background song nobody is waiting for is dropped');
   assert.equal(dl.localFile(url('a')), null, 'and its late output never enters the cache');
@@ -294,7 +295,7 @@ test('a change of list cancels only obsolete background work, never a manual dow
   assert.equal(dl.handle({ op: 'local', url: url('c') }).kept, true, 'the Keep landed in the Music folder');
 });
 
-const scratch = path.join(process.env.LOCALAPPDATA, 'hermes', 'cache', 'scratch');
+const scratch = require('node:os').tmpdir();
 const url = (id) => `https://music.youtube.com/watch?v=${id}`;
 const done = async (dl, id) => {
   for (let n = 0; n < 100; n++) {
@@ -305,7 +306,6 @@ const done = async (dl, id) => {
   throw new Error('download did not finish');
 };
 function fixture(t, bytes = 20) {
-  fs.mkdirSync(scratch, { recursive: true });
   const dir = fs.mkdtempSync(path.join(scratch, 'aw-cache-test-'));
   fs.writeFileSync(path.join(dir, 'yt-dlp.exe'), 'fixture');
   fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'fixture');
@@ -344,7 +344,7 @@ test('automatic full song stays in private quota cache; Keep copies it without d
   assert.equal(firstResult.state, 'done', firstResult.error);
   assert.equal(dl.handle({ op: 'local', url: source }).file.bytes, 20);
   assert.equal(fs.existsSync(path.join(dir, 'saved', 'full-song.opus')), false);
-  const kept = dl.handle({ op: 'keep', url: source }).job;
+  const kept = (await dl.handle({ op: 'keep', url: source })).job;
   assert.equal(kept.state, 'done');
   assert.equal(fs.existsSync(path.join(dir, 'saved', 'full-song.opus')), true);
   assert.equal(dl.handle({ op: 'local', url: source }).file.bytes, 20);
@@ -365,7 +365,7 @@ test('choosing a folder moves where music is kept, and the song is still tracked
   dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [source] });
   const { job } = dl.handle({ op: 'start', url: source, tool: 'yt-dlp', format: 'original', label: 'Song', cache: true });
   assert.equal((await done(dl, job.id)).state, 'done');
-  const kept = dl.handle({ op: 'keep', url: source }).job;
+  const kept = (await dl.handle({ op: 'keep', url: source })).job;
   assert.equal(kept.state, 'done');
   assert.deepEqual(fs.readdirSync(chosen).filter((f) => f.endsWith('.opus')), ['full-song.opus'], 'song is in the chosen folder');
   assert.equal(fs.existsSync(path.join(dir, 'saved', 'full-song.opus')), false, 'and not in the old one');
@@ -377,7 +377,7 @@ test('choosing a folder moves where music is kept, and the song is still tracked
   dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [second] });
   const j2 = dl.handle({ op: 'start', url: second, tool: 'yt-dlp', format: 'original', label: 'Two', cache: true }).job;
   assert.equal((await done(dl, j2.id)).state, 'done');
-  dl.handle({ op: 'keep', url: second });
+  await dl.handle({ op: 'keep', url: second });
   assert.equal(dl.handle({ op: 'local', url: source }).kept, true, 'the first song is still kept after a second');
   assert.equal(dl.handle({ op: 'local', url: second }).kept, true, 'and so is the second');
   dl.shutdown();
@@ -414,7 +414,7 @@ test('local separates an evictable cache entry from a permanently kept copy', as
   assert.ok(cachedOnly.file, 'a cached song is still playable');
   assert.equal(cachedOnly.cached, true);
   assert.equal(cachedOnly.kept, false, 'a cache entry is NOT a kept copy');
-  dl.handle({ op: 'keep', url: source });
+  await dl.handle({ op: 'keep', url: source });
   const afterKeep = dl.handle({ op: 'local', url: source });
   assert.equal(afterKeep.kept, true, 'an explicit Keep is reported as kept');
   assert.equal(fs.existsSync(path.join(dir, 'saved', 'full-song.opus')), true);
@@ -429,8 +429,8 @@ test('local-batch reads up to 100 badges without changing LRU or pruning a missi
     const { job } = dl.handle({ op: 'start', url: link, tool: 'yt-dlp', format: 'original', cache: true });
     assert.equal((await done(dl, job.id)).state, 'done');
   }
-  dl.handle({ op: 'keep', url: kept });
-  dl.handle({ op: 'keep', url: gone });
+  await dl.handle({ op: 'keep', url: kept });
+  await dl.handle({ op: 'keep', url: gone });
   const keepIndex = path.join(dir, 'saved', '.airwave-library.json');
   const keptFile = dl.handle({ op: 'local', url: gone }).file.name;
   fs.unlinkSync(path.join(dir, 'saved', keptFile));
@@ -454,7 +454,7 @@ test('manual Keep during an automatic download persists when it completes', asyn
   const { dl } = fixture(t);
   const source = url('aaaaaaaaaaa');
   const { job } = dl.handle({ op: 'start', url: source, tool: 'yt-dlp', format: 'original', label: 'Song', cache: true });
-  assert.equal(dl.handle({ op: 'keep', url: source }).job.id, job.id);
+  assert.equal((await dl.handle({ op: 'keep', url: source })).job.id, job.id);
   const result = await done(dl, job.id);
   assert.equal(result.state, 'done');
   assert.match(result.saved_to, /saved/);
@@ -507,7 +507,7 @@ test('cache-clear empties the evictable cache and leaves kept Music copies alone
     assert.equal((await done(dl, job.id)).state, 'done');
   }
   assert.ok(dl.handle({ op: 'local', url: a }).file, 'cached before the reset');
-  dl.handle({ op: 'keep', url: b });
+  await dl.handle({ op: 'keep', url: b });
   const keptBefore = fs.readdirSync(saves).length;
   assert.ok(keptBefore > 0, 'a kept copy exists in the Music folder');
 
@@ -545,7 +545,7 @@ test('evict deletes one song from the cache and nothing else', async (t) => {
     const { job } = dl.handle({ op: 'start', url: u, tool: 'yt-dlp', format: 'original', label: 'S', cache: true });
     assert.equal((await done(dl, job.id)).state, 'done');
   }
-  dl.handle({ op: 'keep', url: c });
+  await dl.handle({ op: 'keep', url: c });
   const keptBefore = fs.readdirSync(saves).length;
   const before = dl.handle({ op: 'health' }).cache_bytes;
   assert.deepEqual(dl.handle({ op: 'evict', url: a }), { removed: true });
@@ -557,4 +557,30 @@ test('evict deletes one song from the cache and nothing else', async (t) => {
   assert.ok(dl.handle({ op: 'local', url: c }).file, 'but a copy kept in the Music folder is the owner\'s and stays');
   assert.equal(fs.readdirSync(saves).length, keptBefore);
   dl.shutdown();
+});
+
+test('200 completions retain only 50, and active polls drop old results', async t => {
+  const { dl } = fixture(t);
+  const source = url('dQw4w9WgXcQ');
+  const { job } = dl.handle({ op: 'start', url: source, tool: 'yt-dlp', format: 'original', label: 'Song', cache: true });
+  await done(dl, job.id);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (let i = 0; i < 200; i++) await dl.handle({ op: 'keep', url: source });
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.length, 50);
+  assert.equal(dl.handle({ op: 'jobs', active: true }).jobs.length, 50);
+  Date.now.mock.mockImplementation(() => now + 10001);
+  assert.equal(dl.handle({ op: 'jobs', active: true }).jobs.length, 0);
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.length, 50);
+});
+
+test('cache-config does not stat every song on each maintenance tick', async t => {
+  const { dl } = fixture(t);
+  const source = url('dQw4w9WgXcQ');
+  const { job } = dl.handle({ op: 'start', url: source, tool: 'yt-dlp', format: 'original', label: 'Song', cache: true });
+  await done(dl, job.id);
+  const stat = t.mock.method(fs, 'statSync');
+  const config = { op: 'cache-config', limitGb: 0.25, protected: [source] };
+  for (let i = 0; i < 10; i++) assert.equal(dl.handle(config).bytes, 20);
+  assert.equal(stat.mock.callCount(), 0);
 });

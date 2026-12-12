@@ -40,6 +40,9 @@ object SourceBuffering {
     if (networkScheme(scheme)) Plan(NETWORK_CAPACITY_FRAMES, NETWORK_START_FRAMES, true)
     else Plan(LOCAL_CAPACITY_FRAMES, LOCAL_START_FRAMES, false)
 
+  /** STUTTER-FREE-003: half a second in hand at four times playback speed. */
+  fun fastStart(frames: Int, elapsedMs: Long): Boolean = frames >= RATE / 2 && elapsedMs in 0L..125L
+
   private const val RATE = PcmSource.SAMPLE_RATE
 
   /** ~4 s: plenty for a GC pause or a slow storage read, small enough to seek cheaply. */

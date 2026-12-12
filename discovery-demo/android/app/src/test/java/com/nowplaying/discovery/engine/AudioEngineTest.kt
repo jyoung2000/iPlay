@@ -18,6 +18,27 @@ import kotlin.math.sqrt
  * every frame rendered reaches the output. Synthetic sources and a stand-in planner keep it exact.
  */
 class AudioEngineTest {
+  @Test fun manualNextReusesOnlyTheRequestedDeck() {
+    val (eng, _, _) = engine()
+    val current = Tone(440.0, 5.0)
+    val next = Tone(660.0, 5.0)
+    val replies = mutableListOf<Boolean>()
+    eng.load("old", current)
+    eng.setNext("new", next)
+    eng.playPrepared("unrelated", true) { replies.add(it) }
+    eng.renderQuanta(2)
+    assertEquals("old", eng.snapshot.key)
+    eng.playPrepared("new", true) { replies.add(it) }
+    eng.renderQuanta(2)
+    assertEquals("new", eng.snapshot.key)
+    assertEquals(listOf(false, true), replies)
+    assertTrue(current.closed)
+    assertFalse(next.closed)
+    assertTrue(next.positionFrames > 0)
+    eng.close()
+    assertTrue(next.closed)
+  }
+
   /** A tone of known length; reports exactly what it was asked for, like a fully buffered song. */
   private class Tone(val hz: Double, seconds: Double, val amp: Double = 0.3) : PcmSource {
     override val durationFrames = (seconds * 48000).toLong()

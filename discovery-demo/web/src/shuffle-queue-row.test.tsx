@@ -85,9 +85,6 @@ describe.each(['on', 'off'])('Now Playing up-next row pick, shuffle %s', (mode) 
     await tick();
 
     const after = shownOrder();
-    const rerankCalls = vi.mocked(api.rerank).mock.calls.length;
-    (await import('node:fs')).appendFileSync('C:/Users/jalon/AppData/Local/hermes/cache/scratch/jplay-probe/row-evidence.txt',
-      `EVIDENCE shuffle=${mode} rerankCalls=${rerankCalls} before=${before.join(',')} pick=${pick} after=${after.join(',')}\n`);
     // Songs visible both before and after keep the order they had before the pick. Songs that fell out of
     // the window are allowed; an empty overlap means the whole visible tail was replaced, which must fail.
     const both = after.filter(k => before.includes(k));

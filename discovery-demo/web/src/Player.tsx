@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { historyChanged, recordPlayback } from './engine/listening-history';
+import { makePlayhead, Playhead } from './Playhead';
+import { markPlay, markSound } from './engine/perf-marks';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { OpenLinkCycle } from './OpenLinkCycle';
 import { usePlayerSwipe } from './usePlayerSwipe';
@@ -44,6 +47,8 @@ import { onYtSignInChanged } from './engine/yt-sign-in';
 import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
 
 export interface Playing {
+  /** A pressed, verified local song was sent before the queue render. */
+  nativeStarted?: boolean;
   track: Track;
   playback: Playback;
   /**
@@ -211,7 +216,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
    * download landing): play, unless a Pause was pressed while it was on its way.
    */
   const stillWanted = () => pendingPlay() !== false;
-  const [cur, setCur] = useState(0);
+  const [clock] = useState(makePlayhead);
+  const setCur = clock.set;
   const [scrub, setScrub] = useState<{ key: string | null; value: number } | null>(null);
   const drag = useRef<{ pointer: number; key: string | null; changed: boolean } | null>(null);
   const seekPending = useRef<{ key: string | null; at: number; until: number } | null>(null);
@@ -258,6 +264,15 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const holdRestored = () => Boolean(playing?.restored) && playedRestored.current !== (playing?.track.key ?? null);
   const instance = useRef('');
   const endsThisInstance = useRef(0);
+  const lastLogged = useRef('');
+  const logSound = () => {
+    if (!playing) return;
+    const token = instance.current + ':' + endsThisInstance.current;
+    if (token === lastLogged.current) return;
+    lastLogged.current = token;
+    if (native) window.dispatchEvent(new Event(historyChanged));
+    else recordPlayback(playing.track.title, artistOf(playing.track));
+  };
   const volRef = useRef(vol);
   volRef.current = vol;
   const repeatRef = useRef(repeat);
@@ -653,6 +668,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
             onStateChange: (e) => {
               if (!live) return;
               if (e.data === 1) {
+              logSound();
                 setPaused(false);
                 setLoading(false);
                 ended.current = false;
@@ -707,6 +723,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         meter.current.seeked(s.positionMs / 1000);
       };
       if (st && st.id === key) { mirror(st); return; }
+      if (playing.nativeStarted) { setLoading(true); return; }
       const restoredNow = holdRestored();
       const open = () => {
         const at = resumeAtRef.current;
@@ -744,6 +761,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       // would restart it from zero and throw away the overlap the listener just heard.
       if (promoted.current === key) {
         promoted.current = null;
+        if (!a.paused && a.currentTime > 0) logSound();
         setLoading(false);
         setPaused(a.paused);
         setDur(a.duration || 0);
@@ -870,7 +888,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   }, [canLocal, nextKey, nextKnownId, repeatingThis, cacheGb, localSource]);
   // The engine is told what comes next as soon as its file is here: it blends into it with the
   // mixer on, and with the mixer off still starts it the moment this song ends, page or no page.
-  const nextReady = native && nextTrack && !repeatingThis ? readyLocalUrl(nextTrack) : null;
+  const nextReady = native && nextTrack && !repeatingThis
+    ? String(nextTrack.provider) === 'imported' && nextTrack.url?.startsWith('imported:') ? nextTrack.url : readyLocalUrl(nextTrack)
+    : null;
   useEffect(() => {
     if (!native) return;
     engineSend({ op: 'cue', song: nextTrack && nextReady ? songFromTrack(nextTrack, true, nextReady) : null });
@@ -999,7 +1019,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       const play = pending !== null ? !pending : shownPaused;
       told(play);
       recoveryPlay.current = play;
-      if (play) playedRestored.current = key;
+      if (play) {
+        playedRestored.current = key;
+        markPlay(playing.track.key, Boolean(importedSource || localStatus === 'ready'));
+      }
       engineSend({ op: play ? 'play' : 'pause' });
       setPaused(!play);
       setHeld((h) => h ? { ...h, paused: !play } : h);
@@ -1228,7 +1251,6 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   );
 
   const total = heldShown ? heldShown.dur : dur || playing?.track.duration || (mode === 'preview' ? 30 : 0);
-  const shownCur = heldShown ? heldShown.cur : scrub?.key === key && scrub ? scrub.value : cur;
   const seekDisabled = Boolean(heldShown) || !hasSound || total <= 0 || (mode === 'full' && !ytReady);
   /*
    * NP-ALWAYS-001: the bar belongs to the song, not to whether this app can play it. A strip with
@@ -1236,6 +1258,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
    * it, reads as what it is.
    */
   const progress = playing ? (
+    <Playhead clock={clock}>{cur => {
+      const shownCur = heldShown ? heldShown.cur : scrub?.key === key && scrub ? scrub.value : cur;
+      return (
     <div className="prog">
       <span className="prog__t">{fmtDuration(shownCur) || '0:00'}</span>
       <input
@@ -1275,6 +1300,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       />
       <span className="prog__t">{fmtDuration(total || null)}</span>
     </div>
+      );
+    }}</Playhead>
   ) : null;
 
   // VOLUME-SETTINGS-001: the control is at the top of Settings; it is told how high this source can go, and when
@@ -1361,7 +1388,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       const el = active ?? deckA.current ?? deckB.current;
       pushMediaState({
         playing: playingNow,
-        positionMs: Math.round(((el?.currentTime ?? cur) || 0) * 1000),
+        positionMs: Math.round(((el?.currentTime ?? clock.read()) || 0) * 1000),
         durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
       });
     }
@@ -1371,7 +1398,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       applyBrowserMediaState({
         hasTrack: Boolean(playing),
         playing: playingNow,
-        positionMs: Math.round(((el?.currentTime ?? cur) || 0) * 1000),
+        positionMs: Math.round(((el?.currentTime ?? clock.read()) || 0) * 1000),
         durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
       });
     }
@@ -1531,6 +1558,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         return;
       }
       setHeld((x) => (x ? null : x));
+      if (key && st.sounding === key && st.soundingPlaying && !st.buffering) {
+        markSound(key, !!st.streaming);
+        logSound();
+      }
       if (st.sounding === key && playing) soundingTrackRef.current = playing.track;
       const c = st.positionMs / 1000;
       const d = st.durationMs > 0 ? st.durationMs / 1000 : 0;
@@ -1579,6 +1610,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
           onPlay={() => { if (id === deck) setPaused(false); syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
+            logSound();
+            if (key && mode === 'local') markSound(key, !!streamSrc);
             setLoading(false);
             // STREAM-DL-001: once the stream sounds, it is this song's source to the end.
             if (streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key && !streamNow?.started) setStreamOf({ key, url: streamSrc, started: true, failed: false, hls: streamNow?.hls });
@@ -1693,10 +1726,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
           {docked ? (
             <div className="np__dockctl">
               {progress}
-              {/* One control row: transport, the current artist's heart, then the song's own actions. They were a third
-                  row, which made the dock 200px tall and read as a separate toolbar. */}
-              {/* DOCK-CENTRE-001 (owner, 2026-11-19): previous, play and next sit in the middle of the row;
-                  the song's star and X with shuffle on the left, repeat, download, similar and the artist's heart on the right. */}
+              {/* The narrow dock separates transport from song actions. */}
               <div className="np__controls np__controls--centred">
                 <div className="np__ctl-side np__ctl-side--start">
                   <PlayerActions key={`${t!.key}:judge`} {...actions} only={['star', 'dislike']} held={Boolean(heldShown)} />
@@ -1732,25 +1762,31 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         <>
           <Wheel onStep={onWheel} onSelect={onSelect} onMenu={onMenu} onPrev={onPrev} onNext={next} onPlayPause={toggle} canPlay={hasSound} />
           {upNext.length > 0 && (
-            <div className="upnext">
-              <h3>{shuffle ? 'Still to play (shuffled)' : 'Up next'}</h3>
-              <ol>
-                {upNext.map((u) => (
-                  <li key={u.key}>
-                    <button type="button" className="upnext__row" onClick={() => onPickUpNext(u.key)}>
-                      <Art src={u.artwork} size={30} />
-                      <span className="upnext__text">
-                        <span className="upnext__title">{u.title}</span>
-                        <span className="upnext__artist">{u.artist}</span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </div>
+            <UpNextList upNext={upNext} shuffle={shuffle} onPickUpNext={onPickUpNext} />
           )}
         </>
       )}
     </section>
   );
 }
+
+const UpNextList = memo(function UpNextList({ upNext, shuffle, onPickUpNext }: Pick<Props, 'upNext' | 'shuffle' | 'onPickUpNext'>) {
+  return (
+    <div className="upnext">
+      <h3>{shuffle ? 'Still to play (shuffled)' : 'Up next'}</h3>
+      <ol>
+        {upNext.map((u) => (
+          <li key={u.key}>
+            <button type="button" className="upnext__row" onClick={() => onPickUpNext(u.key)}>
+              <Art src={u.artwork} size={30} />
+              <span className="upnext__text">
+                <span className="upnext__title">{u.title}</span>
+                <span className="upnext__artist">{u.artist}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+});

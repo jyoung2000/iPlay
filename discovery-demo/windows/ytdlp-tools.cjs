@@ -48,16 +48,21 @@ function capture(run, exe, args, timeoutMs) {
 function createYtdlp({ bundled, dir, spawnImpl = spawn, log = () => {} }) {
   const local = path.join(dir, 'yt-dlp.exe');
   let ready = fs.existsSync(local);
+  const stamp = path.join(dir, 'last-check');
   let preparing = null;
   async function prepare() {
     if (preparing) return preparing;
     preparing = (async () => {
       try {
+        const age = Date.now() - (fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+        if (ready && age >= 0 && age < 86_400_000) return '';
+        await fs.promises.mkdir(dir, { recursive: true });
+        await fs.promises.writeFile(stamp, '');
         const [have, ship] = await Promise.all([ready ? capture(spawnImpl, local, ['--version'], 30_000) : '', capture(spawnImpl, bundled, ['--version'], 30_000)]);
         if (!have || newer(ship, have)) {
           fs.mkdirSync(dir, { recursive: true });
           const tmp = `${local}.copy`;
-          fs.copyFileSync(bundled, tmp);
+          await fs.promises.copyFile(bundled, tmp);
           fs.renameSync(tmp, local);
           ready = true;
           log(`yt-dlp ${ship || '?'} placed in the profile`);

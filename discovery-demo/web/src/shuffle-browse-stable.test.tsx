@@ -70,14 +70,15 @@ describe('browsing the queue does not re-deal the songs to come', () => {
     const deal = localStorage.getItem('airwave.shuffle-order');
     expect(JSON.parse(deal!).order.length).toBeGreaterThan(4);
     click('Saved');
-    click('Play saved row');
+    fireEvent.click(await screen.findByRole('button', { name: 'Play saved row' }));
     expect(screen.getByTestId('current').textContent).toBe('d');
     click('Discover');
     expect(localStorage.getItem('airwave.shuffle-order')).toBe(deal);
     expect(shown()).toEqual(before);
     const pick = before[4]!;
     click(`Queue ${pick}`);
-    expect(tailOf(shown(), pick)).toEqual(tailOf(before, 'a').filter(k => k !== pick));
+    expect(shown()).toEqual(before);
+    expect(screen.getByTestId('current').textContent).toBe(pick);
   });
 
   it('resumes a cached song immediately when its paused native row is selected again', async () => {
@@ -93,6 +94,10 @@ describe('browsing the queue does not re-deal the songs to come', () => {
       sent.length = 0;
       click('Queue a');
       expect(sent.some(x => x.op === 'play'), 'reselecting the same paused row is a play request, not passive state restoration').toBe(true);
+      (window as unknown as { __awEngine: (json: string) => void }).__awEngine(JSON.stringify({ rev: 0, id: 'a', mediaId: 'a', playing: false, playWhenReady: true, ended: true, positionMs: 180000, durationMs: 180000 }));
+      sent.length = 0;
+      click('Queue a');
+      expect(sent.some(x => x.op === 'play'), 'an ended song restarts even with pending play intent').toBe(true);
     } finally {
       delete (window as unknown as { AirwaveNative?: unknown }).AirwaveNative;
       native.resetEngineForTests();
@@ -116,6 +121,7 @@ describe('browsing the queue does not re-deal the songs to come', () => {
     await new Promise(r => setTimeout(r, 50));
 
     const after = shown();
-    expect(tailOf(after, pick)).toEqual(oldTail.filter(k => k !== pick));
+    expect(after).toEqual(before);
+    expect(after.indexOf(pick)).toBe(before.indexOf(pick));
   });
 });

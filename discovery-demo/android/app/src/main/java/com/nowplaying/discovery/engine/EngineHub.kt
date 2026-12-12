@@ -49,6 +49,7 @@ object EngineHub {
   /** NATIVE-STATE-OBSERVER-001: service-side watchers of the native player's state (JSON strings). */
   private val observers = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
   private var delivering = false
+  private var lastSaved: Long? = null
   private val throttle = NativeStateCodec.PositionThrottle(POSITION_SAVE_MS)
 
   /**
@@ -194,11 +195,18 @@ object EngineHub {
 
   private fun saveNative(p: EnginePlayer, json: JSONObject?) {
     val v = p.queueVersion * 4 + (if (json?.optBoolean("playWhenReady") == true) 2 else 0) + (if (json?.optBoolean("waiting") == true) 1 else 0)
-    if (json == null || throttle.shouldWrite(v, SystemClock.elapsedRealtime())) runCatching { NativeLibraryState.recordNativeState(p.nativeState()) }
+    if (json != null && !throttle.shouldWrite(v, SystemClock.elapsedRealtime())) return
+    if (json == null || v != lastSaved) {
+      NativeLibraryState.saveQueue(p.queueSnapshot())
+      lastSaved = v
+    } else if (!json.isNull("id")) {
+      NativeLibraryState.savePosition(json.getString("id"), json.optLong("positionMs"), p.positionTimestamp())
+    }
   }
 
   fun attachPlayer(p: EnginePlayer) = main.post {
     player = p
+    lastSaved = null
     p.page = page
     if (settings.length() > 0) applySettings(p, settings)
     // SPEAKER-QUIET-001: even with nothing saved, the way out decides what may reach the mixer.

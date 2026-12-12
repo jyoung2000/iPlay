@@ -46,6 +46,9 @@ export const FULL_SONG_SEGMENTS = 8;
 
 export class Job {
   token = new CancelToken();
+  // DISCOVER-FAST-001: enrichment is paced at one MusicBrainz call per second.
+  // Share the artist allowance and negative answers across the entire press.
+  readonly artistTags = new Map<string, Tag[]>();
   phase = 'starting';
   progress = '';
   /**
@@ -164,22 +167,30 @@ export class Pipeline {
     const c = this.ctx(job);
     const prof: Dict = { dz: null, ytm_vid: null, dz_uncertain: [] };
     const detail = (id: string) => this.call<Dict | null>(job, `seed-deezer:${seed['title']}`, async () => this.dz.withGenres(await this.dz.track(id, c), c) as Dict, null);
-    if (seed['provider'] === 'deezer') {
-      prof['dz'] = await detail(String(seed['platform_id']));
-    } else {
-      const res = await this.call(job, `seed-deezer-match:${seed['title']}`, () => this.dz.findMatch(seed as never, c), NO_MATCH);
-      if (res.match) {
-        const full = await detail(String(res.match.platform_id));
-        prof['dz'] = full ?? res.match;
-      }
-      prof['dz_uncertain'] = res.uncertain.map((u) => u['title']);
-    }
-    if (seed['provider'] === 'ytmusic') {
-      prof['ytm_vid'] = seed['platform_id'];
-    } else {
-      const res = await this.call(job, `seed-ytm-match:${seed['title']}`, () => this.ytm.findMatch(seed as never, c), NO_MATCH);
-      if (res.match) prof['ytm_vid'] = res.match.platform_id;
-    }
+    // DISCOVER-FAST-001: neither service needs the other's match. Keep the same
+    // cancellation token and meter, and publish only the combined profile.
+    await Promise.all([
+      (async () => {
+        if (seed['provider'] === 'deezer') {
+          prof['dz'] = await detail(String(seed['platform_id']));
+        } else {
+          const res = await this.call(job, `seed-deezer-match:${seed['title']}`, () => this.dz.findMatch(seed as never, c), NO_MATCH);
+          if (res.match) {
+            const full = await detail(String(res.match.platform_id));
+            prof['dz'] = full ?? res.match;
+          }
+          prof['dz_uncertain'] = res.uncertain.map((u) => u['title']);
+        }
+      })(),
+      (async () => {
+        if (seed['provider'] === 'ytmusic') {
+          prof['ytm_vid'] = seed['platform_id'];
+        } else {
+          const res = await this.call(job, `seed-ytm-match:${seed['title']}`, () => this.ytm.findMatch(seed as never, c), NO_MATCH);
+          if (res.match) prof['ytm_vid'] = res.match.platform_id;
+        }
+      })(),
+    ]);
     await this.store.cachePut(`seedprofile:${seed['id']}`, 'seed', prof, 86400);
     return prof;
   }
@@ -622,7 +633,7 @@ export class Pipeline {
    */
   async subgenresFromMusicBrainz(job: Job, cands: Dict[], cap = 4): Promise<void> {
     const MONTH = 30 * 24 * 3600;
-    const done = new Map<string, Tag[]>();
+    const done = job.artistTags ?? new Map<string, Tag[]>();
     // By now the heavy sources have usually spent this request's cap, and these answers are a few KB:
     // they get their own small allowance (still inside the day's) so the subgenre is not starved.
     const meter = job.meter ? job.meter.reserve(300_000) : null;
@@ -641,7 +652,7 @@ export class Pipeline {
       const k = fold(artist);
       let subs = done.get(k) ?? (remembered?.[k]?.tags.length ? remembered[k]!.tags : undefined);
       if (!subs) {
-        if (asked >= cap) continue;
+        if (asked >= cap || (job.pressTiming && done.size >= 12)) continue;
         asked += 1;
         subs = await ask(artist, k);
         done.set(k, subs);
@@ -654,7 +665,8 @@ export class Pipeline {
     // The same answer, for the listening history: the taste card reads each saved play through this map.
     for (const name of artistsToAsk(this.store.feedback(), this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY), Math.floor(Date.now() / 1000)).slice(0, 6)) {
       if (done.has(fold(name))) continue;
-      await ask(name, fold(name));
+      if (job.pressTiming && done.size >= 12) break;
+      done.set(fold(name), await ask(name, fold(name)));
     }
   }
 

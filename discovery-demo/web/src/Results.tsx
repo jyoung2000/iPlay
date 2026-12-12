@@ -1,3 +1,4 @@
+import { SongCard } from './card-cache-context';
 import { useRef, useState, type CSSProperties } from 'react';
 import { shadeStep } from './engine/session';
 import { Glyph, type GlyphName } from '@now-playing/aqua-ui/icons';
@@ -160,12 +161,12 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
         const strong = (s.emphasis ?? 1) > 1;
         const pb = playbackOfTrack(s);
         const seedPlayable = canPlayHere(pb);
-        const seedReady = cacheOf?.(s.key)?.state === 'ready';
         const sf = flags[s.key] ?? {};
         const seedItem = (items.find((x) => x.track.key === s.key) ?? { track: s, rank: 0, reasons: [], playback: playbackOfTrack(s), characteristics: s.characteristics ?? {} }) as RecItem;
         // GENRE-ALL-001: the engine sends a starting song's genres worked out; an older answer has only its tags.
         const seedBubbles = songTagBubbles(s.characteristics, s.tags);
         return (
+          <SongCard id={s.key} key={s.key} lookup={cacheOf}>{card => (
           <SwipeLi key={`seed:${s.key}`} onRemove={() => onRemoveSeed(s.key)} onSwipeLeft={onLists ? () => setSaving(s.key) : undefined} className={classNames('rec', 'rec--seed', strong && 'is-strong', playingKey === s.key && 'is-playing')} onDoubleClick={seedPlayable ? playOnDoubleClick(() => onPlayTrack(s)) : undefined}>
             <span className="rec__rank" aria-hidden="true">
               {playingKey === s.key ? <Glyph name="speaker" size={12} /> : <Glyph name="heart" size={12} />}
@@ -201,7 +202,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
             <span className="rec__dur" />
             <div className="rec__actions">
               {seedPlayable && (
-                <RowPlayButton track={s} cache={seedReady ? ({ state: 'ready' } as CardCache) : null} onPlay={() => onPlayTrack(s)} />
+                <RowPlayButton track={s} cache={card} onPlay={() => onPlayTrack(s)} />
               )}
               {/* STAR-MENU-001 / ROW-UNIFY-001: Play, star (saved-list menu), X, Download, Find similar - the
                   order of every song row - then the starting song's own "counts double". */}
@@ -224,7 +225,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
               <button className="iconbtn" type="button" aria-label={`Remove ${s.title}`} title="Remove from the queue" onClick={() => onRemoveSeed(s.key)}>
                 <Glyph name="close" size={14} />
               </button>
-              {onDownload && <RowDownloadButton track={s} cache={cacheOf?.(s.key)} onDownload={onDownload} />}
+              {onDownload && <RowDownloadButton track={s} cache={card} onDownload={onDownload} />}
               {onSimilar && (
                 <button className="iconbtn rec__similar" type="button" onClick={() => onSimilar(s)} disabled={similarBusy} aria-label={`Find similar sound to ${s.title}`} title="Find similar sound">
                   <SimilarGlyph size={16} />
@@ -248,6 +249,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
               </div>
             )}
           </SwipeLi>
+          )}</SongCard>
         );
       })}
       {items.map((it, i) => {
@@ -258,7 +260,6 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
         // One coloured bubble per genre or subgenre, no separators. The Taste Picker colour sits on the family/subgenre bubble.
         const bubbles = songTagBubbles(it.characteristics, t.tags);
         const toneFact = toneLabel(it.characteristics);
-        const cache = cacheOf?.(t.key) ?? null;
         // SEED-DUPE-001: this queue row is also the starting song, so it says so and carries its controls.
         const seed = seedOf(t);
         const seedStrong = (seed?.emphasis ?? 1) > 1;
@@ -269,6 +270,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
           onFeedback(it, 'hide');
         };
         return (
+          <SongCard id={t.key} key={t.key} lookup={cacheOf}>{cache => (
           <SwipeLi
             key={t.key}
             onRemove={removeRow}
@@ -437,6 +439,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
               </div>
             )}
           </SwipeLi>
+          )}</SongCard>
         );
       })}
     </ol>

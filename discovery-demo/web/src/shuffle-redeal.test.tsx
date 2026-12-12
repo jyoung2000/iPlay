@@ -37,9 +37,10 @@ vi.mock('./api', async orig => {
     rerank: vi.fn().mockRejectedValue(new Error('no pool')),
   } };
 });
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: (manual?: boolean) => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: (manual?: boolean) => void; onPrev: () => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
+  <button onClick={() => p.onPrev()}>Fixture Previous</button>
   <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={() => p.playing && p.onListen('complete', p.playing.track, 180, { instance: 1, medium: 'preview', coverage: 1, duration: 180 } as unknown as ListenTelemetry)}>Fixture Finished</button>
 </div> }));
@@ -96,8 +97,23 @@ const start = async (key: string) => {
   await nextAnswer(even());
 };
 
-describe('WP5 (S8): a star or a dislike makes the next mood answer re-deal the unheard tail', () => {
-  it('a star, then a mood answer: the unheard tail is dealt again, the song playing and the next two stay', async () => {
+describe('the visible queue stays in place during shuffle', () => {
+  it('follows Up next and remembers the previous song without moving rows', async () => {
+    await start('h');
+    const next = screen.getByTestId('upnext').textContent!.split(',')[0];
+    expect(next).toBeTruthy();
+    expect(next).not.toBe('h');
+    click('Fixture Next');
+    expect(screen.getByTestId('current').textContent).toBe(next);
+    expect(shown()).toEqual(letters);
+    click('Fixture Previous');
+    expect(screen.getByTestId('current').textContent).toBe('h');
+    expect(shown()).toEqual(letters);
+    click('Fixture Next');
+    expect(screen.getByTestId('current').textContent).toBe(next);
+    expect(shown()).toEqual(letters);
+  });
+  it('preserves all displayed positions after a star and mood update', async () => {
     await start('a');
     const before = shown();
     const tailBefore = tailOf(before, 'a');
@@ -109,7 +125,7 @@ describe('WP5 (S8): a star or a dislike makes the next mood answer re-deal the u
     const tailAfter = tailOf(after, 'a');
     expect(after[0]).toBe('a');
     expect(tailAfter.slice(0, 2)).toEqual(tailBefore.slice(0, 2));
-    expect(tailAfter).not.toEqual(tailBefore);
+    expect(after).toEqual(letters);
     expect([...tailAfter].sort()).toEqual([...tailBefore].sort());
   });
 
@@ -121,7 +137,7 @@ describe('WP5 (S8): a star or a dislike makes the next mood answer re-deal the u
     await waitFor(() => expect(api.feedback).toHaveBeenCalledWith('dislike', expect.objectContaining({ key: gone }), expect.anything()));
     await nextAnswer(turned(tailBefore));
     const tailAfter = tailOf(shown(), 'a');
-    expect(tailAfter).not.toEqual(tailBefore.filter(k => k !== gone));
+    expect(tailAfter).toEqual(tailBefore.filter(k => k !== gone));
     expect(tailAfter).not.toContain(gone);
   });
 

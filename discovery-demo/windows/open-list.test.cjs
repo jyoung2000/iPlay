@@ -13,11 +13,10 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createDownloads } = require('./downloads.cjs');
 
-const scratch = path.join(process.env.LOCALAPPDATA, 'hermes', 'cache', 'scratch');
+const scratch = require('node:os').tmpdir();
 const url = (id) => `https://music.youtube.com/watch?v=${id}`;
 
 function fixture(t) {
-  fs.mkdirSync(scratch, { recursive: true });
   const dir = fs.mkdtempSync(path.join(scratch, 'aw-list-test-'));
   fs.writeFileSync(path.join(dir, 'yt-dlp.exe'), 'fixture');
   fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'fixture');
@@ -57,7 +56,7 @@ test('lays the downloaded songs out in play order, with a playlist, and opens th
   const { dir, dl, opened } = fixture(t);
   await download(dl, url('aaaaaaaaaaa'));
   await download(dl, url('ccccccccccc'));
-  const r = dl.handle({ op: 'open-list', name: 'Late night', songs: [
+  const r = await dl.handle({ op: 'open-list', name: 'Late night', songs: [
     { url: url('aaaaaaaaaaa'), title: 'Yale', artist: 'Ken Carson' },
     { url: url('bbbbbbbbbbb'), title: 'Not here', artist: 'Nobody' },
     { url: url('ccccccccccc'), title: 'Succubus?', artist: 'Ken Carson' },
@@ -80,17 +79,17 @@ test('opening again replaces only what the app put there, and keeps the owner\u2
   await download(dl, url('aaaaaaaaaaa'));
   await download(dl, url('ccccccccccc'));
   const songs = [{ url: url('aaaaaaaaaaa'), title: 'Yale', artist: 'Ken Carson' }, { url: url('ccccccccccc'), title: 'Succubus', artist: 'Ken Carson' }];
-  dl.handle({ op: 'open-list', name: 'Late night', songs });
+  await dl.handle({ op: 'open-list', name: 'Late night', songs });
   const folder = path.join(dir, 'music', 'Song lists', 'Late night');
   fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
-  dl.handle({ op: 'open-list', name: 'Late night', songs: [songs[1]] });
+  await dl.handle({ op: 'open-list', name: 'Late night', songs: [songs[1]] });
   const names = fs.readdirSync(folder).filter((n) => !n.startsWith('.')).sort();
   assert.deepEqual(names, ['01 Succubus - Ken Carson.opus', 'Late night.m3u8', 'my notes.txt']);
 });
 
 test('refuses links the app does not download from, and names that climb out of the folder', async (t) => {
   const { dir, dl } = fixture(t);
-  const r = dl.handle({ op: 'open-list', name: '..\\..\\Windows', songs: [{ url: 'https://evil.example/x', title: 'x', artist: 'y' }] });
+  const r = await dl.handle({ op: 'open-list', name: '..\\..\\Windows', songs: [{ url: 'https://evil.example/x', title: 'x', artist: 'y' }] });
   assert.equal(r.held, 0);
   assert.ok(r.folder.startsWith(path.join(dir, 'music', 'Song lists') + path.sep), r.folder);
 });

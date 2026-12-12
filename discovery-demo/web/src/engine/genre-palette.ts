@@ -16,7 +16,7 @@
  * noticeable difference) and held to PALETTE_FLOORS by genre-palette.test.ts. Colours are sRGB hex,
  * gamut-mapped by lowering chroma, so every surface (CSS, SVG stops, canvas) draws them the same.
  */
-import { FAMILIES, SUBS } from './genre-table';
+import { FAMILIES, SUBS } from './genre-table.ts';
 
 type Lab = [number, number, number];
 
@@ -170,44 +170,52 @@ export function readsKhaki(hex: string): boolean {
 }
 const readsAsOwn = (hex: string, slug: string) => toneFamily(hex) === slug;
 
-const SUB_HEX = new Map<string, string>();
-for (const f of FAMILIES) {
-  const hue = FAMILY_HUE.get(f.slug)!;
-  const reach = familyHalfBand(f.slug) * SUB_HUE_REACH;
-  // Every colour the family's subgenres may take (gamut-mapped, deduplicated).
-  const pool = new Map<string, Lab>();
-  const lo = Math.max(SUB_L.lo, hexToLab(FAMILY_HEX.get(f.slug)!)[0] - SUB_DARKER_MAX);
-  for (let i = 0; i < SUB_L.steps; i++) {
-    const L = lo + ((SUB_L.hi - lo) * i) / (SUB_L.steps - 1);
-    for (const C of SUB_CHROMA) {
-      for (let j = 0; j < SUB_HUE_STEPS; j++) {
-        const hex = oklchHex(L, C, hue - reach + (2 * reach * j) / (SUB_HUE_STEPS - 1));
-        // Rounding to sRGB moves the hue of a pale or dull colour; one that leaves the band is not used.
-        // Nor is one gamut mapping has left near grey: the owner's rule is no grey tags.
-        if (!pool.has(hex) && chromaOf(hex) >= PALETTE_FLOORS.chroma && readsAsOwn(hex, f.slug) && !readsKhaki(hex) && hueGap(hueOf(hex), hue) < familyHalfBand(f.slug)) pool.set(hex, hexToLab(hex));
+// PRECOMPUTE-PALETTE: this grid search is deterministic. Run it once in
+// Vite instead of searching 21,000 candidates in each WebView on every boot.
+export function buildSubColors(): Map<string, string> {
+  const colors = new Map<string, string>();
+  for (const f of FAMILIES) {
+    const hue = FAMILY_HUE.get(f.slug)!;
+    const reach = familyHalfBand(f.slug) * SUB_HUE_REACH;
+    // Every colour the family's subgenres may take (gamut-mapped, deduplicated).
+    const pool = new Map<string, Lab>();
+    const lo = Math.max(SUB_L.lo, hexToLab(FAMILY_HEX.get(f.slug)!)[0] - SUB_DARKER_MAX);
+    for (let i = 0; i < SUB_L.steps; i++) {
+      const L = lo + ((SUB_L.hi - lo) * i) / (SUB_L.steps - 1);
+      for (const C of SUB_CHROMA) {
+        for (let j = 0; j < SUB_HUE_STEPS; j++) {
+          const hex = oklchHex(L, C, hue - reach + (2 * reach * j) / (SUB_HUE_STEPS - 1));
+          // Rounding to sRGB moves the hue of a pale or dull colour; one that leaves the band is not used.
+          // Nor is one gamut mapping has left near grey: the owner's rule is no grey tags.
+          if (!pool.has(hex) && chromaOf(hex) >= PALETTE_FLOORS.chroma && readsAsOwn(hex, f.slug) && !readsKhaki(hex) && hueGap(hueOf(hex), hue) < familyHalfBand(f.slug)) pool.set(hex, hexToLab(hex));
+        }
       }
     }
+    // Farthest-point sampling: start from the family's own colour, then take, one at a time, the colour
+    // farthest from everything already taken. Every subgenre ends as far from its family and its siblings
+    // as the band allows. Deterministic: the pool's order is fixed and ties keep the first.
+    const taken: Lab[] = [hexToLab(FAMILY_HEX.get(f.slug)!)];
+    const nearest = new Map([...pool].map(([hex, lab]) => [hex, dist(lab, taken[0]!) / FAMILY_KEEP_OUT] as const));
+    const picks: string[] = [];
+    const subs = SUBS.filter((x) => x.family === f.slug);
+    for (let n = 0; n < subs.length; n++) {
+      let best = '', bestD = -1;
+      for (const [hex, d] of nearest) if (d > bestD) { best = hex; bestD = d; }
+      picks.push(best);
+      const lab = pool.get(best)!;
+      nearest.delete(best);
+      for (const [hex, d] of nearest) nearest.set(hex, Math.min(d, dist(pool.get(hex)!, lab)));
+    }
+    // Picks come out roughly from far to near; give them out in picker order, alternating ends, so two
+    // subgenres next to each other in the picker are not also next to each other in colour.
+    const order = picks.map((_, i) => (i % 2 ? picks.length - 1 - (i >> 1) : i >> 1));
+    subs.forEach((x, i) => colors.set(x.key, picks[order[i]!]!));
   }
-  // Farthest-point sampling: start from the family's own colour, then take, one at a time, the colour
-  // farthest from everything already taken. Every subgenre ends as far from its family and its siblings
-  // as the band allows. Deterministic: the pool's order is fixed and ties keep the first.
-  const taken: Lab[] = [hexToLab(FAMILY_HEX.get(f.slug)!)];
-  const nearest = new Map([...pool].map(([hex, lab]) => [hex, dist(lab, taken[0]!) / FAMILY_KEEP_OUT] as const));
-  const picks: string[] = [];
-  const subs = SUBS.filter((x) => x.family === f.slug);
-  for (let n = 0; n < subs.length; n++) {
-    let best = '', bestD = -1;
-    for (const [hex, d] of nearest) if (d > bestD) { best = hex; bestD = d; }
-    picks.push(best);
-    const lab = pool.get(best)!;
-    nearest.delete(best);
-    for (const [hex, d] of nearest) nearest.set(hex, Math.min(d, dist(pool.get(hex)!, lab)));
-  }
-  // Picks come out roughly from far to near; give them out in picker order, alternating ends, so two
-  // subgenres next to each other in the picker are not also next to each other in colour.
-  const order = picks.map((_, i) => (i % 2 ? picks.length - 1 - (i >> 1) : i >> 1));
-  subs.forEach((x, i) => SUB_HEX.set(x.key, picks[order[i]!]!));
+  return colors;
 }
+
+declare const __JPLAY_SUB_COLORS__: [string, string][];
+let subColors: Map<string, string> | undefined;
 
 /** A family's colour, by slug ('hip-hop'). */
 export function familyColor(slug: string): string {
@@ -216,5 +224,7 @@ export function familyColor(slug: string): string {
 
 /** A picker subgenre's colour, by key ('rage'), or null for a key the picker does not have. */
 export function subColorOf(key: string): string | null {
-  return SUB_HEX.get(key) ?? null;
+  // Standalone scripts that import the classifier do not go through Vite.
+  subColors ??= typeof __JPLAY_SUB_COLORS__ === 'undefined' ? buildSubColors() : new Map(__JPLAY_SUB_COLORS__);
+  return subColors.get(key) ?? null;
 }

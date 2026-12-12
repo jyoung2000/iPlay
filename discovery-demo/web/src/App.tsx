@@ -1,29 +1,29 @@
+import { listeningHistory } from './engine/listening-history';
+import { markPlay } from './engine/perf-marks';
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
-import { Radio } from './Radio';
 import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type MoodManualState, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
 import { Art } from './Art';
-import { CustomDiscovery, CUSTOM_KEY, readCustom, type CustomStatus } from './CustomDiscovery';
-import { MoodPanel, type MoodPatchBody } from './MoodPanel';
+import { CUSTOM_KEY, readCustom } from './custom-preferences';
+import type { CustomStatus } from './CustomDiscovery';
+import type { MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { Player, type ListenTelemetry, type Playing } from './Player';
 import { Results, rowId, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
 import { Search } from './Search';
-import { AlbumView, albumTargetKey, type AlbumTarget } from './Albums';
-import { ArtistView, artistTargetKey, type ArtistTarget } from './Artists';
+import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-targets';
+import type { ArtistTarget } from './api';
 import { SoundCard } from './SoundCard';
 import { listMixNote } from './list-mix-note';
-import { ProfileView } from './Profile';
-import { SavedView } from './SavedView';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { ListPlayButton } from './RowPlay';
@@ -36,7 +36,7 @@ import { useQueueGenres } from './useQueueGenres';
 import { savedTracks, playbackRows, preparationTracks, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
-import { captureRows, moodMovable, pinNext, placeMood, playMoodMove } from './engine/mood-apply';
+import { moodMovable } from './engine/mood-apply';
 import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
 import { MAX_ARTIST_RUN, rowArtist, runArtist } from './engine/artist-variety';
 import { isNative, phoneWait } from './engine/native-http';
@@ -45,13 +45,12 @@ import { SkeletonList } from './Skeleton';
 import { favArtistsStore } from './fav-artists-store';
 import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
-import { adoptEngineSong, engineAvailable, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
+import { adoptEngineSong, engineAvailable, engineRev, engineSong, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
 import { serviceClient } from './engine/service-client';
 import { similarDetail, SimilarNotice, type SimilarNote } from './SimilarNotice';
 import { applyCarSettings, discoveryForEngine } from './engine/car-settings';
-import { SettingsView } from './Settings';
 import { markSavedSettingsApplied, setEqConfig, setLocalMix, setMixSlider, setPlayThrough } from './audio-engine';
 import { PLAY_THROUGH_DEFAULT } from './engine/crossfade';
 import { dl, downloadsAvailable } from './engine/downloads';
@@ -66,6 +65,18 @@ import { CarCatalog } from './engine/car-catalog';
 import { BrandLogo } from './BrandLogo';
 import { GearGlyph } from './GearGlyph';
 import { moodTint, type MoodLead } from './brand-tint';
+
+// START-FAST-003: navigation and playback stay mounted while a view loads.
+const SettingsView = lazy(() => import('./Settings').then(m => ({ default: m.SettingsView })));
+const ProfileView = lazy(() => import('./Profile').then(m => ({ default: m.ProfileView })));
+const Radio = lazy(() => import('./Radio').then(m => ({ default: m.Radio })));
+const SavedView = lazy(() => import('./SavedView').then(m => ({ default: m.SavedView })));
+const AlbumView = lazy(() => import('./Albums').then(m => ({ default: m.AlbumView })));
+const ArtistView = lazy(() => import('./Artists').then(m => ({ default: m.ArtistView })));
+const CustomDiscovery = lazy(() => import('./CustomDiscovery').then(m => ({ default: m.CustomDiscovery })));
+const MoodPanel = lazy(() => import('./MoodPanel').then(m => ({ default: m.MoodPanel })));
+const viewLoading = <div className="queue__loading" role="status">Loading…</div>;
+
 
 type Tab = 'discover' | 'radio' | 'saved' | 'profile' | 'settings';
 
@@ -292,8 +303,8 @@ export function App() {
   const [visibleSavedList, setVisibleSavedList] = useState('all');
   // Readiness and the ten-minute give-up set change outside React as native downloads finish.
   // Keep the displayed list and committed Up Next in sync without polling or touching kept files.
-  const [cacheRevision, setCacheRevision] = useState(0);
-  useEffect(() => queueAudio.subscribe(() => setCacheRevision(x => x + 1)), []);
+  // CARD-STORE-001: queue routing cares only about readiness and expiry.
+  const subscribeQueue = useCallback((notify: () => void) => queueAudio.subscribe(notify), []);
   const [offline, setOffline] = useState(false);
   const docked = useMedia('(max-width: 899px)');
   const jobRef = useRef<string | null>(null);
@@ -301,12 +312,11 @@ export function App() {
   const playedRef = useRef<Set<string>>(new Set());
   /** AA-SHUFFLE-NO-REPEAT-001: the song a Next press found nothing after; the first song found then plays. */
   const owedNextRef = useRef<string | null>(null);
+  // MOOD-QUEUE-001: keep the last mood recommendation for the next scoring request.
   const rerankSeq = useRef(0);
-  // MOOD-QUEUE-001: the listening mood's last order of the songs still to come, and its animation.
   const moodSeq = useRef(0);
   const moodOrderRef = useRef<string[]>([]);
   /** QUEUE-NEXT-001: the song the player will play next, for the mood's re-arrangement to keep in place. */
-  const nextKeyRef = useRef<string | null>(null);
   // SHUFFLE-ORDER-001: the shuffled order of the songs to come, the round it belongs to, and the list's own order.
   const shuffleOrderRef = useRef<string[]>([]);
   // WP5 (S8): the mood fits the shown order was dealt with (null: dealt before any mood answer), and the mood answer
@@ -321,7 +331,8 @@ export function App() {
   const activeNow = (m: { fit: ReadonlyMap<string, number> } | null) => Boolean(m && activeSignalRef.current && activeSignalRef.current.fit !== m.fit);
   const [shuffleEpoch, setShuffleEpoch] = useState(0);
   const shuffleEpochDone = useRef(-1);
-  const unshuffledRef = useRef<string[] | null>(null);
+  // Shuffle affects transport only. The queue remains in the listener's order.
+  const [playOrder, setPlayOrder] = useState<readonly string[]>([]);
   const discoverShuffleRef = useRef(false);
   // SHUFFLE-ONCE-001: what the queue's shuffle counts as heard: this session's songs and those on record. A saved list
   // or a search list counts only its own round. Cached on both sets so a render does not rebuild it.
@@ -341,9 +352,7 @@ export function App() {
   const [albumPlaying, setAlbumPlaying] = useState(false);
   // MOOD-SHUFFLE-001: how well each song fits the mood; shuffle's next pick is weighted by it.
   const [moodFitState, setMoodFitState] = useState<{ fit: Map<string, number>; confidence: number } | null>(null);
-  const moodBefore = useRef<Map<string, number>>(new Map());
   const [moodTrigger, setMoodTrigger] = useState(0);
-  const [moodPulse, setMoodPulse] = useState<{ tick: number; leading: string[]; moved: string[]; at: number } | null>(null);
   const nudgeMood = () => setMoodTrigger((n) => n + 1);
   // JPLAY-BRAND-001: the listening mood's leading genres, for the logo's colour.
   const [moodLead, setMoodLead] = useState<MoodLead | null>(null);
@@ -481,7 +490,7 @@ export function App() {
   const expired = expiredKeysOf(queueAudio);
   // A revision for an ordinary progress event must not recreate the prefetch list: update() emits
   // another progress event, which would otherwise form a render/update loop.
-  const expiredSignature = [...expired].sort().join('\0');
+  const expiredSignature = useSyncExternalStore(subscribeQueue, () => [...expiredKeysOf(queueAudio)].sort().join('\0'));
   const visibleSeeds = useMemo(() => seeds.filter(t => !expired.has(t.key)), [seeds, expiredSignature]);
   const items = useMemo(() => dropExpired((result?.items ?? []).filter((x) => !hidden.has(x.track.key)), expired), [result, hidden, expiredSignature]);
 
@@ -489,7 +498,7 @@ export function App() {
     setResult((prev) => {
       const prevKeys = (prev?.items ?? []).map((x) => x.track.key);
       setFocusKey((f) => keepFocus(prevKeys, f, r.items.map((x) => x.track.key)));
-      return r;
+      return prev && !prev.sample && !r.sample ? { ...r, items: restoreOrder(r.items, prevKeys) } : r;
     });
   }, []);
 
@@ -511,7 +520,7 @@ export function App() {
           if (s.error) setRunErr(s.error);
           break;
         }
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        await new Promise((r) => setTimeout(r, !s.result && s.elapsed_ms < 2500 ? 200 : POLL_MS));
       }
     },
     [applyResult],
@@ -808,7 +817,7 @@ export function App() {
   // Passive restore/adoption does not call this helper and must remain paused.
   const resumeChosenNative = (key: string) => {
     const st = engineAvailable() ? engineState() : null;
-    if (st?.id === key && !st.playWhenReady) engineSend({ op: 'play' });
+    if (st?.id === key && (st.ended || !st.playWhenReady)) engineSend({ op: 'play' });
   };
   /**
    * DL-FAST-002: the song the listener just chose goes to the front of the queue cache.
@@ -825,7 +834,10 @@ export function App() {
   const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
-    prioritisePress(it.track);
+    // A transport press should not wait for React to render every visible row.
+    // Only start a known local file here. Unknown links use the player's normal lookup.
+    const sent = startHeld(it.track);
+    if (!sent) prioritisePress(it.track);
     resumeChosenNative(it.track.key);
     startTokenRef.current++;
     cancelFiniteFor(it.track.key);
@@ -845,12 +857,12 @@ export function App() {
     if (o?.at !== undefined) historyPosRef.current = o.at;
     else if (!o?.back && !o?.forward) pushHistory(it.track.key);
     if (!o?.back && !o?.forward) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
-    setPlaying({ track: it.track, playback: it.playback });
+    setPlaying({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
     setFocusKey(it.track.key);
   };
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
   const queueWriteRef = useRef<Promise<void>>(Promise.resolve());
-  /** ONE-QUEUE-001: Play takes the head; successive + presses follow the current song in tap order. */
+  /** ONE-QUEUE-001: Play keeps existing positions and appends new songs; successive + presses follow the current song in tap order. */
   const addToDiscoverQueue = (t: Track, placement: 'play' | 'next' = 'next') => {
     const row = result?.items.find((x) => x.track.key === t.key) ?? addedRow(t);
     const current = playing?.track.key ?? null;
@@ -859,11 +871,12 @@ export function App() {
     queueAddTailRef.current = placement === 'next' ? { current, last: t.key } : null;
     setResult((prev) => {
       if (!prev) return prev;
-      const next = insertAfter(prev.items, row, after);
+      if (placement === 'play' && prev.items.some(x => x.track.key === t.key)) return prev;
+      const next = insertAfter(prev.items, row, placement === 'play' ? prev.items.at(-1)?.track.key ?? null : after);
       return { ...prev, items: next, count: next.length };
     });
     // The engine stores one queue snapshot per write. Concurrent requests could persist out of tap order.
-    const write = queueWriteRef.current.then(() => api.queueAdd(row, after));
+    const write = queueWriteRef.current.then(() => placement === 'play' ? api.queueAdd(row, null, 'append') : api.queueAdd(row, after));
     queueWriteRef.current = write.then(() => undefined, () => undefined);
     return write.then(
       (saved) => { setResult((prev) => prev ?? saved); return true; },
@@ -880,36 +893,32 @@ export function App() {
       },
     );
   };
-  const restoreListForPlayRef = useRef<Promise<void> | null>(null);
-  useEffect(() => { if (!queueList) restoreListForPlayRef.current = null; }, [queueList]);
-  /** A search/artist/All saved pick leaves a playlist-backed queue before joining Discover. */
+  // Only the explicit Restore control may replace a playlist-backed queue.
   const addPlayedSong = (t: Track) => {
-    if (queueList && canRestore && !restoreListForPlayRef.current) {
-      restoreListForPlayRef.current = queueWriteRef.current.then(() => api.restoreQueue()).then(async (restored) => {
-        const previous = await api.last().catch(() => null);
-        setSeeds(restored.seeds);
-        setQueueList(null);
-        setCanRestore(false);
-        setResult(previous);
-      });
-    }
-    if (restoreListForPlayRef.current) {
-      void restoreListForPlayRef.current.then(
-        () => { void addToDiscoverQueue(t, 'play'); },
-        (e: Error) => { restoreListForPlayRef.current = null; flash(`Could not return to Discover: ${e.message}`); },
-      );
-    } else void addToDiscoverQueue(t, 'play');
+    if (visibleSeeds.some(seed => seed.key === t.key)) return;
+    void addToDiscoverQueue(t, 'play');
+  };
+  // A rapid A → B → A can arrive before the bridge reports B. Always send the
+  // new selection in order, even when the last native snapshot still says A.
+  const startHeld = (t: Track) => {
+    const link = String(t.provider) === 'imported' && t.url?.startsWith('imported:')
+      ? t.url : queueAudio.readyUrl?.(t);
+    markPlay(t.key, Boolean(link) || queueAudio.isReady(t));
+    if (!link || !engineAvailable() || playing?.track.key === t.key) return false;
+    const song = engineSong(t, true, link);
+    return Boolean(song.source && engineSend({ op: 'load', song, positionMs: 0, play: true, rev: engineRev() }));
   };
   const previewTrack = (t: Track) => {
     if (t.provider === 'radio' && t.radio_station) { tune(t.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => previewTrack(t)); return; }
     resumeChosenNative(t.key);
     countSong(t.key);
-    startTokenRef.current++; cancelFiniteFor(t.key); setPlaying({ track: t, playback: playbackOfTrack(t) });
+    startTokenRef.current++; cancelFiniteFor(t.key);
+    const sent = startHeld(t);
+    setPlaying({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
   };
   const playDiscoverTrack = (t: Track) => {
-    // A visible starting song may not be in the persisted result yet; Play must put it there too.
-    if (!queueList && !result?.items.some((x) => x.track.key === t.key)) addPlayedSong(t);
+    // Starting songs already belong to queuePlayRows. Re-adding one moves its row.
     playingListRef.current = null;
     setAlbumPlaying(false);
     enterPlayingContext(null);
@@ -980,15 +989,7 @@ export function App() {
   };
   const playAll = (list: Track[]) => startList(list, (t) => playFromSearch(t, list));
   const playAlbum = (list: Track[]) => startList(list, (t) => playFromSearch(t, list, { album: true }));
-  /**
-   * ONE-QUEUE-002 (owner, 2026-12-08): "When I play a song from search or a single from artist page it should go to
-   * the top of the discover now playing queue, right now that doesn't happen."
-   *
-   * A release page keeps its own order -- and so stays out of the Discover queue -- only when it really is a record
-   * with a running order. A single is one song: the artist page's Singles shelf says so ([AlbumTarget.single]), and a
-   * release that turns out to hold one track says so by itself, whichever shelf it came from. Playing either is
-   * playing a song, so it joins the top of the one queue exactly like a search pick.
-   */
+  // A full album keeps its own track order. Singles join the queue like any search pick.
   const keepsOwnOrder = (target: AlbumTarget | ArtistTarget, list: Track[] | null | undefined): boolean => {
     if ('single' in target && target.single) return false;
     return (list?.length ?? 0) > 1;
@@ -997,10 +998,11 @@ export function App() {
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
   const queueRows = useMemo(() => {
-    if (!queueList) return items;
+    const rows = shuffle && playOrder.length ? restoreOrder(items, playOrder) : items;
+    if (!queueList) return rows;
     const own = new Set(visibleSeeds.map((t) => t.key));
-    return [...playbackRows(visibleSeeds), ...items.filter((x) => !own.has(x.track.key))];
-  }, [queueList, items, visibleSeeds]);
+    return [...playbackRows(visibleSeeds), ...rows.filter((x) => !own.has(x.track.key))];
+  }, [queueList, items, visibleSeeds, shuffle, playOrder]);
   // QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear
   // button". What that Play starts: the queue's rows, or the starting songs before any are found (shuffle: a downloaded one).
   // The list shows the starting songs that are not among the found ones first (Results' seedRows), so Play starts there,
@@ -1019,7 +1021,7 @@ export function App() {
     });
   };
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
-  const activeItems = useMemo(() => contextRows(playingContext, { queueRows, search: searchList, saved, lists }), [queueRows, playingContext, searchList, saved, lists]);
+  const activeItems = useMemo(() => contextRows(playingContext, { queueRows: queuePlayRows, search: searchList, saved, lists }), [queuePlayRows, playingContext, searchList, saved, lists]);
   // JPLAY-BRAND-001: the logo takes the listening mood's colour (else the song playing's).
   const ownPlayingChars = activeItems.find((x) => x.track.key === playing?.track.key)?.characteristics ?? playing?.track.characteristics ?? null;
   // A song played from search results carries no genres: ask the engine (as the rows' bubbles do).
@@ -1046,21 +1048,13 @@ export function App() {
   const logoTint = moodTint(moodLead, playingChars);
   const playingKey = playing?.track.key ?? null;
   /**
-   * MOOD-QUEUE-001 (owner, 2026-11-19): the now playing queue follows the listening mood. It never
+   * MOOD-QUEUE-001 (owner, 2026-11-19): mood influences discovery and shuffle without moving rows. It never
    * applies to an album or saved list played in order (only with shuffle on), nor to search results.
    */
   const moodOn = settings?.mood_queue !== false && !result?.sample;
   const moodQueueScope = moodOn && playingContext === null && (!queueList || shuffle);
   const moodListScope = moodOn && playingContext !== null && playingContext !== SEARCH_CONTEXT && shuffle;
   /** A re-rank answer keeps the songs the mood had placed where they were until the mood answers again. */
-  const keepMood = (xs: RecItem[]): RecItem[] => {
-    if (discoverShuffleRef.current) return arrangeShuffle(xs, { playingKey, heard: heardNow(), order: shuffleOrderRef.current, reshuffle: false, rand: Math.random, hidden, recentArtists: artistRunRef.current }).items;
-    if (!moodQueueScope || !moodOrderRef.current.length) return xs;
-    const movable = new Set(moodMovable(xs, { currentKey: playingKey, played: playedRef.current, hidden }).map((x) => x.track.key));
-    return placeMood(xs, moodOrderRef.current.filter((k) => movable.has(k)));
-  };
-  // WP6 (M2, D2): when the song playing started, so the mood can ramp it over its first 45 s; re-ask the mood at 45 s.
-  // Wall-clock since the song started (a pause counts too): an approximation of the seconds heard.
   const moodSongStart = useRef(Date.now());
   useEffect(() => {
     moodSongStart.current = Date.now();
@@ -1093,34 +1087,17 @@ export function App() {
           if (plan.fit) setMoodFitState({ fit: new Map(Object.entries(plan.fit)), confidence: plan.confidence ?? 0 });
           if (!moodQueueScope || discoverShuffleRef.current) return;
           moodOrderRef.current = plan.order;
-          if (!plan.changed) return;
-          moodBefore.current = captureRows(document);
-          setResult((prev) => (prev && !prev.sample ? { ...prev, items: pinNext(placeMood(prev.items, plan.order), playingKey, nextKeyRef.current) } : prev));
-          // The note (and the move animation) only when the mood itself moved rows; a run-cap-only change stays silent.
-          if (plan.mood) setMoodPulse((p) => ({ tick: (p?.tick ?? 0) + 1, leading: plan.leading, moved: plan.moved, at: Date.now() }));
         }, () => undefined);
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moodTrigger, playingKey, moodQueueScope, moodListScope, settings?.adventurous]);
   // The moved rows slide from their old places (FLIP); with reduced motion they are only marked.
-  useLayoutEffect(() => {
-    if (!moodPulse) return;
-    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    playMoodMove(document, moodBefore.current, new Set(moodPulse.moved.map(rowId)), reduced);
-  }, [moodPulse?.tick]);
-  const [moodNoteOn, setMoodNoteOn] = useState(false);
-  useEffect(() => {
-    if (!moodPulse) return;
-    setMoodNoteOn(true);
-    const t = window.setTimeout(() => setMoodNoteOn(false), 4500);
-    return () => window.clearTimeout(t);
-  }, [moodPulse?.tick]);
   const playingLiked = Boolean(playingKey && flags[playingKey]?.like);
   const playingDisliked = Boolean(playingKey && flags[playingKey]?.dislike);
   const inQueue = playingKey != null && activeItems.some((x) => x.track.key === playingKey);
   const ready = readyFilter(queueAudio, downloadsAvailable());
-  const readySignature = useMemo(() => ready ? activeItems.filter(x => ready(x.track)).map(x => x.track.key).join('\0') : '', [activeItems, cacheRevision]);
+  const readySignature = useSyncExternalStore(subscribeQueue, () => ready ? activeItems.filter(x => ready(x.track)).map(x => x.track.key).join('\0') : '');
   // SEARCH-QUEUE-001: sequential search Next may fetch its selected full song. Shuffle, however,
   // must obey local readiness even in a search list (SHUFFLE-ROUND-001).
   // PLAY-IN-ORDER-001 (owner, 2026-12-05): in order, the next and previous songs are the list's own, even while their
@@ -1139,7 +1116,7 @@ export function App() {
   const laterReady = stepReady && shuffle ? orderReady : undefined;
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
-  // SHUFFLE-ORDER-001: in the Discover queue the shuffled order is in the list itself, and playback walks it.
+  // SHUFFLE-ORDER-001: in the Discover queue playback walks a separate shuffle order.
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   discoverShuffleRef.current = discoverShuffle;
   // ARTIST-RUN-001 (owner, 2026-11-24): the Discover queue's shuffle never plays one artist more than four times in a row
@@ -1244,7 +1221,7 @@ export function App() {
     if (!owed) return;
     if (owed !== playingKey) { owedNextRef.current = null; return; }
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
-  }, [activeItems, playingKey, cacheRevision]);
+  }, [activeItems, playingKey, readySignature]);
   const toggleShuffle = () =>
     setShuffle((s) => {
       const on = !s;
@@ -1263,39 +1240,20 @@ export function App() {
   // The first entry is the song that WILL play next — the player cues, downloads and blends into
   // it (SHUFFLE-NEXT-001). Shuffled, that is the committed pick; the rest are the songs still to come.
   const nextKey = nextStep && !nextStep.wrapped ? nextStep.item.track.key : null;
-  nextKeyRef.current = nextKey;
-  // QUEUE-NEXT-001 (owner, 2026-11-20): the Discover queue shows the song the player will play next directly after
-  // the song playing (a shuffle or mood pick, or the next song that is ready), so the two never disagree.
-  useEffect(() => {
-    if (playingContext !== null || discoverShuffle) return;
-    setResult((prev) => {
-      if (!prev || prev.sample) return prev;
-      const pinned = pinNext(prev.items, playingKey, nextKey);
-      return pinned === prev.items ? prev : { ...prev, items: pinned };
-    });
-  }, [nextKey, playingKey, result?.items, playingContext]);
-  // SHUFFLE-ORDER-001 (owner, 2026-11-20): with shuffle on, the Discover queue shows the real play order: songs heard
-  // this round, the song playing, then the songs to come in the shuffled order playback will walk. Shuffle off puts
-  // the list back in its own order.
+
+  // Keep the shuffle deal private to playback and preloading.
   useEffect(() => {
     if (!result || result.sample) return;
-    // SHUFFLE-CONTEXT-001 (owner, 2026-11-30): only the shuffle button being OFF puts the queue back in its own order.
-    // Playing a song from a saved list, an album or a search leaves `discoverShuffle` false while shuffle is still on,
-    // and treating that as shuffle-off re-ordered the whole Discover queue and dropped the kept deal, so coming back to
-    // Discover dealt a new order. While shuffle is on and the listener plays elsewhere the queue is frozen: no restore,
-    // no re-deal, nothing forgotten.
+    // Preserve the current deal while browsing another list.
     if (!shuffle) {
-      if (unshuffledRef.current) {
-        const back = restoreOrder(result.items, unshuffledRef.current);
-        unshuffledRef.current = null; shuffleOrderRef.current = []; shuffleEpochDone.current = -1; shuffleDealtFitRef.current = null;
-        // WP5 (plan step 4): shuffle off drops the kept order; turning it on again deals a new one.
+      if (shuffleSeedRef.current !== null) {
+        shuffleOrderRef.current = []; shuffleEpochDone.current = -1; shuffleDealtFitRef.current = null;
         shuffleSeedRef.current = null; forgetOrder();
-        setResult((prev) => (prev && prev.items === result.items ? { ...prev, items: back } : prev));
+        setPlayOrder([]);
       }
       return;
     }
     if (!discoverShuffle) return;
-    if (!unshuffledRef.current) unshuffledRef.current = result.items.map((x) => x.track.key);
     let reshuffle = shuffleEpochDone.current !== shuffleEpoch;
     // WP5 (plan step 4): a restart takes up the order kept on this device for this round again, while at least 60% of
     // its keys are still in the queue (keptOrder). Below that the queue has moved on under it, and this round deals.
@@ -1316,7 +1274,8 @@ export function App() {
     // WP5 (plan step 4): keep the order shown (with its round and its seed) for the next start.
     keepOrder({ order: r.order, epoch: shuffleEpoch, seed });
     if (activeNow(fit)) activeSignalRef.current = null;
-    if (r.items !== result.items) setResult((prev) => (prev && prev.items === result.items ? { ...prev, items: r.items } : prev));
+    const keys = r.items.map(x => x.track.key);
+    setPlayOrder(prev => prev.length === keys.length && prev.every((key, i) => key === keys[i]) ? prev : keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shuffle, discoverShuffle, result?.items, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
   /**
@@ -1706,8 +1665,11 @@ export function App() {
       })),
     );
     // NATIVE-COLD-STATE-001: their original Tracks too, so a cold car start acquires these exact songs.
+  }, [activeItems, lists, listsKnown, saved, readySignature, discoverShuffle, discoverShuffle ? heardOnRecord : null, discoverShuffle ? playingKey : null]);
+  useEffect(() => {
+    if (!mediaNativeAvailable()) return;
     pushMediaTracks([...activeItems.map((x) => x.track), ...lists.flatMap((l) => savedTracks(saved, lists, l.id))]);
-  }, [activeItems, lists, listsKnown, saved, readySignature, discoverShuffle, heardOnRecord, playingKey]);
+  }, [activeItems, lists, saved]);
 
   // A skip or a full listen is recorded, then the songs still to come are ranked again with it.
   // Only the newest answer is applied, so two quick skips cannot show the older order.
@@ -1719,7 +1681,6 @@ export function App() {
     const sample = Boolean(result?.sample);
     // SHUFFLE-ONCE-001: heard now is heard for good, whichever list it was heard from.
     if ((kind === 'complete' || kind === 'skip' || kind === 'partial') && !heardOnRecord.has(t.key)) setHeardOnRecord((h) => new Set(h).add(t.key));
-    const seq = ++rerankSeq.current;
     const eventId = `${kind}:${t.key.slice(0, 40)}:${meta.instance}`.slice(0, 80);
     void api
       .feedback(kind, t, {
@@ -1733,25 +1694,10 @@ export function App() {
       })
       .then(() => {
         // Learning shows even with no queue to re-rank: the Your sound card reads the same taste.
-        if (sample || !result) void refreshTaste();
-        // QUEUE-DATA-FLOW-001: a re-rank that fails must not cost the queue its top-up further down this chain.
-        return sample || !result ? null : api.rerank([...playedRef.current]).catch(() => null);
-      })
-      .then((r) => {
+        void refreshTaste();
         nudgeMood();
-        if (!r || seq !== rerankSeq.current) return;
-        setTaste(r.taste);
-        setResult((prev) => {
-          if (!prev || prev.sample) return prev;
-          const merged = keepMood(mergeRerank(prev.items, r.items, playedRef.current, { keepPositions: true }));
-          setFocusKey((f) => keepFocus(prev.items.map((x) => x.track.key), f, merged.map((x) => x.track.key)));
-          return { ...prev, items: merged, count: merged.length };
-        });
       })
       .then(() => {
-        // Listening is the other way to discover. The engine decides whether the list is actually
-        // running low and answers job:null otherwise, so a finished song usually costs nothing.
-        // QUEUE-KEEP-DISCOVER-001: a skipped song counts too, so skipping through the queue still keeps it growing.
         if (sample || !result || customActive.current || discoveryStarting.current || similarRef.current || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
         return api
           // When the song was started from a saved list, the engine applies that list's stricter
@@ -1909,31 +1855,22 @@ export function App() {
         if (cachedAt) void dl.evict(cachedAt).catch(() => undefined);
       }
       if (result?.sample) return;
-      const seq = ++rerankSeq.current;
       // MOOD-QUEUE-001: a star or a dislike re-plans the songs to come for the mood.
       // WP5 (S8): and is an active signal, so that next mood answer re-deals the shuffled tail.
       if (kind === 'like' || kind === 'dislike') activeSignalRef.current = { fit: moodFitState?.fit ?? null };
       nudgeMood();
+      const seq = ++rerankSeq.current;
       await refreshTaste();
       if (!result) return;
-      // Protect playback/history and owner-added entries, but apply the learned order to upcoming
-      // recommendations now. Disliked songs are excluded by the engine, not just painted red.
+      // Explicit feedback can update explanations, but never moves an existing row.
       try {
         const r = await api.rerank([...playedRef.current]);
         if (seq !== rerankSeq.current) return;
         setTaste(r.taste);
-        setResult(prev => {
-          if (!prev || prev.sample) return prev;
-          const protectedKeys = new Set(playedRef.current);
-          if (playing) protectedKeys.add(playing.track.key);
-          const merged = keepMood(mergeRerank(prev.items, r.items, protectedKeys, { keepPositions: true }));
-          setFocusKey(f => keepFocus(prev.items.map(x => x.track.key), f, merged.map(x => x.track.key)));
-          return { ...prev, items: merged, count: merged.length };
+        setResult(prev => !prev || prev.sample ? prev : {
+          ...prev, items: mergeRerank(prev.items, r.items, playedRef.current, { keepPositions: true }),
         });
-      } catch {
-        // A manually added queue can have no discovery pool yet. The judgement and colour update
-        // still succeeded and will inform the next discovery run.
-      }
+      } catch { /* feedback was saved even if the ranking pool expired */ }
     } finally {
       feedbackPending.current.delete(k);
     }
@@ -2117,7 +2054,7 @@ export function App() {
         )}
 
         {albumOpen && top.page.kind === 'artist' && (
-          <ArtistView
+          <Suspense fallback={viewLoading}><ArtistView
             key={`${pages.length}:${artistTargetKey(top.page.target)}`}
             target={top.page.target}
             onBack={closeAlbum}
@@ -2136,10 +2073,10 @@ export function App() {
             addLabel={addLabel}
             addedKeys={addedKeys}
             playingKey={playingKey}
-          />
+          /></Suspense>
         )}
         {albumOpen && top.page.kind === 'album' && (
-          <AlbumView
+          <Suspense fallback={viewLoading}><AlbumView
             key={`${pages.length}:${albumTargetKey(top.page.target)}`}
             target={top.page.target}
             onOpenArtist={openArtist}
@@ -2157,7 +2094,7 @@ export function App() {
             addLabel={addLabel}
             addedKeys={addedKeys}
             playingKey={playingKey}
-          />
+          /></Suspense>
         )}
 
         {tab === 'discover' && (
@@ -2243,11 +2180,11 @@ export function App() {
                   <p className="go__hint go__level" aria-live="polite">{[adventureLabel(adventurous), popularityLabel(popularity), newnessLabel(newness)].filter(Boolean).join(' · ')}</p>
                 </div>
               </div>
-              <MoodPanel
+              <Suspense fallback={viewLoading}><MoodPanel
                 state={moodSet ? { ...moodSet, following: settings ? settings.mood_queue !== false : moodSet.following } : null}
                 onPatch={patchMood}
                 onTurnOn={() => { void patchSettings({ mood_queue: true }); }}
-              />
+              /></Suspense>
               <div className="go__row">
                 {/* DISCOVER-TIDY-001 (owner): one row, Find my next favorite 75% and Customize discovery 25% as an icon. */}
                 <div className="go__pair">
@@ -2293,7 +2230,7 @@ export function App() {
                 {customStatus.running && !customOpen && (
                   <button className="push push--big" type="button" onClick={stopCustom}>Stop</button>
                 )}
-                <CustomDiscovery
+                {customOpen && <Suspense fallback={viewLoading}><CustomDiscovery
                   open={customOpen}
                   onClose={() => setCustomOpen(false)}
                   defaults={customDefaults}
@@ -2301,7 +2238,7 @@ export function App() {
                   onRun={(c) => void runCustom(c)}
                   blocked={startingDiscovery || similarBusy}
                   onStop={stopCustom}
-                />
+                /></Suspense>}
                 {settings?.sample_mode && (
                   <button className="linkbtn go__sample" type="button" onClick={loadSample}>
                     Show sample data
@@ -2315,7 +2252,7 @@ export function App() {
               <SoundCard
                 key={queueList.id}
                 taste={shownMix?.taste ?? null}
-                listening={Boolean(playing) && activeItems === queueRows}
+                listening={Boolean(playing) && activeItems === queuePlayRows}
                 title={`Sound of “${queueList.name}”`}
                 label="This list's mix"
                 historyKey={`airwave.sound.list.${queueList.id}`}
@@ -2412,12 +2349,6 @@ export function App() {
                       It is reported in Settings, next to the other runtime checks. */}
                   {items.length || visibleSeeds.length ? (
                     <>
-                    {moodPulse && moodNoteOn && (
-                      <p className="mood-note" role="status" aria-label={`Queue re-arranged for your mood${moodPulse.leading.length ? `: ${moodPulse.leading.join(', ')}` : ''}`} key={moodPulse.tick}>
-                        <span className="mood-note__icon" aria-hidden="true"><Glyph name="shuffle" size={14} /></span>
-                        <span>Queue re-arranged for your mood{moodPulse.leading.length ? `: ${moodPulse.leading.join(' · ')}` : ''}</span>
-                      </p>
-                    )}
                     <Results plays={plays}
                       seeds={visibleSeeds}
                       onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
@@ -2505,11 +2436,11 @@ export function App() {
           </div>
         )}
 
-        {tab === 'radio' && <div className="tabpane" hidden={albumOpen}><Radio onTune={tune} onOpenArtist={openArtist} onPlaySong={playFromRadio} /></div>}
+        {tab === 'radio' && <div className="tabpane" hidden={albumOpen}><Suspense fallback={viewLoading}><Radio onTune={tune} onOpenArtist={openArtist} onPlaySong={playFromRadio} /></Suspense></div>}
 
         {tab === 'saved' && (
           <div className="tabpane" hidden={albumOpen}>
-          <SavedView
+          <Suspense fallback={viewLoading}><SavedView
             saved={saved}
             lists={lists}
             onLists={setLists}
@@ -2527,15 +2458,15 @@ export function App() {
             // ROW-UNIFY-001: Find similar on a saved song adds to the Discover queue; the outcome shows on the card.
             onSimilar={(t) => void findSimilar(t)}
             similarBusy={similarBusy}
-          />
+          /></Suspense>
           </div>
         )}
 
-        {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><ProfileView onOpenArtist={openArtist} /></div>}
+        {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense></div>}
 
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>
-          <SettingsView
+          <Suspense fallback={viewLoading}><SettingsView
             key={settingsEpoch}
             beforeExport={() => settingWrites.current}
             settings={settings}
@@ -2589,6 +2520,7 @@ export function App() {
                   // A shell that cannot clear its cache must not strand the rest of the reset.
                 }
                 // YT-COOKIES-001: back to how it shipped includes no saved YouTube sign-in.
+                await listeningHistory(true).catch(() => undefined);
                 if (downloadsAvailable()) await dl.ytCookiesClear().catch(() => undefined);
                 setSettings(await api.settings());
                 flash(songs > 0
@@ -2596,7 +2528,7 @@ export function App() {
                   : 'Reset to defaults. Your now playing queue, starting songs, feedback and settings are cleared.');
               }).catch((e: Error) => flash(`Reset failed: ${e.message}`))
             }
-          />
+          /></Suspense>
           </div>
         )}
         </CardCacheContext.Provider>

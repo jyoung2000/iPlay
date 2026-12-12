@@ -226,3 +226,20 @@ test('an expired link is asked for afresh; a refused link is a 404 the page fall
   assert.equal(calls.length, 2);
   assert.equal((await s.serve(req(), 'https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl')).status, 404);
 });
+
+test('a matching download supplies a checked stream, with a fallback for segmented media', async () => {
+  const calls = [];
+  const streams = createStreams({ toolsDir: '.', spawnImpl: fakeSpawn(PRINTED, 0, calls), now: () => 1000 });
+  const offer = streams.downloading(YT);
+  const play = streams.resolve(YT);
+  offer(PRINTED);
+  assert.deepEqual(await play, parseStream(PRINTED));
+  assert.deepEqual(await streams.resolve(YT), parseStream(PRINTED));
+  assert.equal(calls.length, 0);
+  const other = 'https://music.youtube.com/watch?v=dQw4w9WgXcQ';
+  const end = streams.downloading(other);
+  const fallback = streams.resolve(other);
+  end('{"protocol":"m3u8_native"}');
+  assert.deepEqual(await fallback, parseStream(PRINTED));
+  assert.equal(calls.length, 1);
+});

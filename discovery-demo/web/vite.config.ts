@@ -8,6 +8,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { buildSubColors } from './src/engine/genre-palette.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const aqua = (p: string) => fileURLToPath(new URL(`../../packages/aqua-ui/src/${p}`, import.meta.url));
@@ -17,6 +18,7 @@ export default defineConfig({
   root: here,
   base: '/',
   plugins: [react()],
+  define: { __JPLAY_SUB_COLORS__: JSON.stringify([...buildSubColors()]) },
   resolve: {
     alias: {
       // Stylesheet and sub-path entries before anything shorter: string aliases match by prefix.
@@ -34,6 +36,11 @@ export default defineConfig({
     chunkSizeWarningLimit: 600,
     // CAR-CATALOG-SERVICE-001: car.html is the Android service's catalogue engine page.
     rollupOptions: {
+      // START-FAST-003: cache React independently of view and catalogue updates.
+      output: { manualChunks(id) {
+        if (/[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) return 'react';
+        return undefined;
+      } },
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         car: fileURLToPath(new URL('./car.html', import.meta.url)),

@@ -6,7 +6,7 @@
 // pushed behind every song that had never been tried. On a long queue that is a permanent demotion — the song waits
 // behind hundreds of fresh ones and never catches up, which is exactly a song "skipping" its preload.
 //
-// A retry must hold its place in the queue. Its own backoff (0 s once, then 2.5 s, 5 s, 15 s, 30 s) spaces its attempts.
+// A retry must hold its place in the queue. Its own backoff (one immediate hiccup retry, then 5 s, 30 s, 2 min, 5 min) spaces its attempts.
 // The owner's 590-song queue is now tested under "All songs" (Settings → Preload target): the default is 100, not all.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QueuePreloader } from './queue-preload';
@@ -120,5 +120,55 @@ it('a song the listener pressed still jumps the queue, because they asked for it
   // The queue then resumes from its own beginning, not from the pressed song.
   r.finish('url:t4'); await tick();
   expect(r.started.at(-1)).toBe('url:t1');
+  r.loader.dispose();
+});
+
+// PRELOAD-FAIR-001: measure actual dispatch with a deterministic clock, including retry time.
+it.each([1, 2])('makes progress behind unavailable tracks with %i slots', async (parallel) => {
+  const start = Date.now();
+  const finished: number[] = [];
+  const states = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  const loader = new QueuePreloader({
+    resolve: async (t) => {
+      if (Number(t.key.slice(1)) >= 6) return t.key;
+      await new Promise(resolve => setTimeout(resolve, 15_000));
+      return null;
+    },
+    configure: async () => undefined,
+    library: {
+      error: () => null,
+      status: u => states.get(u) ?? 'unknown',
+      subscribe: f => { listeners.add(f); return () => { listeners.delete(f); }; },
+      ensure: async u => {
+        states.set(u, 'running');
+        setTimeout(() => {
+          finished.push(Date.now() - start);
+          states.set(u, 'ready');
+          listeners.forEach(f => f());
+        }, 5000);
+      },
+    },
+  });
+  await loader.limits({ parallel });
+  loader.update(tracks(14));
+  await vi.advanceTimersByTimeAsync(210_000);
+  loader.dispose();
+  console.info('preload ready ms', parallel, finished);
+  expect(finished[0] ?? Infinity).toBeLessThanOrEqual(parallel === 2 ? 75_000 : 200_000);
+  if (parallel === 2) expect(finished[7] ?? Infinity).toBeLessThanOrEqual(120_000);
+});
+
+it('allows a third try while fresh tracks are still waiting', async () => {
+  const r = rig();
+  await r.loader.limits({ parallel: 1 });
+  r.loader.update(tracks(12));
+  await tick();
+  r.fail('url:t0', 'temporary network error'); await tick();
+  r.fail('url:t0', 'temporary network error'); await tick();
+  expect(r.started.at(-1)).toBe('url:t1');
+  await vi.advanceTimersByTimeAsync(5100);
+  r.finish('url:t1'); await tick();
+  expect(r.started.at(-1)).toBe('url:t0');
   r.loader.dispose();
 });

@@ -151,6 +151,25 @@ class AudioEngine(
 
   /** Make [source] the current song and (re)start from [startFrame]. Cancels any blend. */
   fun load(key: String, source: PcmSource, startFrame: Long = 0, play: Boolean = true) = post {
+    install(key, source, startFrame, play)
+  }
+
+  /** Manual Next can reuse the spare deck. Ownership never leaves the audio thread. */
+  fun playPrepared(key: String, play: Boolean, accepted: (Boolean) -> Unit) = post {
+    val spare = decks.getValue(other)
+    val source = spare.given
+    if (next != NextState.READY || spare.key != key || source == null || source !== spare.source ||
+        source.error != null || source.ended) {
+      accepted(false)
+      return@post
+    }
+    spare.source = null
+    spare.given = null
+    install(key, source, 0, play)
+    accepted(true)
+  }
+
+  private fun install(key: String, source: PcmSource, startFrame: Long, play: Boolean) {
     cancelBlend()
     val deck = decks.getValue(active)
     if (deck.given !== source) deck.source?.close()

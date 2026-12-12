@@ -11,6 +11,7 @@ import { cleanup, render, waitFor } from '@testing-library/react';
 import type { Track } from './api';
 import { RowPlayButton } from './RowPlay';
 import { useCardCache } from './useCardCache';
+import { useSongCard } from './card-cache-context';
 import { localLibrary } from './engine/local-audio';
 import { readySources } from './engine/ready-source';
 import { SwitchingQueue } from './engine/queue-audio';
@@ -33,7 +34,7 @@ const fresh = trackOf(KEY2, 'Fresh song');
 
 function Row({ t = track }: { t?: Track }) {
   const cache = useCardCache([t], new Set());
-  return <RowPlayButton track={t} cache={cache(t.key)} onPlay={() => undefined} />;
+  return <RowPlayButton track={t} cache={useSongCard(t.key, cache)} onPlay={() => undefined} />;
 }
 const play = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('button.playbtn')!;
 

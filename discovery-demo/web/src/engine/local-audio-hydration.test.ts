@@ -107,7 +107,7 @@ it('publishes restored-list readiness through QueuePreloader and still detects e
   let held = true;
   const local = vi.fn(async (url: string) => ({ file: held ? { name: url, bytes: 1 } : null, running: false }));
   const start = vi.fn();
-  const localBatch = vi.fn(async (urls: string[]) => answer(urls));
+  const localBatch = vi.fn(async (urls: string[]) => held ? answer(urls) : { items: Object.fromEntries(urls.map(u => [u, { cached: false, kept: false }])) });
   const library = freshLibrary({ local, start, localBatch });
   const loader = new QueuePreloader({ library, known: t => t.key, resolve: async t => t.key, configure: async () => {} });
   const tracks = Array.from({ length: 747 }, (_, i) => ({ key: `song:${i}` })) as Track[];
@@ -116,9 +116,10 @@ it('publishes restored-list readiness through QueuePreloader and still detects e
   expect(loader.snapshotFor(tracks)).toMatchObject({ total: 747, ready: 287 });
   held = false;
   await vi.advanceTimersByTimeAsync(POLL_MS);
-  expect(local).toHaveBeenCalledTimes(12);
+  expect(local).not.toHaveBeenCalled();
+  expect(localBatch.mock.calls.at(-1)?.[0]).toHaveLength(12);
   expect(loader.snapshotFor(tracks)).toMatchObject({ total: 747, ready: 275 });
-  expect(localBatch).toHaveBeenCalledTimes(8);
+  expect(localBatch).toHaveBeenCalledTimes(9);
   expect(start).not.toHaveBeenCalled();
   loader.dispose();
 });

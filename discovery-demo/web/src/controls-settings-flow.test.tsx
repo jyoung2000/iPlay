@@ -81,7 +81,7 @@ describe('settings and discovery actions use one current state',()=>{
  it('honors Stop during Customize startup and does not leave Find my next favorite disabled',async()=>{
  localStorage.setItem(CUSTOM_KEY,JSON.stringify({artists:[],genres:['trap'],count:11,adventurous:.4,era:0,artistSources:{}}));await mount();
  let finish!:(value:any)=>void;vi.mocked(api.discoverCustom).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
- fireEvent.click(screen.getByRole('button',{name:'Customize discovery'}));fireEvent.click(screen.getByRole('button',{name:'Find 11 songs'}));
+ fireEvent.click(screen.getByRole('button',{name:'Customize discovery'}));fireEvent.click(await screen.findByRole('button',{name:'Find 11 songs'}));
  await waitFor(()=>expect(api.discoverCustom).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'Stop'}));
  await act(async()=>{finish({job:'late-id'});});await waitFor(()=>expect(api.cancelJob).toHaveBeenCalledWith('late-id'));
  await screen.findByText('Stopped. Nothing was added.');fireEvent.click(screen.getByRole('button',{name:'Close custom discovery'}));expect((screen.getByRole('button',{name:'Find new music'}) as HTMLButtonElement).disabled).toBe(false);
@@ -101,7 +101,7 @@ it('reset clears the volume/microphone/custom choices and reloads starred artist
  // ARTIST-LIST-PROFILE-001: the starred list is drawn on the Profile tab now, so what reset reloads is checked
  // through the store it shares with every star button (the list itself: fav-artists-ui.test.tsx).
  await mount();fireEvent.click(screen.getByRole('button',{name:'Settings'}));
- fireEvent.click(screen.getByRole('button',{name:'Reset the app to defaults'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Reset the app to defaults'}));
  fireEvent.click(screen.getByRole('button',{name:'Reset everything'}));
  await waitFor(()=>expect(reset).toHaveBeenCalledTimes(1));
  await waitFor(()=>expect(volumeStore.level()).toBe(.8));

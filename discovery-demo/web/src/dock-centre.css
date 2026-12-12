@@ -49,6 +49,43 @@
   .np.np--docked .np__controls--centred > .np__ctl-mid .tbtn.tbtn--main { flex-basis: 42px; width: 42px; height: 42px; }
 }
 
+/* Small screens have five columns per row. Keep transport positions fixed
+   even when an album hides Dislike or a song has no artist. */
+@media (max-width: 599px) {
+  .np.np--docked .np__controls.np__controls--centred {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-rows: 54px 46px;
+    justify-items: center;
+    gap: 4px 0;
+    max-width: 440px;
+    margin-inline: auto;
+    touch-action: manipulation;
+  }
+  .np.np--docked .np__controls--centred > .np__ctl-side,
+  .np.np--docked .np__controls--centred > .np__ctl-mid { display: contents; }
+  .np.np--docked .np__controls--centred > .np__ctl-mid .tbtn,
+  .np.np--docked .np__controls--centred > .np__ctl-side .tbtn,
+  .np.np--docked .np__controls--centred > .np__ctl-side .np__track-actions > button,
+  .np.np--docked .np__controls--centred > .np__ctl-side > .artist-heart {
+    width: min(100%, 50px);
+    max-width: 50px;
+    height: 46px;
+    min-height: 44px;
+    grid-row: 2;
+    touch-action: manipulation;
+  }
+  .np.np--docked .np__controls--centred > .np__ctl-side .tbtn,
+  .np.np--docked .np__controls--centred > .np__ctl-mid .tbtn { grid-row: 1; height: 50px; }
+  .np.np--docked .np__controls--centred > .np__ctl-mid .tbtn.tbtn--main { width: 52px; height: 52px; max-width: 52px; }
+  .np__ctl-side--start .tbtn { grid-column: 1; }
+  .np__ctl-side--end .tbtn, .np__ctl-side--end .artist-heart { grid-column: 5; }
+  .np__ctl-side--end [data-download-state] { grid-column: 3; }
+  .np__ctl-side--end .np__track-actions > button:last-of-type:not([data-download-state]) { grid-column: 4; }
+  .np.np--docked .np__ctl-mid .tbtn svg { width: 22px; height: 22px; }
+  .np.np--docked .np__ctl-mid .tbtn--main svg { width: 24px; height: 24px; }
+  .np.np--docked .np__ctl-side--start .tbtn svg { width: 19px; height: 19px; }
+}
+
 /* PLAYER-TRUTH-001: while the chosen song opens, the song still sounding is shown; its own actions wait. */
 .np__actions-held .quiet-control {
   opacity: 0.45;

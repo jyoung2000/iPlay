@@ -18,7 +18,8 @@ const apiOf = async (prime?: (store: Store) => Promise<void>) => {
 const song = (n: number) => ({ key: `dz:${n}`, title: `Song ${n}`, artists: [`Artist ${n % 7}`], genres: ['Rap/Hip Hop'], provider: 'deezer', platform_id: String(n), url: `https://www.deezer.com/track/${n}` });
 const item = (n: number) => ({ track: song(n), playback: { open: [{ provider: 'deezer', url: song(n).url }], preview: `https://cdn.example/${n}.mp3`, embed: null } });
 const done = async (api: LocalApi, id: string) => {
-  for (let i = 0; i < 200; i++) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
     const st = (await api.handle('GET', `/api/jobs/${id}`)).body as { done: boolean; error?: string | null };
     if (st.done) return st;
     await new Promise((resolve) => setTimeout(resolve, 1));

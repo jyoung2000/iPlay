@@ -42,8 +42,8 @@ function fileFor(urlPath) {
 // favourites). An earlier version's folder is moved to the new name on first start; if it cannot be
 // moved it is used where it is, so an update keeps everything. A test profile (--user-data-dir) wins.
 app.setName('jPlay');
+if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', brandFolders.moveProfile(app.getPath('appData')));
-if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
 let tray = null;
@@ -99,7 +99,14 @@ const ytdlp = () => (ytdlpTool ||= createYtdlp({
 })).path();
 // YT-SIGNIN-FAST-001: signed-in runs keep yt-dlp's cache of solved player challenges here.
 const JS = { ...jsRuntime(), cacheDir: path.join(app.getPath('userData'), 'yt-dlp-cache') };
-app.whenReady().then(() => { ytdlp(); setTimeout(() => void ytdlpTool.prepare(), 15_000); });
+app.whenReady().then(() => {
+  ytdlp();
+  function updateWhenIdle() {
+    if (downloads?.busy() || streams?.busy()) setTimeout(updateWhenIdle, 30_000).unref();
+    else void ytdlpTool.prepare();
+  }
+  setTimeout(updateWhenIdle, 60_000).unref();
+});
 // SC-STREAM-001: SoundCloud's public client id, kept between runs.
 const jsonStore = (file) => ({ load: () => JSON.parse(fs.readFileSync(file, 'utf8')), save: (v) => fs.writeFileSync(file, JSON.stringify(v)) });
 const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS, soundcloud: createScResolver({ store: jsonStore(path.join(app.getPath('userData'), 'soundcloud-client.json')) }) }));
@@ -111,6 +118,12 @@ const dl = () =>
     ytdlp,
     js: JS,
     streams: true,
+    downloading: url => stream().downloading(url),
+    onJobEvent: event => {
+      if (win && !win.isDestroyed() && win.webContents.getURL().startsWith('https://' + APP_HOST + '/')) {
+        win.webContents.send('aw:dl-event', event);
+      }
+    },
     saveDir: savedMusicFolder(),
     libraryDir: musicHome(),
     cacheDir: path.join(app.getPath('userData'), 'queue-audio'),
@@ -164,12 +177,12 @@ ipcMain.handle('aw:folders', async (event, json) => {
         return { folders: result.canceled ? [] : result.filePaths };
       }
       case 'import':
-        return folderImport.addFolder(String(req.folder || ''));
+        return await folderImport.addFolderAsync(String(req.folder || ''));
       case 'rescan': {
         // Re-read a folder already on the list (to re-register its songs); never adds a new one.
         const known = folderImport.list().some((f) => f.folder === req.folder);
         if (!known) throw new Error('That folder is not imported.');
-        return folderImport.addFolder(String(req.folder));
+        return await folderImport.addFolderAsync(String(req.folder));
       }
       case 'list':
         return { folders: folderImport.list() };
@@ -229,7 +242,15 @@ function createWindow() {
   win.on('close', (event) => {
     if (!quitting) { event.preventDefault(); win.hide(); }
   });
-  win.webContents.on('render-process-gone', () => {
+  const window = win;
+  let restarts = 0;
+  win.webContents.on('render-process-gone', (_, details) => {
+    console.warn('[renderer] gone:', details.reason);
+    if (!quitting && restarts < 3) {
+      setTimeout(() => {
+        if (!quitting && !window.isDestroyed()) void window.loadURL('https://' + APP_HOST + '/index.html');
+      }, 500 * 2 ** restarts++);
+    }
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
   });
   win.on('closed', () => {
@@ -271,9 +292,12 @@ function createTray() {
 
 async function serveLocalAudio(req, sourceUrl) {
   // FOLDER-IMPORT-001: an imported song's own file serves exactly like a downloaded one.
-  const file = dl().localFile(sourceUrl) || folderImport.importedFile(sourceUrl);
-  if (!file) return new Response('Not Found', { status: 404 });
-  const size = fs.statSync(file).size;
+  let file, size;
+  try {
+    file = dl().localFile(sourceUrl) || folderImport.importedFile(sourceUrl);
+    if (file) size = (await fs.promises.stat(file)).size;
+  } catch { /* file removed between lookup and stat */ }
+  if (!size) return new Response('Not Found', { status: 404 });
   const type = AUDIO_MIME[path.extname(file).slice(1).toLowerCase()] || 'application/octet-stream';
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
   let start = 0;
@@ -289,17 +313,10 @@ async function serveLocalAudio(req, sourceUrl) {
     }
     if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end && start < size)) return new Response('', { status: 416, headers: { 'content-range': `bytes */${size}` } });
   }
-  const stream = fs.createReadStream(file, { start, end });
-  const body = new ReadableStream({
-    start(controller) {
-      stream.on('data', (chunk) => controller.enqueue(new Uint8Array(chunk)));
-      stream.on('end', () => controller.close());
-      stream.on('error', (e) => controller.error(e));
-    },
-    cancel() {
-      stream.destroy();
-    },
-  });
+  let handle;
+  try { handle = await fs.promises.open(file, 'r'); }
+  catch { return new Response('Not Found', { status: 404 }); }
+  const body = require('node:stream').Readable.toWeb(handle.createReadStream({ start, end }));
   return new Response(body, {
     status: range ? 206 : 200,
     headers: {
@@ -331,11 +348,25 @@ app.whenReady().then(() => {
     if (url.pathname === '/hls-resource') return hlsAudio().resource(req, url.searchParams.get('t') || '', url.searchParams.get('i') || '');
     let file = fileFor(url.pathname);
     if (!file) return new Response('Forbidden', { status: 403 });
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    let info = await fs.promises.stat(file).catch(() => null);
+    if (!info?.isFile()) {
       if (path.extname(url.pathname)) return new Response('Not Found', { status: 404 });
       file = path.join(ROOT, 'index.html'); // client-side routes
+      info = await fs.promises.stat(file);
     }
     const ext = path.extname(file).slice(1).toLowerCase();
+    // Model availability probes need only the headers, even for large model files.
+    if (req.method === 'HEAD') return new Response(null, { headers: {
+      'content-type': MIME[ext] || 'application/octet-stream',
+      'content-length': String(info.size), 'cache-control': 'no-cache',
+    } });
+    // Avoid a second Chromium request per small startup module. Large assets
+    // (models and WASM) keep the streaming path to bound main-process memory.
+    if (info.size <= 1024 * 1024 && ['html', 'css', 'js', 'mjs'].includes(ext)) {
+      return new Response(await fs.promises.readFile(file), { headers: {
+        'content-type': MIME[ext], 'cache-control': 'no-cache',
+      } });
+    }
     const r = await net.fetch(pathToFileURL(file).toString(), { bypassCustomProtocolHandlers: true });
     return new Response(r.body, { status: 200, headers: { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': 'no-cache' } });
   });

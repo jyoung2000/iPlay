@@ -1,6 +1,6 @@
-# Rebuilding jPlay 0.20.28 from this source snapshot
+# Building jPlay 0.20.92 for Windows and Android
 
-Source revision: `c02df1253a06d826966c95b9892921faef5d97d0` (`discover-breadth-001`) plus shared-workspace snapshot `db6b88c3fa0825853fe49a18c2fff1bd8dc76ff6`. This archive contains the `discovery-demo/` app plus the shared workspace dependencies and root build metadata needed to reproduce it. It does not contain Android signing material, dependency caches, local SDK configuration, or model weights.
+The app lives in `discovery-demo/`. Both shells package the same web build. Start from the workspace root. Keep model weights, native tools, local SDK configuration and all signing material outside Git.
 
 ## Prerequisites
 
@@ -11,27 +11,27 @@ Source revision: `c02df1253a06d826966c95b9892921faef5d97d0` (`discover-breadth-0
 
 ## Install pinned dependencies
 
-From the archive root:
+From the workspace root:
 
 ```sh
 pnpm install --frozen-lockfile --filter . --filter '@now-playing/aqua-ui...'
 npm ci --prefix discovery-demo/web
 ```
 
-The `discovery-demo/web/` package is not a pnpm workspace member. The root install supplies its pinned TypeScript/Vitest/Vite tools. The filtered install includes the root toolchain and the shared UI dependency closure without installing unrelated monorepo apps. This Android-focused snapshot omits those other apps; the shared UI package's own gallery/styleguide typecheck imports some of them, so use the app-level web checks and Android build below as the release verification path.
+The `discovery-demo/web/` package is not a pnpm workspace member. The root install supplies its pinned TypeScript/Vitest/Vite tools. The filtered install includes the root toolchain and the shared UI dependency closure without installing unrelated monorepo apps.
 
 ## Restore bundled models
 
-The release APK contains the model files that are intentionally omitted from this source archive. From the archive root, with `jplay-0.20.28.apk` beside it:
+The release APK contains the model files that are intentionally omitted from this source archive. From the workspace root, with `jplay-0.20.92-vc155-universal.apk` beside it:
 
 ```sh
 mkdir -p discovery-demo/.data/models/whisper-tiny.en
-unzip -p jplay-0.20.28.apk assets/web/models/model_epoch_36.onnx > discovery-demo/.data/models/model_epoch_36.onnx
-unzip -p jplay-0.20.28.apk assets/web/models/model_epoch_36.onnx.data > discovery-demo/.data/models/model_epoch_36.onnx.data
-unzip -p jplay-0.20.28.apk assets/web/models/whisper-tiny.en/encoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/encoder_model_quantized.onnx
-unzip -p jplay-0.20.28.apk assets/web/models/whisper-tiny.en/decoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/decoder_model_quantized.onnx
-unzip -p jplay-0.20.28.apk assets/web/models/whisper-tiny.en/vocab.json > discovery-demo/.data/models/whisper-tiny.en/vocab.json
-unzip -p jplay-0.20.28.apk assets/web/models/whisper-tiny.en/generation_config.json > discovery-demo/.data/models/whisper-tiny.en/generation_config.json
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/model_epoch_36.onnx > discovery-demo/.data/models/model_epoch_36.onnx
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/model_epoch_36.onnx.data > discovery-demo/.data/models/model_epoch_36.onnx.data
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/whisper-tiny.en/encoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/encoder_model_quantized.onnx
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/whisper-tiny.en/decoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/decoder_model_quantized.onnx
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/whisper-tiny.en/vocab.json > discovery-demo/.data/models/whisper-tiny.en/vocab.json
+unzip -p jplay-0.20.92-vc155-universal.apk assets/web/models/whisper-tiny.en/generation_config.json > discovery-demo/.data/models/whisper-tiny.en/generation_config.json
 ```
 
 | Model file | SHA-256 |
@@ -59,12 +59,37 @@ cd discovery-demo/android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
 ```
 
-On Windows, use `gradlew.bat` in place of `./gradlew` and configure the Android SDK through an untracked `android/local.properties` file.
+## Windows packaging
+
+Use the Windows x64 toolchain with the bundled `yt-dlp.exe`, `spotdl.exe` and `ffmpeg.exe` in `discovery-demo/.data/tools/`. The builder also needs `discovery-demo/launcher/jplay.ico` and the six model files above. On this machine Electron Builder 26.15.3 and Electron 44.1.1 were available. From the workspace root in PowerShell after the web build, run
+
+```powershell
+Set-Location discovery-demo/windows
+# Only when the local builder is absent
+npm.cmd install --no-save --package-lock=false electron-builder@26.15.3
+node --test *.test.cjs
+.\node_modules\.bin\electron-builder.cmd --config electron-builder.config.cjs --win --x64 --publish never
+```
+
+The default output is `windows/release`. Use the setup EXE for regular use. The portable EXE extracts its payload on every launch. The folder scan worker ships in `resources/app.asar.unpacked`. Check both the installer and portable signatures using `Get-AuthenticodeSignature`.
+
+## Android packaging
+
+Configure the Android SDK through untracked `local.properties` or `ANDROID_HOME`. Use JDK 17. From `discovery-demo/android` in PowerShell, after the web build, run
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
+if ($LASTEXITCODE) { throw 'Universal build failed' }
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.92-vc155-universal.apk
+.\gradlew.bat -PjplayArm64Only=true :app:assembleRelease
+if ($LASTEXITCODE) { throw 'ARM64 build failed' }
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.92-vc155-arm64.apk
+```
+
+The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 155. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
 
 ## Signing
 
-Release builds are signed only when `AIRWAVE_SIGNING_DIR` points to an external signing folder containing `keystore.properties`. Do not put the signing folder, keystore, or credentials in this archive or in Git. Without external signing configuration, Gradle produces an unsigned release APK. Keep the same signing key for install-over updates.
+The build reads `AIRWAVE_SIGNING_DIR` or defaults to `~/airwave-signing`. Android uses `keystore.properties` and Windows uses `codesign.properties`. Without credentials the builds are unsigned and the Android filename changes. Keep the previous certs for upgrades. Never include signing files or credentials in source archives.
 
-## Release contents and verification notes
-
-The GitHub release contains the Android APK, this source archive, SHA-256 checksums, and release notes. No Windows installer is included. The Android Auto / radio playback tests were run on Android emulators; no physical phone or car test is claimed.
+See [the performance and verification notes](discovery-demo/docs/plans/2026-12-12-perf-pass.md) for checks and device coverage.

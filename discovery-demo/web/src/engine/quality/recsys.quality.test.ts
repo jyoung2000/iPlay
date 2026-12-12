@@ -40,11 +40,16 @@ const queueOf = (store: Store) => ((store.get<Dict>('last_result')?.['items'] ??
 const rerank = async (api: LocalApi, exclude: string[] = []) => ((await api.handle('POST', '/api/rerank', { exclude })).body as { items: RecItem[] }).items;
 
 describe('A1/A4 (WP1): a re-rank only reorders', () => {
-  it('a re-rank adds 0 rows to a 10-song queue, and drops 0 unheard rows', async () => {
+  it.each([10, 50])('a re-rank adds 0 rows to a %i-song queue, and drops 0 unheard rows', async size => {
     const { api, store } = await open();
     await run(api);
-    const queue = queueOf(store);
-    expect(queue.length).toBe(10);
+    // A full press now produces fifty. Exercise both that queue and a
+    // ten-song subset, ensuring the other forty cannot leak back in.
+    const all = queueOf(store);
+    expect(all.length).toBe(50);
+    const queue = all.slice(0, size);
+    await store.put('last_result', { ...store.get<Dict>('last_result'), items: queue, count: size });
+    expect(queue.length).toBe(size);
     // The plan's "pool 43 vs queue 10" precondition (A1) no longer describes the code: WP2 stores the pool as the queue
     // rows plus this run's chosen rows, and keeps the non-chosen candidates on a separate `bench` (pool-carry.ts).
     // The guard that matters now is that a re-rank cannot pull a bench row into the queue, so the bench must exist.
