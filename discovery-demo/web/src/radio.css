@@ -346,3 +346,39 @@ ul.radio-stations .radio-station__actions.song-actions .iconbtn.radio-station__s
 }
 .radio-player__station { font-weight:600; }
 .radio-player__credit .mq, .radio-player__identity small .mq, .radio-player__titleline strong .mq { display:block; max-width:100%; }
+
+/* RADIO-DOCK-GRID-001 (owner, 2026-12-13): "apply the UI fixes for the player on the now playing tab to the player on
+   the radio tab". The phone song player (0.20.92, dock-centre.css) lays its controls on a fixed five-column grid: a
+   transport row with the mode toggles at the ends, a row of song actions beneath, every target 44px or more, the deck
+   centred under 440px, positions fixed whatever is present. The radio dock gets the same deck: shuffle | previous,
+   pause, next | LIVE on the first row; rewind 15, the artist's star, Add to playlist and Download on the second. The
+   wrappers the wide layouts place by grid area become transparent here, so the buttons are the grid's own children. */
+.radio-player__deck { display:contents; }
+@media (max-width:599px) {
+ .np.radio-player { grid-template-areas:"main" "timeline" "controls" "status" "lists"; }
+ .np.radio-player .radio-player__deck { grid-area:controls; display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); grid-template-rows:54px 46px; justify-items:center; align-items:center; gap:4px 0; width:100%; max-width:440px; margin:6px auto 0; touch-action:manipulation; }
+ .np.radio-player .radio-player__controls,
+ .np.radio-player .radio-player__controls .radio-player__transport,
+ .np.radio-player .radio-player__side,
+ .np.radio-player .radio-player__actions { display:contents; }
+ .np.radio-player .radio-player__deck .tbtn,
+ .np.radio-player .radio-player__deck .artist-heart,
+ .np.radio-player .radio-player__deck .radio-player__playlist,
+ .np.radio-player .radio-player__deck .radio-player__download { width:min(100%, 50px); max-width:50px; min-width:0; height:46px; min-height:44px; flex:none; padding:0; margin:0; grid-row:2; touch-action:manipulation; }
+ .np.radio-player .radio-player__deck .radio-player__transport .tbtn { grid-row:1; height:50px; }
+ .np.radio-player .radio-player__deck .radio-player__transport > .tbtn--main { width:52px; max-width:52px; height:52px; }
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(1) { grid-column:1; }
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(2) { grid-column:2; }
+ .np.radio-player .radio-player__transport > .tbtn--main { grid-column:3; }
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(4) { grid-column:4; }
+ .np.radio-player .radio-player__transport > .radio-player__live { grid-column:5; }
+ .np.radio-player .radio-player__deck .radio-player__transport > .radio-player__rw { grid-column:1; grid-row:2; height:46px; }
+ .np.radio-player .radio-player__side > .artist-heart { grid-column:2; display:grid; place-items:center; }
+ .np.radio-player .radio-player__actions .radio-player__playlist { grid-column:3; }
+ .np.radio-player .radio-player__actions .radio-player__download { grid-column:4; }
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(2) svg,
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(4) svg { width:22px; height:22px; }
+ .np.radio-player .radio-player__transport > .tbtn--main svg { width:24px; height:24px; }
+ .np.radio-player .radio-player__transport > .tbtn:nth-child(1) svg { width:19px; height:19px; }
+ .np.radio-player .radio-player__status { margin-top:4px; }
+}

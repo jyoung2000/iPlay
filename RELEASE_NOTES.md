@@ -1,3 +1,11 @@
+# jPlay 0.20.95 for Android and Windows
+
+- The phone radio player uses the same control deck as the Now Playing player: one row with shuffle, previous, pause, next and LIVE, and a second row with rewind 15, the artist's star, Add to playlist and Download. Every control is at least 44 px, positions are fixed and the deck is centred, as on the song player since 0.20.92. Wider layouts are unchanged.
+
+For most phones choose the ARM64 APK. The universal APK includes x86_64 for emulators. Both use version code 158 and the same signing key as 0.20.94.
+
+[Verification and limitations](discovery-demo/docs/plans/2026-12-13-radio-dock-grid.md) · [Build instructions](BUILD.md)
+
 # jPlay 0.20.94 for Android and Windows
 
 - Now Playing keeps every song it has shown while new music is still being found. A discovery run answers in stages, and each stage used to replace the rows the previous stage had already added, so songs you had scrolled past could be gone when you scrolled back. Later stages now only add songs and refresh the ones already listed; nothing is removed or moved. The per-artist spacing and the re-rank pool count the kept rows.

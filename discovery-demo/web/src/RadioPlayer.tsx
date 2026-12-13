@@ -116,6 +116,9 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
       </div>
       <div className="radio-player__buffer">{snap?.state === 'buffering' && <span>Connecting to broadcast…</span>}</div>
     </div>
+    {/* RADIO-DOCK-GRID-001 (owner, 2026-12-13): on a phone the controls and the song actions share the song player's
+        two-row, five-column deck (radio.css); on wider layouts this wrapper is transparent (display:contents). */}
+    <div className="radio-player__deck">
     <div className="radio-player__controls">
     <div className="transport radio-player__transport" role="group" aria-label="Radio playback">
       <button type="button" className={`tbtn tbtn--mode${r.shuffle ? ' is-on' : ''}`} aria-pressed={!!r.shuffle} aria-label="Shuffle stations"
@@ -141,6 +144,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
         } catch (e) { if (radioSession.get().snapshot?.id === sessionId) setMessage((e as Error).message || 'Download failed'); }
         finally { setDownloading(false); }
       }}><Glyph name="download" size={18} /></button></div>
+    </div>
     </div>
     <div className="radio-player__status" role="status">{r.error ? <>{radioErrorText(r.error)} <button type="button" className="linkbtn" onClick={() => void radioSession.start(s)}>Reconnect</button></> : message}{snap?.dropped && <span> · Older paused audio has left the retained buffer.</span>}</div>
     {menu && <div className="radio-playlists">{creatingList && <form className="radio-playlists__create" aria-label="Create a radio playlist" onSubmit={e => { e.preventDefault(); void newList(); }}><label>Playlist name<input aria-label="New playlist name" value={newListName} maxLength={80} required autoFocus onInput={e => setNewListName(e.currentTarget.value)} onChange={() => {}} /></label><button type="submit" className="btn" disabled={busy || !newListName.trim()}>Create playlist</button><button type="button" className="btn" onClick={() => setCreatingList(false)}>Cancel new playlist</button></form>}<strong>Add {t?.kind === 'radio-programme' ? 'live programme bookmark' : 'song'} to playlist</strong>{lists.map(l => <button type="button" className="btn" disabled={busy} key={l.id} onClick={() => void playlist(l.id)}>{l.name}</button>)}<button type="button" className="btn" disabled={busy} onClick={() => setCreatingList(true)}>New playlist</button><button type="button" className="btn" onClick={() => setMenu(false)}>Cancel</button></div>}
