@@ -111,6 +111,34 @@ export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], li
   );
 }
 
+/**
+ * QUEUE-FILL-KEEP-001 (owner, 2026-12-13): "the queue changes on android apk when i scroll down and come back up,
+ * ensure the now playing discover queue keeps continuity". One run shows its rows in phases (a provisional first
+ * wave, then the ranked list, then the final one), and each phase chooses afresh; appending that choice onto the
+ * stored queue replaced the rows the earlier phase had already put on screen (measured: 4 rows gone after the first
+ * wave, 23 swapped at the end). A row a run has shown stays where it is: `shown` is the run's own last answer, and the
+ * rows it ADDED (not in `before`, the queue when the run started) that are not in the stored queue are kept, in their
+ * order, refreshed by key from this phase's `batch` (its genres, scores and reasons), before the batch's genuinely new
+ * rows. The whole run still adds at most `limit`. `stored` is the truth for everything else: a row the listener
+ * removed meanwhile (Clear, X, a playlist load) is not brought back, and `drop` says which kept rows must go too
+ * (one the listener cleared or heard since it was shown).
+ */
+export function appendFillPhase<T extends Item>(stored: T[], shown: T[], batch: T[], limit: number, o: { before?: T[]; drop?: (x: T) => boolean } = {}): T[] {
+  const inStore = new Set(stored.map((x) => x.track.key));
+  const wasThere = new Set((o.before ?? []).map((x) => x.track.key));
+  const byKey = new Map(batch.map((x) => [x.track.key, x] as const));
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const x of shown) {
+    const k = x.track.key;
+    if (inStore.has(k) || wasThere.has(k) || seen.has(k) || o.drop?.(x)) continue;
+    seen.add(k);
+    const fresh = byKey.get(k);
+    kept.push(fresh ? { ...x, ...fresh } : x);
+  }
+  return appendDiscovery([...stored, ...kept], batch.filter((x) => !seen.has(x.track.key)), Math.max(0, limit - kept.length));
+}
+
 /** Explicit completion only: no provider work on skips, previews outside the list, loops or seeks. */
 export function needsListeningDiscovery(
   enabled: boolean,

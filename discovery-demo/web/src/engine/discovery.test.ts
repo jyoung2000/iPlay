@@ -1,10 +1,59 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks } from './discovery';
+import { appendDiscovery, appendFillPhase, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks } from './discovery';
 
 const track = (key: string) => ({ key, title: key, artists: [key], duration: 180 });
 const item = (key: string) => ({ track: track(key), rank: 1 });
+const keys = (xs: { track: { key: string } }[]) => xs.map((x) => x.track.key);
+
+// QUEUE-FILL-KEEP-001 (owner, 2026-12-13: "the queue changes on android apk when i scroll down and come back up,
+// ensure the now playing discover queue keeps continuity"). Measured on the emulator: a Find new music press showed
+// 17 provisional rows, its metadata phase then took 4 of them away, and its final phase swapped 23 rows for 23
+// others. A row a run has shown is the listener's now; a later phase of the same run may add rows and refresh the
+// ones shown, never take them away or move them.
+describe('QUEUE-FILL-KEEP-001: a later phase of one run keeps every row the run has shown', () => {
+  const stored = [item('q1'), item('q2')];
+  it('the first phase appends like any batch', () => {
+    expect(keys(appendFillPhase(stored, [], [item('a'), item('b')], 5))).toEqual(['q1', 'q2', 'a', 'b']);
+  });
+  it('a later phase that chose differently keeps the shown rows in place and adds its own new rows after them', () => {
+    const shown = appendFillPhase(stored, [], [item('a'), item('b'), item('c')], 5);
+    const later = appendFillPhase(stored, shown, [item('c'), item('d'), item('a'), item('e')], 5);
+    expect(keys(later)).toEqual(['q1', 'q2', 'a', 'b', 'c', 'd', 'e']);
+    expect(later.map((x) => x.rank)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+  it('a shown row chosen again takes the later phase\'s data (genres, reasons) without moving', () => {
+    const shown = appendFillPhase(stored, [], [item('a'), item('b')], 5);
+    const richer = { ...item('b'), reasons: ['louder'], track: { ...track('b'), tags: ['Rap and Hip Hop'] } };
+    const later = appendFillPhase(stored, shown, [richer], 5);
+    expect(keys(later)).toEqual(['q1', 'q2', 'a', 'b']);
+    expect(later[3]).toMatchObject({ reasons: ['louder'], rank: 4, track: { tags: ['Rap and Hip Hop'] } });
+  });
+  it('the run as a whole still adds at most the limit', () => {
+    const shown = appendFillPhase(stored, [], [item('a'), item('b'), item('c')], 4);
+    const later = appendFillPhase(stored, shown, [item('d'), item('e'), item('f')], 4);
+    expect(keys(later)).toEqual(['q1', 'q2', 'a', 'b', 'c', 'd']);
+  });
+  it('rows the listener removed from the stored queue meanwhile are not brought back by the run that showed them', () => {
+    // The page shows the run's rows; the store is what Clear / X / a playlist load wrote since. Only the store's rows
+    // plus the run's own additions survive, never a row the run showed that was then taken out of the store.
+    const shown = appendFillPhase(stored, [], [item('a'), item('b')], 5);
+    const later = appendFillPhase([item('q2')], shown, [item('c')], 5, { before: stored });
+    expect(keys(later)).toEqual(['q2', 'a', 'b', 'c']);
+  });
+  it('a shown row the listener cleared or heard since is not kept either', () => {
+    const shown = appendFillPhase(stored, [], [item('a'), item('b')], 5);
+    const later = appendFillPhase(stored, shown, [item('c')], 5, { before: stored, drop: (x) => x.track.key === 'a' });
+    expect(keys(later)).toEqual(['q1', 'q2', 'b', 'c']);
+  });
+  it('a chained pass whose earlier rows are already stored adds only what is new', () => {
+    const pass1 = appendFillPhase(stored, [], [item('a'), item('b')], 5);
+    // the first pass landed in the store; the second pass starts from it with the first pass's result still on the job
+    const pass2 = appendFillPhase(pass1, pass1, [item('c')], 5);
+    expect(keys(pass2)).toEqual(['q1', 'q2', 'a', 'b', 'c']);
+  });
+});
 
 describe('DISCOVERY-001: one maximum for each search or listening batch', () => {
   it('keeps every existing song when the limit is reduced; adds at most the new limit', () => {

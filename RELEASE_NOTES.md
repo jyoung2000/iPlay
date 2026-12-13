@@ -1,3 +1,11 @@
+# jPlay 0.20.94 for Android and Windows
+
+- Now Playing keeps every song it has shown while new music is still being found. A discovery run answers in stages, and each stage used to replace the rows the previous stage had already added, so songs you had scrolled past could be gone when you scrolled back. Later stages now only add songs and refresh the ones already listed; nothing is removed or moved. The per-artist spacing and the re-rank pool count the kept rows.
+
+For most phones choose the ARM64 APK. The universal APK includes x86_64 for emulators. Both use version code 157 and the same signing key as 0.20.93.
+
+[Verification and limitations](discovery-demo/docs/plans/2026-12-13-queue-fill-keep.md) · [Build instructions](BUILD.md)
+
 # jPlay 0.20.93 for Android and Windows
 
 - Now Playing starts automatic downloads from the top down, within your preload target and storage limit. Parallel downloads can finish at different times. Shuffle, replay and skipping leave the list in place.

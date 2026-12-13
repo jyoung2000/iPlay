@@ -16,7 +16,7 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
+import { appendDiscovery, appendFillPhase, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2966,11 +2966,19 @@ export class LocalApi {
     // against the per-artist cap, so batch after batch cannot pile one artist up.
     const listens = this.store.feedback().filter((r) => r.kind === 'complete' || r.kind === 'skip');
     // WP4 (A5): the load is the songs waiting PLUS the artists of the last RECENT_LISTENS listens (newest last).
-    const waiting = artistLoad(previous, new Set(listens.map((r) => r.key)));
-    const load = withRecentListens(waiting, [...listens].sort((a, b) => a.ts - b.ts));
+    const heardKeys = new Set(listens.map((r) => r.key));
+    const recent = [...listens].sort((a, b) => a.ts - b.ts);
+    // QUEUE-FILL-KEEP-001: the rows this run has already shown stay in the queue (merge, below), so each later phase
+    // chooses against them as waiting songs too, or the cap could be met once by the first wave and again by the final.
+    const shownSoFar = () => (((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[]).filter((x) => !previous.some((p) => p.track['key'] === x.track['key']));
+    const waitingNow = () => artistLoad([...previous, ...shownSoFar()], heardKeys);
     // WP4 (A5) never-dry escape (QUEUE-NEVER-DRY-001): a batch that would come back with fewer than NEVER_DRY_MIN songs
     // is chosen again without the recent listens. select() itself is unchanged.
-    const choose = (sc: Parameters<typeof E.select>[0], c: E.Context) => selectNeverDry((l) => E.select(sc, { ...c, artistLoad: l }), load, waiting);
+    const choose = (sc: Parameters<typeof E.select>[0], c: E.Context) => {
+      const waiting = waitingNow();
+      return selectNeverDry((l) => E.select(sc, { ...c, artistLoad: l }), withRecentListens(waiting, recent), waiting);
+    };
+    const load = () => withRecentListens(waitingNow(), recent);
     // PRESS-MIN-50-001: a press of Find my next favorite asks for at least PRESS_MIN_SONGS songs; a slider set
     // higher still wins, and the slider's maximum still caps it. A top-up or an opening fill keeps its own size.
     const configured = Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize);
@@ -2983,7 +2991,11 @@ export class LocalApi {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.
       const now = (this.store.get<Dict>('last_result')?.['items'] ?? previous) as { track: Dict }[];
-      const items = appendDiscovery(now, (batch['items'] ?? []) as { track: Dict }[], limit);
+      // QUEUE-FILL-KEEP-001: the rows this run has already shown (its last answer) stay, in their places, refreshed
+      // by this phase; the phase's own new rows follow them. The listener's queue never loses a row to a later phase.
+      const shown = ((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[];
+      const refused = this.refusedTest();
+      const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track) });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
       const from = coldReason(coldUsed);
       return { ...batch, items, count: items.length, ...(from ? { started_from: from } : {}), discovery: { added: items.length - now.length, limit, trigger } };
@@ -3100,7 +3112,7 @@ export class LocalApi {
           const relMapQ = new Map([...relPartial].filter(([, v]) => v.size));
           const ctxQ: E.Context = {
             seeds: seedViews as never, vectors: new Map(), relatedArtists: relMapQ, feedback: fb, impressions: imps,
-            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand,
+            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load(), breadth, moodGate: true, eraBand,
             popSignal: this.popSignal(),
             // SIZE-FIRST-001: the first queue the listener sees is sized from cached follower counts, so an
             // underground list does not lead with mainstream rows that then stay (the batch appends).
@@ -3165,7 +3177,7 @@ export class LocalApi {
         if (v) vectors.set(sv['key'], Float64Array.from(v));
       }
       const relMap = new Map([...related].filter(([, v]) => v.size));
-      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load, breadth, moodGate: true, eraBand };
+      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load(), breadth, moodGate: true, eraBand };
       let scored = E.scoreAll(cands as never, ctx);
       let chosen = choose(scored, ctx);
       // ARTIST-SIZE-001: the leading songs' artists are sized and the list is ranked again with their fit.
@@ -3305,7 +3317,13 @@ export class LocalApi {
       const oldSaved = this.store.get<Dict>('last_pool');
       const oldRows = [...(oldPool?.cands ?? []), ...(((oldSaved?.['bench'] as Dict[] | undefined) ?? []))];
       const rankedKeys = [...scored].sort((a, b) => b.final - a.final).map((x) => x.track.key);
-      const carried = carryPool(previous as never, oldRows, chosen.map((x) => x.track.key), cands, rankedKeys, 100);
+      // QUEUE-FILL-KEEP-001: the queue's new rows are what this run SHOWED (kept first-wave rows included), not only
+      // the final choice, so the pool holds every queued row and a re-rank returns each of them (A1/A4).
+      const wasThere = new Set(previous.map((p) => String(p.track['key'] ?? '')));
+      const addedRows = (((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[]).filter((x) => !wasThere.has(String(x.track['key'] ?? '')));
+      const candKeys = new Set(cands.map((c) => String(c['key'] ?? '')));
+      const poolSource = [...cands, ...addedRows.map((x) => x.track).filter((t) => !candKeys.has(String(t['key'] ?? '')))];
+      const carried = carryPool(previous as never, oldRows, addedRows.map((x) => String(x.track['key'] ?? '')), poolSource, rankedKeys, 100);
       const poolRelated = unionRelated(relMap, oldPool?.ctx.relatedArtists ?? null);
       const poolSeeds = unionSeeds(seedViews as Dict[], (oldPool?.ctx.seeds as unknown as Dict[] | undefined) ?? null, 40);
       const poolCands = carried.cands;
