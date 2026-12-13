@@ -13,12 +13,20 @@ import java.util.concurrent.CompletableFuture
  * A run that found nothing is forgotten, so a later tap may try again rather than inheriting a
  * failure for ever; a run that threw is treated as nothing found, never as a stuck entry.
  */
-class StreamRuns(private val run: (String) -> Streams.Stream?) {
+class StreamRuns(
+  private val executor: java.util.concurrent.Executor = java.util.concurrent.Executor { it.run() },
+  private val run: (String) -> Streams.Stream?,
+) {
   private val inFlight = ConcurrentHashMap<String, CompletableFuture<Streams.Stream?>>()
   private val joined = ConcurrentHashMap<String, Int>()
 
   /** How many callers are waiting on a run for this link rather than starting their own. */
   fun waiting(url: String): Int = joined[url] ?: 0
+
+  /** Publish validated download metadata even if a stream lookup is already busy. */
+  fun offer(url: String, stream: Streams.Stream) {
+    inFlight[url]?.complete(stream)
+  }
 
   fun get(url: String): Streams.Stream? {
     val mine = CompletableFuture<Streams.Stream?>()
@@ -27,9 +35,18 @@ class StreamRuns(private val run: (String) -> Streams.Stream?) {
       joined.merge(url, 1, Int::plus)
       return runCatching { existing.join() }.getOrNull()
     }
-    val found = runCatching { run(url) }.getOrNull()
-    inFlight.remove(url)
-    mine.complete(found)
-    return found
+    try {
+      executor.execute {
+        try {
+          if (!mine.isDone) mine.complete(runCatching { run(url) }.getOrNull())
+        } finally {
+          inFlight.remove(url, mine)
+        }
+      }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+      inFlight.remove(url, mine)
+      mine.complete(null)
+    }
+    return mine.join()
   }
 }

@@ -1,0 +1,176 @@
+package com.nowplaying.discovery.engine
+
+import android.media.MediaDataSource
+import com.nowplaying.discovery.Streams
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Feed the extractor the first audio block as soon as it arrives. The platform HTTP
+ * extractor can buffer for several seconds before even reporting the audio track.
+ * Keep reading the same response for sequential playback. Container probes and seeks
+ * can revisit recent blocks without reconnecting.
+ */
+internal class AudioBlocks(
+  private val local: () -> File? = { null },
+  private val connect: (Long) -> HttpURLConnection,
+) : AutoCloseable {
+  private var disk: RandomAccessFile? = null
+  private var checkedFile = false
+  private val prefix: ByteArray
+  private val blocks = LinkedHashMap<Long, ByteArray>(8, 0.75f, true)
+  private var input: InputStream? = null
+  private var connection: HttpURLConnection? = null
+  private var cursor = 0L
+  var size = -1L
+    private set
+
+  init {
+    try { prefix = block(0) } catch (e: Exception) { close(); throw e }
+  }
+
+  private fun open(start: Long) {
+    disconnect()
+    val c = connect(start)
+    connection = c
+    val length = when (c.responseCode) {
+      200 -> if (start == 0L) c.contentLengthLong else -1L
+      206 -> {
+        val range = RANGE.matchEntire(c.getHeaderField("Content-Range").orEmpty())?.groupValues
+        if (range == null || range[1].toLongOrNull() != start) throw IOException("Mismatched audio range")
+        range[3].toLongOrNull() ?: -1L
+      }
+      else -> throw IOException("Audio response unavailable")
+    }
+    if (length <= start || (size >= 0 && length != size)) throw IOException("Invalid audio length")
+    size = length
+    cursor = start
+    input = c.inputStream
+  }
+
+  // The same recording may have several encodings. Only reuse a completed private
+  // download when the size and first block agree, keeping the decoder and playhead.
+  private fun onDisk(): RandomAccessFile? {
+    if (checkedFile) return disk
+    val file = local() ?: return null
+    checkedFile = true
+    val candidate = RandomAccessFile(file, "r")
+    try {
+      if (candidate.length() != size) return null
+      val header = ByteArray(prefix.size)
+      candidate.readFully(header)
+      if (!prefix.contentEquals(header)) return null
+      disk = candidate
+      disconnect()
+      return candidate
+    } finally {
+      if (disk == null) candidate.close()
+    }
+  }
+
+  private fun block(start: Long): ByteArray {
+    blocks[start]?.let { return it }
+    if (size > 0) {
+      try {
+        onDisk()?.let { file ->
+          val bytes = ByteArray(minOf(BLOCK.toLong(), size - start).toInt())
+          file.seek(start)
+          file.readFully(bytes)
+          return remember(start, bytes)
+        }
+      } catch (_: IOException) {
+        runCatching { disk?.close() }
+        disk = null
+      }
+    }
+    // A stale keep-alive or closed partial response can be retried at its exact byte offset.
+    for (attempt in 0..1) {
+      try {
+        if (input == null || cursor != start) open(start)
+        val bytes = ByteArray(minOf(BLOCK.toLong(), size - start).toInt())
+        var n = 0
+        while (n < bytes.size) {
+          val got = input!!.read(bytes, n, bytes.size - n)
+          if (got <= 0) throw IOException("Truncated audio block")
+          n += got
+        }
+        cursor += n
+        return remember(start, bytes)
+      } catch (e: IOException) {
+        disconnect()
+        if (attempt == 1 || size < 0) throw e
+      }
+    }
+    throw IOException("Audio unavailable")
+  }
+
+  private fun remember(start: Long, bytes: ByteArray): ByteArray {
+    blocks[start] = bytes
+    if (blocks.size > 6) blocks.remove(blocks.keys.first())
+    return bytes
+  }
+
+  fun readAt(position: Long, dst: ByteArray, offset: Int, count: Int): Int {
+    if (count == 0) return 0
+    if (position < 0 || position >= size) return -1
+    val within = (position % BLOCK).toInt()
+    val bytes = block(position - within)
+    val n = minOf(count, bytes.size - within)
+    bytes.copyInto(dst, offset, within, within + n)
+    return n
+  }
+
+  private fun disconnect() {
+    runCatching { input?.close() }
+    connection?.disconnect()
+    input = null
+    connection = null
+  }
+
+  override fun close() { disconnect(); blocks.clear(); disk?.close() }
+
+  companion object {
+    const val BLOCK = 64 * 1024
+    private val RANGE = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
+  }
+}
+
+internal class ProgressiveAudio private constructor(private val blocks: AudioBlocks) : MediaDataSource() {
+  override fun getSize() = blocks.size
+  // MediaExtractor translates a thrown read exception to apparent end-of-song.
+  // Let the playback engine distinguish that from a genuine EOF and resume on disk.
+  @Volatile var failure: IOException? = null
+    private set
+  @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+    if (failure != null) return -1
+    return try {
+      blocks.readAt(position, buffer, offset, size)
+    } catch (_: IOException) {
+      failure = IOException("Audio stream interrupted")
+      -1
+    }
+  }
+  @Synchronized override fun close() = blocks.close()
+
+  companion object {
+    /** Only validated progressive media URLs. Other providers keep their own stream handling. */
+    fun open(stream: Streams.Stream, local: () -> File?): ProgressiveAudio? {
+      val url = URL(stream.url)
+      if (url.protocol != "https" || !url.host.endsWith(".googlevideo.com", ignoreCase = true)) return null
+      return ProgressiveAudio(AudioBlocks(local) { start ->
+        (url.openConnection() as HttpURLConnection).apply {
+          instanceFollowRedirects = false
+          connectTimeout = 3000
+          readTimeout = 5000
+          for ((name, value) in stream.headers) setRequestProperty(name, value)
+          setRequestProperty("Accept-Encoding", "identity")
+          setRequestProperty("Range", "bytes=$start-")
+        }
+      })
+    }
+  }
+}

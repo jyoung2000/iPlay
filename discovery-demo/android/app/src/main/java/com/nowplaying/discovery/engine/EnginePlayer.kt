@@ -324,7 +324,7 @@ class EnginePlayer(
       // no loaded file, and the completed download (or a replacement link) must revive this song.
       val needFile = song.source != null && (waitingFor == song.id || error != null || loadedKey == null)
       if (needFile && !(openingGeneration == loadGeneration && waitingSource == song.source)) {
-        if (waitingSource != song.source || loadedKey == null) {
+        if (waitingSource != song.source || waitingFor != song.id || error != null) {
           playWhenReady = play
           loadCurrent(pendingStartMs, chosen = true)
         } else checkWaitingFile() // metadata/ready echoes do not cancel the stream or reset a seek
@@ -1191,10 +1191,20 @@ class EnginePlayer(
       val s = (outcome as StreamResult.Ok).stream
       if (gen != loadGeneration || waitingFor != song.id) return@execute
       val t0 = SystemClock.elapsedRealtime()
-      val source = runCatching { DecodedSource(context, Uri.parse(s.url), s.headers) }
-        .onFailure { Log.w(TAG, "could not open the stream of ${song.id.take(60)}", it) }
+      val progressive = runCatching {
+        ProgressiveAudio.open(s) {
+          runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
+        }
+      }.getOrNull()
+      if (gen != loadGeneration || waitingFor != song.id) { progressive?.close(); return@execute }
+      val source = runCatching { DecodedSource(context, Uri.parse(s.url), s.headers, progressive) }
+        .recoverCatching {
+          if (progressive == null || gen != loadGeneration || waitingFor != song.id) throw it
+          DecodedSource(context, Uri.parse(s.url), s.headers)
+        }
+        .onFailure { Log.w(TAG, "could not open the stream of ${song.id.take(60)}: ${it.javaClass.simpleName}") }
         .getOrNull()
-      Log.i(TAG, "stream open ${if (source != null) "ok" else "failed"} in ${SystemClock.elapsedRealtime() - t0} ms")
+      Log.i(TAG, "stream open ${if (source != null) "ok" else "failed"} in ${SystemClock.elapsedRealtime() - t0} ms progressive=${progressive != null}")
       startStream(song, gen, source)
     }
   }
@@ -1307,14 +1317,24 @@ class EnginePlayer(
   }
 
   private fun songFailed(key: String, cause: Throwable) {
+    val song = queue.current?.song?.takeIf { it.id == key } ?: return
+    // A cache download may hold the same song in a different container. On a
+    // network error reopen that file at the playhead, never advance the queue.
+    if (song.source != null && streamingKey == key) {
+      pendingStartMs = positionMs(engine.snapshot)
+      Log.i(TAG, "stream interrupted, checking for the file at $pendingStartMs ms")
+      loadedKey = null
+      streamingKey = null
+      waitingFor = key
+      watchForFile()
+      checkWaitingFile()
+      invalidateState()
+      emit(null)
+      return
+    }
     Log.w(TAG, "playback failed for $key", cause)
-    if (queue.current?.song?.id != key) return
     error = PlaybackException(if (radioLive) "Could not play this station" else "Could not play this song", cause, PlaybackException.ERROR_CODE_DECODING_FAILED)
-    // A stream/decoder failure clears waitingFor, so a download that lands afterwards used to be
-    // ignored and the chosen song never played. Re-arm the file wait when there is a link to fetch:
-    // the completed file (or the page's replacement link) then revives this song by itself.
-    val song = queue.current?.song
-    if (song?.source != null && loadedKey == null) {
+    if (song.source != null && loadedKey == null) {
       waitingFor = key
       watchForFile()
     }

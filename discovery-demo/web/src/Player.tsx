@@ -436,7 +436,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const previewPick = previewBrowser ?? (canLocal && recoveryFallback ? previewSrc :
     canLocal && !localSource && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
   const nextTrackForCache = upNext[0]?.track;
-  const upcomingSource = nextTrackForCache ? (ownVideoId(nextTrackForCache) ? sourceUrlFor(ownVideoId(nextTrackForCache)) : null) : null;
+  const upcomingSource = canLocal && nextTrackForCache
+    ? readyLocalUrl(nextTrackForCache) ?? knownLocalUrl(nextTrackForCache) ?? sourceUrlFor(ownVideoId(nextTrackForCache))
+    : null;
   const localStatus = localSource ? localLibrary.status(localSource) : 'missing';
   // In the Android app the engine reads the file itself, so the page only needs to know it is held;
   // fetching it into a Blob as the <audio> deck needs would read every song twice.
@@ -469,10 +471,15 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     if (!canLocal) return;
     const protectedUrls = [localSource, upcomingSource].filter((u): u is string => Boolean(u));
     localLibrary.protect(protectedUrls);
-    void queueAudio.protect(cacheGb, protectedUrls).then(() => {
-      if (localSource && playing) void localLibrary.ensure(localSource, `${playing.track.title} — ${playing.track.artist}`, true);
-    }).catch((e) => setErr(`Queue cache: ${(e as Error).message}`));
-  }, [canLocal, localSource, upcomingSource, cacheGb, key]);
+    // A foreground selection can check disk and start its file even
+    // while the shell is reconciling cache sizes for the background queue.
+    void queueAudio.protect(cacheGb, protectedUrls).catch((e) => setErr('Queue cache: ' + e.message));
+  }, [canLocal, localSource, upcomingSource, cacheGb]);
+  useEffect(() => {
+    if (canLocal && localSource && playing) {
+      void localLibrary.ensure(localSource, playing.track.title + ' — ' + playing.track.artist, true);
+    }
+  }, [canLocal, key, localSource]);
   useEffect(() => {
     if (!localSource || !playing || canLocal) return;
     void localLibrary.ensure(localSource, `${playing.track.title} — ${playing.track.artist}`, true);
@@ -865,30 +872,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const nextPreview = upNext[0]?.preview ?? null;
   const nextTrack = upNext[0]?.track ?? null;
   const repeatingThis = repeat === 'one' || repeat === 'once' || repeat === 'twice';
-  // A held full song is cued as the next deck (LOCAL-AUDIO-001): the blend lands on the whole
-  // song. One the shell does not hold yet is downloaded now, so it is there by the time this song
-  // ends — and if it is not, that song plays whole in YouTube's player, with no blend.
-  const nextOwn = nextTrack ? ownVideoId(nextTrack) : null;
-  const nextKnownId = nextOwn && /^[A-Za-z0-9_-]{11}$/.test(nextOwn) ? nextOwn : null;
-  // One song of lookahead regardless of the crossfader position. Never fetch the entire discovery
-  // list: the private disk cache is bounded and a changing queue cancels this intent naturally.
-  useEffect(() => {
-    if (!canLocal || !nextTrack || repeatingThis) return;
-    let live = true;
-    void (nextKnownId ? Promise.resolve({ id: nextKnownId }) : api.fullSong(nextTrack)).then((match) => {
-      if (!live) return;
-      const source = sourceUrlFor(match.id) || rescueSource({ links: nextTrack.url ? [{ url: nextTrack.url }] : [], shell: true });
-      if (!source) return;
-      const protectedUrls = [localSource, source].filter((u): u is string => Boolean(u));
-      localLibrary.protect(protectedUrls);
-      songSources.set(nextTrack.key, source);
-      void queueAudio.protect(cacheGb, protectedUrls).then(() => localLibrary.ensure(source, `${nextTrack.title} — ${nextTrack.artist}`, false, true)).catch(() => undefined);
-    }).catch(() => undefined);
-    return () => { live = false; };
-  }, [canLocal, nextKey, nextKnownId, repeatingThis, cacheGb, localSource]);
-  // The engine is told what comes next as soon as its file is here: it blends into it with the
-  // mixer on, and with the mixer off still starts it the moment this song ends, page or no page.
-  const nextReady = native && nextTrack && !repeatingThis
+  // QueuePreparation owns background downloads. The mixer may read an
+  // existing file but must not jump a shuffled Next ahead of the queue.
+  const nextReady = canLocal && nextTrack && !repeatingThis
     ? String(nextTrack.provider) === 'imported' && nextTrack.url?.startsWith('imported:') ? nextTrack.url : readyLocalUrl(nextTrack)
     : null;
   useEffect(() => {
@@ -897,6 +883,12 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     // libraryTick: the next song's download finishing makes it ready to cue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
+  const cueSource = nextReady ?? upcomingSource;
+  useEffect(() => {
+    if (!native && mix > 0 && onDeck && !repeatingThis && cueSource && localLibrary.status(cueSource) === 'unknown') {
+      void localLibrary.refresh(cueSource);
+    }
+  }, [native, mix, onDeck, repeatingThis, cueSource]);
   useEffect(() => {
     if (native) return;
     if (mix <= 0 || !onDeck || !nextKey || repeatingThis) {
@@ -905,61 +897,34 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       setMixNote(repeatingThis && mix > 0 ? 'Repeating this song — nothing to blend into.' : null);
       return;
     }
-    let live = true;
-    const cuePreview = () => {
-      if (!live) return;
-      if (canLocal) {
+    if (canLocal) {
+      const ready = cueSource && localLibrary.src(cueSource);
+      if (cueSource && ready) {
+        cuedSources.current.set(nextKey, cueSource);
+        if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
+        void mixer.current?.prepare({ key: nextKey, preview: ready });
+      } else {
         void mixer.current?.prepare(null);
-        setMixNote('Waiting for the next full song to download — current song stays primary.');
-      } else void mixer.current?.prepare({ key: nextKey, preview: nextPreview });
-    };
-    const cueFull = (source: string | null) => {
-      if (!canLocal || !source) {
-        void mixer.current?.prepare(null);
-        setMixNote('Next full song is not ready yet; current song continues.');
-        return;
+        setMixNote(cueSource && localLibrary.status(cueSource) === 'running'
+          ? 'Downloading the next song for after this one...' : 'Waiting for the next full song in the queue.');
       }
-      cuedSources.current.set(nextKey, source);
-      if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
-      const label = nextTrack ? `${nextTrack.title} — ${nextTrack.artist}` : nextKey;
-      void localLibrary.ensure(source, label, false, true).then(() => {
-        if (!live) return;
-        const ready = localLibrary.src(source);
-        if (ready) void mixer.current?.prepare({ key: nextKey, preview: ready });
-        else {
-          void mixer.current?.prepare(null);
-          setMixNote(localLibrary.status(source) === 'running' ? 'Downloading the next song for after this one…' : 'Next full song is not ready yet; current song continues.');
-        }
-      });
-    };
-    if (nextKnownId) {
-      cueFull(sourceUrlFor(nextKnownId));
-      return () => {
-        live = false;
-      };
-    }
-    if (!nextTrack) {
-      cuePreview();
       return;
     }
-    setMixNote('Checking the next song for a full version…');
-    api
-      .fullSong(nextTrack)
-      .then((r) => {
+    // A browser blend promotes a preview to the primary deck. Reserve full versions for playback.
+    let live = true;
+    const preview = () => { if (live) void mixer.current?.prepare({ key: nextKey, preview: nextPreview }); };
+    if (!nextTrack) preview();
+    else {
+      setMixNote('Checking the next song for a full version...');
+      void api.fullSong(nextTrack).then((match) => {
         if (!live) return;
-        if (r.id) cueFull(sourceUrlFor(r.id));
-        // FOLDER-IMPORT-PLAY-001: an imported file answers with its own link; cue it like any held song.
-        else if (r.url?.startsWith('imported:')) cueFull(r.url);
-        else if (canLocal && nextTrack.url) cueFull(rescueSource({ links: [{ url: nextTrack.url }], shell: true }));
-        else cuePreview();
-      })
-      .catch(() => cuePreview());
-    return () => {
-      live = false;
-    };
-    // libraryTick: a download finishing re-runs this so the song is cued once it is held.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mix, onDeck, nextKey, nextPreview, nextTrack, nextKnownId, repeatingThis, canLocal, libraryTick]);
+        if (!match.id && !match.url?.startsWith('imported:')) return preview();
+        void mixer.current?.prepare(null);
+        setMixNote('Next full song is not ready yet. The current song will continue.');
+      }).catch(preview);
+    }
+    return () => { live = false; };
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;

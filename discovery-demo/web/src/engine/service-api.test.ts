@@ -147,8 +147,10 @@ describe('ServiceActor', () => {
     const ids = list.map(t => `calbum/al/track/${t.key}`);
     const t = setup({ [ids[1]!]: { tracks: list, ids, index: 1 } });
     const update = vi.spyOn(t.q, 'update');
+    const request = vi.spyOn(t.q, 'downloadAll');
     t.cars.onState(JSON.stringify({ rev: 1, id: 'x2', mediaId: ids[1], waiting: true, playing: false }));
-    expect(update).toHaveBeenLastCalledWith([list[1], list[2], list[0]]);
+    expect(update).toHaveBeenLastCalledWith(list);
+    expect(request).toHaveBeenCalledWith([list[1]]);
     const ui = [track('u1')];
     const r = await t.actor.route('POST', '/_native/queue/update', { tracks: ui });
     expect((r.body as { applied: boolean }).applied).toBe(false);
@@ -210,12 +212,12 @@ describe('ServiceActor', () => {
     const cars = new CarSources({ contexts: lib, queue: q, emit });
     const update = vi.spyOn(q, 'update');
     cars.onState({ rev: 1, mediaId: 'q2', playing: true });
-    expect(update).toHaveBeenLastCalledWith([track('q2'), track('q1')]);
+    expect(update).toHaveBeenLastCalledWith([track('q1'), track('q2')]);
     expect(lib.appendQueue([track('q1'), track('f1'), track('f2'), track('f1')])).toBe(2);
     expect(lib.appendQueue([track('f2')])).toBe(0);
     cars.refresh();
     cars.onState({ rev: 1, mediaId: 'q2', playing: true });
-    expect(update).toHaveBeenLastCalledWith([track('q2'), track('f1'), track('f2'), track('q1')]);
+    expect(update).toHaveBeenLastCalledWith([track('q1'), track('q2'), track('f1'), track('f2')]);
     status.set('https://src/f1', 'ready');
     cars.flush();
     expect(emit).toHaveBeenLastCalledWith([{ id: 'f1', key: 'f1', ready: true, source: 'https://src/f1' }]);

@@ -223,13 +223,15 @@ export class CarSources {
       index = ctx.index;
     }
     const ctx = this.owner!;
-    // Listening order: the current song, what follows it, then the songs before it.
-    const ordered = [...ctx.tracks.slice(index), ...ctx.tracks.slice(0, index)];
+    // A car selection gets a manual request without rotating the list.
+    const ordered = ctx.tracks;
     const order = ordered.map(t => t.key).join('\n');
     if (order !== this.order) {
       this.order = order;
       this.d.queue.update(ordered);
     }
+    const selected = ctx.tracks[index];
+    if (snap.waiting && selected && !this.d.queue.readyUrl(selected)) this.d.queue.downloadAll([selected]);
     const near = [ctx.tracks[index], ctx.tracks[index - 1], ctx.tracks[index + 1]]
       .flatMap(t => (t ? [this.d.queue.sourceHint(t)] : [])).filter((u): u is string => u !== null);
     void this.d.queue.protect(this.gb, near).catch(() => undefined);

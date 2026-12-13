@@ -64,7 +64,13 @@ it('falls back to a creator-downloadable CC HearThis track through LocalApi', as
       return { status: 200, headers: {}, body: enc({}) };
     },
   } });
-  const r = await api.handle('POST', '/api/full-song', { track: { key: 'ht', provider: 'deezer', platform_id: '1', title: 'Wallpaper', artists: ['Kevin MacLeod'], duration: 180 }, retry: true });
+  const track = { key: 'ht', provider: 'deezer', platform_id: '1', title: 'Wallpaper', artists: ['Kevin MacLeod'], duration: 180 };
+  // Simultaneous preload, warm and play share one match and one provider request.
+  const match = (retry = false) => api.handle('POST', '/api/full-song', { track, retry });
+  const [r, warm, play] = await Promise.all([match(), match(), match(true)]);
+  expect(warm).toEqual(r);
+  expect(play).toEqual(r);
+  expect(asked.filter(u => u.includes('api-v2.hearthis.at/search/'))).toHaveLength(1);
   expect(asked.some(u => u.includes('api-v2.hearthis.at/search/'))).toBe(true);
   expect(r.body).toMatchObject({ id: null, source: 'hearthis', url: 'https://hearthis.at/kmacleod/wallpaper/' });
 });

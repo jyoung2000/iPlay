@@ -835,8 +835,8 @@ export function App() {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
     // A transport press should not wait for React to render every visible row.
-    // Only start a known local file here. Unknown links use the player's normal lookup.
-    const sent = startHeld(it.track);
+    // Send a held file or a validated stream source before repainting the queue.
+    const sent = startSelection(it.track);
     if (!sent) prioritisePress(it.track);
     resumeChosenNative(it.track.key);
     startTokenRef.current++;
@@ -900,12 +900,12 @@ export function App() {
   };
   // A rapid A → B → A can arrive before the bridge reports B. Always send the
   // new selection in order, even when the last native snapshot still says A.
-  const startHeld = (t: Track) => {
+  const startSelection = (t: Track) => {
     const link = String(t.provider) === 'imported' && t.url?.startsWith('imported:')
       ? t.url : queueAudio.readyUrl?.(t);
     markPlay(t.key, Boolean(link) || queueAudio.isReady(t));
-    if (!link || !engineAvailable() || playing?.track.key === t.key) return false;
-    const song = engineSong(t, true, link);
+    if (!engineAvailable() || playing?.track.key === t.key) return false;
+    const song = engineSong(t, Boolean(link), link ?? queueAudio.sourceHint?.(t) ?? null);
     return Boolean(song.source && engineSend({ op: 'load', song, positionMs: 0, play: true, rev: engineRev() }));
   };
   const previewTrack = (t: Track) => {
@@ -914,7 +914,7 @@ export function App() {
     resumeChosenNative(t.key);
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key);
-    const sent = startHeld(t);
+    const sent = startSelection(t);
     setPlaying({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
   };
   const playDiscoverTrack = (t: Track) => {
@@ -1241,7 +1241,7 @@ export function App() {
   // it (SHUFFLE-NEXT-001). Shuffled, that is the committed pick; the rest are the songs still to come.
   const nextKey = nextStep && !nextStep.wrapped ? nextStep.item.track.key : null;
 
-  // Keep the shuffle deal private to playback and preloading.
+  // Keep the shuffle deal private to playback.
   useEffect(() => {
     if (!result || result.sample) return;
     // Preserve the current deal while browsing another list.
@@ -1369,16 +1369,18 @@ export function App() {
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
   }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady, laterReady]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
-  const cacheTracks = useMemo(() => preparationTracks(playing?.track ?? null, upNext.flatMap(x => x.track ? [x.track] : []),
-    activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
-    [...visibleSeeds, ...items.filter(x => !hidden.has(x.track.key)).map(x => x.track)],
+  // Match Results: a seed already represented by a queue row stays at that
+  // position. Neither the current track nor the shuffle deal moves the window.
+  const queueTracks = useMemo(() => [
+    ...visibleSeeds.filter(seed => !items.some(row => row.track.key === seed.key ||
+      matchRecordings(row.track as never, seed as never).verdict === 'same')),
+    ...items.map(row => row.track),
+  ], [visibleSeeds, items]);
+  const cacheTracks = useMemo(() => preparationTracks(playing?.track ?? null, [],
+    queueTracks,
+    playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
     tab === 'saved' ? savedTracks(saved, lists, visibleSavedList) : []),
-    [playing, upNext, activeItems, hidden, visibleSeeds, items, tab, saved, lists, visibleSavedList]);
-  // Just the songs this screen is showing. cacheTracks is the union across tabs and the player,
-  // so using it here would count songs the listener cannot see in the bar's denominator.
-  const queueTracks = useMemo(() => [...visibleSeeds, ...items.filter((x) => !hidden.has(x.track.key)).map((x) => x.track)],
-    [visibleSeeds, items, hidden]);
-  // DISCOVER-TIDY-001: each song once, the same count as the loaded line above the queue.
+    [playing, playingContext, activeItems, hidden, queueTracks, tab, saved, lists, visibleSavedList]);
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
   const [songPlaying, setSongPlaying] = useState(false);
@@ -1653,10 +1655,14 @@ export function App() {
     if (!browserMediaAvailable()) return;
     setBrowserMediaHandlers({ next: () => goNext(true), prev: goPrev });
   });
+  // The service's catalogue owns Android background preloads. Publish
+  // display order here and leave the transport sequence in pushMediaState.
+  const catalogueTracks = useMemo(() => playingContext === null ? queueTracks : activeItems.map(x => x.track),
+    [playingContext, queueTracks, activeItems]);
   useEffect(() => {
     if (!mediaNativeAvailable()) return;
     pushMediaLibrary(
-      activeItems.map((x) => queueSong(x.track)),
+      catalogueTracks.map(t => queueSong(t)),
       // PLAYLIST-KEEP-001: before the lists have been read the car keeps the playlists it already has.
       serviceClient() || !listsKnown ? null : lists.map((l) => ({
         id: l.id, title: l.name, songs: savedTracks(saved, lists, l.id).map((t) => nativeSong(t)),
@@ -1665,11 +1671,11 @@ export function App() {
       })),
     );
     // NATIVE-COLD-STATE-001: their original Tracks too, so a cold car start acquires these exact songs.
-  }, [activeItems, lists, listsKnown, saved, readySignature, discoverShuffle, discoverShuffle ? heardOnRecord : null, discoverShuffle ? playingKey : null]);
+  }, [catalogueTracks, lists, listsKnown, saved, readySignature, discoverShuffle, discoverShuffle ? heardOnRecord : null, discoverShuffle ? playingKey : null]);
   useEffect(() => {
     if (!mediaNativeAvailable()) return;
-    pushMediaTracks([...activeItems.map((x) => x.track), ...lists.flatMap((l) => savedTracks(saved, lists, l.id))]);
-  }, [activeItems, lists, saved]);
+    pushMediaTracks([...catalogueTracks, ...lists.flatMap((l) => savedTracks(saved, lists, l.id))]);
+  }, [catalogueTracks, lists, saved]);
 
   // A skip or a full listen is recorded, then the songs still to come are ranked again with it.
   // Only the newest answer is applied, so two quick skips cannot show the older order.

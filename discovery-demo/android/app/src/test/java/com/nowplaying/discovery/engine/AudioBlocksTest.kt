@@ -1,0 +1,88 @@
+package com.nowplaying.discovery.engine
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import org.junit.Assert.*
+import org.junit.Test
+
+class AudioBlocksTest {
+  private val block = AudioBlocks.BLOCK
+  private val bytes = ByteArray(block * 9 + 123) { (it % 251).toByte() }
+  private val opens = mutableListOf<Long>()
+  private var disconnected = 0
+  private fun response(start: Long, from: Long = start, truncate: Boolean = false, status: Int = 206) =
+    object : HttpURLConnection(URL("https://example.test/audio")) {
+      init { opens.add(start) }
+      override fun connect() {}
+      override fun usingProxy() = false
+      override fun disconnect() { disconnected++ }
+      override fun getResponseCode() = status
+      override fun getHeaderField(name: String?) = "bytes " + from + "-" + bytes.lastIndex + "/" + bytes.size
+      override fun getContentLengthLong() = bytes.size.toLong()
+      override fun getInputStream() = bytes.inputStream(start.toInt(), if (truncate) 73 else bytes.size - start.toInt())
+    }
+
+  @Test fun readsSequentiallyAndSeeksWithoutFetchingTheWholeFile() {
+    AudioBlocks { response(it) }.use { reader ->
+      assertEquals(bytes.size.toLong(), reader.size)
+      val buf = ByteArray(512)
+      fun checkRead(at: Int, n: Int) {
+        assertEquals(n, reader.readAt(at.toLong(), buf, 2, 500))
+        assertArrayEquals(bytes.copyOfRange(at, at + n), buf.copyOfRange(2, n + 2))
+      }
+      checkRead(0, 500)
+      checkRead(block - 4, 4)
+      checkRead(block, 500)
+      checkRead(50, 500)
+      assertEquals(listOf(0L), opens)
+      checkRead(9 * block, 123)
+      assertEquals(-1, reader.readAt(bytes.size.toLong(), buf, 0, 10))
+      checkRead(0, 500)
+      assertEquals(listOf(0L, block * 9L), opens)
+    }
+    assertEquals(2, disconnected)
+  }
+
+  @Test fun recoversFromTruncatedResponseAndClosesBothStreams() {
+    AudioBlocks { response(it, truncate = opens.isEmpty()) }.use {
+      assertEquals(32, it.readAt(0, ByteArray(32), 0, 32))
+    }
+    assertEquals(listOf(0L, 0L), opens)
+    assertEquals(2, disconnected)
+  }
+
+  @Test fun refusesWrongOffsetsAndNeverMistakesAWholeFileForASeek() {
+    assertThrows(IOException::class.java) { AudioBlocks { response(it, from = 12) } }
+    AudioBlocks { response(it, status = 200) }.use {
+      assertThrows(IOException::class.java) { it.readAt(4L * block, ByteArray(30), 0, 30) }
+    }
+    assertEquals(opens.size, disconnected)
+  }
+  @Test fun readsFromCompletedFileEvenAfterTheNetworkGoesAway() {
+    val f = java.io.File.createTempFile("audio", ".test")
+    try {
+      AudioBlocks({ f }) { check(it == 0L); response(it) }.use { reader ->
+        f.writeBytes(bytes)
+        val buffer = ByteArray(500)
+        assertEquals(500, reader.readAt(4L * block, buffer, 0, 500))
+        assertArrayEquals(bytes.copyOfRange(4 * block, 4 * block + 500), buffer)
+        assertEquals(1, disconnected)
+        assertEquals(listOf(0L), opens)
+      }
+    } finally { f.delete() }
+  }
+
+  @Test fun keepsStreamingWhenTheDownloadIsADifferentEncodingOfTheSameSize() {
+    val f = java.io.File.createTempFile("audio", ".test")
+    try {
+      f.writeBytes(ByteArray(bytes.size))
+      AudioBlocks({ f }) { response(it) }.use { reader ->
+        val buffer = ByteArray(500)
+        assertEquals(500, reader.readAt(4L * block, buffer, 0, 500))
+        assertArrayEquals(bytes.copyOfRange(4 * block, 4 * block + 500), buffer)
+        assertEquals(listOf(0L, 4L * block), opens)
+      }
+    } finally { f.delete() }
+  }
+}

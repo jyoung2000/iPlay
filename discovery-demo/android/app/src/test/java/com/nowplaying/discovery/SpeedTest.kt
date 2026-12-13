@@ -48,6 +48,27 @@ class SpeedTest {
     bad(null)
   }
 
+  @Test fun lateOfferWakesForegroundAndSurvivesFailedFallback() {
+    val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    val player = java.util.concurrent.Executors.newSingleThreadExecutor()
+    val started = java.util.concurrent.CountDownLatch(1)
+    val finish = java.util.concurrent.CountDownLatch(1)
+    try {
+      val stream = Streams.Stream("https://cdn.example/song", emptyMap())
+      val runs = StreamRuns(worker) { started.countDown(); finish.await(); null }
+      val waiting = player.submit<Streams.Stream?> { runs.get("track") }
+      assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+      runs.offer("other", stream)
+      assertFalse(waiting.isDone)
+      runs.offer("track", stream)
+      assertEquals(stream, waiting.get(2, java.util.concurrent.TimeUnit.SECONDS))
+      val cache = StreamCache()
+      cache.put("track", stream, 100)
+      cache.putFailure("track", 101)
+      assertEquals(stream, cache.get("track", 102))
+    } finally { finish.countDown(); player.shutdownNow(); worker.shutdownNow() }
+  }
+
   @Test fun rendererBudget() {
     val guard = RendererRestarts()
     assertEquals(listOf(500L, 1000L, 2000L, null, null), List(5) { guard.nextDelay() })

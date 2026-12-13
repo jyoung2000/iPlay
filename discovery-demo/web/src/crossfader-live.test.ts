@@ -13,6 +13,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Player, type Playing, type UpNext } from './Player';
 import { PREVIEW_ROUTE } from './engine/shape';
 import { resetEngineForTests, setEqConfig, setLocalMix, setMixSlider } from './audio-engine';
+import { localLibrary } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
 import { EQ_DEFAULTS } from './engine/eq';
 
@@ -510,17 +511,25 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
     expect(view.container.querySelector('.np__note')?.textContent).not.toMatch(/YouTube/);
   });
 
-  it('downloads the next full song ahead of time so the blend can reach it', async () => {
+  it('waits for ordered preload and cues the next full song when it arrives', async () => {
     setMixSlider(100);
     const nextFull: UpNext[] = [{ key: 'two', title: 'Song two', artist: 'A', artwork: null, preview: route('two'), track: withVideo('two').track }];
     fullVersions.add('two');
+    // The shared library may remember SRC from an earlier test. Start with an empty cache.
+    await localLibrary.refresh(SRC);
     const current = withVideo('one');
     current.track.platform_id = 'aaaaaaaaaaa';
     held.add('https://music.youtube.com/watch?v=aaaaaaaaaaa');
     const { container } = render(createElement(Player, { ...props, playing: current, upNext: nextFull }));
     await settle();
-    expect(started).toEqual([SRC]);
-    expect(container.querySelector('.np__note--mix')?.textContent).toMatch(/Downloading the next song/i);
+    expect(started).toEqual([]);
+    expect(container.querySelector('.np__note--mix')?.textContent).toMatch(/Waiting for the next full song/i);
+    expect(decks()[1]?.getAttribute('src')).toBeNull();
+    held.add(SRC);
+    await act(async () => { await localLibrary.refresh(SRC); });
+    await settle();
+    expect(decks()[1]?.getAttribute('src')).toBe(LOCAL);
+    expect(started).toEqual([]);
   });
 });
 

@@ -243,3 +243,33 @@ test('a matching download supplies a checked stream, with a fallback for segment
   assert.deepEqual(await fallback, parseStream(PRINTED));
   assert.equal(calls.length, 1);
 });
+
+test('a slow download does not hold the foreground resolver for eight seconds', async () => {
+  const calls = [];
+  const streams = createStreams({ toolsDir: '.', spawnImpl: fakeSpawn(PRINTED, 0, calls) });
+  const finish = streams.downloading(YT);
+  const before = Date.now();
+  const selected = await streams.resolve(YT);
+  const elapsed = Date.now() - before;
+  finish(null);
+  assert.deepEqual(selected, parseStream(PRINTED));
+  assert.equal(calls.length, 1);
+  assert.ok(elapsed < 2000, 'stream took ' + elapsed + ' ms');
+});
+
+test('download metadata arriving after stream lookup starts can win without restarting the audio', async () => {
+  let killed = 0;
+  const streams = createStreams({ toolsDir: '.', now: () => 1000, spawnImpl: () => {
+    const child = new EventEmitter();
+    child.kill = () => { killed++; child.emit('close', -1); };
+    return child;
+  } });
+  const first = streams.resolve(YT);
+  const second = streams.resolve(YT);
+  const offer = streams.downloading(YT);
+  offer(PRINTED);
+  assert.deepEqual(await first, parseStream(PRINTED));
+  assert.deepEqual(await second, parseStream(PRINTED));
+  assert.deepEqual(await streams.resolve(YT), parseStream(PRINTED));
+  assert.equal(killed, 1);
+});

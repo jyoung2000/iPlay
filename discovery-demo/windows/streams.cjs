@@ -135,8 +135,10 @@ function createStreams(cfg) {
   // ONE-RESOLVE-001: the downloader can offer its before_dl answer. Never
   // cache raw output or let a stalled download hold up a foreground play.
   const offers = new Map();
+  // A transfer can start after playback has already begun resolving the URL.
+  const waiting = new Map();
   function downloading(url) {
-    if (!streamable(url) || offers.has(url) || known.get(url)?.pending) return null;
+    if (!streamable(url) || offers.has(url)) return null;
     let finish;
     const promise = new Promise(resolve => { finish = resolve; });
     offers.set(url, promise);
@@ -149,6 +151,7 @@ function createStreams(cfg) {
         known.set(url, { at: now(), value });
         if (known.size > 64) known.delete(known.keys().next().value);
       }
+      if (value) waiting.get(url)?.(value);
       finish(value);
     };
   }
@@ -156,16 +159,27 @@ function createStreams(cfg) {
   async function resolveShared(url) {
     const offer = offers.get(url);
     if (offer) {
+      // Give an existing transfer a short head start. Its verified answer
+      // can still win later while the independent stream lookup runs.
       let timer;
       try {
-        const value = await Promise.race([offer, new Promise(done => { timer = setTimeout(done, 8000); })]);
+        const value = await Promise.race([offer, new Promise(done => { timer = setTimeout(done, 400); })]);
         if (value) return value;
       } finally { clearTimeout(timer); }
     }
-    return lookUp(url);
+    const cancel = new AbortController();
+    const fromDownload = new Promise(resolve => waiting.set(url, value => {
+      resolve(value);
+      cancel.abort();
+    }));
+    try {
+      return await Promise.race([fromDownload, lookUp(url, cancel.signal)]);
+    } finally {
+      waiting.delete(url);
+    }
   }
 
-  function lookUp(url) {
+  function lookUp(url, signal) {
     return new Promise((resolve, reject) => {
       // YT-COOKIES-001: the listener's YouTube sign-in for an age-restricted song (a private per-run file).
       const signIn = cfg.cookies?.()?.openFor(url) ?? null;
@@ -176,6 +190,8 @@ function createStreams(cfg) {
       try { child = run(exe, withCookies(streamArgs(url), signIn?.path, cfg.js?.arg, cfg.js?.cacheDir), { windowsHide: true, env }); } catch (e) { done(false); throw e; }
       let out = '';
       let err = '';
+      // Cancel only our redundant metadata lookup. The download continues.
+      signal.addEventListener('abort', () => { clearTimeout(timer); child.kill(); }, { once: true });
       const timer = setTimeout(() => { child.kill(); reject(new Error('The source took too long to answer.')); }, RESOLVE_TIMEOUT_MS);
       child.stdout?.on('data', (d) => { out += d; });
       child.stderr?.on('data', (d) => { err += d; });

@@ -123,6 +123,7 @@ class StreamCache(
     // The strongest reason wins: an age-verification failure still in its window is not weakened
     // by a later failure of any other kind.
     val held = entries[url]
+    if (get(url, at) != null) return // a late failed lookup must not evict a successful download
     if (reason != FailReason.AGE_VERIFICATION && held?.failed == true &&
       held.reason == FailReason.AGE_VERIFICATION && at - held.at < failureTtlMs) return
     entries.remove(url)

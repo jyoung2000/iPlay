@@ -54,6 +54,8 @@ interface Entry {
   avoidYouTube?: boolean;
   /** When this song was first attempted, so the give-up clock survives list updates. */
   firstTry?: number;
+  // A missing deadline on a preparing row means its link is ready for dispatch.
+  resolvingUntil?: number;
 }
 /** Beyond the preload target: still listed and playable on demand, just not fetched ahead. */
 export interface PreloadLimits { parallel: number; preload: PreloadSetting }
@@ -75,6 +77,8 @@ const MAINTENANCE_INTERVAL = 2500;
  * it just finds this probe already satisfied most times round.
  */
 const CAPACITY_INTERVAL = 30_000;
+const ORDER_WAIT_MS = 4000;
+const MATCH_TIMEOUT_MS = 20_000;
 const MIN_HEADROOM = 16 * 1024 * 1024;
 // PRELOAD-FAIR-001: only a transient download failure deserves an immediate retry.
 const RETRY_DELAYS = [0, 5000, 30_000, 120_000, 300_000];
@@ -122,6 +126,7 @@ export class QueuePreloader {
   private gb = 1;
   private parallel = 2;
   private lastWasRetry = false;
+  private dispatching = false;
   private preload: PreloadSetting = { target: 'count', count: 100 };
   private wantedKeys = new Set<string>();
   private automaticKeys = new Set<string>();
@@ -278,10 +283,7 @@ export class QueuePreloader {
       const e = this.entries.get(key);
       if (e && !next.has(key)) next.set(key, e);
     }
-    // ROLLING-CACHE-001: the shell evicts from the END of `wanted`, so the ORDER is as much a
-    // configuration change as the membership. As the listener advances through one list the set is
-    // identical and only the order moves; without this the shell keeps evicting the songs about to
-    // play in order to hold the ones just finished.
+    // Order affects native eviction priority even when a manual edit kept the same songs.
     const before = [...this.entries.keys()];
     const after = [...next.keys()];
     const changed = after.length !== before.length || after.some((k, i) => before[i] !== k);
@@ -370,8 +372,7 @@ export class QueuePreloader {
   }
   private configure(): Promise<unknown> {
     // Read at execution time, not enqueue time: collapses stale snapshots during rapid skips.
-    // `wanted` is ordered: entry order is listening order (current song, then up next, then the
-    // rest of the list), and the shell keeps the head and evicts from the tail.
+    // The shell retains the visible head and evicts from the tail.
     const work = this.config.catch(() => undefined).then(() => this.backend.configure(this.gb, this.protectedUrls,
       [...new Set([...this.entries.values()].flatMap(e => e.url ? [e.url] : []))], this.parallel));
     this.config = work;
@@ -491,8 +492,10 @@ export class QueuePreloader {
       this.lastWasRetry = retry;
       e.phase = 'preparing'; e.attempts++; active++;
       e.firstTry ??= Date.now();
+      e.resolvingUntil = Date.now() + ORDER_WAIT_MS;
       void this.prepare(e);
     }
+    void this.dispatch();
     this.emit();
     if (!this.blocked) for (const [key, e] of this.entries) {
       if (this.wantedKeys.has(key) && (e.phase === 'waiting' || e.phase === 'failed') && Number.isFinite(e.after) && e.after > Date.now()) this.schedule(e.after - Date.now());
@@ -502,24 +505,64 @@ export class QueuePreloader {
   }
   private async prepare(e: Entry): Promise<void> {
     const live = () => !this.stopped && this.entries.get(e.track.key) === e;
-    const wanted = () => {
-      if (!live()) return false;
-      if (this.wantedKeys.has(e.track.key)) return true;
-      e.phase = 'waiting'; return false;
-    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
       const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
       if (deadUrl && this.backend.avoidYouTube?.(e.track, deadUrl, failureText)) e.avoidYouTube = true;
-      const resolved = e.avoidYouTube
-        ? await this.backend.resolve(e.track, e.attempts > 1, e.dead, true)
-        : await this.backend.resolve(e.track, e.attempts > 1, e.dead);
+      const match = e.avoidYouTube
+        ? this.backend.resolve(e.track, e.attempts > 1, e.dead, true)
+        : this.backend.resolve(e.track, e.attempts > 1, e.dead);
+      // Even with just one slot a hung provider must eventually release it for the next row.
+      const resolved = await Promise.race([match, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Song lookup timed out')), MATCH_TIMEOUT_MS);
+      })]);
+      if (!live()) return;
+      if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
       e.url ??= resolved ?? undefined;
-      if (!wanted()) return;
       if (!e.url) { this.fail(e, null); return; }
       this.resolvedUrls.set(e.track.key, e.url);
+    } catch (error) {
+      if (live()) this.fail(e, error instanceof Error ? error.message : String(error));
+    } finally {
+      clearTimeout(timer);
+      e.resolvingUntil = undefined;
+      this.schedule();
+    }
+  }
+
+  // Match sources concurrently. Serialize only the short admission to the
+  // native downloader, never the transfers. Read the current order after
+  // every await. A stalled lookup keeps its slot but cannot strand the rest.
+  private nextAdmission(): Entry | undefined {
+    for (const e of this.entries.values()) {
+      if (e.phase !== 'preparing') continue;
+      if (!this.wantedKeys.has(e.track.key)) {
+        if (!e.resolvingUntil) e.phase = 'waiting';
+        continue;
+      }
+      if (e.resolvingUntil !== undefined) {
+        const wait = e.resolvingUntil - Date.now();
+        if (wait <= 0) continue;
+        this.schedule(wait);
+        return;
+      }
+      if (e.url) return e;
+    }
+    return undefined;
+  }
+
+  private async dispatch(): Promise<void> {
+    if (this.dispatching || this.stopped || this.blocked) return;
+    const e = this.nextAdmission();
+    if (!e?.url) return;
+    this.dispatching = true;
+    const live = () => !this.stopped && this.entries.get(e.track.key) === e;
+    try {
       await this.configure();
-      if (!wanted()) return;
+      if (!live()) return;
+      if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
+      if (this.blocked || this.nextAdmission() !== e) return;
       await this.backend.library.ensure(e.url, `${e.track.title} — ${e.track.artist}`, true, true);
       if (!live()) return;
       const state = this.backend.library.status(e.url);
@@ -528,7 +571,10 @@ export class QueuePreloader {
       else this.fail(e, this.backend.library.error(e.url));
     } catch (error) {
       if (live()) this.fail(e, error instanceof Error ? error.message : String(error));
-    } finally { this.schedule(); }
+    } finally {
+      this.dispatching = false;
+      this.schedule();
+    }
   }
   dispose(): void {
     this.stopped = true; this.unsubscribe(); clearTimeout(this.timer);

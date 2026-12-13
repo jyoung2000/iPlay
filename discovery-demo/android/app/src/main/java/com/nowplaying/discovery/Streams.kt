@@ -85,6 +85,7 @@ object Streams {
   private val downloads = DownloadStreams()
   fun downloading(url: String): (String?) -> Unit = downloads.begin(url) { value ->
     cache.put(url, value, System.currentTimeMillis())
+    runs.offer(url, value)
   }
 
   /**
@@ -166,7 +167,14 @@ object Streams {
     return runs.get(url)
   }
 
-  private val runs = StreamRuns { url -> resolveNow(url) }
+  // Separate bounded workers allow a verified before_dl offer to wake even
+  // the first caller while the fallback finishes. No backlog of stale skips.
+  private val lookups = ThreadPoolExecutor(
+    0, 3, 30L, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+    { r -> Thread(r, "airwave-stream-lookup").apply { isDaemon = true } },
+    ThreadPoolExecutor.CallerRunsPolicy(),
+  )
+  private val runs = StreamRuns(lookups) { url -> resolveNow(url) }
 
   /**
    * Like [resolve], but says why when there is no file. A recent age-verification failure is
@@ -185,7 +193,7 @@ object Streams {
     cache.get(url, System.currentTimeMillis())?.let { return it }
     // A recent age-verification failure is answered without starting another yt-dlp run.
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
-    downloads.await(url, 8000)?.let { return it }
+    downloads.await(url, 400)?.let { return it }
     val signIn = YtCookies.openFor(url)
     val cookies = signIn?.path
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
@@ -260,6 +268,8 @@ object Streams {
         got
       } finally { closeSignIn(keep = false) }
     }
+    // A concurrently completed download is already the playable answer.
+    cache.get(url, System.currentTimeMillis())?.let { return it }
     // The refusal was already on record: it is not recorded a second time.
     if (alreadyRefused.get() && outcomes.none { it is AttemptOutcome.Success }) return null
     return when (val result = decide(outcomes)) {

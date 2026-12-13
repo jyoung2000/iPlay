@@ -172,3 +172,122 @@ it('allows a third try while fresh tracks are still waiting', async () => {
   expect(r.started.at(-1)).toBe('url:t0');
   r.loader.dispose();
 });
+
+it('matches sources in parallel but starts downloads in row order even if later rows resolve first', async () => {
+  const release = new Map<string, (url: string) => void>();
+  const starts: string[] = [];
+  const loader = new QueuePreloader({
+    resolve: t => new Promise(done => { release.set(t.key, done); }),
+    configure: async () => undefined,
+    library: {
+      error: () => null, subscribe: () => () => {},
+      status: url => starts.includes(url) ? 'running' : 'unknown',
+      ensure: async url => {
+        if (url === 't0') await new Promise(r => setTimeout(r, 50));
+        starts.push(url);
+      },
+    },
+  });
+  await loader.limits({ parallel: 3 });
+  loader.update(tracks(4));
+  await tick();
+  expect([...release.keys()]).toEqual(['t0','t1','t2']);
+  release.get('t2')!('t2');
+  release.get('t1')!('t1');
+  await tick();
+  expect(starts).toEqual([]);
+  release.get('t0')!('t0');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(starts).toEqual(['t0','t1','t2']);
+  loader.dispose();
+});
+
+it('never starts a removed row and does not leave a later row behind its unresolved lookup', async () => {
+  const started: string[] = [];
+  const loader = new QueuePreloader({
+    resolve: t => t.key === 't0' ? new Promise(() => {}) : Promise.resolve(t.key),
+    configure: async () => undefined,
+    library: {
+      error: () => null, subscribe: () => () => {},
+      status: url => started.includes(url) ? 'running' : 'unknown',
+      ensure: async url => { started.push(url); },
+    },
+  });
+  const list = tracks(3);
+  loader.update(list);
+  await tick();
+  loader.update(list.slice(1));
+  await tick();
+  expect(started).toEqual(['t1', 't2']);
+  loader.dispose();
+});
+
+it('releases later rows after a stalled match and still admits the late song once', async () => {
+  let first!: (url: string) => void;
+  const started: string[] = [];
+  const loader = new QueuePreloader({
+    resolve: t => t.key === 't0' ? new Promise(done => { first = done; }) : Promise.resolve(t.key),
+    configure: async () => undefined,
+    library: {
+      error: () => null, subscribe: () => () => {},
+      status: url => started.includes(url) ? 'running' : 'unknown',
+      ensure: async url => { started.push(url); },
+    },
+  });
+  loader.update(tracks(3));
+  await vi.advanceTimersByTimeAsync(3900);
+  expect(started).toEqual([]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(started).toEqual(['t1']);
+  first('t0');
+  await tick();
+  expect(started).toEqual(['t1','t0']);
+  loader.dispose();
+});
+
+it('checks the visible order again if a queue edit arrives during native configuration', async () => {
+  let resume!: () => void;
+  const started: string[] = [];
+  let held = false;
+  const loader = new QueuePreloader({
+    resolve: async t => t.key,
+    configure: async (_gb, _protected, wanted) => {
+      if (!held && wanted.length) { held = true; await new Promise<void>(r => { resume = r; }); }
+    },
+    library: {
+      error: () => null, subscribe: () => () => {},
+      status: url => started.includes(url) ? 'running' : 'unknown',
+      ensure: async url => { started.push(url); },
+    },
+  });
+  const list = tracks(2);
+  loader.update(list);
+  await tick();
+  loader.update([...list].reverse());
+  resume();
+  await tick();
+  expect(started).toEqual(['t1', 't0']);
+  loader.dispose();
+});
+
+it('releases a hung single slot and ignores its stale result after the deadline', async () => {
+  let finish!: (url: string) => void;
+  const started: string[] = [];
+  const loader = new QueuePreloader({
+    resolve: t => t.key === 't0' ? new Promise(r => { finish = r; }) : Promise.resolve(t.key),
+    configure: async () => undefined,
+    library: {
+      error: () => null, subscribe: () => () => {},
+      status: url => started.includes(url) ? 'running' : 'unknown',
+      ensure: async url => { started.push(url); },
+    },
+  });
+  await loader.limits({ parallel: 1 });
+  loader.update(tracks(2));
+  await vi.advanceTimersByTimeAsync(20_100);
+  finish('stale');
+  await tick();
+  expect(started).toEqual(['t1']);
+  expect(loader.sourceHint(tracks(1)[0]!)).toBeNull();
+  loader.dispose();
+});

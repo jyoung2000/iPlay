@@ -4393,6 +4393,10 @@ export class LocalApi {
     return ok({ embedded: true, already: false, source: r.source, segments: r.segments, seconds: Math.round(r.seconds), bytes: data.length });
   }
 
+  // A warm-up, an automatic preload and a Play tap may all arrive while
+  // providers are matching the same recording. Only share identical policies.
+  private readonly matching = new Map<string, { work: Promise<FullSongResult>; refresh: boolean }>();
+
   private async fullSong(body: Dict): Promise<LocalResponse> {
     const raw: Dict | undefined = body['track'];
     if (!raw || typeof raw !== 'object' || !raw['title'] || !Array.isArray(raw['artists'] ?? [])) return fail(400, 'A track with a title is needed.');
@@ -4483,7 +4487,17 @@ export class LocalApi {
     // confidence, rather than recording "no source" after one YouTube Music query.
     let out: FullSongResult;
     try {
-      out = await findFullSong(t as never, {
+      const request = JSON.stringify([key, t['key'], t['provider'], t['platform_id'], t['url'], t['artist'],
+        t['album'], t['isrc'], t['explicit'], exclude, avoidYouTube, ytSignedIn()]);
+      const pending = this.matching.get(request);
+      if (pending) {
+        const shared = await pending.work;
+        // A press may share a positive warm result, but must still bypass provider
+        // caches if it requested a fresh attempt and the warm lookup missed.
+        if (!ctx.refresh || pending.refresh || shared.id || shared.url) return ok(shared);
+        return this.fullSong(body);
+      }
+      const work = findFullSong(t as never, {
         ytm: this.ytm as never,
         sc: this.sc as never,
         videos: { search: (q: string, limit: number, c: unknown) => this.ytm.searchVideos(q, limit, c as never) } as never,
@@ -4496,6 +4510,9 @@ export class LocalApi {
         apple: this.apple as never,
         deezer: this.dz as never,
       }, { ctx, exclude, avoidYouTube, preferExplicit });
+      this.matching.set(request, { work, refresh: ctx.refresh });
+      try { out = await work; }
+      finally { this.matching.delete(request); }
     } catch (e) {
       if (e instanceof FetchError || e instanceof ProviderError) return fail(502, `No source answered: ${e.message}`);
       throw e;

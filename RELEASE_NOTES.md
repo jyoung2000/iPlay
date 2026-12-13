@@ -1,3 +1,15 @@
+# jPlay 0.20.93 for Android and Windows
+
+- Now Playing starts automatic downloads from the top down, within your preload target and storage limit. Parallel downloads can finish at different times. Shuffle, replay and skipping leave the list in place.
+- Tap Play on any row to prioritize it immediately. If an earlier source lookup stalls for four seconds, the remaining ready rows can proceed. The delayed song stays eligible for retry.
+- The crossfader can cue an existing file without starting a second download out of order.
+- The apps share matching work across preload and Play. An active download can supply its stream link while the player looks for a faster start.
+- Android can begin compatible streams in small blocks and continue from a matching cached file without restarting the decoder. Cached and known-source picks go directly to the native player.
+
+For most phones choose the ARM64 APK. The universal APK includes x86_64 for emulators. Both use version code 156 and the same signing key as 0.20.92.
+
+[Verification and limitations](discovery-demo/docs/plans/2026-12-13-ordered-preload.md) · [Build instructions](BUILD.md)
+
 # jPlay 0.20.92 for Android and Windows
 
 - Now Playing stays in order when you listen, skip, go back, shuffle or replay a track. Shuffle changes the playback sequence. Up Next shows the upcoming picks.

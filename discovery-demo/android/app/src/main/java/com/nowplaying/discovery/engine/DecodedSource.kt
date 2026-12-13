@@ -105,7 +105,7 @@ class DecodedSource(
   override val positionFrames: Long get() = synchronized(lock) { position }
   override val ready: Boolean get() = synchronized(lock) { failure == null && (decodedToEnd || !priming) }
   override val ended: Boolean get() = synchronized(lock) { decodedToEnd && count == 0 }
-  override val error: Throwable? get() = failure
+  override val error: Throwable? get() = failure ?: (data as? ProgressiveAudio)?.failure
 
   override fun read(dst: Array<FloatArray>, offset: Int, frames: Int): Int = synchronized(lock) {
     // STUTTER-FREE-001: don't play the opening scraps while the ring is still priming. The same

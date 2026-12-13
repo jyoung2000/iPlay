@@ -85,8 +85,8 @@ export function QueueDownloadSettings({ settings, onSettings }: {
         </div>
       )}
       <p className="note" id="preload-help">
-        How much of the list to load ahead so it plays the moment you choose it. The storage limit
-        above always wins: songs that will not fit say so instead of pushing others out.
+        Now Playing loads from top to bottom up to this target and your storage limit.
+        Parallel downloads can finish in a different order. Tap Play to prioritize any song.
       </p>
       <div className="discovery-settings__heading">
         <span id="kept-folder-label">Music & radio download folder</span>
