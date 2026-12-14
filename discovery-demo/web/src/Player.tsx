@@ -10,6 +10,7 @@ import { RepeatGlyph, ShuffleGlyph } from './icons';
 import { api, type ArtistTarget, type Playback, type Track } from './api';
 import { ArtistNames } from './ArtistLinks';
 import { warmer } from './engine/warm-shell';
+import { warmUpcoming } from './engine/warm-play';
 import { PREVIEW_ROUTE } from './engine/shape';
 import { Art } from './Art';
 import './player-upcoming.css';
@@ -458,12 +459,14 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     void api.embedLocal(playing.track, localSource).catch(() => embeddedRef.current.delete(k));
   }, [canLocal, localSrc, localSource, playing]);
 
-  // FAST-PLAY-002: the song queued next is the one most likely to be pressed, so its source file is
-  // named while the current song plays. Next then starts at once instead of waiting for yt-dlp.
+  // QUEUE-SKIP-WARM-001: the first Next may already be ready, but a second or third quick press used to pay for
+  // source lookup and yt-dlp after the tap. Name up to three unheld upcoming songs while this one plays; the shared
+  // warmer bounds network work and de-duplicates rows seen in Search or Now Playing.
   useEffect(() => {
-    if (!nextTrackForCache) return;
-    warmer().warm(nextTrackForCache);
-  }, [nextTrackForCache]);
+    warmUpcoming(upNext.map((u) => u.track),
+      (track) => (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) || Boolean(readyLocalUrl(track)),
+      (track) => warmer().warm(track));
+  }, [upNext]);
 
   // RING-CLOSE-001: the song's row follows this very download, so its ring closes with it.
   useEffect(() => { if (key && localSource) songSources.set(key, localSource); }, [key, localSource]);

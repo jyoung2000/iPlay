@@ -1,3 +1,8 @@
+# jPlay 0.20.96 for Android and Windows
+
+- Switching to a song in the Now Playing queue is faster. The app now looks up the audio for up to three queue songs that stay in view for about half a second (or that you point at), and for the next three songs in the Up next order, while the current song plays. Before, a song that had not been played yet was looked up only after the tap, which took about 6.5 seconds on the emulator; a looked-up song now starts in about 1.7 to 3.7 seconds and a prepared song in about 0.5 to 0.6 seconds (QUEUE-SKIP-WARM-001). Lookups stay within the existing limits of two at a time and 24 songs per ten minutes; held and imported songs are never looked up again, and songs still play in full.
+- The 0.20.95 radio control deck and the 0.20.94 queue continuity rule are unchanged.
+
 # jPlay 0.20.95 for Android and Windows
 
 - The phone radio player uses the same control deck as the Now Playing player: one row with shuffle, previous, pause, next and LIVE, and a second row with rewind 15, the artist's star, Add to playlist and Download. Every control is at least 44 px, positions are fixed and the deck is centred, as on the song player since 0.20.92. Wider layouts are unchanged.

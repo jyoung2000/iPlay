@@ -40,6 +40,21 @@ export interface WarmOptions {
 
 const DEFAULTS = { concurrency: 2, budget: 24, ttlMs: 10 * 60 * 1000 };
 
+/** Warm successive Next picks, not only the first. Held files already have their audio and need no network work. */
+export function warmUpcoming(
+  tracks: readonly (Track | null | undefined)[],
+  held: (track: Track) => boolean,
+  warm: (track: Track) => void,
+  count = 3,
+): void {
+  let asked = 0;
+  for (const track of tracks) {
+    if (!track || held(track)) continue;
+    warm(track);
+    if (++asked >= count) break;
+  }
+}
+
 export class PlayWarmer {
   private readonly opts: Required<Omit<WarmOptions, 'now'>> & { now: () => number };
   /** Song key -> when it was warmed (or found to be unwarmable). */

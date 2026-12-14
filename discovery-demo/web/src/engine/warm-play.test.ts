@@ -11,7 +11,7 @@
  * showing a long list never spawns a yt-dlp per row.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { PlayWarmer, type WarmOptions } from './warm-play';
+import { PlayWarmer, warmUpcoming, type WarmOptions } from './warm-play';
 import type { Track } from '../api';
 
 const track = (key: string, extra: Partial<Track> = {}): Track =>
@@ -28,6 +28,15 @@ function world(opts: WarmOptions = {}) {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe('QUEUE-SKIP-WARM-001: the next few songs are named before successive Next presses', () => {
+  it('warms up to three upcoming unheld songs in order, without wasting work on held files', () => {
+    const warm = vi.fn();
+    const xs = ['held', 'one', 'two', 'three', 'four'].map((k) => track(k));
+    warmUpcoming(xs, (t) => t.key === 'held', warm);
+    expect(warm.mock.calls.map(([t]) => t.key)).toEqual(['one', 'two', 'three']);
+  });
+});
 
 describe('warming a song so a click plays it at once (FAST-PLAY-002)', () => {
   it('finds the source and has the shell resolve it, before any click', async () => {

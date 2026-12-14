@@ -1,5 +1,6 @@
 import { SongCard } from './card-cache-context';
-import { useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { warmer } from './engine/warm-shell';
 import { shadeStep } from './engine/session';
 import { Glyph, type GlyphName } from '@now-playing/aqua-ui/icons';
 import { SimilarGlyph } from './icons';
@@ -137,6 +138,63 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
   const items = held.current ? held.current.map((old) => liveItems.find((x) => x.track.key === old.track.key) ?? old) : liveItems;
   const [confirming, setConfirming] = useState<{ title: string; run: () => void } | null>(null);
 
+  // QUEUE-SKIP-WARM-001: Search already warms a row after it stays in view. Discover's much longer Now Playing
+  // list did not, so tapping an uncached row paid for full-song lookup AND native yt-dlp resolution after the tap
+  // (6.5 s measured on the emulator). Warm at most three visible, non-held rows after 400 ms; a fast scroll costs
+  // nothing. The shared warmer caps its work at two lookups at once and 24 songs per ten minutes.
+  const warmRows = useRef(new Map<Element, Track>());
+  const warmElements = useRef(new Map<string, Element>());
+  const warmObserver = useRef<IntersectionObserver | null>(null);
+  const cacheNow = useRef(cacheOf);
+  cacheNow.current = cacheOf;
+  const shouldWarm = (t: Track) =>
+    !(String(t.provider) === 'imported' && t.url?.startsWith('imported:')) && cacheNow.current?.(t.key)?.state !== 'ready';
+  const warmIfNeeded = (t: Track) => {
+    if (shouldWarm(t)) warmer().warm(t);
+  };
+  useEffect(() => {
+    if (typeof IntersectionObserver !== 'function') return;
+    const visible = new Set<Element>();
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        const here = [...visible]
+          .filter((el) => warmRows.current.has(el) && el.isConnected)
+          .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+          .map((el) => warmRows.current.get(el)!)
+          .filter((t) => !(String(t.provider) === 'imported' && t.url?.startsWith('imported:')) && cacheNow.current?.(t.key)?.state !== 'ready')
+          .slice(0, 3);
+        for (const t of here) warmer().warm(t);
+      }, 400);
+    }, { rootMargin: '80px 0px' });
+    warmObserver.current = io;
+    for (const el of warmRows.current.keys()) io.observe(el);
+    return () => {
+      clearTimeout(settle);
+      io.disconnect();
+      warmObserver.current = null;
+      visible.clear();
+    };
+  }, []);
+  const watchWarmRow = (el: HTMLLIElement | null, t: Track) => {
+    const old = warmElements.current.get(t.key);
+    if (old && old !== el) {
+      warmObserver.current?.unobserve(old);
+      warmRows.current.delete(old);
+      warmElements.current.delete(t.key);
+    }
+    if (el) {
+      warmRows.current.set(el, t);
+      warmElements.current.set(t.key, el);
+      warmObserver.current?.observe(el);
+    }
+  };
+
   /**
    * SEED-DUPE-001: a song that is both a starting song and in the queue below is one song, so it
    * gets one row. The queue row is the one kept - it is the playable one, with its rank, cache
@@ -167,7 +225,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
         const seedBubbles = songTagBubbles(s.characteristics, s.tags);
         return (
           <SongCard id={s.key} key={s.key} lookup={cacheOf}>{card => (
-          <SwipeLi key={`seed:${s.key}`} onRemove={() => onRemoveSeed(s.key)} onSwipeLeft={onLists ? () => setSaving(s.key) : undefined} className={classNames('rec', 'rec--seed', strong && 'is-strong', playingKey === s.key && 'is-playing')} onDoubleClick={seedPlayable ? playOnDoubleClick(() => onPlayTrack(s)) : undefined}>
+          <SwipeLi key={`seed:${s.key}`} ref={(el) => watchWarmRow(el, s)} onPointerEnter={() => warmIfNeeded(s)} onFocus={() => warmIfNeeded(s)} onRemove={() => onRemoveSeed(s.key)} onSwipeLeft={onLists ? () => setSaving(s.key) : undefined} className={classNames('rec', 'rec--seed', strong && 'is-strong', playingKey === s.key && 'is-playing')} onDoubleClick={seedPlayable ? playOnDoubleClick(() => onPlayTrack(s)) : undefined}>
             <span className="rec__rank" aria-hidden="true">
               {playingKey === s.key ? <Glyph name="speaker" size={12} /> : <Glyph name="heart" size={12} />}
             </span>
@@ -276,6 +334,8 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
             onRemove={removeRow}
             onSwipeLeft={onLists ? () => setSaving(t.key) : undefined}
             id={rowId(t.key)}
+            ref={(el) => watchWarmRow(el, t)}
+            onPointerEnter={() => warmIfNeeded(t)}
             className={classNames('rec', focusKey === t.key && 'is-focus', playingKey === t.key && 'is-playing', f.dislike && 'is-disliked')}
             data-dl={cache?.state}
             data-plays={shadeStep(plays?.[t.key] ?? 0) || undefined}
@@ -284,6 +344,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
             aria-current={playingKey === t.key ? 'true' : undefined}
             onDoubleClick={playable ? playOnDoubleClick(() => onPlay(it)) : undefined}
             onFocus={(e) => {
+              warmIfNeeded(t);
               if (e.target === e.currentTarget) onFocus(t.key);
             }}
             onKeyDown={(e) => {
