@@ -594,3 +594,17 @@ describe('CURRENT-PRIMARY-001 upcoming is secondary artwork only', () => {
     expect(container.querySelector('.np__upcoming')?.textContent).toContain('Different upcoming title');
   });
 });
+
+it('reports only measured listening to mood, excluding pauses and seek distance', async () => {
+  const onMoodListen = vi.fn();
+  render(createElement(Player, { ...props, playing: playing('one'), upNext: [], onMoodListen }));
+  await settle();
+  const a = decks()[0]!;
+  const tick = (at: number, paused = false) => {
+    setPaused(a, paused);
+    a.currentTime = at;
+    fireEvent.timeUpdate(a);
+  };
+  tick(0); tick(1); tick(1, true); tick(1, true); tick(25); tick(26);
+  expect(onMoodListen).toHaveBeenLastCalledWith('one', 2);
+});

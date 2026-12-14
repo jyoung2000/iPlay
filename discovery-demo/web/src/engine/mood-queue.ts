@@ -195,9 +195,13 @@ export function buildMood(signals: MoodSignal[], nowS: number, o: { plan?: MoodP
   // For the screen: the main genres the mood leans on ("Rap", "Electronic"), strongest first.
   const labels: Record<string, string> = {};
   for (const s of kept) Object.assign(labels, s.tags.labels ?? {});
-  const ranked = [...pos.subs.entries()].filter(([k]) => labels[k]).sort((a, b) => b[1] - a[1]);
+  // A stale tag or a run of skips should not keep a second genre on screen.
+  const labelScore = (key: string, weight: number) => v2 ? weight - (neg.subs.get(key) ?? 0) * MOOD.dislikePenalty : weight;
+  const ranked = [...pos.subs.entries()].filter(([k]) => labels[k])
+    .map(([k, w]): [string, number] => [k, labelScore(k, w)]).sort((a, b) => b[1] - a[1]);
+  const cutoff = v2 ? Math.max(0, (ranked[0]?.[1] ?? 0) * 0.15) : 0;
   const mainsFirst = [...ranked.filter(([k]) => k.startsWith('genre:')), ...ranked.filter(([k]) => !k.startsWith('genre:'))];
-  const leading = [...new Set(mainsFirst.map(([k]) => labels[k]!))].slice(0, 2);
+  const leading = [...new Set(mainsFirst.filter(([, w]) => w > cutoff).map(([k]) => labels[k]!))].slice(0, 2);
   const confidence = v2 ? Math.min(1, (active + 0.5 * passive) / 6) : Math.min(1, pos.weight / 6);
   // Option 1: the run of songs just played that the mood itself moved to the head (newest first), so the mood can be
   // stopped from leading song after song without end.
@@ -222,14 +226,17 @@ function affinity(tags: string[], m: Map<string, number>): number | null {
 }
 
 /** 0..1 measured sound match against a side's songs: mostly the closest one, partly all of them. */
-function soundAffinity(v: ArrayLike<number> | null, s: Side): number | null {
+function soundAffinity(v: ArrayLike<number> | null, s: Side, version?: MoodPlanVersion): number | null {
   if (!realVector(v) || !s.protos.length) return null;
   let max = 0;
   let num = 0;
   let den = 0;
+  // Decay also applies to the nearest neighbour. Otherwise the 70% max
+  // term gives an hour-old outlier the same vote as the latest explicit choice.
+  const topWeight = version === 'v2' ? s.protos.reduce((top, p) => Math.max(top, p.w), 0) : 0;
   for (const p of s.protos) {
     const m = Math.max(0, Math.min(1, calibrateAudio(cosine(v, p.v))));
-    max = Math.max(max, m);
+    max = Math.max(max, topWeight ? m * Math.sqrt(p.w / topWeight) : m);
     num += m * p.w;
     den += p.w;
   }
@@ -246,11 +253,11 @@ function blend(parts: [number | null, number][]): number | null {
 /** M (fit to the mood) and D (fit to what was disliked); null M means nothing to judge it by. */
 export function moodMatch(c: MoodCandidate, mood: Mood): { m: number | null; d: number } {
   const m = mood.pos.weight > 0
-    ? blend([[affinity(c.tags.mains, mood.pos.mains), 0.4], [affinity(c.tags.subs, mood.pos.subs), 0.25], [soundAffinity(c.vector, mood.pos), 0.35]])
+    ? blend([[affinity(c.tags.mains, mood.pos.mains), 0.4], [affinity(c.tags.subs, mood.pos.subs), 0.25], [soundAffinity(c.vector, mood.pos, mood.version), 0.35]])
     : null;
   let d = 0;
   if (mood.neg.weight > 0) {
-    const sound = soundAffinity(c.vector, mood.neg);
+    const sound = soundAffinity(c.vector, mood.neg, mood.version);
     const tags = blend([[affinity(c.tags.mains, mood.neg.mains), 0.15], [affinity(c.tags.subs, mood.neg.subs), 0.2]]);
     // WP6 (M5): without the sound term the tag match is not stretched to the full penalty: it counts half.
     d = mood.version === 'v2' && sound === null

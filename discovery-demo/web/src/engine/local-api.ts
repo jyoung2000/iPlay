@@ -5,7 +5,7 @@
  */
 import { BUILT_IN_ID, activeAlgorithm, applyAlgorithmPatch, engineFromSettings, settingsWithAlgorithms } from './algorithms';
 import * as A from './audio';
-import { isSimilarityPercent, selectSimilar, soundMatch, SIMILAR_DEFAULT, SIMILAR_FLOOR, SIMILAR_LIMIT, type SoundHit, type SoundTrack } from './similar-sound';
+import { isSimilarityPercent, selectSimilar, measureSound, relatedEvidence, SIMILAR_DEFAULT, SIMILAR_FLOOR, SIMILAR_LIMIT, type SoundHit, type SoundTrack } from './similar-sound';
 import { customOutcome, normaliseCriteria, runCustomDiscovery, songIdOf, type CandidateTrack, type CustomCriteria, type CustomPorts } from './custom-discovery';
 import { genreIdentity } from './genre-identity';
 import { MOOD, buildMood, moodFit, moodMatch, moodOrder, moodTags, type Mood, type MoodCandidate, type MoodKind, type MoodPlanVersion, type MoodSignal } from './mood-queue';
@@ -2269,17 +2269,23 @@ export class LocalApi {
     const matches: (SoundHit<SoundTrack> & { unmeasured?: boolean })[] = selectSimilar(sv as SoundTrack, existing, unheard, threshold);
     if (matches.length < SIMILAR_FLOOR) {
       const taken = [sv as SoundTrack, ...existing, ...matches.map((m) => m.track)];
-      const fill = [
-        // Unheard related songs first, then measured songs already heard, then anything else not refused.
-        ...(candidates as SoundTrack[]).filter((t) => !refused.has(String(t['key'])) && !heard.has(String(t['key']))),
-        ...allowed.filter((h) => heard.has(h.track.key)).map((h) => h.track),
-        ...(candidates as SoundTrack[]).filter((t) => !refused.has(String(t['key']))),
-      ];
-      for (const t of fill) {
-        if (matches.length >= SIMILAR_FLOOR) break;
-        if (taken.some((x) => x.key === t.key || matchRecordings(x, t).verdict === 'same')) continue;
-        matches.push({ track: t, match: NaN, unmeasured: true });
-        taken.push(t);
+      const fillRelated = (previouslyHeard: boolean) => {
+        for (const t of candidates as SoundTrack[]) {
+          if (matches.length >= SIMILAR_FLOOR) break;
+          if (refused.has(t.key) || heard.has(t.key) !== previouslyHeard) continue;
+          if (taken.some(x => x.key === t.key || matchRecordings(x, t).verdict === 'same')) continue;
+          matches.push({ track: t, match: NaN, unmeasured: true });
+          taken.push(t);
+        }
+      };
+      fillRelated(false);
+      // Only revisit heard songs to reach the floor. Keep the actual measurement
+      // and its threshold flag instead of calling an analysed song unmeasured.
+      matches.push(...selectSimilar(sv as SoundTrack, taken, allowed.filter(h => heard.has(h.track.key)),
+        threshold, SIMILAR_FLOOR - matches.length));
+      if (matches.length < SIMILAR_FLOOR) {
+        taken.push(...matches.map(m => m.track));
+        fillRelated(true);
       }
     }
     const seedTitle = String(sv['title']);
@@ -2340,23 +2346,37 @@ export class LocalApi {
         p.call(job, `similar-${name}`, () => provider.search(query, 12, c), [] as NativeTrack[]),
       ) : [];
       job.token.check();
-      // Deduplicate BEFORE paying for vectors, but keep every platform represented by actual results.
-      // Round-robin is deliberate: sixty early Deezer results must not crowd Bandcamp, Audius,
-      // HearThis or Archive out of the bounded audio analysis. Every provider gets its first hits.
-      const bySource = [...searched, related];
-      const balanced: NativeTrack[] = [];
-      for (let i = 0; i < 12; i++) for (const group of bySource) if (group[i]) balanced.push(group[i] as NativeTrack);
-      const candidates = newDiscoveryTracks(
-        balanced.filter((t) => Boolean(t?.['key']) && t['kind'] !== 'video'),
-        [sv] as NativeTrack[],
-      ).slice(0, 120) as Dict[];
+      // Each provider contributes in turn. Scan the whole related pool even
+      // when the short genre searches stop at twelve. Keep network work bounded.
+      const refused = this.refusedTest();
+      const heard = this.heardKeys();
+      const evidence = new Map<Dict, number>();
+      const score = (t: Dict) => evidence.get(t) ?? 0;
+      const bySource = [...searched, related].map(group => group
+        .filter(t => t?.['key'] && t['kind'] !== 'video' && !t['unavailable'] && !refused(t))
+        .map(t => {
+          evidence.set(t, relatedEvidence(sv as SoundTrack, t as SoundTrack));
+          return t;
+        }).sort((a, b) => score(b) - score(a)));
+      const balanced: Dict[] = [];
+      const depth = Math.max(...bySource.map(group => group.length));
+      for (let i = 0; i < depth; i++) for (const group of bySource) if (group[i]) balanced.push(group[i]!);
+      const existing = ((lastAtStart?.['items'] ?? []) as Dict[]).map(x => x['track'] as Dict).filter(Boolean);
+      const cached = new Map<Dict, Float32Array>();
+      for (const t of balanced) {
+        const v = this.moodVector(t);
+        if (v) cached.set(t, v);
+      }
+      // Prefer a provider copy with actual audio, and keep unheard songs ahead
+      // of repeats. Do this before spending one of the sixty enrichment slots.
+      const priority = (t: Dict) => Number(heard.has(String(t['key']))) * 2 - Number(cached.has(t));
+      const candidates = newDiscoveryTracks(balanced.sort((a, b) => priority(a) - priority(b)), [sv, ...existing]);
+      const fallback = [...candidates].sort((a, b) => score(b) - score(a));
       job.timings['candidates'] = candidates.length;
       const getVector = async (t: Dict): Promise<Float64Array | null> => {
-        const own = this.store.vectorGet(songVectorKey(String(t['key'])), A.MODEL_ID, A.PREPROCESS_ID);
+        const own = cached.get(t) ?? this.moodVector(t);
         if (own) return Float64Array.from(own);
         const did = String(t['dz_preview_id'] || t['dz_id'] || (t['provider'] === 'deezer' ? t['platform_id'] : '') || '');
-        const cached = did ? this.store.vectorGet(`deezer:${did}`, A.MODEL_ID, A.PREPROCESS_ID) : null;
-        if (cached) return Float64Array.from(cached);
         if (did && settings['audio'] !== false && this.encoder) return p.vectorFor(job, did, String(t['preview'] || ''));
         return null;
       };
@@ -2374,16 +2394,13 @@ export class LocalApi {
         // SIMILAR-MIN-001: no sound to compare with, but three related songs are still added, said as such.
         const tried = typeof job.audio['seed_full'] === 'string' ? ` (full recording: ${job.audio['seed_full']})` : '';
         const why = settings['audio'] === false ? 'Sound matching is off in Settings' : `No Deezer preview or full recording of this song could be analysed${tried}`;
-        await this.addSimilar(job, sv, threshold, [], candidates, lastAtStart, `${why}, so these are related songs whose sound was not compared.`);
+        await this.addSimilar(job, sv, threshold, [], fallback, lastAtStart, `${why}, so these are related songs whose sound was not compared.`);
         return;
       }
       // Read an existing vector or a known Deezer match; resolve missing platform matches only for
       // the bounded candidate pool. No guessed vector is ever used as a sound match.
-      const known = candidates.filter((t) =>
-        this.store.vectorGet(songVectorKey(String(t['key'])), A.MODEL_ID, A.PREPROCESS_ID) ||
-        this.store.vectorGet(`deezer:${String(t['dz_id'] || (t['provider'] === 'deezer' ? t['platform_id'] : '') || '')}`, A.MODEL_ID, A.PREPROCESS_ID),
-      );
-      const unknown = candidates.filter((t) => !known.includes(t)).slice(0, 60);
+      const known = candidates.filter(t => cached.has(t));
+      const unknown = candidates.filter(t => !cached.has(t)).slice(0, 60);
       if (unknown.length) await p.enrich(job, unknown, unknown.length);
       job.token.check();
       let compared = 0;
@@ -2392,14 +2409,27 @@ export class LocalApi {
         let v: Float64Array | null;
         try { v = await getVector(t); }
         catch (e) { if (!(e instanceof BudgetExceeded)) throw e; job.audio['stopped'] = 'Transfer allowance reached; compared only available sounds.'; v = null; }
-        const match = soundMatch(seedVec, v);
+        const match = measureSound(seedVec, v);
         if (match === null) return null;
         compared += 1;
-        return { track: t as SoundTrack, match };
+        return { track: t as SoundTrack, ...match };
       });
       job.token.check();
+      // Discovery keeps a small bench of unshown recordings. Reuse only real
+      // matches from its cached audio, never spend transfer or fill from guesses.
+      const bench = this.store.get<Dict>('last_pool')?.['bench'];
+      const tested = new Set([sv, ...existing, ...known, ...unknown].map(t => t['key']));
+      if (Array.isArray(bench)) for (const t of (bench as Dict[]).slice(0, 100)) {
+        job.token.check();
+        if (!t?.['key'] || tested.has(t['key']) || t['kind'] === 'video' || t['unavailable'] || refused(t)) continue;
+        const match = measureSound(seedVec, this.moodVector(t));
+        if (!match) continue;
+        tested.add(t['key']);
+        compared++;
+        if (match.match >= threshold) hits.push({ track: t as SoundTrack, ...match });
+      }
       job.audio['compared'] = compared;
-      await this.addSimilar(job, sv, threshold, hits.filter((h): h is NonNullable<typeof h> => h !== null), candidates, lastAtStart, compared ? '' : 'No candidates had analysable audio, so these are related songs whose sound was not compared.');
+      await this.addSimilar(job, sv, threshold, hits.filter((h): h is NonNullable<typeof h> => h !== null), fallback, lastAtStart, compared ? '' : 'No candidates had analysable audio, so these are related songs whose sound was not compared.');
       job.timings['total_ms'] = Math.round(performance.now() - start);
     } catch (e) { job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`; }
     finally { job.done = true; job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done'; }
@@ -2552,7 +2582,9 @@ export class LocalApi {
     if (now - Number(this.store.get(MOOD_DISCOVERY_AT) ?? 0) < MOOD_DISCOVERY_EVERY_S) return null;
     const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
     const mood = this.moodInForce(this.moodSignals(now, tagsOf), now);
-    if (mood.confidence < 0.5) return null;
+    // Two recent completes are enough to gather, even though passive
+    // listening has a gentler influence on v2 ranking than an explicit like.
+    if (mood.pos.weight < 3) return null;
     const left = items.filter((x) => x?.track?.['key'] && !played.has(String(x.track['key'])));
     const { fit } = moodFit(left.map((x) => ({ key: String(x.track['key']), tags: tagsOf(x.track), vector: this.moodVector(x.track) })), mood);
     const a = Number(settings['adventurous'] ?? 1.0);
@@ -2563,7 +2595,7 @@ export class LocalApi {
   }
 
   /**
-   * The songs the mood rests on: starred, Find similar, finished and replayed, newest first (at most 3).
+   * Up to three recent mood signals, weighted by strength and recency.
    * MOOD-SET-001: with a mood the listener set, only songs heard since it was set and that fit it count; a mood
    * locked to genres nothing heard fits has no songs, and discovery goes by its genres alone (manualColours).
    */
@@ -2573,14 +2605,33 @@ export class LocalApi {
     const manual = this.moodManual(now);
     const from = manual ? manual.since : 0;
     const fits = (t: Dict) => !manual || !mood || (moodMatch({ key: String(t['key']), tags: moodTags(characteristicsOf(t, null) as never), vector: null }, mood).m ?? 0) > 0;
+    const refused = this.refusedTest();
     const rows = [
-      ...this.store.feedback().filter((r) => strong.has(r.kind) && now - r.ts <= MOOD.maxAgeS && r.ts >= from && r.track).map((r) => ({ ts: r.ts, track: r.track as Dict, w: r.kind === 'like' || r.kind === 'save' ? 2 : 1 })),
-      ...this.moodLog().filter((r) => r['kind'] === 'similar' && now - Number(r['ts']) <= MOOD.maxAgeS && Number(r['ts']) >= from && r['track']).map((r) => ({ ts: Number(r['ts']), track: r['track'] as Dict, w: 3 })),
-    ].sort((x, y) => y.w - x.w || y.ts - x.ts);
-    for (const r of rows) {
-      if (seeds.length >= 3) break;
-      if (!seeds.some((t) => t['key'] === r.track['key']) && fits(r.track)) seeds.push(r.track);
+      ...this.store.feedback().filter((r) => strong.has(r.kind) && r.ts >= from && now - r.ts <= MOOD.maxAgeS && !String(r.origin ?? '').startsWith('import:') && r.track)
+        .map((r) => ({ ts: r.ts, track: r.track as Dict, w: r.kind === 'like' || r.kind === 'save' ? 2 : r.kind === 'replay' ? 1.5 : 1 })),
+      ...this.moodLog().filter((r) => r['kind'] === 'similar' && r['track'])
+        .map((r) => ({ ts: Number(r['ts']), track: r['track'] as Dict, w: 3 })),
+    ].filter(r => r.ts >= from && r.ts <= now + 60 && now - r.ts <= MOOD.maxAgeS && !refused(r.track))
+      .map(r => ({ ...r, score: r.w * Math.pow(0.5, Math.max(0, now - r.ts) / MOOD.halfLifeS) }))
+      .sort((x, y) => y.score - x.score || y.ts - x.ts);
+    // Give each artist a chance to seed a different neighbourhood, then fill
+    // any spare slots for a listener who's been playing just one artist.
+    const artists = new Set<string>();
+    const seen = new Set<string>();
+    const extra: Dict[] = [];
+    for (const { track } of rows) {
+      const key = String(track['key']);
+      if (seen.has(key) || !fits(track)) continue;
+      seen.add(key);
+      const artist = E.primaryArtist(track as E.Track);
+      if (artist && artists.has(artist)) extra.push(track);
+      else {
+        seeds.push(track);
+        if (artist) artists.add(artist);
+        if (seeds.length === 3) break;
+      }
     }
+    seeds.push(...extra.slice(0, 3 - seeds.length));
     return seeds;
   }
 
@@ -2594,7 +2645,9 @@ export class LocalApi {
     const now = unixNow();
     const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
     const mood = this.moodInForce(this.moodSignals(now, tagsOf), now);
-    if (mood.confidence < 0.5) return null;
+    // Two recent completes are enough to gather, even though passive
+    // listening has a gentler influence on v2 ranking than an explicit like.
+    if (mood.pos.weight < 3) return null;
     const seeds = this.moodSeedRows(now, mood);
     return seeds.length ? { seeds, leading: mood.leading } : null;
   }
@@ -2602,11 +2655,14 @@ export class LocalApi {
   private jobStatus(id: string): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
-    const found = j.found;
+    const found = j.found && { ...j.found };
     const timing = j.pressTiming;
     if (found && timing && !j.done) {
       // PRESS-PROGRESS-001: status is polled continuously. Recompute from the actual wall time of this press so waits
       // on mobile provider pacing/retries are reflected, and the ETA moves even while no songs arrive.
+      // Count the rows already shown while providers or audio comparisons are still running.
+      // Keep this snapshot separate from the cumulative total committed by runPress.
+      found.added = Math.min(found.target, found.added + timing.visibleThisPass);
       const elapsedS = unixNow() - j.started;
       found.eta_s = pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
     }
@@ -2838,7 +2894,7 @@ export class LocalApi {
           passes: batches,
           eta_s: pressEta({ added, target, passSecs, passElapsedS: unixNow() - passStarted, elapsedS: unixNow() - startedAt }),
         };
-        job.pressTiming = { passStartedAt: passStarted, passSecs: [...passSecs] };
+        job.pressTiming = { visibleThisPass: 0, passSecs: [...passSecs] };
       };
       report(0);
       for (let batch = 0; batch < batches; batch++) {
@@ -2997,6 +3053,7 @@ export class LocalApi {
       const refused = this.refusedTest();
       const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track) });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
+      if (job.pressTiming) job.pressTiming.visibleThisPass = Math.max(0, items.length - now.length);
       const from = coldReason(coldUsed);
       return { ...batch, items, count: items.length, ...(from ? { started_from: from } : {}), discovery: { added: items.length - now.length, limit, trigger } };
     };
@@ -3103,6 +3160,7 @@ export class LocalApi {
       const v2 = settings['rank_v2'] !== false;
       const taste = this.taste();
       const taste2 = v2 ? this.taste2() : null;
+      const sessionFit = this.discoveryMood(settings);
       const es2 = es;
       // First wave: as soon as a few sources answer, a provisional queue is scored and shown while
       // the remaining sources, genres and audio comparisons keep loading. Same scorer, same honesty
@@ -3112,7 +3170,7 @@ export class LocalApi {
           const relMapQ = new Map([...relPartial].filter(([, v]) => v.size));
           const ctxQ: E.Context = {
             seeds: seedViews as never, vectors: new Map(), relatedArtists: relMapQ, feedback: fb, impressions: imps,
-            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load(), breadth, moodGate: true, eraBand,
+            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand,
             popSignal: this.popSignal(),
             // SIZE-FIRST-001: the first queue the listener sees is sized from cached follower counts, so an
             // underground list does not lead with mainstream rows that then stay (the batch appends).
@@ -3177,7 +3235,7 @@ export class LocalApi {
         if (v) vectors.set(sv['key'], Float64Array.from(v));
       }
       const relMap = new Map([...related].filter(([, v]) => v.size));
-      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, artistLoad: load(), breadth, moodGate: true, eraBand };
+      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand };
       let scored = E.scoreAll(cands as never, ctx);
       let chosen = choose(scored, ctx);
       // ARTIST-SIZE-001: the leading songs' artists are sized and the list is ranked again with their fit.
@@ -3392,6 +3450,7 @@ export class LocalApi {
       taste: this.taste(),
       rankV2: v2,
       taste2: v2 ? this.taste2() : null,
+      sessionFit: this.discoveryMood(settings),
       now: new Date(),
     };
     // WP1 (plan 2026-11-24, A1/A4): a re-rank orders only the songs the queue holds now. Pool rows that were never
@@ -3426,6 +3485,8 @@ export class LocalApi {
   private moodLogNow: Dict[] | null = null;
   /** WP6 (M1): the keys the mood moved in its recent plans, newest last (at most MOOD.movedKeep = 64). */
   private moodMoved: string[] = [];
+  /** Ephemeral, measured playback only. Never add a synthetic listen to history. */
+  private liveMood: MoodSignal | null = null;
   /** For tests: the moved keys the finished-song discount reads. */
   moodMovedForTest(): string[] { return [...this.moodMoved]; }
   private moodLog(): Dict[] { return [...(this.moodLogNow ?? this.store.get<Dict[]>('mood_log') ?? [])]; }
@@ -3478,12 +3539,40 @@ export class LocalApi {
    */
   private moodInForce(signals: MoodSignal[], now: number, opts: { plan?: MoodPlanVersion; moved?: ReadonlySet<string> } = {}): Mood {
     const manual = this.moodManual(now);
+    opts = {
+      plan: opts.plan ?? (this.settings()['mood_plan'] === 'v1' ? 'v1' : 'v2'),
+      moved: opts.moved ?? new Set(this.moodMoved),
+    };
     if (!manual) return buildMood(signals, now, opts);
     if (manual.locked) return lockedMood(manual, buildMood(signals.filter((s) => s.kind === 'dislike'), now, opts), opts.plan ?? 'v2');
     return buildMood(signalsWithManual(signals, manual), now, opts);
   }
 
   /** MOOD-SET-001: genres the listener chose lead the colours discovery asks the services for. */
+  /** Compute the listener side once per run. Candidate evidence can improve
+   * between partial, metadata and audio passes, so read it at scoring time. */
+  private discoveryMood(settings: Dict): E.Context['sessionFit'] {
+    if (settings['mood_queue'] === false || settings['rank_v2'] === false) return undefined;
+    const now = unixNow();
+    const signals = this.moodSignals(now, t => moodTags(characteristicsOf(t, null) as never));
+    if (this.liveMood && now - this.liveMood.ts < MOOD.halfLifeS) signals.push(this.liveMood);
+    const mood = this.moodInForce(signals, now);
+    if (!mood.confidence) return undefined;
+    const cached = new WeakMap<E.Track, { tags: string; vector: Float64Array | undefined; value: number | null }>();
+    return (track, vector) => {
+      // Avoid giving a song credit twice for a genre borrowed from a seed.
+      const genres = (track.tags ?? []).filter(t => !t.inferred).map(t => t.name);
+      const tags = genres.join('\n');
+      let hit = cached.get(track);
+      if (!hit || hit.tags !== tags || hit.vector !== vector) {
+        const { m, d } = moodMatch({ key: track.key, tags: moodTags({ genres }), vector: vector ?? null }, mood);
+        hit = { tags, vector, value: m === null ? null : Math.max(0, m - MOOD.dislikePenalty * d) };
+        cached.set(track, hit);
+      }
+      return hit.value === null ? null : { value: hit.value, confidence: mood.confidence };
+    };
+  }
+
   private moodColours(colours: Colour[]): Colour[] {
     const manual = this.moodManual(unixNow());
     if (!manual?.genres.length || this.settings()['mood_queue'] === false) return colours;
@@ -3505,6 +3594,7 @@ export class LocalApi {
     const tagsOf = (t: Dict) => moodTags(characteristicsOf(t, null) as never);
     const live = this.moodInForce(this.moodSignals(now, tagsOf), now);
     const next = applyMoodPatch(this.moodManual(now), body, live, now);
+    this.liveMood = null;
     this.moodManualNow = next;
     await this.store.put(MOOD_MANUAL_KEY, next);
     return ok(this.moodManualState());
@@ -3534,6 +3624,7 @@ export class LocalApi {
     const list = (Array.isArray(body['upcoming']) ? (body['upcoming'] as Dict[]) : []).slice(0, 500)
       .filter((u) => u && typeof u === 'object' && typeof (u['track'] as Dict | undefined)?.['key'] === 'string');
     const keys = list.map((u) => String((u['track'] as Dict)['key']));
+    this.liveMood = null;
     if (settings['mood_queue'] === false) return ok({ order: keys, changed: false, moved: [], off: true, leading: [], confidence: 0 });
     // CAR-MOOD-001: the car's press, sent with the question while the phone app is closed.
     const sig = body['signal'] as Dict | undefined;
@@ -3546,7 +3637,13 @@ export class LocalApi {
     const curTrack = cur?.['track'] as Dict | undefined;
     // WP6 (M2, D2): the page sends the seconds of the song playing heard so far (`current.heard`); v2 ramps on it.
     const heard = Number(cur?.['heard']);
-    if (curTrack?.['key']) signals.push({ key: String(curTrack['key']), kind: 'current', ts: now, tags: tagsOf(curTrack, cur?.['characteristics'] as Dict | undefined), vector: this.moodVector(curTrack), listened: Number.isFinite(heard) ? heard : 0 });
+    if (curTrack?.['key']) {
+      const signal: MoodSignal = { key: String(curTrack['key']), kind: 'current', ts: now,
+        tags: tagsOf(curTrack, cur?.['characteristics'] as Dict | undefined),
+        vector: this.moodVector(curTrack), listened: Number.isFinite(heard) ? heard : 0 };
+      signals.push(signal);
+      if (heard > 0 && Number.isFinite(heard)) this.liveMood = signal;
+    }
     // WP6 (setting mood_plan, default 'v2'): 'v1' is the old order, one switch away.
     const version: MoodPlanVersion = settings['mood_plan'] === 'v1' ? 'v1' : 'v2';
     const mood = this.moodInForce(signals, now, { plan: version, moved: new Set(this.moodMoved) });

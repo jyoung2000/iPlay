@@ -112,6 +112,7 @@ interface Props {
   onOpenArtist?: ((t: ArtistTarget) => void) | undefined;
   /** TASTE-SPIN-001: play/pause for the taste line's spinner. */
   onPausedChange?: (paused: boolean) => void;
+  onMoodListen?: (key: string, seconds: number) => void;
 }
 
 
@@ -166,7 +167,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange }: Props) {
+export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -280,6 +281,10 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   repeatRef.current = repeat;
   const onEndRef = useRef<(engineHeard?: number) => void | Promise<void>>(() => undefined);
   const key = playing?.track.key ?? null;
+  const measureListen = (position: number, audible: boolean) => {
+    meter.current.tick(position, audible);
+    if (key && audible) onMoodListen?.(key, meter.current.listened);
+  };
   // A new song is a fresh play request: a pause left waiting on the previous one must not hold it back.
   useEffect(() => { transportIntent.current = null; }, [key]);
   const keyRef = useRef(key);
@@ -672,7 +677,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
                 const d = p.getDuration();
                 setCur(c);
                 if (d > 0) setDur(d);
-                meter.current.tick(c, p.getPlayerState() === 1);
+                measureListen(c, p.getPlayerState() === 1);
               }, 500);
             },
             onStateChange: (e) => {
@@ -1559,7 +1564,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       if (pendingSeek?.key === key && performance.now() < pendingSeek.until && Math.abs(c - pendingSeek.at) > 1) return;
       seekPending.current = null;
       setCur(c);
-      meter.current.tick(c, st.playing);
+      measureListen(c, st.playing && !st.buffering);
       if (st.playing) noteResume(c, d);
       setEngineBlend(st.blending ?? null);
     };
@@ -1600,7 +1605,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
           onTimeUpdate={(e) => {
             const a = e.currentTarget;
             if (id !== deck) return;
-            meter.current.tick(a.currentTime, !a.paused && !a.seeking);
+            measureListen(a.currentTime, !a.paused && !a.seeking);
             setCur(a.currentTime);
             // BROWSER-MEDIA-POS-001: the OS sessions need the playhead as it moves, not only on play/pause/ended
             // (the Previous key restarts a song only when the published position is past 3 s). About once a second.

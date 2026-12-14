@@ -569,6 +569,8 @@ export interface Context {
    * rather than dropped, so a run can still fill when there is nothing better. Absent changes nothing.
    */
   moodGate?: boolean | undefined;
+  /** Snapshot of the current listening mood, shared across scoring passes for one discovery. */
+  sessionFit?: ((track: Track, vector?: Float64Array) => { value: number; confidence: number } | null) | undefined;
 }
 
 export function dot(a: Float64Array, b: Float64Array): number {
@@ -662,24 +664,30 @@ export function scoreOne(c: Track, ctx: Context): Scored {
       perSeed[s.key] = num / total;
     }
   }
+  // A lone tempo match can score 1.0. Compare against the strongest evidence
+  // actually available for THIS candidate so sparse catalogues still work.
+  const seedKeys = Object.keys(perSeed);
+  const strongest = ctx.rankV2 && seedKeys.length > 1
+    ? seedKeys.reduce((top, k) => Math.max(top, perSeedWsum[k]!), 0) : 0;
+  const support = (k: string) => strongest ? 0.5 + 0.5 * (perSeedWsum[k]! / strongest) : 1;
   let bestKey: string | null = null;
-  for (const k of Object.keys(perSeed)) {
+  for (const k of seedKeys) {
     if (bestKey === null) bestKey = k;
     else {
-      const a = perSeed[k]!, b = perSeed[bestKey]!;
+      const a = perSeed[k]! * support(k), b = perSeed[bestKey]! * support(bestKey);
       const wa = perSeedWsum[k]!, wb = perSeedWsum[bestKey]!;
       if (a > b || (a === b && (wa > wb || (wa === wb && k > bestKey)))) bestKey = k;
     }
   }
   let blendVal = 0, seedW = 0;
   if (bestKey !== null) {
-    const seedKeys = Object.keys(perSeed);
     const emph: Record<string, number> = {};
     for (const s of ctx.seeds) if (s.key in perSeed) emph[s.key] = Math.max(0.1, Number(s.emphasis ?? 1.0));
     let emphSum = 0, mean = 0;
     for (const k of seedKeys) {
-      mean += perSeed[k]! * emph[k]!;
-      emphSum += emph[k]!;
+      const weight = emph[k]! * support(k);
+      mean += perSeed[k]! * weight;
+      emphSum += weight;
     }
     mean /= emphSum;
     blendVal = cfg.bestSeedShare * perSeed[bestKey]! + (1 - cfg.bestSeedShare) * mean;
@@ -774,6 +782,14 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   // lean the scene-size and era bands are relaxed away entirely.
   const sizeRelaxed = sizeFit === null ? null : sizeFit ** (1 - Math.abs(pLean));
   const eraRelaxed = eraFit === null ? null : eraFit ** (1 - Math.abs(aLean));
+  // Missing evidence is neutral. Custom expressions can opt in through the
+  // two named inputs without silently changing their existing affinity/base.
+  const mood = ctx.rankV2 ? ctx.sessionFit?.(c, ctx.vectors.get(c.key)) : null;
+  if (mood && Number.isFinite(mood.value) && Number.isFinite(mood.confidence)) {
+    g.mood = clamp01(mood.value);
+    g.mood_confidence = clamp01(mood.confidence);
+    if (!cfg.rankingFormula) affinity += 0.18 * g.mood_confidence * (g.mood - affinity);
+  }
   const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? 1) * (ageFit ?? 1);
   const factors: Record<string, number | null> = bestKey ? { ...perSeedFactors[bestKey] } : {};
   Object.assign(factors, g);
@@ -967,6 +983,9 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
       const t = f['taste'], sonic = f['sonicFit'], genre = f['genreFit'];
       if (typeof t === 'number' && Number.isFinite(t) && t < MOOD_GATE_TASTE) return false;
       if (typeof sonic === 'number' && sonic < BREADTH_SONIC_FLOOR) return false;
+      // A locked or established session can support a chart pick even
+      // before a fresh profile has accumulated long-term taste evidence.
+      if (!cfg.rankingFormula && (f.mood_confidence ?? 0) >= 0.5 && (f.mood ?? 0) >= 0.7) return true;
       return (typeof t === 'number' && t >= MOOD_GATE_TASTE)
         || (typeof sonic === 'number' && sonic >= MOOD_GATE_SONIC)
         || (typeof genre === 'number' && genre >= BREADTH_GENRE_CLOSE);
@@ -1148,6 +1167,9 @@ export function explain(s: Scored, ctx: Context): [Reason[], string[]] {
     reasons.push({ factor: 'taste', text: `Fits your listening: ${what}${t.bpm ? ` (${Math.round(t.bpm)} BPM)` : ''}.`, weight: 0.001 });
   } else if (f.taste !== null && f.taste !== undefined && f.taste <= 0.4 && ctx.taste) {
     reasons.push({ factor: 'taste', text: 'Your skips lean away from this kind of song, so it is here on other evidence.', weight: 0 });
+  }
+  if (!ctx.cfg?.rankingFormula && (f.mood ?? 0) >= 0.7 && (f.mood_confidence ?? 0) >= 0.25) {
+    reasons.push({ factor: 'mood', text: 'Fits your current listening mood.', weight: 0.18 * f.mood_confidence! * f.mood! });
   }
   const provs = (t.provenance ?? []).filter((p) => p.seed === s.bestSeed);
   provs.sort((a, b) => -(RELATION[a.relation]?.[0] ?? 0) + (RELATION[b.relation]?.[0] ?? 0));

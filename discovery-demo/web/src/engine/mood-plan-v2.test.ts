@@ -173,3 +173,17 @@ describe('WP6 step 7: mood_plan v1 is the old order', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe('mood changes during a session', () => {
+  it('an old acoustic outlier loses influence as the listener changes direction', () => {
+    const history = [s('old', 'like', { ts: NOW - 3600, vector: vec(0) }), s('new', 'like', { vector: vec(1) })];
+    const fit = (axis: number) => moodMatch(c('x', { mains: [], subs: [] }, { vector: vec(axis) }), buildMood(history, NOW, { plan: 'v2' })).m!;
+    expect(fit(1)).toBeGreaterThan(0.9);
+    expect(fit(0)).toBeLessThan(0.3);
+  });
+
+  it('stops showing a stale genre as a leading mood after an explicit change', () => {
+    const mood = buildMood([s('old', 'like', { ts: NOW - 3600, tags: JAZZ }), s('new', 'similar')], NOW, { plan: 'v2' });
+    expect(mood.leading).toEqual(['Rap']);
+  });
+});

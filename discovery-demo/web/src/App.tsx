@@ -1054,28 +1054,32 @@ export function App() {
   const moodOn = settings?.mood_queue !== false && !result?.sample;
   const moodQueueScope = moodOn && playingContext === null && (!queueList || shuffle);
   const moodListScope = moodOn && playingContext !== null && playingContext !== SEARCH_CONTEXT && shuffle;
-  /** A re-rank answer keeps the songs the mood had placed where they were until the mood answers again. */
-  const moodSongStart = useRef(Date.now());
+  // The listen meter excludes seeks, pauses and buffering. A few milestones
+  // keep mood current without reranking on every playback tick.
+  const moodHeard = useRef({ key: playingKey, seconds: 0 });
+  useEffect(() => { moodHeard.current = { key: playingKey, seconds: 0 }; }, [playingKey]);
+  const moodListen = (key: string, seconds: number) => {
+    const current = moodHeard.current;
+    if (key !== current.key || current.seconds >= 45) return;
+    const before = current.seconds;
+    current.seconds = seconds;
+    if ((before < 8 && seconds >= 8) || (before < 22 && seconds >= 22) || (before < 45 && seconds >= 45)) nudgeMood();
+  };
   useEffect(() => {
-    moodSongStart.current = Date.now();
-    if (!playingKey) return;
-    const t = window.setTimeout(() => nudgeMood(), 45_000);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playingKey]);
-  useEffect(() => {
-    if (!moodQueueScope && !moodListScope) { moodPreferRef.current = null; moodOrderRef.current = []; setMoodFitState(null); return; }
-    const rows = moodQueueScope ? (result?.items ?? []) : activeItems;
-    const movable = moodMovable(rows, { currentKey: playingKey, played: playedRef.current, hidden });
-    if (movable.length < 2) return;
     const seq = ++moodSeq.current;
+    if (!moodOn) { moodPreferRef.current = null; moodOrderRef.current = []; setMoodFitState(null); return; }
+    const planQueue = moodQueueScope || moodListScope;
+    const rows = moodQueueScope ? (result?.items ?? []) : planQueue ? activeItems : [];
+    const movable = moodMovable(rows, { currentKey: playingKey, played: playedRef.current, hidden });
+    if (!planQueue) { moodPreferRef.current = null; moodOrderRef.current = []; setMoodFitState(null); }
+    if (!playingKey && !movable.length && !moodTrigger) return;
     const keys = movable.map((x) => x.track.key);
     const shownNow = moodOrderRef.current.filter((k) => keys.includes(k));
     const timer = window.setTimeout(() => {
-      const heard = Math.max(0, Math.round((Date.now() - moodSongStart.current) / 1000));
-      const cur = playing ? { track: playing.track, characteristics: rows.find((x) => x.track.key === playingKey)?.characteristics ?? null, heard } : undefined;
+      const heard = Math.floor(moodHeard.current.seconds);
+      const cur = playing && heard > 0 ? { track: playing.track, characteristics: rows.find((x) => x.track.key === playingKey)?.characteristics ?? null, heard } : undefined;
       // Every song the shuffle may pick from is scored too (hand-added ones, a list's songs), never moved.
-      const score = activeItems.filter((x) => !keys.includes(x.track.key) && x.track.key !== playingKey && !hidden.has(x.track.key)).slice(0, 400)
+      const score = !planQueue ? [] : activeItems.filter((x) => !keys.includes(x.track.key) && x.track.key !== playingKey && !hidden.has(x.track.key)).slice(0, 400)
         .map((x) => ({ track: x.track, characteristics: x.characteristics ?? null }));
       // WP6 (M1): each row's engine score, so the mood's base term is the engine's view, not the list place.
       api.mood({ upcoming: movable.map((x) => ({ track: x.track, characteristics: x.characteristics ?? null, score: typeof x.score === 'number' ? x.score : null })), score, shown: shownNow.length ? shownNow : keys, current: cur })
@@ -1083,6 +1087,7 @@ export function App() {
           if (seq !== moodSeq.current || plan.off) return;
           setMoodLead({ leading: plan.leading ?? [], confidence: plan.confidence ?? 0 });
           if (plan.manual) setMoodSet((prev) => ({ ...plan.manual!, following: prev?.following ?? true }));
+          if (!planQueue) return;
           moodPreferRef.current = new Map(plan.order.map((k, i) => [k, i] as const));
           if (plan.fit) setMoodFitState({ fit: new Map(Object.entries(plan.fit)), confidence: plan.confidence ?? 0 });
           if (!moodQueueScope || discoverShuffleRef.current) return;
@@ -1091,7 +1096,7 @@ export function App() {
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moodTrigger, playingKey, moodQueueScope, moodListScope, settings?.adventurous]);
+  }, [moodTrigger, playingKey, moodOn, moodQueueScope, moodListScope, settings?.adventurous]);
   // The moved rows slide from their old places (FLIP); with reduced motion they are only marked.
   const playingLiked = Boolean(playingKey && flags[playingKey]?.like);
   const playingDisliked = Boolean(playingKey && flags[playingKey]?.dislike);
@@ -2222,7 +2227,7 @@ export function App() {
                     </div>
                     <p className="go__progline">
                       {job.found.added} of {job.found.target} songs
-                      {job.found.eta_s == null ? ' · estimating remaining time' : job.found.eta_s <= 0 ? '' : ` · about ${about(job.found.eta_s)} left`}
+                      {job.found.eta_s == null ? ' · estimating remaining time' : job.found.eta_s <= 0 ? ' · finishing up' : ` · about ${about(job.found.eta_s)} left`}
                       {job.found.passes > 1 ? ` · pass ${job.found.pass} of ${job.found.passes}` : ''}
                     </p>
                   </div>
@@ -2544,6 +2549,7 @@ export function App() {
           preload={{ target: settings?.preload_target ?? 'count', count: settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
+          onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
           playing={playing}
           upNext={upNext}

@@ -147,3 +147,49 @@ describe('find similar sound respects what the listener has already said', () =>
     expect(result.added).toBeGreaterThanOrEqual(3);
   });
 });
+
+it('recovers a strong match deep in the related pool and splits rounded 100% ties by actual cosine', async () => {
+  const { api, store, seed, hits, done } = await setup();
+  const deep = song('deezer', 981, 'Distant discovery');
+  await store.vectorPut(songVectorKey(deep.key), MODEL_ID, PREPROCESS_ID, vector(0.99), 'test');
+  await store.vectorPut(songVectorKey(hits[0]!.key), MODEL_ID, PREPROCESS_ID, vector(0.86), 'test');
+  vi.mocked(api.pipeline.gather).mockResolvedValue({ cands: [...Array(125).fill(seed), deep], related: new Map() });
+  const result = await done(seed);
+  expect(result.matches.slice(0, 2).map((m: { key: string }) => m.key)).toEqual([deep.key, hits[0]!.key]);
+  expect(result.matches[0].match).toBe(100);
+});
+
+it('preserves measured percentages when filling the minimum from past listens', async () => {
+  const { hits, seed, done, handle } = await setup();
+  for (const t of hits) await handle('POST', '/api/feedback', {
+    kind: 'complete', event_id: 'heard-' + t.key, medium: 'full', listened: 210, duration: 210, track: t,
+  });
+  const result = await done(seed);
+  expect(result.added).toBe(3);
+  expect(result.unmeasured).toBe(0);
+  expect(result.matches.every((m: { match: number }) => m.match > 0)).toBe(true);
+});
+
+it('ranks related fallbacks by the reference song and never puts a percentage on them', async () => {
+  const { api, done } = await setup();
+  const reference = song('ytmusic', 401, 'Unmeasured reference');
+  const close = song('deezer', 402, 'A direct connection');
+  vi.mocked(api.pipeline.seedView).mockReturnValue(reference);
+  vi.mocked(api.pipeline.gather).mockResolvedValue({ cands: [{ ...close, provenance: [{ seed: reference.key, relation: 'related_song', rank: 0 }] }], related: new Map() });
+  const result = await done(reference);
+  expect(result.matches[0]).toMatchObject({ key: close.key, match: null, unmeasured: true });
+});
+
+it('recalls cached audio from the discovery bench only when it meets the selected threshold', async () => {
+  const { api, done, store, seed } = await setup();
+  const rare = song('ytmusic', 501, 'Unshown song');
+  const unrelated = song('ytmusic', 502, 'Outside the threshold');
+  await store.put('last_pool', { bench: [rare, unrelated] });
+  await store.vectorPut(songVectorKey(rare.key), MODEL_ID, PREPROCESS_ID, vector(0.96), 'test');
+  await store.vectorPut(songVectorKey(unrelated.key), MODEL_ID, PREPROCESS_ID, vector(0.45), 'test');
+  const enrich = vi.spyOn(api.pipeline, 'enrich');
+  const result = await done(seed);
+  expect(result.matches[0].key).toBe(rare.key);
+  expect(result.matches.some((m: { key: string }) => m.key === unrelated.key)).toBe(false);
+  expect(enrich).not.toHaveBeenCalled();
+});

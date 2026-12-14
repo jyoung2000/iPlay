@@ -42,3 +42,8 @@ describe('measured sound matches', () => {
     expect(selectSimilar(seed, [], hits.slice(0, 1).concat(hits.slice(3)), 80)).toHaveLength(1);
   });
 });
+
+it('treats an all-zero embedding as missing instead of inventing a low match', () => {
+  expect(soundMatch(vec(1), new Float32Array(DIM))).toBeNull();
+  expect(soundMatch(new Float32Array(DIM), vec(1))).toBeNull();
+});

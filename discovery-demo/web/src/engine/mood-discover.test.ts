@@ -55,3 +55,21 @@ describe('POST /api/recommend with no trigger (ordinary Discover)', () => {
     expect(startedFrom(run)).not.toEqual(expect.arrayContaining(['rap-one']));
   });
 });
+
+it('a previous like cannot seed new discoveries after the song is removed', async () => {
+  const { api, run } = await open();
+  await listen(api, rap1);
+  await api.handle('POST', '/api/feedback', { kind: 'hide', event_id: 'hide1', track: rap1 });
+  await api.handle('POST', '/api/feedback', { kind: 'like', event_id: 'star2', track: elec1 });
+  await discover(api);
+  expect(startedFrom(run)).toContain(elec1.key);
+  expect(startedFrom(run)).not.toContain(rap1.key);
+});
+
+it('can discover from a broad locked genre on a new profile with no starting songs', async () => {
+  const { api, run } = await open();
+  expect((await api.handle('POST', '/api/mood/manual', { genres: ['family:rock'], locked: true })).status).toBe(200);
+  const result = await discover(api);
+  expect(result.status, JSON.stringify(result.body)).toBe(200);
+  expect(run).toHaveBeenCalled();
+});

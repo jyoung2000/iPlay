@@ -16,6 +16,7 @@
  */
 import { fold } from './identity';
 import { colourArtists, type Colour } from './taste-gather';
+import { SUBS } from './genre-table';
 
 type Dict = Record<string, unknown>;
 
@@ -71,16 +72,29 @@ export function listeningArtists(rows: readonly ColdRow[], now: number, want = 6
     .map((a) => a.name);
 }
 
+// A broad family has a genre ID for search, but no artist cell of its own.
+// For a seedless start, take one artist per subgenre per round so a single
+// style cannot fill the first request. The normal genre-ID searches stay intact.
+function startingArtists(key: string): string[] {
+  const direct = colourArtists(key);
+  if (direct.length) return direct;
+  const pools = SUBS.filter(s => s.family === key).map(s => colourArtists(s.key));
+  const names = new Set<string>();
+  const depth = Math.max(0, ...pools.map(p => p.length));
+  for (let i = 0; i < depth; i++) for (const pool of pools) if (pool[i]) names.add(pool[i]!);
+  return [...names];
+}
+
 /** Reference artists of the strongest colours, strongest colour first, never repeating a name. */
 export function tasteArtists(colours: readonly Colour[], want = 6, cursor = 0): string[] {
   const strong = [...colours].filter((c) => c.score > 0).sort((a, b) => b.score - a.score).slice(0, 6);
+  const pools = strong.map(c => startingArtists(c.name));
   const out: string[] = [];
   const seen = new Set<string>();
   // One name per colour per lap, so the strongest colour leads but no single colour fills the run.
   for (let lap = 0; out.length < want && lap < 4; lap++) {
-    for (const c of strong) {
+    for (const pool of pools) {
       if (out.length >= want) break;
-      const pool = colourArtists(c.name);
       if (!pool.length) continue;
       const name = pool[(Math.trunc(cursor) + lap) % pool.length] as string;
       if (seen.has(fold(name))) continue;

@@ -37,7 +37,10 @@ export function moodNote(s: MoodManualState): string {
     return s.genres.length ? 'Listening won\u2019t change it until you unlock it.' : 'Kept as it was when you locked it. Listening won\u2019t change it.';
   }
   if (s.mode === 'set') return s.blank ? 'Cleared. A new mood builds from what you play next.' : 'Listening can still move it. Lock it to keep it.';
-  return s.leading.length ? 'It moves with what you play, like and skip.' : 'No mood yet. It builds as you listen, or choose genres to set it.';
+  if (!s.leading.length && !s.confidence) return 'No mood yet. It builds as you listen, or choose genres to set it.';
+  if (s.confidence < 0.35) return 'Learning from recent plays. Like a song or use Find similar to steer your next picks.';
+  if (s.confidence < 0.75) return 'Recent plays are shaping Discover. Likes and replays count more than a single listen.';
+  return 'Your mood is guiding Discover. Lock it to keep it, or play something different to change it.';
 }
 
 const familyName = (name: string) => moodKeyLabel(`family:${FAMILIES.find((f) => f.name === name)?.slug ?? ''}`);

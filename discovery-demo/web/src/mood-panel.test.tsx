@@ -264,3 +264,8 @@ describe('edit mode', () => {
     expect(within(items[0]!).getByRole('button', { name: 'Add genre or subgenre' })).toBeTruthy();
   });
 });
+
+it('explains how a new mood can be steered and when it is guiding Discover', () => {
+  expect(moodNote({ ...auto, confidence: 0.2 })).toContain('Find similar');
+  expect(moodNote(auto)).toContain('guiding Discover');
+});

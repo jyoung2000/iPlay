@@ -63,3 +63,13 @@ describe('what a run with no starting song begins from', () => {
       .toBe('Started from your listening and your sound: Summrs and Nettspend.');
   });
 });
+
+it('draws real artists from different styles of a family and rotates them across runs', () => {
+  const family = [{ name: 'rock', label: 'Rock', score: 1 }];
+  const first = tasteArtists(family, 3);
+  expect(first.length).toBe(3);
+  expect(new Set(first).size).toBe(3);
+  expect(first).not.toContain('Rock');
+  expect(tasteArtists(family, 3, 3)).not.toEqual(first);
+  expect(tasteArtists([{ name: 'unknown-test', label: 'Missing', score: 1 }])).toEqual([]);
+});

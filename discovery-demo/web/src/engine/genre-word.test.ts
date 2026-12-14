@@ -124,6 +124,13 @@ describe('an exploration pick must show it fits the mood (GENRE-WORD-001)', () =
     expect(chosen).not.toContain('expl-blank');
   });
 
+  it('prefers a confident session match to an unrelated chart entry when there is no seed', () => {
+    const xs = [sc('chart', 'experimental', 0.9, {}), sc('fits', 'experimental', 0.5, { mood: 0.95, mood_confidence: 1 })];
+    expect(E.select(xs, ctx(true, 1))[0]?.track.key).toBe('fits');
+    xs[1]!.factors.mood_confidence = 0.1;
+    expect(E.select(xs, ctx(true, 1))[0]?.track.key).toBe('chart');
+  });
+
   it('without the gate it is picked, which is the behaviour being fixed', () => {
     expect(E.select(pool(), ctx(false, 3)).map((s) => s.track.key)).toContain('expl-blank');
   });

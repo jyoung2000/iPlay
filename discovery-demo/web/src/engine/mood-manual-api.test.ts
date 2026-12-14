@@ -154,3 +154,42 @@ describe('discovery uses the mood that was set', () => {
     if (res.status === 200) expect(((run.mock.calls[0]?.[1] as { key: string }[]) ?? []).map((s) => s.key)).toEqual([]);
   });
 });
+
+it('ranks tied candidates with the locked mood, preserves missing evidence, and respects opt-out', async () => {
+  const { store, api } = await open();
+  const seed = song('reference', 'rock');
+  const neutral = { ...song('neutral', 'pop'), tags: [] };
+  const tracks = [rapNext, neutral, jazzA].map(t => ({ ...t, provenance: [{ seed: seed.key, relation: 'radio', rank: 0 }] }));
+  await store.put('last_pool', { cands: tracks, seeds: [seed], related: [], settings: { adventurous: 0.3 } });
+  const rank = async () => {
+    const result = await api.handle('POST', '/api/rerank', {});
+    const rows = (result.body as { items: { track: { key: string }; score: number; factors: Record<string, number> }[] }).items;
+    return new Map(rows.map(r => [r.track.key, r]));
+  };
+  const before = await rank();
+  await set(api, { genres: [JAZZ], locked: true });
+  const after = await rank();
+  expect(after.get(jazzA.key)!.score).toBeGreaterThan(before.get(jazzA.key)!.score);
+  expect(after.get(rapNext.key)!.score).toBeLessThan(before.get(rapNext.key)!.score);
+  expect(after.get(neutral.key)!.score).toBe(before.get(neutral.key)!.score);
+  expect(after.get(jazzA.key)!.factors.mood).toBe(1);
+  await api.handle('PUT', '/api/settings', { mood_queue: false });
+  expect(await rank()).toEqual(before);
+});
+
+it('uses current listening during Discover but forgets it on stop and never persists it as feedback', async () => {
+  const { api, store } = await open();
+  await store.put('last_pool', { cands: [jazzA, rapNext], seeds: [elecNext], related: [], settings: {} });
+  const rank = async () => {
+    const data = (await api.handle('POST', '/api/rerank', {})).body as { items: { factors: Record<string, number> }[] };
+    return data.items.some(x => x.factors.mood === 1);
+  };
+  const sample = (heard: number) => api.handle('POST', '/api/mood', { upcoming: [], current: { track: rap1, heard } });
+  await sample(0);
+  expect(await rank()).toBe(false);
+  await sample(45);
+  expect(await rank()).toBe(true);
+  await api.handle('POST', '/api/mood', { upcoming: [] });
+  expect(await rank()).toBe(false);
+  expect(store.feedback()).toHaveLength(0);
+});

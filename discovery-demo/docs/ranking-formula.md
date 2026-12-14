@@ -16,12 +16,22 @@ A replacement example is:
 
 This is a score expression, not arbitrary executable JavaScript or a replacement for the entire discovery pipeline. It applies to subsequent discovery scoring and listening re-ranks; saving does not replace the currently playing song or immediately replace the queue.
 
+## Discovery scoring in 0.20.98
+
+The default final expression stays compatible with saved formulas. Ranking v2 now adjusts two of its inputs.
+
+- For a candidate matching multiple starting songs, each comparison gets a support multiplier of `0.5 + 0.5 * knownWeight / strongestWeight`. The denominator is the greatest evidence weight available for that candidate. Support influences which starting song represents the match and how much each comparison counts in the emphasis-weighted mean. The original factor values stay visible. A single starting song retains its original weight.
+- When Listening mood has evidence about a candidate, default affinity moves toward the session match by `0.18 * mood_confidence`. A locked mood has full confidence. A fresh or fading mood has less influence. Missing evidence, a blank lock or switching mood off leaves this adjustment at zero. A confident match can also support a discovery from a genre chart. A known poor sound or taste match still holds it back.
+
+Custom final expressions keep their pre-mood affinity and base score. To add a smaller mood adjustment to a custom expression, one example is `base + 0.1 * has_mood * mood_confidence * (mood - base)`.
+
 ## Inputs
 
 - `base`: the existing score before exposure/repetition penalties.
 - `affinity`: the engine's seed/listening-taste affinity.
 - `coverage`: evidence coverage; `coverage_floor`: the configured confidence floor.
 - `audio`, `genre`, `artist`, `provider`, `feedback`, `tempo`, `freshness`, `novelty`, `taste`: actual normalized engine signals, each 0–1 when known.
+- `mood` is the current match after dislike penalties. `mood_confidence` is the strength of recent listening or a deliberate choice. Both use the 0-1 range when available.
 - `has_audio`, `has_genre`, and equivalent `has_` flags for the other signals: 1 if known, 0 if missing. Missing signal values are 0, **not proof of negative evidence**.
 
 Operators: `+ - * / ^` and parentheses. `^` is exponentiation, not JavaScript XOR. Functions: `min(a,b,...)`, `max(a,b,...)`, `abs(x)`, `sqrt(x)`, `pow(x,y)`, `log(x)`, `clamp(x,low,high)`. Min/max accept 2–16 arguments. The preview uses clearly labelled illustrative inputs, not invented song evidence.

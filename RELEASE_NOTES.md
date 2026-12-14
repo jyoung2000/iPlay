@@ -1,3 +1,10 @@
+# jPlay 0.20.98 for Android and Windows
+
+- Discover gives better-supported matches more influence when several starting songs disagree. A broad mood such as Rock can start discovery even with no history or saved artists.
+- Listening mood follows measured playback, ignores paused time and seek distance, and gives recent listening more influence than old outliers. Lock a genre to keep it steady. The default scorer uses up to 18% mood weight. Custom formulas can use the new mood and mood_confidence inputs.
+- Find similar sound considers more related songs and reuses cached audio from previous discoveries. It separates close scores more precisely and keeps measured matches distinct from suggestions without audio.
+- The discovery counter updates as songs appear, including while jPlay compares audio. Existing queue rows stay in order. Android version code 161. Both APKs use the same signing certificate as 0.20.97.
+
 # jPlay 0.20.97 for Android and Windows
 
 - Tap or click a song in Discover, Now Playing or Saved, or a station in Radio, to start it. Artist, album, save, download and menu controls keep their own actions. Use + to queue a search result without playing it.

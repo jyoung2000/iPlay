@@ -57,7 +57,7 @@ export class Job {
    */
   found: Dict | null = null;
   /** PRESS-PROGRESS-001: per-pass wall time, so a status poll can age the ETA while a pass is still in flight. */
-  pressTiming: { passStartedAt: number; passSecs: number[] } | null = null;
+  pressTiming: { visibleThisPass: number; passSecs: number[] } | null = null;
   result: Dict | null = null;
   error: string | null = null;
   started = Date.now() / 1000;

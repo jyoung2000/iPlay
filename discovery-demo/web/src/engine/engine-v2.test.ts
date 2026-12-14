@@ -310,3 +310,36 @@ describe('determinism', () => {
     expect(mk()).toEqual(mk());
   });
 });
+
+describe('discovery evidence across starting songs', () => {
+  it('does not let a perfect tempo-only match hide a supported sound match', () => {
+    const sparse = track('tempo', { bpm: 120 });
+    const sound = track('music', { tags: [tag('rock')] });
+    const hit = track('hit', { bpm: 120, tags: [tag('rock')] });
+    const ctx = ctxOf({ seeds: [sparse, sound], vectors: new Map([
+      ['music', Float64Array.of(1, 0)], ['hit', Float64Array.of(0.74, Math.sqrt(1 - 0.74 ** 2))],
+    ]) });
+    const pick = E.scoreOne(hit, ctx);
+    expect(pick.bestSeed).toBe('music');
+    expect(pick.factors.audio).toBeCloseTo(0.8);
+    expect(pick.coverage).toBeGreaterThan(0.5);
+    expect(E.scoreOne(hit, { ...ctx, rankV2: false }).bestSeed).toBe('tempo');
+  });
+
+  it('adjusts for mood in proportion to confidence, with neutral missing data and explicit overrides', () => {
+    const t = track('hit', { tags: [tag('rock')] });
+    const initial = E.scoreOne(t, ctxOf()).final;
+    const rank = (value: number, confidence: number, formula?: string) => E.scoreAll([t], ctxOf({
+      sessionFit: () => ({ value, confidence }),
+      cfg: { ...DEFAULT_ENGINE, rankingFormula: formula ?? null },
+    }))[0]!;
+    const yes = rank(1, 1);
+    expect(yes.final).toBeGreaterThan(initial);
+    expect(yes.reasons.some(r => r.factor === 'mood')).toBe(true);
+    expect(rank(0, 1).final).toBeLessThan(initial);
+    expect(rank(0, 0).final).toEqual(initial);
+    expect(rank(1, 0.5).final).toBeCloseTo((yes.final + initial) / 2);
+    expect(rank(1, 1, '0.25').final).toBe(0.25);
+    expect(rank(0.6, 0.5, 'has_mood * mood * mood_confidence').final).toBeCloseTo(0.3);
+  });
+});
