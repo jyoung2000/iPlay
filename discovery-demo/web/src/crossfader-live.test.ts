@@ -462,6 +462,43 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
     expect(decks()[0]?.getAttribute('src')).toBe(LOCAL);
   });
 
+  it.each([0, 70])('starts the prepared Windows deck on Next without reopening it (mix %i)', async (slider) => {
+    held.add(SRC);
+    await localLibrary.refresh(SRC);
+    setMixSlider(slider);
+    const two = withVideo('two');
+    const next = [{ ...upNext('two')[0]!, track: two.track }];
+    const view = render(createElement(Player, { ...props, playing: withVideo('one'), upNext: next }));
+    await settle();
+    const [a, b] = decks() as [HTMLAudioElement, HTMLAudioElement];
+    expect(b.getAttribute('src')).toBe(LOCAL);
+    expect(b.preload).toBe('auto');
+    expect(b.paused).toBe(true);
+    const replace = vi.spyOn(b, 'src', 'set');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next song' })[0]!);
+    expect(props.onNext).toHaveBeenCalledWith(true);
+    view.rerender(createElement(Player, { ...props, playing: two, upNext: [] }));
+    await settle();
+    expect(a.paused).toBe(true);
+    expect(b.paused).toBe(false);
+    expect(b.currentTime).toBe(0);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('does not promote a different queued track even if its local URL matches', async () => {
+    held.add(SRC);
+    await localLibrary.refresh(SRC);
+    const next = [{ ...upNext('two')[0]!, track: withVideo('two').track }];
+    const view = render(createElement(Player, { ...props, playing: withVideo('one'), upNext: next }));
+    await settle();
+    const [a, b] = decks() as [HTMLAudioElement, HTMLAudioElement];
+    expect(b.getAttribute('src')).toBe(LOCAL);
+    view.rerender(createElement(Player, { ...props, playing: withVideo('three'), upNext: [] }));
+    await settle();
+    expect(b.paused).toBe(true);
+    expect(a.paused).toBe(false);
+  });
+
   it('cues a held full song as the next deck and blends into it — a full song, not a preview', async () => {
     held.add(SRC);
     setMixSlider(100);

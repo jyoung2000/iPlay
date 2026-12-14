@@ -1,7 +1,7 @@
 import { memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { micPermission } from './mic-permission';
 import { CardCacheContext, SongCard } from './card-cache-context';
-import { RowDownloadButton, RowPlayButton, playOnDoubleClick } from './RowPlay';
+import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
 import './search-clean.css';
 import { SwipeLi } from './useSwipeRemove';
@@ -47,8 +47,6 @@ interface LikeProps {
    * queue, or a list), and `addedKeys` are the songs already there.
    */
   onQueueAdd?: ((t: Track) => void) | undefined;
-  /** SEARCH-DBL-NEXT-001: a double tap puts the song right after the playing one in Now playing. */
-  onQueueNext?: ((t: Track) => void) | undefined;
   addLabel?: string | undefined;
   addedKeys?: ReadonlySet<string> | undefined;
   /** ALBUM-OPEN-001: the row's album button, for a song on an album, EP or mixtape. */
@@ -182,11 +180,11 @@ export function mergeSongs(a: SearchResponse | null, b: SearchResponse): SearchR
   return { ...a, results, sources: { ...a.sources, ...b.sources }, ms: Math.max(a.ms ?? 0, b.ms ?? 0) };
 }
 
-export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, onQueueNext, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
+export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
   const [saving, setSaving] = useState<string | null>(null);
   const onOpenAlbum = useMemo(() => (onOpenAlbumTarget ? (t: Track) => onOpenAlbumTarget({ track: t }) : undefined), [onOpenAlbumTarget]);
   const onOpenAlbumId = useMemo(() => (onOpenAlbumTarget ? (a: { id: string }) => onOpenAlbumTarget({ id: a.id }) : undefined), [onOpenAlbumTarget]);
-  const likeProps: LikeProps = { onLike, onRemoveSeed, lists, onLists, saving, onSaving: setSaving, onQueueAdd, onQueueNext, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey };
+  const likeProps: LikeProps = { onLike, onRemoveSeed, lists, onLists, saving, onSaving: setSaving, onQueueAdd, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey };
   const [q, setQ] = useState('');
   const [view, setView] = useState<View>({ kind: 'idle' });
   // RESULT-TYPES-001: held here so the chosen icons survive each new query while typing.
@@ -897,7 +895,6 @@ function ResultsView({
   saving,
   onSaving,
   onQueueAdd,
-  onQueueNext,
   addLabel,
   addedKeys,
   onRefresh,
@@ -937,7 +934,7 @@ function ResultsView({
     lyrics: allLyricTracks.length,
   };
   const lead = lyricsLead(view.query, lyricTracks.length);
-  const common = { seedKeys, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, saving, onSaving, onQueueAdd, onQueueNext, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey } as const;
+  const common = { seedKeys, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, saving, onSaving, onQueueAdd, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey } as const;
   const found = allFound.filter((a) => releaseMatches(a, types, view.query));
   const albumBlock = found.length && onOpenAlbumId ? <AlbumShelf key="albums" albums={found} query={view.query} onOpen={onOpenAlbumId} /> : null;
   const spent = Object.values(view.sources).some((x) => x.state === 'budget');
@@ -1043,7 +1040,6 @@ function IdentifiedView({
   saving,
   onSaving,
   onQueueAdd,
-  onQueueNext,
   addLabel,
   addedKeys,
 }: {
@@ -1084,7 +1080,6 @@ function IdentifiedView({
         saving={saving}
         onSaving={onSaving}
         onQueueAdd={onQueueAdd}
-        onQueueNext={onQueueNext}
         addLabel={addLabel}
         addedKeys={addedKeys}
         label={view.origin === 'lyrics' ? `Songs with the words ${view.query}` : 'Songs heard in your clip'}
@@ -1264,7 +1259,6 @@ export function TrackList({
   saving: savingProp,
   onSaving,
   onQueueAdd,
-  onQueueNext,
   addLabel = 'Now playing queue',
   addedKeys,
   onOpenAlbum,
@@ -1286,8 +1280,6 @@ export function TrackList({
   saving?: string | null | undefined;
   onSaving?: ((songKey: string | null) => void) | undefined;
   onQueueAdd?: ((t: Track) => void) | undefined;
-  /** SEARCH-DBL-NEXT-001: when given (search), a double tap queues the song next instead of playing it. */
-  onQueueNext?: ((t: Track) => void) | undefined;
   addLabel?: string | undefined;
   addedKeys?: ReadonlySet<string> | undefined;
   /** ALBUM-OPEN-001: shown only on a song that sits on an album, EP or mixtape. */
@@ -1375,7 +1367,7 @@ export function TrackList({
             ref={(el: HTMLLIElement | null) => watchRow(el, t)}
             onPointerEnter={() => warmer().warm(t)}
             onFocus={() => warmer().warm(t)}
-            onDoubleClick={playOnDoubleClick(() => (onQueueNext ? onQueueNext(t) : onPreview(t, tracks)))}
+            onClick={playOnRowClick(() => onPreview(t, tracks))}
           >
             {numbered && <span className="track__num" aria-hidden="true">{i + 1}</span>}
             <Art src={t.artwork} size={44} />

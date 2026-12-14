@@ -226,6 +226,14 @@ class EnginePlayer(
   private val unacked = ArrayDeque<JSONObject>()
 
   private val engine = AudioEngine(output, planner, object : AudioEngine.Listener {
+    override fun onStarted(key: String) {
+      main.post {
+        if (key == loadedKey && key == queue.current?.song?.id && !radioLive) {
+          refresh()
+          emit(null)
+        }
+      }
+    }
     override fun onEnded(key: String, heard: AudioEngine.Heard) { main.post { songEnded(key, heard) } }
     override fun onAdvanced(key: String, outgoing: AudioEngine.Heard) { main.post { blendPromoted(key, outgoing) } }
     override fun onRepeated(key: String, heard: AudioEngine.Heard) { main.post { repeated(heard) } }
@@ -1079,10 +1087,16 @@ class EnginePlayer(
     error = null
     sourceFailures.clear()
     if (cueFor != song.id) { cue = null; cueFor = null }
-    invalidateState()
-    emit(null)
-    if (reuse) {
-      engine.playPrepared(song.id, playWhenReady) { ok ->
+    // Submit transport work before media-session updates and JSON delivery.
+    val back = if (startMs == 0L) engine.takePrevious(song.id, song.source) else null
+    if (back != null) {
+      openingGeneration = -1
+      loadedKey = song.id
+      engine.load(song.id, back, play = playWhenReady, localSource = song.source)
+      Log.i(TAG, "playing previous deck")
+      prepareNext()
+    } else if (reuse) {
+      engine.playPrepared(song.id, playWhenReady, song.source) { ok ->
         main.post {
           if (gen != loadGeneration) return@post
           if (!ok) { openSelected(song, gen, chosen); return@post }
@@ -1091,10 +1105,12 @@ class EnginePlayer(
           Log.i(TAG, "playing prepared deck")
           invalidateState()
           prepareNext()
-          emitSoon()
+          if (!playWhenReady) emitSoon()
         }
       }
     } else openSelected(song, gen, chosen)
+    invalidateState()
+    emit(null)
   }
 
   private fun openSelected(song: MediaHub.Song, gen: Int, chosen: Boolean) {
@@ -1137,7 +1153,7 @@ class EnginePlayer(
         }
         val seekMs = pendingStartMs
         Log.i(TAG, "opened ${song.id} at $seekMs ms; queueMs=${openingAt - requestedAt} openMs=${SystemClock.elapsedRealtime() - openingAt} totalMs=${SystemClock.elapsedRealtime() - requestedAt}")
-        engine.load(song.id, source, seekMs * SAMPLE_RATE / 1000, play = playWhenReady)
+        engine.load(song.id, source, seekMs * SAMPLE_RATE / 1000, play = playWhenReady, localSource = song.source)
         loadedKey = song.id
         invalidateState()
         prepareNext()
@@ -1244,17 +1260,23 @@ class EnginePlayer(
       preparedNextKey = null
       return
     }
-    if (next.id == preparedNextKey) return
+    if (next.id == preparedNextKey && next.source == preparedSource) return
+    // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
+    if (preparedNextKey != null) engine.setNext(null, null)
     preparedNextKey = next.id
     preparedSource = next.source
+    engine.takePrevious(next.id, next.source)?.let { back ->
+      engine.setNext(next.id, back, next.source)
+      return
+    }
     val gen = loadGeneration
     preparer.execute {
       if (gen != loadGeneration) return@execute
       val source = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
       main.post {
-        if (gen != loadGeneration || preparedNextKey != next.id) { source?.close(); return@post }
+        if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
-        engine.setNext(next.id, source)
+        engine.setNext(next.id, source, next.source)
         // Both songs of the coming blend are measured now, minutes before it is needed.
         measureCues(next)
         queue.current?.song?.takeIf { it.id == loadedKey && streamingKey != it.id }?.let(::measureCues)

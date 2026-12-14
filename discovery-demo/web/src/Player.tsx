@@ -764,8 +764,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       open();
       return;
     }
-    const a = audio.current;
+    const prepared = key && localSrc && src === localSrc && promoted.current !== key && !holdRestored()
+      ? mixer.current?.takePrepared(key, localSrc) : null;
+    const a = prepared ? (prepared === 'a' ? deckA : deckB).current : audio.current;
     if (!a) return;
+    if (prepared) setDeck(prepared);
     if (src) {
       // The mixer already blended into this song on this deck, and it is playing. Reassigning src
       // would restart it from zero and throw away the overlap the listener just heard.
@@ -785,8 +788,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       // moved past must not take over the element, hence the live check.
       let live = true;
       const begin = (url: string) => {
-        if (!live || audio.current !== a) return;
-        a.src = url;
+        // A prepared local deck starts synchronously and already has the right source.
+        if (!prepared) {
+          if (!live || audio.current !== a) return;
+          a.src = url;
+        }
         // Reopened on a song that was part-way through: pick it up where it stopped (RESUME-001).
         // Seeking before play() works even before metadata arrives on a local file, and a failed
         // seek must not stop the song from starting.
@@ -795,6 +801,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
           resumeAtRef.current = null;
           savedAt.current = at;
           const seekOnce = () => {
+            if (!live) return;
             try {
               a.currentTime = at;
             } catch {
@@ -811,6 +818,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         a.play().catch(() => {
+          if (!live) return;
           // Autoplay can be refused; the user presses play. Not an error and not a skip.
           setLoading(false);
           setPaused(true);
@@ -888,13 +896,14 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
   const cueSource = nextReady ?? upcomingSource;
   useEffect(() => {
-    if (!native && mix > 0 && onDeck && !repeatingThis && cueSource && localLibrary.status(cueSource) === 'unknown') {
+    if (!native && canLocal && onDeck && !repeatingThis && cueSource && localLibrary.status(cueSource) === 'unknown') {
       void localLibrary.refresh(cueSource);
     }
-  }, [native, mix, onDeck, repeatingThis, cueSource]);
+  }, [native, canLocal, onDeck, repeatingThis, cueSource]);
   useEffect(() => {
     if (native) return;
-    if (mix <= 0 || !onDeck || !nextKey || repeatingThis) {
+    // Windows can buffer a held file before Next even when blending is off.
+    if ((!canLocal && mix <= 0) || !onDeck || !nextKey || repeatingThis) {
       if (mix <= 0 || !onDeck) mixer.current?.cancel();
       else void mixer.current?.prepare(null); // dropping lookahead must not erase this song's entrance
       setMixNote(repeatingThis && mix > 0 ? 'Repeating this song — nothing to blend into.' : null);
@@ -905,7 +914,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       if (cueSource && ready) {
         cuedSources.current.set(nextKey, cueSource);
         if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
-        void mixer.current?.prepare({ key: nextKey, preview: ready });
+        void mixer.current?.prepare({ key: nextKey, preview: ready }, true);
       } else {
         void mixer.current?.prepare(null);
         setMixNote(cueSource && localLibrary.status(cueSource) === 'running'
@@ -1109,8 +1118,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   };
 
   const next = () => {
-    // The listener chose to move on: whatever was cued or blending is no longer what comes next.
-    mixer.current?.cancel();
+    // Stop any transition in progress, but keep a paused local cue for the selection above.
+    if (canLocal) mixer.current?.seeked();
+    else mixer.current?.cancel();
     // WP3 (A3): every way a Next press ends a song is recorded (skip / partial / complete), not only 2..12 s.
     if (playing && hasSound && !ended.current) {
       const medium = mode === 'full' || mode === 'local' ? 'full' : 'preview';

@@ -102,15 +102,16 @@ export function ListPlayButton({ tracks, className, label, title, disabled, onCl
   );
 }
 
-/**
- * ROW-PLAY-001: double-clicking a listing plays it. A double-click that starts on one of the row's own
- * controls (a button, link, field or menu) is that control's business, not a request to play.
- */
-export function playOnDoubleClick(play: () => void) {
+/** The native click works for mouse and touch. SwipeLi cancels swipes in capture.
+ * Keep the actual Play button accessible and leave every other control independent. */
+export function playOnRowClick(play: () => void) {
   return (e: MouseEvent<HTMLElement>) => {
-    const target = e.target as Element | null;
-    if (target?.closest('button, a, input, select, textarea, label, [role="button"], [role="menu"], [role="dialog"]')) return;
-    window.getSelection?.()?.removeAllRanges();
+    if (e.defaultPrevented || e.button !== 0 || e.detail > 1 || !(e.target instanceof Element)) return;
+    if (!e.currentTarget.contains(e.target) || e.target.closest(
+      'button,a,input,select,textarea,label,summary,[contenteditable="true"],[role="button"],[role="link"],[role="menu"],[role="dialog"],.rec__savemenu,.track__savemenu',
+    )) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.anchorNode && e.currentTarget.contains(selection.anchorNode)) return;
     play();
   };
 }

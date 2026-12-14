@@ -65,6 +65,8 @@ class AudioEngine(
   data class Heard(val key: String, val heardFrames: Long, val durationFrames: Long)
 
   interface Listener {
+    /** First non-buffering audio written for a newly installed deck. */
+    fun onStarted(key: String) {}
     /** The active song reached its end and nothing was blended in: the controller decides what's next. */
     fun onEnded(key: String, heard: Heard) {}
     /** Decoder-end handoff: [key] is now current, starting at frame zero with its fade intact. */
@@ -90,6 +92,7 @@ class AudioEngine(
 
   private class Deck(val id: String) {
     var key: String? = null
+    var localSource: String? = null
     /** What is read. A [StretchSource] around [given] once a blend has asked for a tempo. */
     var source: PcmSource? = null
     /** The source as the controller handed it over, for telling a re-offer from a new song. */
@@ -109,6 +112,11 @@ class AudioEngine(
   private val decks = mapOf("a" to Deck("a"), "b" to Deck("b"))
   private var active = "a"
   private val other: String get() = if (active == "a") "b" else "a"
+  // One rewound local decoder for Back. Ownership moves atomically from the
+  // render thread to the player, which can load it or put it on the spare deck.
+  private data class Previous(val key: String, val link: String, val audio: PcmSource)
+  private val previous = java.util.concurrent.atomic.AtomicReference<Previous?>(null)
+  private var pendingStart: String? = null
   private var playing = false
   private var mix = 0
   private var repeatOne = false
@@ -150,30 +158,50 @@ class AudioEngine(
   /* -------------------------------------------------------------- commands (any thread) */
 
   /** Make [source] the current song and (re)start from [startFrame]. Cancels any blend. */
-  fun load(key: String, source: PcmSource, startFrame: Long = 0, play: Boolean = true) = post {
-    install(key, source, startFrame, play)
+  fun load(key: String, source: PcmSource, startFrame: Long = 0, play: Boolean = true, localSource: String? = null) = post {
+    install(key, source, startFrame, play, localSource)
+  }
+
+  fun takePrevious(key: String, link: String?): PcmSource? {
+    val held = previous.get() ?: return null
+    if (held.key != key || held.link != link || !previous.compareAndSet(held, null)) return null
+    if (held.audio.error == null && !held.audio.ended) return held.audio
+    held.audio.close()
+    return null
   }
 
   /** Manual Next can reuse the spare deck. Ownership never leaves the audio thread. */
-  fun playPrepared(key: String, play: Boolean, accepted: (Boolean) -> Unit) = post {
+  fun playPrepared(key: String, play: Boolean, localSource: String? = null, accepted: (Boolean) -> Unit) = post {
     val spare = decks.getValue(other)
     val source = spare.given
-    if (next != NextState.READY || spare.key != key || source == null || source !== spare.source ||
+    if (next != NextState.READY || spare.key != key || spare.localSource != localSource || source == null || source !== spare.source ||
         source.error != null || source.ended) {
       accepted(false)
       return@post
     }
     spare.source = null
     spare.given = null
-    install(key, source, 0, play)
+    install(key, source, 0, play, spare.localSource)
     accepted(true)
   }
 
-  private fun install(key: String, source: PcmSource, startFrame: Long, play: Boolean) {
+  private fun install(key: String, source: PcmSource, startFrame: Long, play: Boolean, localSource: String?) {
     cancelBlend()
     val deck = decks.getValue(active)
-    if (deck.given !== source) deck.source?.close()
+    val outgoing = deck.source
+    val oldKey = deck.key
+    val oldLink = deck.localSource
+    previous.getAndSet(null)?.audio?.close()
+    if (outgoing != null && outgoing !== source) {
+      if (oldKey != null && oldKey != key && oldLink != null && localSource != null &&
+          outgoing === deck.given && outgoing.error == null) {
+        outgoing.seekTo(0)
+        previous.set(Previous(oldKey, oldLink, outgoing))
+      } else outgoing.close()
+    }
     deck.key = key
+    deck.localSource = localSource
+    pendingStart = key
     deck.source = source
     deck.given = source
     deck.heard = 0
@@ -194,12 +222,13 @@ class AudioEngine(
    * over only when its audio is local; `null` means nothing to blend into, which is a normal handoff.
    * Re-offering the same key keeps the prepared deck.
    */
-  fun setNext(key: String?, source: PcmSource?) = post {
+  fun setNext(key: String?, source: PcmSource?, localSource: String? = null) = post {
     val spare = decks.getValue(other)
     if (key != null && key == spare.key && source === spare.given) return@post
     cancelBlend(resetGain = false)
     if (key == null || source == null) return@post
     spare.key = key
+    spare.localSource = localSource
     spare.source = source
     spare.given = source
     spare.cuedAt = -1
@@ -277,6 +306,7 @@ class AudioEngine(
     synchronized(lock) { lock.notifyAll() }
     thread?.join(2000)
     thread = null
+    previous.getAndSet(null)?.audio?.close()
     decks.values.forEach { it.source?.close(); it.source = null }
     output.close()
   }
@@ -348,8 +378,13 @@ class AudioEngine(
       interleaved[2 * i] = out[0][i]
       interleaved[2 * i + 1] = out[1][i]
     }
-    writeAll(frames)
+    val wrote = writeAll(frames)
     publish()
+    val key = pendingStart
+    if (key != null && wrote && snapshot.key == key && snapshot.playing && !snapshot.buffering) {
+      pendingStart = null
+      listener.onStarted(key)
+    }
   }
 
   /**
@@ -359,7 +394,7 @@ class AudioEngine(
    * pause/flush/seek all arrive as commands drained on this thread, so none can cut in here; a write
    * that accepts nothing can make no progress, so stop and let the next loop re-check the state.
    */
-  private fun writeAll(frames: Int) {
+  private fun writeAll(frames: Int): Boolean {
     var remaining = frames
     while (remaining > 0) {
       val n = output.write(interleaved, remaining)
@@ -367,6 +402,7 @@ class AudioEngine(
       remaining -= n
       if (remaining > 0) System.arraycopy(interleaved, n * 2, interleaved, 0, remaining * 2)
     }
+    return remaining < frames
   }
 
   private fun renderQuantum(offset: Int): Boolean {
@@ -442,6 +478,7 @@ class AudioEngine(
 
   /** preview-mixer.ts `finish`: the incoming song keeps its playhead; the old deck is emptied. */
   private fun promote(live: Deck, spare: Deck) {
+    previous.getAndSet(null)?.audio?.close()
     val outgoing = heardOf(live)
     live.source?.close()
     live.source = null

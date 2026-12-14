@@ -109,24 +109,28 @@ describe('a list’s Play button is blue only when every song is downloaded (ALB
   });
 });
 
-describe('double-tapping a search song puts it next in Now playing (SEARCH-DBL-NEXT-001)', () => {
-  it('queues the song right after the playing one instead of playing it', async () => {
+describe('search playback and queue controls', () => {
+  it('taps play immediately while the add button queues the song', async () => {
     const onQueueNext = vi.fn(), onPreview = vi.fn();
-    await render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} onQueueNext={onQueueNext} label="Results" />);
-    await act(async () => { host.querySelector('.track .track__text')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
-    expect(onQueueNext).toHaveBeenCalledWith(expect.objectContaining({ key: 'x' })); expect(onPreview).not.toHaveBeenCalled();
+    await render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} onQueueAdd={onQueueNext} label="Results" />);
+    await act(async () => { host.querySelector('.track .track__text')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ key: 'x' }), [expect.objectContaining({ key: 'x' })]);
+    expect(onQueueNext).not.toHaveBeenCalled();
+    await act(async () => { host.querySelector<HTMLElement>('[aria-label^="Add "][aria-label$="to Now playing queue"]')!.click(); });
+    expect(onQueueNext).toHaveBeenCalledWith(expect.objectContaining({ key: 'x' }));
+    expect(onPreview).toHaveBeenCalledTimes(1);
   });
-  it('other lists keep double-click to play', async () => {
+  it('album tracks play with a single tap', async () => {
     const onPreview = vi.fn();
     await render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} label="Album" />);
-    await act(async () => { host.querySelector('.track .track__text')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    await act(async () => { host.querySelector('.track .track__text')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     expect(onPreview).toHaveBeenCalled();
   });
   it('the app inserts it after the playing song and leaves the playing song where it is', () => {
     const app = readFileSync(`${process.cwd()}/src/App.tsx`, 'utf8').replace(/\r/g, '');
     expect(app).toMatch(/const queueNext = \(t: Track\) => \{[\s\S]*?addToDiscoverQueue\(t\)/);
     expect(app).toMatch(/const addToDiscoverQueue = \(t: Track,[\s\S]*?insertAfter\(prev\.items, row, placement === 'play' \? [^\n]+ : after\)/);
-    expect(app).toMatch(/onQueueNext=\{queueNext\}/);
-    expect(readFileSync(`${process.cwd()}/src/Search.tsx`, 'utf8')).toMatch(/const common = \{[^}]*onQueueNext/);
+    expect(app).toMatch(/onQueueAdd=\{addToListening\}/);
+    expect(readFileSync(`${process.cwd()}/src/Search.tsx`, 'utf8')).toMatch(/const common = \{[^}]*onQueueAdd/);
   });
 });

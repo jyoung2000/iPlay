@@ -40,7 +40,18 @@ export class PreviewMixer {
   /** Seeking current playback is not a reason to throw away a correctly preloaded next source. */
   seeked(): void { if (this.pending) this.cancel(); else this.bus()?.cut(this.active); }
 
-  async prepare(next: MixCandidate | null): Promise<void> {
+  /** An explicit selection may reuse an exact local cue. Never play a stale or partly consumed deck. */
+  takePrepared(key: string, url: string): DeckId | null {
+    const target = this.other, incoming = this.decks[target];
+    if (this.pending || !this.ready || this.candidate?.key !== key || this.candidate.preview !== url ||
+        incoming.error || incoming.ended || incoming.seeking || !incoming.paused || incoming.currentTime !== 0 ||
+        incoming.readyState < 2) return null;
+    this.active = target;
+    this.clear(true); // stop the old deck and cut directly to the selected song
+    return target;
+  }
+
+  async prepare(next: MixCandidate | null, local = false): Promise<void> {
     if (next?.key === this.candidate?.key && next?.preview === this.candidate?.preview) return;
     this.clear(false);
     if (!next?.preview) { this.status('No next song queued.'); return; }
@@ -50,6 +61,7 @@ export class PreviewMixer {
     try {
       const url = await this.resolve(next.preview);
       if (generation !== this.generation) return;
+      if (local) incoming.preload = 'auto';
       incoming.src = url; incoming.playbackRate = 1; incoming.preservesPitch = true;
       incoming.load(); this.ready = true;
       this.status(`Ready for the next ${what(url)} — after 100% of this song.`);

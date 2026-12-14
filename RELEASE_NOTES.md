@@ -1,3 +1,12 @@
+# jPlay 0.20.97 for Android and Windows
+
+- Tap or click a song in Discover, Now Playing or Saved, or a station in Radio, to start it. Artist, album, save, download and menu controls keep their own actions. Use + to queue a search result without playing it.
+- Moving through a long queue updates the affected rows while retaining the rest of the list and its preload order. Listening history remains separate from queue order.
+- Android can reuse the last local song for Back. The player checks the track and source before switching, starts output with a shorter initial buffer on Android 12 and newer, and reports playback when the first audio is written.
+- Windows prepares the next available local song even with blending off. Choosing that exact song starts its buffered audio without reopening the file. Tracks that still need a network source can take longer.
+
+Android version code 160. Use ARM64 for most phones, or the universal build for an x86_64 emulator.
+
 # jPlay 0.20.96 for Android and Windows
 
 - Switching to a song in the Now Playing queue is faster. The app now looks up the audio for up to three queue songs that stay in view for about half a second (or that you point at), and for the next three songs in the Up next order, while the current song plays. Before, a song that had not been played yet was looked up only after the tap, which took about 6.5 seconds on the emulator; a looked-up song now starts in about 1.7 to 3.7 seconds and a prepared song in about 0.5 to 0.6 seconds (QUEUE-SKIP-WARM-001). Lookups stay within the existing limits of two at a time and 24 songs per ten minutes; held and imported songs are never looked up again, and songs still play in full.

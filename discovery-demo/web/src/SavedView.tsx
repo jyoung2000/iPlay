@@ -24,7 +24,7 @@ import { classNames } from './util';
 const isPhone = (): boolean => typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 import { GenreBubbleView } from './Results';
 import { TagStrip } from './TagStrip';
-import { ListPlayButton, RowDownloadButton, RowPlayButton, playOnDoubleClick } from './RowPlay';
+import { ListPlayButton, RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { Marquee } from './Marquee';
 import { ROW_COVER } from './row-cover';
 import { listStrip } from './list-strip';
@@ -430,7 +430,7 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
               : songTagBubbles(characteristics, track.tags);
             return (
             <SongCard key={track.key} id={track.key} lookup={cacheOf}>{cache => (
-            <li key={track.key} className="track" data-dl={cache?.state} onDoubleClick={playOnDoubleClick(() => onPreview(track, current?.id))}
+            <li key={track.key} className="track" data-dl={cache?.state} onClick={playOnRowClick(() => onPreview(track, current?.id))}
               style={cache ? ({ '--dl': `${cache.progress}%` } as CSSProperties) : undefined}>
               {cache && (
                 <span className="rec__dl" data-dl={cache.state} data-indeterminate={cache.indeterminate || undefined}>

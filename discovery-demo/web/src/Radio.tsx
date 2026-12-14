@@ -17,7 +17,7 @@ import { radioPlayingNow } from './engine/radio-playing-client';
 import { playingMatches, type PlayingStation } from './engine/radio-tunein';
 import { askStationsPlaying, heardPlaying, stationsToAsk } from './engine/radio-playing-local';
 import { fold } from './engine/identity';
-import { PlayDisc } from './RowPlay';
+import { PlayDisc, playOnRowClick } from './RowPlay';
 import { ROW_COVER } from './row-cover';
 import './radio.css';
 import './song-row.css';
@@ -323,12 +323,12 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
     <div aria-busy={busy}>{busy && !shown.length ? <SkeletonList rows={6} label="Loading stations around the world…" art={ROW_COVER} /> : null}
       {!busy && !shown.length && !error && <p role="status">{saved ? stars.length ? 'No starred stations match these filters.' : 'Star a station to keep it here.' : hasMore ? 'No matches in this batch. More stations continues looking.' : 'No stations match these filters. Try another country, language or station name.'}</p>}
       {!saved && query && (activeNow || playing?.query === query) && <p className="radio-playing-note" role="status">{onAir.length ? `${onAir.length} station${onAir.length === 1 ? ' is' : 's are'} playing “${query}” right now` : playing?.done ? `No station is playing “${query}” right now` : `Checking which stations are playing “${query}” now…`}</p>}
-      <ul className="radio-stations" aria-label="Radio stations">{shown.map(s => { const active = activeStation?.id === s.id, said = foundSaid.get(s.id), b = active && liveBroadcast ? freshBroadcast(liveBroadcast) : said ? freshBroadcast(said) : info[s.id] ? freshBroadcast(info[s.id]!) : null; const tags = radioTagBubbles(s, active ? live : undefined), starred = stars.some(x => x.id === s.id), artist = b?.artist ? radioArtistTarget(b.artist, match[s.id], b) : null; const play = () => { radioSession.setStations(shown); onTune(s); }; return <li key={s.id} data-station-id={s.id} className={`radio-station${active ? ' is-on' : ''}${onAirIds.has(s.id) ? ' radio-station--playing' : ''}`} onDoubleClick={e => { if (!(e.target instanceof Element) || e.target.closest('button, a, input, select, textarea, label, [role=button]')) return; window.getSelection?.()?.removeAllRanges(); play(); }}><Develop>
+      <ul className="radio-stations" aria-label="Radio stations">{shown.map(s => { const active = activeStation?.id === s.id, said = foundSaid.get(s.id), b = active && liveBroadcast ? freshBroadcast(liveBroadcast) : said ? freshBroadcast(said) : info[s.id] ? freshBroadcast(info[s.id]!) : null; const tags = radioTagBubbles(s, active ? live : undefined), starred = stars.some(x => x.id === s.id), artist = b?.artist ? radioArtistTarget(b.artist, match[s.id], b) : null; const play = () => { radioSession.setStations(shown); onTune(s); }; return <li key={s.id} data-station-id={s.id} className={`radio-station${active ? ' is-on' : ''}${onAirIds.has(s.id) ? ' radio-station--playing' : ''}`} onClick={playOnRowClick(play)}><Develop>
         <div className="radio-station__art">{(() => { const art = rowArt(s); return art ? <img src={art} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBadArt(was => ({ ...was, [art]: true }))} /> : <span aria-hidden="true">◉</span>; })()}</div>
         <div className="radio-station__body">
           {/* ROW-UNIFY-001 (owner, 2026-11-19): the station row reads like every song row: the cover, then the
               name, location, now playing and tags, then one row of buttons (Play, Star) under the text.
-              Cut-off text scrolls (MARQUEE-001). RADIO-DBLCLICK-001: double-clicking the row plays it too. */}
+              Cut-off text scrolls (MARQUEE-001). */}
           <div className="radio-station__info"><h2><Marquee className="radio-station__name" title={s.name}>{s.name}</Marquee></h2>
           <div className="radio-location" title={`${stationLocation(s)}${s.language ? ` · ${capWords(s.language)}` : ''}`}><Marquee>{stationLocation(s)}{s.language ? ` · ${capWords(s.language)}` : ''}</Marquee></div>
           <div className={`radio-now radio-now--${b?.state || 'loading'}`}><span className="radio-now__label">{b?.state === 'stale' ? 'Last published' : b?.state === 'current' ? b.kind === 'song' ? 'On air' : 'Programme' : 'Now playing'}</span><span className="radio-now__text" title={b?.title ? `${b.artist ? `${b.artist} — ` : ''}${b.title}` : undefined}><Marquee>{b?.title ? <>

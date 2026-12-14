@@ -148,7 +148,7 @@ class DecodedSource(
     val target = if (durationFrames > 0) frame.coerceIn(0, durationFrames) else max(0, frame)
     // A newly opened or prebuffered deck is already at its first frame.
     // Discarding it here used to flush the codec and prime the whole song twice.
-    if (target == 0L && generation == 0 && position == 0L && !ended) return@synchronized
+    if (target == 0L && pendingSeek == 0L && position == 0L && !ended) return@synchronized
     generation++
     pendingSeek = target
     head = 0

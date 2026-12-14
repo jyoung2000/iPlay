@@ -1,10 +1,4 @@
 // @vitest-environment happy-dom
-/**
- * ROW-PLAY-001 (owner 2026-11-17): "allow a song ... to be played by double clicking the song listing
- * instead of the play button, also ensure the local songs have their play button filled, ensure songs
- * that are ready to be played have a light blue filled play button". SEARCH-CLEAN-001: "remove the
- * labels below" the search field (they stay for screen readers), and space the artist listings apart.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
@@ -22,31 +16,46 @@ const item = (key: string) => ({ track: t(key), rank: 1, reasons: [], playback: 
 const row = (title: string) => screen.getByText(title).closest('li')!;
 afterEach(() => cleanup());
 
-describe('double-click a song listing to play it (ROW-PLAY-001)', () => {
-  it('plays a queue row on double-click, not on a single click', () => {
+describe('single tap song playback', () => {
+  it('starts on the first tap and ignores the second click in a double-click', () => {
     const onPlay = vi.fn();
     render(<Results seeds={[]} onRemoveSeed={() => {}} onEmphasis={() => {}} items={[item('a')]} focusKey={null} playingKey={null} flags={{}} onFocus={() => {}} onPlay={onPlay} onPlayTrack={() => {}} onFeedback={() => {}} />);
-    fireEvent.click(row('Song a'));
-    expect(onPlay).not.toHaveBeenCalled();
-    fireEvent.doubleClick(row('Song a'));
+    fireEvent.click(screen.getByText('Song a'), { detail: 1 });
+    expect(onPlay).toHaveBeenCalledWith(expect.objectContaining({ track: t('a') }));
+    fireEvent.click(screen.getByText('Song a'), { detail: 2 });
     expect(onPlay).toHaveBeenCalledTimes(1);
   });
-  it('plays a search row on double-click', () => {
+  it('plays a starting song from its title, while its controls keep their own action', () => {
+    const onPlayTrack = vi.fn(), onFeedback = vi.fn();
+    render(<Results seeds={[t('seed')]} onRemoveSeed={vi.fn()} onEmphasis={vi.fn()} items={[]} focusKey={null} playingKey={null} flags={{}} onFocus={vi.fn()} onPlay={vi.fn()} onPlayTrack={onPlayTrack} onFeedback={onFeedback} />);
+    fireEvent.click(screen.getByText('Song seed'));
+    expect(onPlayTrack).toHaveBeenCalledWith(t('seed'));
+    fireEvent.click(screen.getByRole('button', { name: /Like Song seed/ }));
+    expect(onFeedback).toHaveBeenCalledTimes(1);
+    expect(onPlayTrack).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the play button a single action when the click bubbles', () => {
     const onPreview = vi.fn();
     render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} label="Songs" />);
-    fireEvent.doubleClick(row('Song x'));
+    fireEvent.click(screen.getByRole('button', { name: 'Play Song x' }).querySelector('svg')!);
     expect(onPreview).toHaveBeenCalledTimes(1);
   });
-  it('plays a saved row on double-click', () => {
+  it('plays a search row on tap', () => {
+    const onPreview = vi.fn();
+    render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} label="Songs" />);
+    fireEvent.click(row('Song x'));
+    expect(onPreview).toHaveBeenCalledTimes(1);
+  });
+  it('plays a saved row on tap', () => {
     const onPreview = vi.fn();
     render(<SavedView saved={[{ track: t('s'), ts: 1 }] as never} lists={[]} onLists={() => {}} onPreview={onPreview} onRemoveSaved={() => {}} />);
-    fireEvent.doubleClick(row('Song s'));
+    fireEvent.click(row('Song s'));
     expect(onPreview).toHaveBeenCalledTimes(1);
   });
-  it('ignores a double-click that lands on one of the row\'s own buttons', () => {
+  it('ignores a tap that lands on one of the row\'s own buttons', () => {
     const onPreview = vi.fn();
     render(<TrackList tracks={[t('x')]} seedKeys={new Set()} onAdd={vi.fn()} onPreview={onPreview} onDownload={vi.fn()} label="Songs" />);
-    fireEvent.doubleClick(screen.getByRole('button', { name: 'Download Song x' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download Song x' }));
     expect(onPreview).not.toHaveBeenCalled();
   });
 });

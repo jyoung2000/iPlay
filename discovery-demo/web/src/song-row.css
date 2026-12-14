@@ -250,3 +250,7 @@ ul.radio-stations .radio-station__actions.song-actions .iconbtn.playbtn[data-pla
 
 /* STAR-MENU-001: a starting song's "counts double" is a 2x mark, so a star always means the save menu. */
 .emph-2x { font-size: 12px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+
+/* The row supplements the keyboard-accessible Play control. Swipe rows keep pan-y. */
+.rec:has(.playbtn), .track:has(.playbtn), .radio-station { cursor: pointer; }
+.rec, .track, .radio-station, .tbtn { touch-action: manipulation; }

@@ -54,3 +54,21 @@ describe('QUEUE-SKIP-WARM-001: warm the queue row before the listener taps it', 
     expect(warm).not.toHaveBeenCalled();
   });
 });
+
+it('leaves untouched rows subscribed when the playing song changes and uses the latest play action', () => {
+  Object.assign(globalThis, { IntersectionObserver: FakeIO });
+  const songs = ['a','b','c','d','e','f'].map(k => ({ ...item(k), playback: { ...item(k).playback, preview: '/p/' + k } }));
+  const first = props(songs);
+  const later = vi.fn();
+  const { container, rerender } = render(<Results {...first} playingKey="a" />);
+  const untouched = container.querySelectorAll('li.rec')[4]!;
+  const removed = vi.spyOn(FakeIO.prototype, 'unobserve');
+  try {
+    rerender(<Results {...first} onPlay={later} playingKey="b" />);
+    expect(removed).not.toHaveBeenCalledWith(untouched);
+    expect(container.querySelector('[aria-current=true]')?.textContent).toContain('b');
+    fireEvent.click(untouched);
+    expect(later).toHaveBeenCalledWith(songs[4]);
+    expect(first.onPlay).not.toHaveBeenCalled();
+  } finally { removed.mockRestore(); }
+});

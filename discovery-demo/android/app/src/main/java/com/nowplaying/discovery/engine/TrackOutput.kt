@@ -39,9 +39,16 @@ class TrackOutput(override val sampleRate: Int = 48000) : AudioOutput {
       .setTransferMode(AudioTrack.MODE_STREAM)
     if (Build.VERSION.SDK_INT >= 26) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
     track = builder.build()
+    // Start promptly after a flush, but retain the full quarter-second capacity
+    // for GC and page-drawing stalls during playback.
+    if (Build.VERSION.SDK_INT >= 31) runCatching {
+      track.setStartThresholdInFrames(startThreshold(track.bufferSizeInFrames))
+    }
   }
 
   companion object {
+    fun startThreshold(capacity: Int): Int = minOf(capacity, 2 * AudioEngine.CHUNK_QUANTA * AudioEngine.QUANTUM)
+
     /** RADIO-SMOOTH-001: 12 engine chunks (12 x 1024 frames, 256 ms). 85 ms ran dry for 2.0-2.4 s of every 30 s on the
      *  emulator while the app was drawing (songs and radio alike); pause is still immediate and a seek still flushes. */
     fun bufferBytes(minBytes: Int): Int = maxOf(minBytes, 12 * AudioEngine.CHUNK_QUANTA * AudioEngine.QUANTUM * 2 * 4)

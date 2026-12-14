@@ -18,20 +18,84 @@ import kotlin.math.sqrt
  * every frame rendered reaches the output. Synthetic sources and a stand-in planner keep it exact.
  */
 class AudioEngineTest {
+  @Test fun previousReusesOnlyTheLastLocalRecordingAndOnlyOnce() {
+    val (eng, _, _) = engine()
+    val a = Tone(440.0, 5.0)
+    val b = Tone(660.0, 5.0)
+    eng.load("a", a, localSource = "file-a")
+    eng.setNext("b", b, localSource = "file-b")
+    eng.renderQuanta(8)
+    eng.playPrepared("b", true, "file-b") { assertTrue(it) }
+    eng.renderQuanta(8)
+    assertEquals(null, eng.takePrevious("a", "replacement"))
+    assertEquals(null, eng.takePrevious("other", "file-a"))
+    assertEquals(a, eng.takePrevious("a", "file-a"))
+    assertEquals(0L, a.positionFrames)
+    assertEquals(null, eng.takePrevious("a", "file-a"))
+    eng.load("a", a, localSource = "file-a")
+    eng.renderQuanta(8)
+    assertTrue(a.positionFrames > 0)
+    assertFalse(b.closed)
+    eng.close()
+    assertTrue(a.closed && b.closed)
+  }
+
+  @Test fun keepsOnlyOneBackTrackAndNeverRetainsStreams() {
+    val (eng, _, _) = engine()
+    val a = Tone(440.0, 5.0)
+    val b = Tone(660.0, 5.0)
+    val c = Tone(880.0, 5.0)
+    eng.load("a", a, localSource = "a1")
+    eng.load("b", b, localSource = "b1")
+    eng.load("stream", c)
+    eng.renderQuanta(8)
+    assertTrue(a.closed)
+    eng.load("d", Tone(220.0, 5.0), localSource = "d1")
+    eng.renderQuanta(8)
+    assertTrue(b.closed && c.closed)
+    eng.close()
+  }
+
+  @Test fun signalsOneStartUponFirstOutputAndNeverForAPausedOrStarvedDeck() {
+    val starts = mutableListOf<String>()
+    val eng = AudioEngine(Capture(), planner, object : AudioEngine.Listener {
+      override fun onStarted(key: String) { starts += key }
+    })
+    var dry = true
+    val a = Tone(440.0, 5.0)
+    val delayed = object : PcmSource by a {
+      override val ready get() = !dry
+      override fun read(dst: Array<FloatArray>, offset: Int, frames: Int) = if (dry) 0 else a.read(dst, offset, frames)
+    }
+    eng.load("a", delayed, play = false)
+    eng.renderQuanta(2)
+    eng.play()
+    eng.renderQuanta(2)
+    assertTrue(starts.isEmpty())
+    dry = false
+    eng.renderQuanta(20)
+    eng.setNext("b", Tone(660.0, 5.0))
+    eng.playPrepared("b", true) { assertTrue(it) }
+    eng.renderQuanta(20)
+    assertEquals(listOf("a", "b"), starts)
+    eng.close()
+  }
+
   @Test fun manualNextReusesOnlyTheRequestedDeck() {
     val (eng, _, _) = engine()
     val current = Tone(440.0, 5.0)
     val next = Tone(660.0, 5.0)
     val replies = mutableListOf<Boolean>()
     eng.load("old", current)
-    eng.setNext("new", next)
-    eng.playPrepared("unrelated", true) { replies.add(it) }
+    eng.setNext("new", next, localSource = "file-new")
+    eng.playPrepared("new", true, "stale-link") { replies.add(it) }
+    eng.playPrepared("unrelated", true, "file-new") { replies.add(it) }
     eng.renderQuanta(2)
     assertEquals("old", eng.snapshot.key)
-    eng.playPrepared("new", true) { replies.add(it) }
+    eng.playPrepared("new", true, "file-new") { replies.add(it) }
     eng.renderQuanta(2)
     assertEquals("new", eng.snapshot.key)
-    assertEquals(listOf(false, true), replies)
+    assertEquals(listOf(false, false, true), replies)
     assertTrue(current.closed)
     assertFalse(next.closed)
     assertTrue(next.positionFrames > 0)

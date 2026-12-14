@@ -1286,11 +1286,7 @@ export function App() {
   const addTarget = addTargetOf(playingContext, queueList, lists);
   const addLabel = addTarget.kind === 'queue' ? 'Now playing queue' : `\u201c${addTarget.name}\u201d`;
   const addedKeys = new Set(addTarget.kind === 'queue' ? queueRows.map((x) => x.track.key) : (lists.find((l) => l.id === addTarget.id)?.items ?? []).map((i) => i.key));
-  /**
-   * SEARCH-DBL-NEXT-001 (owner, 2026-11-21): "double tapping or double clicking a song in search should add it to the
-   * discover / now playing queue, and add that new song right after the song currently playing". The playing song
-   * keeps playing and stays in the player; the + button with the queue chosen does the same.
-   */
+  // The + action inserts after the current song without starting playback.
   const queueNext = (t: Track) => {
     // SEARCH-DL-001: a searched song added to the queue is fetched too, or it can never play from there.
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
@@ -1376,11 +1372,14 @@ export function App() {
       matchRecordings(row.track as never, seed as never).verdict === 'same')),
     ...items.map(row => row.track),
   ], [visibleSeeds, items]);
-  const cacheTracks = useMemo(() => preparationTracks(playing?.track ?? null, [],
+  const listedTracks = useMemo(() => preparationTracks(null, [],
     queueTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
     tab === 'saved' ? savedTracks(saved, lists, visibleSavedList) : []),
-    [playing, playingContext, activeItems, hidden, queueTracks, tab, saved, lists, visibleSavedList]);
+    [playingContext, activeItems, hidden, queueTracks, tab, saved, lists, visibleSavedList]);
+  // A skip within the existing list does not change its cache membership.
+  const cacheTracks = useMemo(() => playing && !listedTracks.some(t => t.key === playing.track.key)
+    ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
   const [songPlaying, setSongPlaying] = useState(false);
@@ -2112,7 +2111,6 @@ export function App() {
                 onPreview={playFromSearch}
                 onOpenSettings={() => setTab('settings')}
                 onQueueAdd={addToListening}
-                onQueueNext={queueNext}
                 addLabel={addLabel}
                 addedKeys={addedKeys}
                 onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}

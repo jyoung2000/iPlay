@@ -440,25 +440,26 @@ describe('live station information while the tab is open (RADIO-LIVE-001)', () =
   });
 });
 
-describe('double-click a station row to play it (RADIO-DBLCLICK-001)', () => {
-  const dbl = (el: Element) => act(async () => { el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
-  it('plays the station when the row itself is double-clicked, and not on a single click', async () => {
+describe('station row playback', () => {
+  it('tunes with one tap on the location or artwork and sets the same station list as Play', async () => {
     await mount(); await flush();
     const row = host.querySelector('.radio-station')!;
     await act(async () => { row.querySelector<HTMLElement>('.radio-location')!.click(); });
-    expect(f.tune).not.toHaveBeenCalled();
-    await dbl(row.querySelector('.radio-location')!);
     expect(f.tune).toHaveBeenCalledTimes(1);
     expect(f.tune).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }));
-    expect(f.setStations).toHaveBeenCalled(); // the same queue the play button sets, for skip/shuffle
-    await dbl(row.querySelector('.radio-station__art')!);
+    expect(f.setStations).toHaveBeenCalledTimes(1);
+    await act(async () => { row.querySelector<HTMLElement>('.radio-station__art')!.click(); });
     expect(f.tune).toHaveBeenCalledTimes(2);
   });
-  it('ignores double-clicks that start on the row\'s buttons and links', async () => {
+  it('keeps station actions and on-air links independent of the row', async () => {
     await mount(); await flush();
     const row = host.querySelector('.radio-station')!;
-    for (const sel of ['.radio-station__star', '.radio-station__play', '.radio-now__link']) await dbl(row.querySelector(sel)!);
-    expect(f.tune).toHaveBeenCalledTimes(0);
-    expect(f.openArtist).not.toHaveBeenCalled();
+    for (const sel of ['.radio-station__star', '.radio-now__link']) {
+      await act(async () => { row.querySelector<HTMLElement>(sel)!.click(); });
+    }
+    expect(f.tune).not.toHaveBeenCalled();
+    expect(f.openArtist).toHaveBeenCalledTimes(1);
+    await act(async () => { row.querySelector<HTMLElement>('.radio-station__play')!.click(); });
+    expect(f.tune).toHaveBeenCalledTimes(1);
   });
 });

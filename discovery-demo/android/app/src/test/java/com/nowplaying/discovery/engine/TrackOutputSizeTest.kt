@@ -8,6 +8,11 @@ import org.junit.Test
  *  the app open: the output ran dry for 2.0-2.4 s of every 30 s (songs and radio alike) because the screen's drawing
  *  delayed the audio thread past an 85 ms output buffer; with the app in the background it was 0.08 s. */
 class TrackOutputSizeTest {
+  @Test fun startsWithTwoChunksWhileKeepingTheFullBufferForPlayback() {
+    assertEquals(2048, TrackOutput.startThreshold(12288))
+    assertEquals(1024, TrackOutput.startThreshold(1024))
+  }
+
   @Test fun theOutputHoldsAQuarterOfASecond() {
     val bytes = TrackOutput.bufferBytes(minBytes = 0)
     val ms = bytes / 8 * 1000.0 / 48000
