@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
   <uses-permission android:name="android.permission.INTERNET" />
+  <!-- Only used for a verified jPlay APK when the user chooses Install update. -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- ALLOWANCE-ARCH-001: to tell Wi-Fi from mobile data. The mobile data allowance applies on mobile data only. No prompt. -->
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <!-- Song identification from the search bar's Mic: asked for when Mic is tapped, never at start-up. -->
@@ -30,6 +32,14 @@
     android:theme="@style/Theme.Discovery"
     android:networkSecurityConfig="@xml/network_security_config"
     android:usesCleartextTraffic="false">
+
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.updates"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+    </provider>
 
     <!-- YT-SIGNIN-001: YouTube's own Google sign-in, opened from Settings; not reachable from other apps. -->
     <activity

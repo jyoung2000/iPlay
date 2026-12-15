@@ -1,7 +1,7 @@
 import { SongCard } from './card-cache-context';
 import { playbackRows } from './engine/queue-context';
 import { useRowAction } from './useRowAction';
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { warmer } from './engine/warm-shell';
 import { shadeStep } from './engine/session';
 import { Glyph, type GlyphName } from '@now-playing/aqua-ui/icons';
@@ -137,7 +137,10 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
   const held = useRef<RecItem[] | null>(null);
   if (saving === null) held.current = null;
   else if (!held.current) held.current = liveItems;
-  const items = held.current ? held.current.map((old) => liveItems.find((x) => x.track.key === old.track.key) ?? old) : liveItems;
+  const latest = held.current && new Map(liveItems.map(item => [item.track.key, item]));
+  const items = held.current && latest ? held.current.map(old => latest.get(old.track.key) ?? old) : liveItems;
+  const windowed = items.length > 60 && typeof IntersectionObserver === 'function';
+  const viewport = useMemo(() => windowed ? queueViewport() : null, [windowed]);
   const [confirming, setConfirming] = useState<{ title: string; run: () => void } | null>(null);
 
   // QUEUE-SKIP-WARM-001: Search already warms a row after it stays in view. Discover's much longer Now Playing
@@ -239,7 +242,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
         <StartingRow key={s.key} {...row} s={s} sf={flags[s.key]} playing={playingKey === s.key} saving={saving === s.key} />
       ))}
       {items.map((it, i) => (
-        <QueueRow key={it.track.key} {...row} it={it} i={i} seed={seedOf(it.track)} f={flags[it.track.key]}
+        <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={seedOf(it.track)} f={flags[it.track.key]}
           focused={focusKey === it.track.key} tabStop={focusKey === it.track.key || (focusKey == null && i === 0)}
           playing={playingKey === it.track.key} saving={saving === it.track.key} plays={plays?.[it.track.key] ?? 0} />
       ))}
@@ -368,14 +371,66 @@ const StartingRow = memo(function StartingRow({
   );
 });
 
+type QueueRowProps = RowActions & {
+  it: RecItem; i: number; seed: Track | null; f: FeedbackFlags | undefined;
+  focused: boolean; tabStop: boolean; plays: number;
+};
+
+// Keep the ordered list, its keyboard navigation and every scroll anchor.
+// Only nearby rows need image decoders, marquees, menus and cache subscriptions.
+function queueViewport() {
+  const listeners = new WeakMap<Element, (e: IntersectionObserverEntry) => void>();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) listeners.get(entry.target)?.(entry);
+  }, { rootMargin: '1000px 0px' });
+  return (el: Element, listen: (e: IntersectionObserverEntry) => void) => {
+    listeners.set(el, listen);
+    observer.observe(el);
+    return () => { listeners.delete(el); observer.unobserve(el); };
+  };
+}
+
+const QueueSlot = memo(function QueueSlot({ viewport, ...props }: QueueRowProps & {
+  viewport: ReturnType<typeof queueViewport> | null;
+}) {
+  const { it, i, playing, saving, tabStop, focused, onFocus, onPlay } = props;
+  const track = it.track;
+  const [near, setNear] = useState(i < 6);
+  const height = useRef<number | undefined>(undefined);
+  const transferFocus = useRef(false);
+  const show = !viewport || near || playing || focused || tabStop || saving || !!props.seed;
+  const id = rowId(track.key);
+  useLayoutEffect(() => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (show && transferFocus.current) {
+      transferFocus.current = false;
+      el.focus({ preventScroll: true });
+    }
+    return viewport?.(el, entry => {
+      if (entry.isIntersecting) setNear(true);
+      else if (show && !el.contains(document.activeElement) && entry.boundingClientRect.height > 0) {
+        height.current = entry.boundingClientRect.height;
+        setNear(false);
+      }
+    });
+  }, [viewport, id, show]);
+  if (show) return <QueueRow {...props} />;
+  return (
+    <li id={id} className="rec rec--deferred" tabIndex={-1} style={{ height: height.current }}
+      onFocus={() => { transferFocus.current = true; setNear(true); onFocus(track.key); }}
+      onClick={canPlayHere(it.playback) ? playOnRowClick(() => onPlay(it)) : undefined}>
+      <span>{i + 1}</span>
+      <span>{track.title} <small>{track.artist}</small></span>
+    </li>
+  );
+});
+
 const QueueRow = memo(function QueueRow({
   it, i, f = {}, seed, focused, tabStop, playing, saving, plays, setSaving, setConfirming, cacheOf, lists, onLists,
   onFeedback, onPlay, onFocus, onRemoveSeed, onEmphasis, onOpenAlbum, onOpenArtist, onSimilar, similarBusy,
   onDownload, move, warmIfNeeded, watchWarmRow,
-}: RowActions & {
-  it: RecItem; i: number; seed: Track | null; f: FeedbackFlags | undefined;
-  focused: boolean; tabStop: boolean; plays: number;
-}) {
+}: QueueRowProps) {
   const t = it.track;
   const playable = canPlayHere(it.playback);
   const facts = describeCharacteristics(it.characteristics);

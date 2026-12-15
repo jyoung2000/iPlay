@@ -221,6 +221,10 @@ app.on('before-quit', () => {
   downloads?.shutdown();
   if (suspensionBlocker !== null) powerSaveBlocker.stop(suspensionBlocker);
 });
+ipcMain.on('aw:update-info', (e) => {
+  e.returnValue = JSON.stringify({ version: app.getVersion(), code: 0,
+    kind: process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'setup' });
+});
 ipcMain.on('aw:version', (e) => {
   e.returnValue = app.getVersion();
 });

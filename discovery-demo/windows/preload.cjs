@@ -9,6 +9,7 @@ const reply = (fn, id, out) => void webFrame.executeJavaScript(`window.${fn}(${i
 contextBridge.exposeInMainWorld('AirwaveNative', {
   localRanges: true,
   jobEvents: true,
+  updateInfo: () => ipcRenderer.sendSync('aw:update-info'),
   version: () => ipcRenderer.sendSync('aw:version'),
   request: (id, json) => {
     const n = Number(id);

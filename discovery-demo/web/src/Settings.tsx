@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { QueueTop } from './QueueTop';
 import './settings-buttons.css';
 import './settings-rhythm.css';
+import { UpdateSettings } from './UpdateSettings';
 import { SettingsNav } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
@@ -210,6 +211,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
+        <UpdateSettings />
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
         <section className="discovery-settings" aria-labelledby="discovery-h">

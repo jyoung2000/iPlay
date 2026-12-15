@@ -110,7 +110,7 @@ internal class AudioBlocks(
 
   private fun remember(start: Long, bytes: ByteArray): ByteArray {
     blocks[start] = bytes
-    if (blocks.size > 6) blocks.remove(blocks.keys.first())
+    if (blocks.size > MAX_BLOCKS) blocks.remove(blocks.keys.first())
     return bytes
   }
 
@@ -134,7 +134,10 @@ internal class AudioBlocks(
   override fun close() { disconnect(); blocks.clear(); disk?.close() }
 
   companion object {
-    const val BLOCK = 64 * 1024
+    // Return the first decoder probe after 16 KiB, keeping the same
+    // 384 KiB seek window and the same connection for sequential reads.
+    const val BLOCK = 16 * 1024
+    private const val MAX_BLOCKS = 384 * 1024 / BLOCK
     private val RANGE = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
   }
 }

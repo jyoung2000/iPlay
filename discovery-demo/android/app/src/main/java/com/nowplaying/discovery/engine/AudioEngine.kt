@@ -379,6 +379,15 @@ class AudioEngine(
       interleaved[2 * i + 1] = out[1][i]
     }
     val wrote = writeAll(frames)
+    // A seamless promotion or repeat feeds the limiter continuously. At a
+    // stop, submit the final chunk AND its delayed samples before asking
+    // AudioTrack how many frames it still has to play.
+    if (ending != null) {
+      drainLimiter()
+      val pending = output.pendingFrames()
+      endingDeadline = clock() + ((pending / RATE + END_MARGIN_SECONDS).coerceAtMost(END_MAX_SECONDS) * 1e9).toLong()
+      settleEnd()
+    }
     publish()
     val key = pendingStart
     if (key != null && wrote && snapshot.key == key && snapshot.playing && !snapshot.buffering) {
@@ -403,6 +412,24 @@ class AudioEngine(
       if (remaining > 0) System.arraycopy(interleaved, n * 2, interleaved, 0, remaining * 2)
     }
     return remaining < frames
+  }
+
+  private fun drainLimiter() {
+    var left = Math.round(bus.limiter.kernel.latencyTime * RATE).toInt()
+    val a = decks.getValue("a")
+    val b = decks.getValue("b")
+    silence(a)
+    silence(b)
+    while (left > 0) {
+      bus.process(a.planar, b.planar, quantumOut, 0)
+      val n = min(left, QUANTUM)
+      for (i in 0 until n) {
+        interleaved[2 * i] = quantumOut[0][i]
+        interleaved[2 * i + 1] = quantumOut[1][i]
+      }
+      writeAll(n)
+      left -= n
+    }
   }
 
   private fun renderQuantum(offset: Int): Boolean {
@@ -529,11 +556,8 @@ class AudioEngine(
     if (endedReported == key) return
     endedReported = key
     cancelBlend()
-    // FULL-END-001: every frame is written; wait for the listener to have heard them before stopping.
-    val pending = output.pendingFrames()
+    // Stop reading the decoder. renderChunk still owes the output its last write.
     ending = heardOf(live)
-    endingDeadline = clock() + ((pending / RATE + END_MARGIN_SECONDS).coerceAtMost(END_MAX_SECONDS) * 1e9).toLong()
-    settleEnd()
   }
 
   /** FULL-END-001: report the end once the output has played the last frames (or the wait ran out). True when settled. */

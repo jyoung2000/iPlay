@@ -337,6 +337,40 @@ class NativeEngineTest {
     assertEquals("one listener while alive, none after release", 0, listeners.size)
   }
 
+  @Test fun firstPlayOpensTheSongSelectedByANewLibraryWithoutAPageLoad() {
+    val uri = wav("first-play-${java.util.UUID.randomUUID()}.wav", 440.0, 6.0)
+    val song = MediaHub.Song("first", "First", "Fixture", null, null, 6000, ready = true, source = "x:first")
+    val created = AtomicReference<EnginePlayer>()
+    val opens = java.util.concurrent.atomic.AtomicInteger()
+    val out = PacedOutput()
+    try {
+      instr.runOnMainSync {
+        val p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = { opens.incrementAndGet(); uri },
+          output = out, manageFocus = false)
+        created.set(p)
+        p.page = object : EnginePlayer.Page {
+          override val live = true
+          override fun command(cmd: org.json.JSONObject) {}
+          override fun state(json: org.json.JSONObject) {}
+        }
+        p.libraryChanged(listOf(song), false, Player.REPEAT_MODE_OFF)
+        assertEquals(song.id, p.currentMediaItem?.mediaId)
+        assertTrue("no autoplay on first discovery", !p.playWhenReady)
+        p.pagePlay(true)
+        p.pagePlay(false)
+        p.pagePlay(true)
+      }
+      val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+      fun heard() = synchronized(out.left) { out.left.any { abs(it) > 0.01f } }
+      while (!heard() && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10)
+      assertTrue("Play on the initial selection must produce PCM", heard())
+      assertEquals("resume while opening keeps one decoder", 1, opens.get())
+    } finally {
+      instr.runOnMainSync { created.get()?.release() }
+      File(uri.path!!).delete()
+    }
+  }
+
   /** A real local WAV, with the resolver deliberately held across duplicate page loads and a seek. */
   @Test fun cachedLoadStartsPcmOnceAndKeepsASeekMadeWhileOpening() {
     val uri = wav("cached-start-${java.util.UUID.randomUUID()}.wav", 997.0, 12.0)

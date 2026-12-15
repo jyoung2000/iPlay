@@ -584,3 +584,40 @@ test('cache-config does not stat every song on each maintenance tick', async t =
   for (let i = 0; i < 10; i++) assert.equal(dl.handle(config).bytes, 20);
   assert.equal(stat.mock.callCount(), 0);
 });
+
+test('a manual save supplies a playable source before completion and keeps the media URL private', async t => {
+  const { createStreams } = require('./streams.cjs');
+  const { PassThrough } = require('node:stream');
+  const { dir } = fixture(t);
+  const streams = createStreams({ toolsDir: dir, spawnImpl() { throw new Error('duplicate resolver'); } });
+  let finish;
+  const link = url('abcdefghijk');
+  const source = 'https://cdn.example.test/audio.webm';
+  const dl = createDownloads({ toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'),
+    tempRoot: path.join(dir, 'work'), downloading: streams.downloading,
+    spawnImpl(_exe, args) {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      finish = () => {
+        fs.writeFileSync(path.join(args[args.indexOf('--paths') + 1], 'test.opus'), 'test');
+        child.stdout.end();
+        child.emit('close', 0);
+      };
+      setImmediate(() => {
+        if (!args.includes('--print')) return;
+        child.stdout.write('JPLAY_STREAM:{"protocol":"https","acodec":"opus","vcodec":"none",');
+        child.stdout.write('"ext":"webm","url":"' + source + '"}\n');
+      });
+      return child;
+    } });
+  const job = dl.handle({ op: 'start', url: link, tool: 'yt-dlp', format: 'original', cache: false }).job;
+  await tick();
+  try {
+    assert.equal((await streams.resolve(link)).url, source);
+    const jobs = dl.handle({ op: 'jobs' }).jobs;
+    assert.equal(jobs.find(j => j.id === job.id).state, 'running');
+    assert.equal(JSON.stringify(jobs).includes(source), false);
+  } finally { finish(); }
+  assert.equal((await done(dl, job.id)).state, 'done');
+});

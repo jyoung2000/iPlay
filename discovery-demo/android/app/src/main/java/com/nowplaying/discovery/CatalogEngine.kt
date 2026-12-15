@@ -50,7 +50,15 @@ class CatalogEngine(private val context: Context) {
     main.post { web?.evaluateJavascript(script, null) }
   }
   private var stopped = false
-  private var restarts = 0
+  private val restarts = RendererRestarts()
+  private val reopen = Runnable { start() }
+  private val retry: () -> Unit = {
+    if (!stopped && web == null) {
+      main.removeCallbacks(reopen)
+      restarts.reset()
+      start()
+    }
+  }
   /** This page claimed the original database (until it is torn down). */
   @Volatile private var claimed = false
 
@@ -75,7 +83,11 @@ class CatalogEngine(private val context: Context) {
   }
 
   /** Register before the deferred start so a car request in that gap waits for catalogReady. */
-  fun prepare() { if (!stopped) MediaHub.setCatalogSink(sink) }
+  fun prepare() {
+    if (stopped) return
+    ServiceApi.retryCatalog = retry
+    MediaHub.setCatalogSink(sink)
+  }
 
   @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
   fun start() {
@@ -112,10 +124,11 @@ class CatalogEngine(private val context: Context) {
       override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
         Log.w(TAG, "renderer gone (crash=${detail.didCrash()})")
         if (web === v) {
-          teardown()
-          if (!stopped && restarts++ < 3) {
-            prepare() // Hold new car commands while the renderer restarts.
-            main.postDelayed({ start() }, 2000)
+          teardown(rendererGone = true)
+          val delay = restarts.nextDelay(detail.didCrash())
+          if (!stopped && delay != null) {
+            prepare()
+            main.postDelayed(reopen, delay)
           }
         }
         return true
@@ -131,12 +144,14 @@ class CatalogEngine(private val context: Context) {
   fun destroy() {
     stopJobEvents()
     stopped = true
+    main.removeCallbacks(reopen)
+    if (ServiceApi.retryCatalog === retry) ServiceApi.retryCatalog = null
     ServiceApi.onUiReleased = null
     teardown()
     pool.shutdownNow()
   }
 
-  private fun teardown() {
+  private fun teardown(rendererGone: Boolean = false) {
     MediaHub.clearCatalogSink(sink)
     EngineHub.removeObserver(stateObserver)
     if (claimed) {
@@ -146,8 +161,11 @@ class CatalogEngine(private val context: Context) {
       ServiceApi.owner.releaseService()
     }
     clock?.dispose(); clock = null
-    web?.let { it.stopLoading(); it.destroy() }
+    val old = web
     web = null
+    // The only safe operation left on a dead WebView is destroy.
+    if (!rendererGone) old?.stopLoading()
+    old?.destroy()
   }
 
   /** What the catalogue page can ask for: guarded HTTP, native waits, and reporting its answers. */

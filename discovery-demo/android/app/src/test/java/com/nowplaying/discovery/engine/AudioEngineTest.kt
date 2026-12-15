@@ -288,7 +288,12 @@ class AudioEngineTest {
     eng.renderQuanta(quantaFor(3.0))
     // Every rendered frame reached the output. Note the engine's own accounting cannot see this: it
     // reports the song fully heard either way, which is why the drop was inaudible to the tests.
-    assertEquals("no frames dropped", 96000L, out.left.size.toLong())
+    // The limiter delays its input by 6 ms. Exactly 96000 frames of music
+    // must follow that latency, including the tail after the decoder ends.
+    val delay = 288
+    assertTrue(out.left.take(delay).all { it == 0f })
+    assertEquals("no frames dropped", 96000L, out.left.size.toLong() - delay)
+    assertTrue("the delayed last samples reached the output", out.left.takeLast(32).any { abs(it) > 0.01f })
     assertTrue("the chunk was taken in pieces, so the retry is what carried it", out.writes > 96000 / 200)
     // And what arrived is continuous music: a missing piece of every chunk would still look loud in
     // RMS, so check the 440 Hz line survives from start to end.

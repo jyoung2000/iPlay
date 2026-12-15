@@ -217,5 +217,8 @@ object ServiceApi {
     if (owner.releaseUi(page)) onUiReleased?.invoke()
   }
 
+  /** Main-thread wakeup when a user returns after repeated renderer crashes. */
+  var retryCatalog: (() -> Unit)? = null
+
   private const val RESERVE_MS = 15_000L
 }

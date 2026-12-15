@@ -111,6 +111,7 @@ export class RemoteQueue implements QueueAudioPort {
   private watched: Track[] = [];
   private watchHandle: unknown = null;
   private watchBusy = false;
+  private readonly snapshots = new Map<string, Promise<unknown>>();
 
   constructor(private readonly client: Pick<ServiceClient, 'request'>, private readonly now: () => number = Date.now,
     private readonly timer: WatchTimer = realTimer) {}
@@ -141,7 +142,7 @@ export class RemoteQueue implements QueueAudioPort {
     if (at === undefined || this.now() - at >= REFRESH_MS) {
       this.refreshedAt.set(sig, this.now());
       while (this.refreshedAt.size > 32) this.refreshedAt.delete(this.refreshedAt.keys().next().value!);
-      void this.send('snapshot', { tracks }, sig).catch(() => undefined);
+      void this.refresh(tracks, sig).catch(() => undefined);
     }
     const n = new Set(tracks.map(t => t.key)).size;
     return this.counts.get(sig) ?? { total: n, ready: 0, active: 0, failed: 0, blocked: false, queued: n, parallel: this.all?.parallel ?? 0, bulkActive: false, retrying: 0 };
@@ -196,10 +197,23 @@ export class RemoteQueue implements QueueAudioPort {
     this.watchHandle = null;
     if (this.disposed || !this.listeners.size || !this.watched.length) return;
     const list = this.watched;
-    try { await this.send('snapshot', { tracks: list }, signature(list)); } catch { /* the next tick asks again */ }
+    try { await this.refresh(list, signature(list)); } catch { /* the next tick asks again */ }
     const a = this.all;
     this.watchBusy = !!a && (a.active > 0 || a.queued > 0 || a.retrying > 0) && list.some(t => !this.isReady(t));
     this.watch();
+  }
+
+  // The service already owns the queue. A status read needs only the key
+  // and the fields used to recognise an explicit/clean YouTube recording.
+  // Share a slow read between the progress meter and the periodic watcher.
+  private refresh(tracks: readonly Track[], sig: string): Promise<unknown> {
+    const running = this.snapshots.get(sig);
+    if (running) return running;
+    const refs = tracks.map(({ key, title, artist, provider, platform_id, explicit }) =>
+      ({ key, title, artist, provider, platform_id, explicit }));
+    const task = this.send('snapshot', { tracks: refs }, sig).finally(() => this.snapshots.delete(sig));
+    this.snapshots.set(sig, task);
+    return task;
   }
 
   private async send(op: string, body: unknown, sig?: string): Promise<unknown> {

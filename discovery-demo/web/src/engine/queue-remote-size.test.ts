@@ -49,3 +49,26 @@ describe('the queue handed to the service (QUEUE-BRIDGE-SIZE-001)', () => {
     expect(sent[0]!.tags!.length).toBe(QUEUE_BRIDGE_TAGS);
   });
 });
+
+it('polls a large queue without resending artwork and genre tags or piling up slow requests', async () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const request = vi.fn(async (_method: string, _path: string, _data: unknown) => {
+    await wait;
+    return { status: 200, body: {}, cacheSnapshot: { tracks: [], expired: [] } };
+  });
+  let now = 0;
+  const q = new RemoteQueue({ request }, () => now, timer);
+  const tracks = Array.from({ length: 500 }, (_, i) => song(i, [reggae, hiphop]));
+  q.snapshotFor(tracks);
+  now += 3000;
+  q.snapshotFor(tracks);
+  const sent = (request.mock.calls[0]![2] as { tracks: Track[] }).tracks;
+  release();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(sent).toHaveLength(500);
+  expect(JSON.stringify(sent).length).toBeLessThan(JSON.stringify(tracks).length / 4);
+  expect(sent.map(t => t.key)).toEqual(tracks.map(t => t.key));
+  expect(sent[0]).not.toHaveProperty('tags');
+  expect(sent[0]).not.toHaveProperty('artwork');
+});

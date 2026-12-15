@@ -59,7 +59,10 @@ import java.util.concurrent.Executors
 @UnstableApi
 class MainActivity : Activity() {
   private lateinit var root: FrameLayout
-  private var web: WebView? = null
+  @Volatile private var web: WebView? = null
+  private var pageReady = false
+  private var recovering = false
+  private var recoveryPanel: View? = null
   private var bridge: Bridge? = null
   private val pool = Executors.newFixedThreadPool(16)
   private var pendingMic: PermissionRequest? = null
@@ -106,7 +109,52 @@ class MainActivity : Activity() {
       WebViewWarmup.whenReady(openWeb)
     }
   }
-  private val openWeb = Runnable { if (!isFinishing && !isDestroyed) open() }
+  private val openWeb = Runnable {
+    if (!isFinishing && !isDestroyed && web == null && (!recovering || !activityPaused)) open()
+  }
+
+  private fun retryPlayer() {
+    if (!recovering || isFinishing || isDestroyed || web != null) return
+    mainHandler.removeCallbacks(openWeb)
+    restartBudget.reset()
+    ServiceApi.retryCatalog?.invoke()
+    showRecovery(false)
+    openWeb.run()
+  }
+
+  /** The MediaSession survives a Chromium crash. Keep real controls while it reconnects. */
+  private fun showRecovery(manual: Boolean) {
+    recoveryPanel?.let { root.removeView(it) }
+    val panel = android.widget.LinearLayout(this).apply {
+      orientation = android.widget.LinearLayout.VERTICAL
+      gravity = android.view.Gravity.CENTER
+      setBackgroundColor(Color.parseColor("#f7f6f3"))
+    }
+    panel.addView(android.widget.TextView(this).apply {
+      text = if (manual) "Reopen jPlay to reconnect to your queue" else "Reconnecting to your queue..."
+      setTextColor(Color.DKGRAY)
+      gravity = android.view.Gravity.CENTER
+    })
+    val controls = android.widget.LinearLayout(this)
+    fun control(label: String, action: (MediaController) -> Unit) {
+      controls.addView(android.widget.Button(this).apply {
+        text = label
+        isAllCaps = false
+        setOnClickListener { mediaController?.let(action) }
+      })
+    }
+    control("Back") { it.seekToPreviousMediaItem() }
+    control("Play / pause") { if (it.playWhenReady) it.pause() else it.play() }
+    control("Next") { it.seekToNextMediaItem() }
+    panel.addView(controls)
+    if (manual) panel.addView(android.widget.Button(this).apply {
+      text = "Reopen jPlay"
+      isAllCaps = false
+      setOnClickListener { retryPlayer() }
+    })
+    recoveryPanel = panel
+    root.addView(panel, FrameLayout.LayoutParams(-1, -1))
+  }
 
   /**
    * The page as the engine sees it. It is the authority on what plays only while it is in front of
@@ -114,7 +162,7 @@ class MainActivity : Activity() {
    * so then the service carries on by itself and tells the page what happened when it returns.
    */
   private val enginePage = object : EnginePlayer.Page {
-    override val live: Boolean get() = !activityPaused && web != null
+    override val live: Boolean get() = pageReady && !activityPaused && web != null
     override fun command(cmd: JSONObject) = mediaCommandSink(cmd)
     override fun state(json: JSONObject) {
       val v = web ?: return
@@ -276,6 +324,10 @@ class MainActivity : Activity() {
 
   @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
   private fun open() {
+    if (recovering) {
+      MediaHub.setCommandSink(mediaCommandSink)
+      MediaHub.setPageRunning(mediaCommandSink) { pageReady && (!activityPaused || pageNeeded()) }
+    }
     ServiceApi.core.toUi = apiReplies
     val view = WebView(this).apply {
       settings.javaScriptEnabled = true
@@ -337,6 +389,9 @@ class MainActivity : Activity() {
           if (web !== v) return true
           Log.w("AirwaveWeb", "Renderer lost, crashed=${detail.didCrash()}")
           web = null
+          pageReady = false
+          webAudioPlaying = false
+          MediaHub.clearCommandSink(mediaCommandSink)
           ServiceApi.releaseUi(v, apiReplies)
           bridge?.dispose()
           bridge = null
@@ -347,12 +402,13 @@ class MainActivity : Activity() {
           pendingSignInId = null
           root.removeView(v)
           v.destroy()
-          val delay = restartBudget.nextDelay()
-          if (delay != null) mainHandler.postDelayed(openWeb, delay)
-          else root.addView(android.widget.TextView(this@MainActivity).apply {
-            text = "jPlay needs a restart"
-            gravity = android.view.Gravity.CENTER
-          })
+          recovering = true
+          mainHandler.removeCallbacks(openWeb)
+          val delay = restartBudget.nextDelay(detail.didCrash())
+          showRecovery(delay == null)
+          // Rebuilding the hidden React tree while Android is reclaiming
+          // memory evicts the service's new renderer too. Wait for resume.
+          if (!activityPaused && delay != null) mainHandler.postDelayed(openWeb, delay)
           return true
         }
 
@@ -384,7 +440,7 @@ class MainActivity : Activity() {
       loadUrl("https://$APP_HOST/index.html")
     }
     web = view
-    root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    root.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
   }
 
   private fun localAudio(sourceUrl: String, rangeHeader: String?): WebResourceResponse {
@@ -418,7 +474,7 @@ class MainActivity : Activity() {
   /** Serve /path from the APK's assets with the right MIME type (wasm and ES modules need them). */
   private fun asset(rawPath: String): WebResourceResponse = AppAssets.serve(this, rawPath)
 
-  /** What the page can ask the phone to do: HTTP to the music services, nothing else. */
+  /** Native operations exposed to the bundled, top-level app page. */
   inner class Bridge(private val view: WebView) {
     /** NATIVE-CLOCK-001: the only owner of the page's delayed jobs; disposed with the page. */
     private val clock = NativeClock(NativeClock.mainLooper())
@@ -428,6 +484,16 @@ class MainActivity : Activity() {
     @JavascriptInterface
     fun jobEvents(): Boolean = true
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
+    @JavascriptInterface fun updateInfo(): String = JSONObject().put("version", BuildConfig.VERSION_NAME)
+      .put("code", BuildConfig.VERSION_CODE).put("kind", if (AppUpdate.arm) "arm64" else "universal").toString()
+    @JavascriptInterface fun updateState(): String = AppUpdate.state
+    @JavascriptInterface fun downloadUpdate(data: String): Boolean =
+      web === view && AppUpdate.start(applicationContext, data)
+    @JavascriptInterface fun installUpdate() {
+      mainHandler.post {
+        if (web === view && !activityPaused && !isFinishing && !isDestroyed) AppUpdate.install(this@MainActivity)
+      }
+    }
 
     /**
      * PRESS-FEEL-001: the phone's own touch tick, for a press on a player control. It follows the system's touch
@@ -455,7 +521,19 @@ class MainActivity : Activity() {
     /** The native engine plays; the page drives it with one JSON command per call (see [EngineHub]). */
     @JavascriptInterface
     fun engine(json: String) {
-      if (json.length <= 200_000) EngineHub.fromPage(json)
+      if (web !== view || json.length > 200_000) return
+      // Wait for subscribeEngineState before sending the service's pending
+      // events or treating this page as a target for transport commands.
+      if (json.length < 100 && runCatching { JSONObject(json).optString("op") }.getOrNull() == "hello") {
+        mainHandler.post {
+          if (web !== view) return@post
+          pageReady = true
+          recovering = false
+          recoveryPanel?.let { root.removeView(it) }
+          recoveryPanel = null
+        }
+      }
+      EngineHub.fromPage(json)
     }
 
     /** JS opt-in: AirwaveNative.playbackState(JSON.stringify({playing, title})).
@@ -820,7 +898,8 @@ class MainActivity : Activity() {
     MediaHub.setPageVisible(mediaCommandSink, true)
     web?.onResume()
     // Back in front: hand the page the engine's state and whatever played while it was away.
-    EngineHub.fromPage("{\"op\":\"hello\"}")
+    if (recovering && web == null) retryPlayer()
+    else if (pageReady) EngineHub.fromPage("{\"op\":\"hello\"}")
   }
   override fun onDestroy() {
     stopJobEvents()

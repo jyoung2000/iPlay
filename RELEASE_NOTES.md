@@ -1,3 +1,12 @@
+# jPlay 0.20.100 for Android and Windows
+
+- Reopening jPlay on Android after the system reclaims the player screen now reconnects to the running session. If the screen repeatedly fails, use the temporary playback controls or tap **Reopen jPlay**.
+- Play opens the first song in a new queue, even if you have never selected a row. The native player also sends the limiter's last samples to the output before stopping.
+- Android waits for running song lookups before replacing its extractor files. Android and Windows can use a compatible stream found during a save or a queue download. Music can start while the file finishes downloading. Some sources still need the complete file.
+- Long queues render controls and artwork near the screen while keeping the full list in place. Status checks transfer less queue data.
+- Open **Settings > Updates > Check for updates** to find compatible GitHub releases, including prereleases. Android checks the download, package, version and signing certificate before offering **Install update**. If prompted, allow jPlay as a source, then return and tap **Install update** again.
+- Android version code 163 uses the 0.20.99 signing certificate. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. This prerelease contains Android builds only.
+
 # jPlay 0.20.99 for Android and Windows
 
 - Listening mood can show Hip-hop alongside a specific style such as Trap or Plugg. Select both in Edit listening mood to prioritize that style, or let automatic mood follow the music you play.

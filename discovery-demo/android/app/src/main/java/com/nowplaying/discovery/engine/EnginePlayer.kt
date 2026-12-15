@@ -911,8 +911,17 @@ class EnginePlayer(
     if (radioLive) com.nowplaying.discovery.RadioNative.session?.paused = !play
     playWhenReady = play
     if (play) {
-      if (restored) loadCurrent(pendingStartMs, chosen = true)
-      else if (ended) { ended = false; if (queue.current != null) loadCurrent(0, chosen = true) } else engine.play()
+      // A first library push selects row zero without a pageLoad. The page can
+      // now send just Play, but there is no decoder to resume yet. Keep any
+      // pending open or progressive transfer alive across pause/resume.
+      val unopened = !radioLive && queue.current != null && loadedKey == null &&
+        openingGeneration != loadGeneration && waitingFor == null
+      when {
+        restored -> loadCurrent(pendingStartMs, chosen = true)
+        ended -> { ended = false; if (queue.current != null) loadCurrent(0, chosen = true) }
+        unopened -> loadCurrent(pendingStartMs, chosen = true)
+        else -> engine.play()
+      }
     } else engine.pause()
     holdWake(play)
     invalidateState()

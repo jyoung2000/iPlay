@@ -392,7 +392,9 @@ function createDownloads(cfg) {
     // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (YouTube links only).
     const signIn = tool === 'yt-dlp' ? cfg.cookies?.()?.openFor(j.url) ?? null : null;
     if (signIn) args.splice(0, args.length, ...withCookies(args, signIn.path, cfg.js ? cfg.js.arg : null, cfg.js?.cacheDir));
-    const offer = j.cache && !signIn ? cfg.downloading?.(j.url) : null;
+    // A manual save and a queue preload can both supply the player. Keep
+    // authenticated jobs and non-yt-dlp tools out of the stream bridge.
+    const offer = tool === 'yt-dlp' && !signIn ? cfg.downloading?.(j.url) : null;
     if (offer) args.splice(args.indexOf('--'), 0, '--print', 'before_dl:JPLAY_STREAM:%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j', '--no-simulate', '--no-quiet', '--progress');
     const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1', ...(signIn && cfg.js ? cfg.js.env : {}) };
     const code = await new Promise((resolve) => {

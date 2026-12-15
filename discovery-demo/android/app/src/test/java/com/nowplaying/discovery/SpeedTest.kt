@@ -6,6 +6,41 @@ import org.junit.Test
 import org.json.JSONObject
 
 class SpeedTest {
+  @Test fun extractorUpdateDownloadsInParallelButCannotReplaceARunningArchive() {
+    val workers = java.util.concurrent.Executors.newFixedThreadPool(3)
+    val started = java.util.concurrent.CountDownLatch(1)
+    val installing = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val seconds = java.util.concurrent.TimeUnit.SECONDS
+    try {
+      val update = ExtractorAccess.run {
+        val future = workers.submit {
+          ExtractorAccess.update { install ->
+            started.countDown()
+            install()
+            installing.countDown()
+            release.await(5, seconds)
+          }
+        }
+        assertTrue(started.await(2, seconds))
+        assertFalse(installing.await(80, java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertEquals("play", workers.submit<String> { ExtractorAccess.run { "play" } }.get(2, seconds))
+        future
+      }
+      assertTrue(installing.await(2, seconds))
+      val reader = workers.submit<String> { ExtractorAccess.run { "ready" } }
+      assertThrows(java.util.concurrent.TimeoutException::class.java) {
+        reader.get(80, java.util.concurrent.TimeUnit.MILLISECONDS)
+      }
+      release.countDown()
+      update.get(2, seconds)
+      assertEquals("ready", reader.get(2, seconds))
+    } finally {
+      release.countDown()
+      workers.shutdownNow()
+    }
+  }
+
   @Test fun playLogCountsOnlyAudibleStartsInOrder() {
     val log = AudibleStarts()
     assertFalse(log.observe("a", false, false))
@@ -37,9 +72,12 @@ class SpeedTest {
   @Test fun downloadHandoffIsBoundedAndValidated() {
     val shared = DownloadStreams()
     val offer = shared.begin("a")
+    assertTrue(shared.active("a"))
+    assertFalse(shared.active("other"))
     assertNull(shared.await("b", 10))
     offer("""{"url":"https://cdn.example/song","protocol":"https","acodec":"opus","vcodec":"none"}""")
     assertEquals("https://cdn.example/song", shared.await("a", 10)?.url)
+    assertFalse(shared.active("a"))
     offer(null)
     assertNull(shared.await("a", 10))
     val bad = shared.begin("b")

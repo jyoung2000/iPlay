@@ -418,7 +418,18 @@ object Downloads {
         // YouTube changes often and old yt-dlp builds stop working, so fetch the newest release in the
         // background. If the phone is offline or the update fails, the bundled build keeps working.
         try {
-          YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
+          ExtractorAccess.update { beforeInstall ->
+            // youtubedl-android 0.18.1 downloads in cacheDir first and
+            // obtains noBackupFilesDir immediately before replacing yt-dlp.
+            // Never hold up playback for the network part of the update.
+            val destination = object : android.content.ContextWrapper(app) {
+              override fun getNoBackupFilesDir(): File {
+                beforeInstall()
+                return super.getNoBackupFilesDir()
+              }
+            }
+            YoutubeDL.getInstance().updateYoutubeDL(destination, YoutubeDL.UpdateChannel.STABLE)
+          }
           version = YoutubeDL.getInstance().version(app)
         } catch (_: Throwable) {
         }
@@ -605,7 +616,7 @@ object Downloads {
     // YT-COOKIES-001: the listener's YouTube sign-in for this job's runs (null when none or not a YouTube link).
     val signIn = YtCookies.openFor(job.url)
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
-    val offer = if (job.cache && signIn == null) Streams.downloading(job.url) else null
+    val offer = if (signIn == null) Streams.downloading(job.url) else null
     val attempts = YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
     try { for ((i, clients) in attempts.withIndex()) {
       if (i > 0) {
@@ -618,15 +629,17 @@ object Downloads {
       val attemptBegan = android.os.SystemClock.elapsedRealtime()
       var terminalAge = false
       val exit = try {
-        YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path)), job.id) { progress, _, line ->
-          if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
-          val t = line.trim()
-          if (t.startsWith("JPLAY_STREAM:")) {
-            offer?.invoke(t.removePrefix("JPLAY_STREAM:"))
-          } else if (t.isNotEmpty()) {
-            if (BuildConfig.DEBUG && !t.startsWith("[download]  ")) Log.i(TAG, "$tag +${android.os.SystemClock.elapsedRealtime() - began} ms ${t.take(160)}")
-            job.message = t.take(300)
-            if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
+        ExtractorAccess.run {
+          YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path)), job.id) { progress, _, line ->
+            if (progress >= 0f) job.percent = progress.toDouble().coerceIn(0.0, 100.0)
+            val t = line.trim()
+            if (t.startsWith("JPLAY_STREAM:")) {
+              offer?.invoke(t.removePrefix("JPLAY_STREAM:"))
+            } else if (t.isNotEmpty()) {
+              if (BuildConfig.DEBUG && !t.startsWith("[download]  ")) Log.i(TAG, "$tag +${android.os.SystemClock.elapsedRealtime() - began} ms ${t.take(160)}")
+              job.message = t.take(300)
+              if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
+            }
           }
         }.let { resp -> terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
       } catch (e: Exception) {
@@ -698,7 +711,7 @@ object Downloads {
     r.addOption("--ignore-config")
     r.addOption("--no-colors")
     r.addOption("--newline")
-    if (job.cache && cookies == null) {
+    if (cookies == null) {
       r.addOption("--print", "before_dl:JPLAY_STREAM:%(.{url,http_headers,ext,acodec,vcodec,protocol,duration})j")
       r.addOption("--no-simulate")
       r.addOption("--no-quiet")

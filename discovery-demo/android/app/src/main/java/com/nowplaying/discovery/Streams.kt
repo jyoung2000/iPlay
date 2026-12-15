@@ -221,7 +221,7 @@ object Streams {
         val found = runCatching {
           val r = YoutubeDLRequest(url)
           for ((k, v) in options(client, cookiesFor(client, cookies))) if (v == null) r.addOption(k) else r.addOption(k, v)
-          parse(YoutubeDL.getInstance().execute(r, id).out)
+          parse(ExtractorAccess.run { YoutubeDL.getInstance().execute(r, id) }.out)
         }.onFailure {
           if (id in stopped) return@onFailure
           age = isYouTubeAgeFailure(url, it.message)
@@ -299,13 +299,16 @@ object Streams {
    */
   fun warm(url: String?) {
     val link = url ?: return
-    if (!streamable(link)) return
+    // A transfer is already looking up this link. Its before_dl callback
+    // warms the stream cache without another extractor process.
+    if (!streamable(link) || downloads.active(link)) return
     val at = System.currentTimeMillis()
     if (!cache.tryClaim(link, at)) return
     runCatching {
       warmers.execute {
         // The claim was taken before queueing, so this is the run it stands for; a tap meanwhile
         // joins it through StreamRuns rather than starting its own.
+        if (downloads.active(link)) return@execute
         Log.i(TAG, "warming ahead of a tap")
         resolve(link)
       }
@@ -332,6 +335,8 @@ internal class DownloadStreams {
       }
     }
   }
+
+  fun active(url: String): Boolean = offers[url]?.isDone == false
 
   fun await(url: String, timeoutMs: Long): Streams.Stream? {
     val offer = offers[url] ?: return null

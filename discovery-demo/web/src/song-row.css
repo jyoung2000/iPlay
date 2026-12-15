@@ -254,3 +254,16 @@ ul.radio-stations .radio-station__actions.song-actions .iconbtn.playbtn[data-pla
 /* The row supplements the keyboard-accessible Play control. Swipe rows keep pan-y. */
 .rec:has(.playbtn), .track:has(.playbtn), .radio-station { cursor: pointer; }
 .rec, .track, .radio-station, .tbtn { touch-action: manipulation; }
+
+/* Match the normal card footprint until its measured height is available. */
+.recs > .rec--deferred {
+  display: flex;
+  height: 170px;
+  align-items: center;
+  overflow: hidden;
+  color: var(--muted);
+}
+.rec--deferred small { display: block; }
+@media (max-width: 650px) {
+  .recs > .rec--deferred { height: 198px; }
+}

@@ -67,7 +67,7 @@ object YtCookies {
         val (done, output) = try {
           val r = YoutubeDLRequest(video)
           for ((k, v) in YtCookieCheck.options(run.path, js)) if (v == null) r.addOption(k) else r.addOption(k, v)
-          val res = YoutubeDL.getInstance().execute(r)
+          val res = ExtractorAccess.run { YoutubeDL.getInstance().execute(r) }
           (res.exitCode == 0 && res.out.isNotBlank()) to (res.out + "\n" + res.err)
         } catch (e: Exception) {
           false to (e.message ?: e.javaClass.simpleName)

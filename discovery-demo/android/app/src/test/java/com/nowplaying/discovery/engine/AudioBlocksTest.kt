@@ -23,6 +23,24 @@ class AudioBlocksTest {
       override fun getInputStream() = bytes.inputStream(start.toInt(), if (truncate) 73 else bytes.size - start.toInt())
     }
 
+  @Test fun firstReadUsesOnlyAvailableStartupBytes() {
+    val initial = response(0)
+    // Simulate an in-flight download which has delivered just 16 KiB.
+    val slow = object : HttpURLConnection(URL("https://example.test/audio")) {
+      override fun connect() {}
+      override fun disconnect() {}
+      override fun usingProxy() = false
+      override fun getResponseCode() = 206
+      override fun getHeaderField(name: String?) = initial.getHeaderField(name)
+      override fun getInputStream() = bytes.inputStream(0, 16 * 1024)
+    }
+    AudioBlocks { slow }.use {
+      val first = ByteArray(512)
+      assertEquals(first.size, it.readAt(0, first, 0, first.size))
+      assertArrayEquals(bytes.copyOfRange(0, first.size), first)
+    }
+  }
+
   @Test fun readsSequentiallyAndSeeksWithoutFetchingTheWholeFile() {
     AudioBlocks { response(it) }.use { reader ->
       assertEquals(bytes.size.toLong(), reader.size)
