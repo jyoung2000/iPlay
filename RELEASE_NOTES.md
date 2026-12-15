@@ -1,3 +1,11 @@
+# jPlay 0.20.99 for Android and Windows
+
+- Listening mood can show Hip-hop alongside a specific style such as Trap or Plugg. Select both in Edit listening mood to prioritize that style, or let automatic mood follow the music you play.
+- Discover uses all artists starred in the active algorithm, saved songs and albums, playlists, completed plays, replays and skips. Song explanations can show which of these influenced a recommendation.
+- A confident mood filters out known genre conflicts. Targeted artist searches check artist credits, and broad charts or title searches need extra evidence for a specific style.
+- Choose **Find new music** to append fresh suggestions. Your existing queue stays in order.
+- Android version code 162 uses the same signing certificate as 0.20.98.
+
 # jPlay 0.20.98 for Android and Windows
 
 - Discover gives better-supported matches more influence when several starting songs disagree. A broad mood such as Rock can start discovery even with no history or saved artists.

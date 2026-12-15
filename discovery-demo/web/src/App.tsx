@@ -2227,7 +2227,7 @@ export function App() {
                     </div>
                     <p className="go__progline">
                       {job.found.added} of {job.found.target} songs
-                      {job.found.eta_s == null ? ' · estimating remaining time' : job.found.eta_s <= 0 ? ' · finishing up' : ` · about ${about(job.found.eta_s)} left`}
+                      {job.found.eta_s == null && job.found.added > 0 ? ' · checking more matches' : job.found.eta_s == null ? ' · estimating remaining time' : job.found.eta_s <= 0 ? ' · finishing up' : ` · about ${about(job.found.eta_s)} left`}
                       {job.found.passes > 1 ? ` · pass ${job.found.pass} of ${job.found.passes}` : ''}
                     </p>
                   </div>

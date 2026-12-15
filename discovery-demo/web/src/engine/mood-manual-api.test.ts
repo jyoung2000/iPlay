@@ -103,7 +103,7 @@ describe('the listening mood, set by hand', () => {
     const again = await open(first.backend);
     const s = await get(again.api);
     expect(s).toMatchObject({ mode: 'locked', locked: true });
-    expect(s.genres.map((g) => g.key)).toEqual([JAZZ]); // the whole family covers its subgenre
+    expect(s.genres.map((g) => g.key)).toEqual([JAZZ, SMOOTH]); // both choices survive a restart
     expect(await set(again.api, { auto: true })).toMatchObject({ mode: 'auto', genres: [] });
     expect((await get((await open(first.backend)).api)).mode).toBe('auto');
   });

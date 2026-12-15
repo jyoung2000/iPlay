@@ -129,15 +129,19 @@ describe('choosing genres', () => {
     expect(p).toHaveBeenLastCalledWith({ genres: [], blank: true, locked: false });
   });
 
-  it('a whole family ticks and holds its subgenres; search finds a subgenre by name', () => {
-    open(auto);
+  it('can emphasize a style within a family and search subgenres by name', () => {
+    const save = open(none);
     const dlg = screen.getByRole('dialog');
-    fireEvent.click(within(dlg).getByRole('checkbox', { name: 'Rock' }));
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Show Rock subgenres' }));
-    const subs = within(dlg).getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).disabled);
-    expect(subs.length).toBeGreaterThan(3);
+    fireEvent.click(within(dlg).getByRole('checkbox', { name: 'Hip-hop' }));
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Show Hip-hop subgenres' }));
+    const trap = within(dlg).getByRole('checkbox', { name: 'Trap' }) as HTMLInputElement;
+    expect(trap.disabled).toBe(false);
+    fireEvent.click(trap);
+    expect(trap.checked).toBe(true);
     fireEvent.change(within(dlg).getByRole('searchbox'), { target: { value: 'zzzz' } });
     expect(within(dlg).getByText('No matching genres.')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save mood' }));
+    expect(save).toHaveBeenCalledWith({ genres: ['family:hip-hop', 'sub:trap'], locked: false });
   });
 
   it('a chosen genre is a button that takes it off again', () => {

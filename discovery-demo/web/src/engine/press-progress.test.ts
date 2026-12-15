@@ -30,11 +30,11 @@ async function watchPress({ songsPerCall, gatherDelayMs = 60 }: { songsPerCall: 
     const from = 7000 + call++ * 1000;
     return { cands: Array.from({ length: songsPerCall }, (_, i) => mk(from + i)), related: new Map() };
   }) as never);
-  const during: { added: number; visible: number }[] = [];
+  const during: { added: number; visible: number; eta: unknown }[] = [];
   vi.spyOn(api.pipeline, 'enrich').mockImplementation(async (job) => {
     const state = (await api.handle('GET', '/api/jobs/' + job.id)).body as Dict;
     const visible = ((state['result'] as Dict)['items'] as unknown[]).length - held.length;
-    during.push({ added: Number((state['found'] as Dict)['added']), visible });
+    during.push({ added: Number((state['found'] as Dict)['added']), visible, eta: (state['found'] as Dict)['eta_s'] });
   });
   vi.spyOn(api.pipeline, 'vectorFor').mockResolvedValue(null as never);
   vi.spyOn(api.pipeline, 'subgenresFromMusicBrainz').mockResolvedValue(undefined as never);
@@ -61,6 +61,7 @@ describe('what a running press reports for the bar (PRESS-PROGRESS-001)', () => 
     const { during } = await watchPress({ songsPerCall: 20 });
     expect(during.length).toBeGreaterThan(1);
     expect(during[0]!.visible).toBeGreaterThan(0);
+    expect(during[0]!.eta).toBeNull();
     for (const { added, visible } of during) expect(added).toBe(Math.min(PRESS_MIN_SONGS, visible));
   });
 

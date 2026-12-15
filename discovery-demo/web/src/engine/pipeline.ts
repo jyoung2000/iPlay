@@ -361,9 +361,19 @@ export class Pipeline {
       const owner = seeds[i % seeds.length] as Dict | undefined;
       if (!owner) return;
       if (ask.kind === 'artist') {
-        // No echo guard here: the term is a reference ARTIST, so songs by that artist are the answer.
-        add('taste-artist', owner, async () =>
-          rel(await this.dz.search(`artist:"${ask.term}"`, 12, c, ask.page), TASTE_RELATION, ask.label));
+        // Deezer's artist search can return a song whose title contains
+        // the name, or a different act such as Future Islands for Future.
+        add('taste-artist', owner, async () => {
+          const requested = fold(ask.term);
+          const credited = (t: Dict) => (t.artists as string[]).some(name => fold(name) === requested);
+          const hits = await this.dz.search(`artist:"${ask.term}"`, 12, c, ask.page);
+          const exact = hits.filter(credited);
+          if (exact.length) return rel(exact, TASTE_RELATION, ask.label);
+          const artist = await this.dz.artistByName(ask.term, c);
+          if (!artist) return [];
+          const top = await this.dz.artistTop(artist.id, 12, c);
+          return rel(top.filter(credited), TASTE_RELATION, ask.label);
+        });
         return;
       }
       // GENRE-WORD-001: a colour with no reference artists is asked for by Deezer's own genre id, so the
@@ -389,11 +399,12 @@ export class Pipeline {
     const wide = tasteWideAsk(colour.colours, colour.cursor);
     if (wide && seeds.length) {
       add('taste-wide', seeds[0] as Dict, async () => {
-        const hits = await this.dz.search(`artist:"${wide.term}"`, 1, c, wide.depth);
-        const aid = (hits[0]?.artistIds as Dict | undefined)?.['deezer'] as string | undefined;
+        const aid = (await this.dz.artistByName(wide.term, c))?.id;
         if (!aid || !/^\d{1,15}$/.test(aid)) return [];
         const out: Rel[] = [];
-        for (const a of (await this.dz.relatedArtists(aid, 4, c)).slice(0, 4)) {
+        const skip = (wide.depth % 3) * 4;
+        const similar = await this.dz.relatedArtists(aid, skip + 4, c);
+        for (const a of (similar.length > skip ? similar.slice(skip) : similar).slice(0, 4)) {
           job.token.check();
           for (const t of await this.dz.artistTop(a.id, 3, c)) out.push([t, TASTE_RELATION, wide.label]);
         }

@@ -7,6 +7,7 @@ import { BUILT_IN_ID, activeAlgorithm, applyAlgorithmPatch, engineFromSettings, 
 import * as A from './audio';
 import { isSimilarityPercent, selectSimilar, measureSound, relatedEvidence, SIMILAR_DEFAULT, SIMILAR_FLOOR, SIMILAR_LIMIT, type SoundHit, type SoundTrack } from './similar-sound';
 import { customOutcome, normaliseCriteria, runCustomDiscovery, songIdOf, type CandidateTrack, type CustomCriteria, type CustomPorts } from './custom-discovery';
+import { listenerTags, listenerPreferences, discoveryColours, discoveryFilter, familyOf, matchFamily, moodFocus } from './listener-preferences';
 import { genreIdentity } from './genre-identity';
 import { MOOD, buildMood, moodFit, moodMatch, moodOrder, moodTags, type Mood, type MoodCandidate, type MoodKind, type MoodPlanVersion, type MoodSignal } from './mood-queue';
 import { MOOD_MANUAL_KEY, applyMoodPatch, lockedMood, manualColours, moodState, readMoodManual, signalsWithManual, standingManual, type MoodManual } from './mood-manual';
@@ -92,7 +93,7 @@ import { Audius } from './audius';
 import { HearThis } from './hearthis';
 import { InternetArchive } from './internet-archive';
 import { Spotify, looksLikeUrl, normaliseUrl, providerForUrl } from './spotify';
-import type { Store } from './store';
+import type { FeedbackRow, Store } from './store';
 import { YouTubeMusic } from './ytmusic';
 import { Genius, Shazam } from './listen/providers';
 import { resolveHits, type Evidence } from './listen/identify';
@@ -1860,12 +1861,13 @@ export class LocalApi {
   /** Each starred artist as a starting point, its Deezer id found by name when the star did not carry one. */
   private async favSeeds(job: Job, favs: readonly FavArtist[]): Promise<{ seed: Dict; profile: Dict }[]> {
     const c = { meter: job.meter ?? undefined, token: job.token };
+    const tracks = favs.length ? [...this.knownTracks().values()] : [];
     return pmap(favs, 3, async (a) => {
       let id = a.deezerId;
       if (!id) id = await this.dz.artistByName(a.name, c).then((x) => x?.id ?? null, () => null);
       const part = favSeed(a, id);
       const { artistCandidates } = await import('./artist-candidates');
-      const known = [...this.knownTracks().values()].filter((t) => ((t['artists'] as string[] | undefined) ?? []).some((n) => fold(stripHandle(n)) === fold(stripHandle(a.name)))) as unknown as NativeTrack[];
+      const known = tracks.filter((t) => ((t['artists'] as string[] | undefined) ?? []).some((n) => fold(stripHandle(n)) === fold(stripHandle(a.name)))) as unknown as NativeTrack[];
       part.profile['soundcloud_artist_candidates'] = await this.pipeline.call(job, `star-sc:${a.name.slice(0, 24)}`,
         () => artistCandidates(this.sc, a.name, known, c, this.store), [] as NativeTrack[]);
       return part;
@@ -2664,7 +2666,10 @@ export class LocalApi {
       // Keep this snapshot separate from the cumulative total committed by runPress.
       found.added = Math.min(found.target, found.added + timing.visibleThisPass);
       const elapsedS = unixNow() - j.started;
-      found.eta_s = pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
+      // The first preview can contain only a few verified style matches,
+      // then an entire batch lands together. Its slope is not a time estimate.
+      found.eta_s = !timing.passSecs.length && found.added < found.target ? null
+        : pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
     }
     return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
@@ -3121,7 +3126,7 @@ export class LocalApi {
         ? walk.picked.map(asFav)
         : cold.length
           ? cold.map(asFav)
-          : this.favArtists().slice(0, FAV_PER_RUN);
+          : this.rotatedStars().slice(0, FAV_PER_RUN);
       job.timings['cold_start'] = cold.length;
       if (cold.length) job.progress = 'Reading your listening and your sound';
       const favParts = await this.favSeeds(job, favs);
@@ -3158,9 +3163,15 @@ export class LocalApi {
       job.timings['era_center'] = eraBand?.center ?? 0;
       const imps = this.store.impressions(unixNow() - cfg.exposureWindowDays * 86400);
       const v2 = settings['rank_v2'] !== false;
-      const taste = this.taste();
-      const taste2 = v2 ? this.taste2() : null;
-      const sessionFit = this.discoveryMood(settings);
+      const rows = this.historyRows();
+      const taste = this.taste(rows);
+      const taste2 = v2 ? this.taste2(rows) : null;
+      const listener = v2 ? this.preferences(rows) : null;
+      const listenerFit = listener?.fit;
+      const mood = this.currentDiscoveryMood(settings);
+      const sessionFit = this.discoveryMood(settings, mood);
+      const focus = moodFocus(mood);
+      const eligible = discoveryFilter(focus, this.tagReader(), seedViews);
       const es2 = es;
       // First wave: as soon as a few sources answer, a provisional queue is scored and shown while
       // the remaining sources, genres and audio comparisons keep loading. Same scorer, same honesty
@@ -3170,13 +3181,17 @@ export class LocalApi {
           const relMapQ = new Map([...relPartial].filter(([, v]) => v.size));
           const ctxQ: E.Context = {
             seeds: seedViews as never, vectors: new Map(), relatedArtists: relMapQ, feedback: fb, impressions: imps,
-            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand,
+            settings: es2, now: new Date(), cfg, taste, rankV2: v2, taste2, listenerFit, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand,
             popSignal: this.popSignal(),
             // SIZE-FIRST-001: the first queue the listener sees is sized from cached follower counts, so an
             // underground list does not lead with mainstream rows that then stay (the batch appends).
             artistFit: this.cachedSizeFit(sizeRef) ?? undefined,
           };
-          const quickChosen = choose(E.scoreAll(newDiscoveryTracks(quick, held).filter(unheard) as never, ctxQ), ctxQ);
+          // Rows shown now stay put. Wait for the size lookup on related
+          // artists when only the starred artist's audience is known.
+          const early = eligible(E.scoreAll(newDiscoveryTracks(quick, held).filter(unheard) as never, ctxQ));
+          const quickChosen = choose(early.filter(s => sizeRef === null || s.factors.size != null ||
+            !s.track.provenance?.some(p => p.relation === 'related_artist_top')), ctxQ);
           if (quickChosen.length) {
             job.result = merge(this.serialise(quickChosen, ctxQ, 'gathering', job));
             job.progress = `First ${quickChosen.length} songs found; still asking the other services`;
@@ -3191,8 +3206,8 @@ export class LocalApi {
       // source of their own, and the cursor moves on, so the next run asks for music this one did
       // not. This is what lets discovery keep going once every starting song's sources are spent.
       const colourCursor = Math.max(0, Math.trunc(Number(this.store.get(TASTE_CURSOR_KEY) ?? 0)));
-      const colours = this.moodColours(this.colourList(taste));
-      if (colours.length) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
+      const colours = discoveryColours(this.moodColours(this.colourList(taste)), listener?.colours ?? [], focus);
+      if (colours.length || this.favArtists().length > FAV_PER_RUN) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
       const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true });
       const related = gathered.related;
@@ -3235,15 +3250,15 @@ export class LocalApi {
         if (v) vectors.set(sv['key'], Float64Array.from(v));
       }
       const relMap = new Map([...related].filter(([, v]) => v.size));
-      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand };
+      const ctx: E.Context = { popSignal: this.popSignal(), seeds: seedViews as never, vectors, relatedArtists: relMap, feedback: fb, impressions: imps, settings: es, now: new Date(), cfg, taste, rankV2: v2, taste2, listenerFit, sessionFit, artistLoad: load(), breadth, moodGate: true, eraBand };
       let scored = E.scoreAll(cands as never, ctx);
-      let chosen = choose(scored, ctx);
+      let chosen = choose(eligible(scored), ctx);
       // ARTIST-SIZE-001: the leading songs' artists are sized and the list is ranked again with their fit.
       if (sizeRef !== null) {
         job.progress = 'Matching artists of a similar size';
         // DISCOVER-BREADTH-002: the sample reaches past the top 60 so breadth picks get a real size reading.
         const fit = await this.sizeFitFor(job, sizeRef, scored.slice(0, 120).map((x) => x.track as Dict));
-        if (fit) { ctx.artistFit = fit; scored = E.scoreAll(cands as never, ctx); chosen = choose(scored, ctx); }
+        if (fit) { ctx.artistFit = fit; scored = E.scoreAll(cands as never, ctx); chosen = choose(eligible(scored), ctx); }
       }
       job.timings['metadata_ms'] = since();
       job.result = merge(this.serialise(chosen, ctx, 'metadata', job));
@@ -3355,17 +3370,17 @@ export class LocalApi {
       // asked for subgenres, so it was skipped. Ask again now that every song has its family.
       job.progress = 'Naming hip-hop subgenres';
       scored = E.scoreAll(cands as never, ctx);
-      chosen = choose(scored, ctx);
+      chosen = choose(eligible(scored, true), ctx);
       // Ask about the songs the person will see, in ranked order, not the raw gathering order.
       const byKey = new Map(cands.map((c) => [String(c['key']), c]));
       const shown = chosen.map((x) => byKey.get(x.track.key)).filter((c): c is Dict => Boolean(c));
       await p.subgenresFromMusicBrainz(job, shown, 12);
       scored = E.scoreAll(cands as never, ctx);
-      chosen = choose(scored, ctx);
+      chosen = choose(eligible(scored, true), ctx);
       // UNOFFICIAL-SONGS-001: with the setting on, a run that found unofficial candidates but chose
       // none reserves a place for the best one, so a leak or a mashup is not lost to a batch made
       // entirely of catalogue songs. Off (the default) leaves the batch exactly as chosen.
-      if (settings['include_unofficial'] === true) chosen = reserveUnofficial(chosen, scored, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
+      if (settings['include_unofficial'] === true) chosen = reserveUnofficial(chosen, eligible(scored, true), Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
       job.timings['total_ms'] = since();
       job.result = merge(this.serialise(chosen, ctx, 'final', job));
       // The pool keeps every song the list holds, so a later re-rank can reorder all of them.
@@ -3435,6 +3450,7 @@ export class LocalApi {
       const v = this.store.vectorGet(songVectorKey(k), A.MODEL_ID, A.PREPROCESS_ID) ?? (did ? this.store.vectorGet(`deezer:${did}`, A.MODEL_ID, A.PREPROCESS_ID) : null);
       if (v) vectors.set(k, Float64Array.from(v));
     }
+    const rows = this.historyRows();
     const ctx: E.Context = {
       ...pool.ctx,
       vectors,
@@ -3447,9 +3463,10 @@ export class LocalApi {
       cfg: { ...engineFromSettings(settings, cfg), queueSize: Math.max(pool.cands.length, 1) },
       feedback: v2 ? E.withSavedAlbums(E.buildFeedback2(this.store.feedback() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.store.feedback() as never, unixNow(), cfg),
       impressions: this.store.impressions(unixNow() - cfg.exposureWindowDays * 86400),
-      taste: this.taste(),
+      taste: this.taste(rows),
       rankV2: v2,
-      taste2: v2 ? this.taste2() : null,
+      taste2: v2 ? this.taste2(rows) : null,
+      listenerFit: v2 ? this.preferences(rows).fit : undefined,
       sessionFit: this.discoveryMood(settings),
       now: new Date(),
     };
@@ -3499,6 +3516,11 @@ export class LocalApi {
    */
   private moodSignals(now: number, tagsOf: (t: Dict, c?: Dict | null) => ReturnType<typeof moodTags>): MoodSignal[] {
     const signals: MoodSignal[] = [];
+    const tagsFor = this.tagReader();
+    const resolved = (t: Dict) => {
+      const tags = tagsFor(t);
+      return tagsOf({ ...t, tags });
+    };
     // MOOD-RADIO-001: radio stores a finished listen it cannot verify as `qualified` (RADIO-TASTE-001) and a late
     // Next press stores `partial`. Both are listening, so the mood reads them; neither used to exist for it at all.
     const kinds: Record<string, MoodKind> = {
@@ -3511,7 +3533,7 @@ export class LocalApi {
       if (!kind || now - r.ts > MOOD.maxAgeS || String(r.origin ?? '').startsWith('import:') || !r.track) continue;
       const t = r.track as Dict;
       saved.push({ key: r.key, kind, ts: r.ts });
-      signals.push({ key: r.key, kind, ts: r.ts, tags: tagsOf(t), vector: this.moodVector(t), listened: r.listened, duration: r.duration ?? (typeof t['duration'] === 'number' ? (t['duration'] as number) : null) });
+      signals.push({ key: r.key, kind, ts: r.ts, tags: resolved(t), vector: this.moodVector(t), listened: r.listened, duration: r.duration ?? (typeof t['duration'] === 'number' ? (t['duration'] as number) : null) });
     }
     for (const r of this.moodLog()) {
       const t = r['track'] as Dict | undefined;
@@ -3520,7 +3542,7 @@ export class LocalApi {
       const key = String(t['key']);
       const kind = r['kind'] as MoodKind;
       if (saved.some((s) => s.key === key && s.kind === kind && Math.abs(s.ts - ts) <= 600)) continue;
-      signals.push({ key, kind, ts, tags: tagsOf(t), vector: this.moodVector(t) });
+      signals.push({ key, kind, ts, tags: resolved(t), vector: this.moodVector(t) });
     }
     return signals;
   }
@@ -3543,7 +3565,21 @@ export class LocalApi {
       plan: opts.plan ?? (this.settings()['mood_plan'] === 'v1' ? 'v1' : 'v2'),
       moved: opts.moved ?? new Set(this.moodMoved),
     };
-    if (!manual) return buildMood(signals, now, opts);
+    if (!manual) {
+      const mood = buildMood(signals, now, opts);
+      // Only refine a single broad family. Direct session evidence and
+      // manual choices always win, and these hints never create plays.
+      if (opts.plan === 'v2' && mood.pos.mains.size === 1 && mood.leading.length === 1 &&
+          ![...mood.pos.subs.keys()].some(k => k.startsWith('sub:'))) {
+        const hint = this.preferences().colours.find(c => c.score >= 1.5 &&
+          mood.pos.mains.has('family:' + familyOf(c.name)) && !mood.neg.subs.has('sub:' + c.name));
+        if (hint) {
+          mood.pos.subs.set('sub:' + hint.name, mood.pos.weight * 0.4);
+          mood.leading.push(hint.label);
+        }
+      }
+      return mood;
+    }
     if (manual.locked) return lockedMood(manual, buildMood(signals.filter((s) => s.kind === 'dislike'), now, opts), opts.plan ?? 'v2');
     return buildMood(signalsWithManual(signals, manual), now, opts);
   }
@@ -3551,17 +3587,22 @@ export class LocalApi {
   /** MOOD-SET-001: genres the listener chose lead the colours discovery asks the services for. */
   /** Compute the listener side once per run. Candidate evidence can improve
    * between partial, metadata and audio passes, so read it at scoring time. */
-  private discoveryMood(settings: Dict): E.Context['sessionFit'] {
-    if (settings['mood_queue'] === false || settings['rank_v2'] === false) return undefined;
+  private currentDiscoveryMood(settings: Dict): Mood | null {
+    if (settings['mood_queue'] === false || settings['rank_v2'] === false) return null;
     const now = unixNow();
     const signals = this.moodSignals(now, t => moodTags(characteristicsOf(t, null) as never));
     if (this.liveMood && now - this.liveMood.ts < MOOD.halfLifeS) signals.push(this.liveMood);
     const mood = this.moodInForce(signals, now);
-    if (!mood.confidence) return undefined;
+    return mood.confidence ? mood : null;
+  }
+
+  private discoveryMood(settings: Dict, mood = this.currentDiscoveryMood(settings)): E.Context['sessionFit'] {
+    if (!mood) return undefined;
+    const tagsFor = this.tagReader();
     const cached = new WeakMap<E.Track, { tags: string; vector: Float64Array | undefined; value: number | null }>();
     return (track, vector) => {
       // Avoid giving a song credit twice for a genre borrowed from a seed.
-      const genres = (track.tags ?? []).filter(t => !t.inferred).map(t => t.name);
+      const genres = tagsFor(track).map(t => t.name);
       const tags = genres.join('\n');
       let hit = cached.get(track);
       if (!hit || hit.tags !== tags || hit.vector !== vector) {
@@ -3633,13 +3674,15 @@ export class LocalApi {
     const now = unixNow();
     const tagsOf = (t: Dict, c?: Dict | null) => moodTags((c && (c['genres'] || c['family'] || c['families']) ? c : characteristicsOf(t, null)) as never);
     const signals = this.moodSignals(now, tagsOf);
+    const tagsFor = this.tagReader();
     const cur = body['current'] as Dict | undefined;
     const curTrack = cur?.['track'] as Dict | undefined;
     // WP6 (M2, D2): the page sends the seconds of the song playing heard so far (`current.heard`); v2 ramps on it.
     const heard = Number(cur?.['heard']);
     if (curTrack?.['key']) {
       const signal: MoodSignal = { key: String(curTrack['key']), kind: 'current', ts: now,
-        tags: tagsOf(curTrack, cur?.['characteristics'] as Dict | undefined),
+        tags: moodTags({ ...(cur?.['characteristics'] ?? characteristicsOf(curTrack, null)),
+          styles: tagsFor(curTrack).map(t => t.name) }),
         vector: this.moodVector(curTrack), listened: Number.isFinite(heard) ? heard : 0 };
       signals.push(signal);
       if (heard > 0 && Number.isFinite(heard)) this.liveMood = signal;
@@ -3853,8 +3896,20 @@ export class LocalApi {
   }
 
   /** Saved plays with each hip-hop artist's remembered subgenres added to a track that only names the family. */
-  private historyRows() {
-    const map = this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY);
+  private tagReader() {
+    return listenerTags(
+      this.store.get<ArtistSubsMap>(ARTIST_SUBS_KEY) ?? {},
+      this.store.get<Record<string, Tag[]>>(SAVED_TAGS_KEY) ?? {},
+      this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {},
+      this.store.get<Dict>('last_result')?.['items'] ?? [],
+    );
+  }
+
+  private historyMemo?: { version: number; rows: FeedbackRow[] };
+
+  private historyRows(): FeedbackRow[] {
+    if (this.historyMemo?.version === this.store.version) return this.historyMemo.rows;
+    const tagsFor = this.tagReader();
     // IMPORT-GENRES-002: an imported play carries a title, an artist and a time — no genres, no tempo, no release
     // date — so thousands of them taught nothing. A row with nothing to teach borrows it from what the app already
     // knows about that exact song (the catalogue the queue cached, a playlist's copy, the background import
@@ -3879,7 +3934,14 @@ export class LocalApi {
       if (!out['release'] && better['release']) out['release'] = better['release'];
       return out;
     };
-    return this.store.feedback().map((r) => (r.track ? { ...r, track: withArtistSubs(fill(r.track as Dict, r.key), map, r.artist ?? undefined) } : r));
+    const rows = this.store.feedback().map(r => {
+      if (!r.track) return r;
+      const track = fill(r.track, r.key);
+      const tags = tagsFor(track);
+      return { ...r, track: tags.length || track['tags']?.length ? { ...track, tags } : track };
+    });
+    this.historyMemo = { version: this.store.version, rows };
+    return rows;
   }
 
   /** For tests: the rows taste is built from, after the history has borrowed what the app knows (IMPORT-GENRES-002). */
@@ -3903,30 +3965,58 @@ export class LocalApi {
    * starred artists, then the artists their listening says they like, then their taste map's colours. Run-only:
    * nothing here is written into the starting songs or the starred list.
    */
+  private rotatedStars(): FavArtist[] {
+    const stars = this.favArtists();
+    if (stars.length <= FAV_PER_RUN) return stars;
+    const start = Math.max(0, Math.trunc(Number(this.store.get(TASTE_CURSOR_KEY) ?? 0))) % stars.length;
+    return stars.slice(start).concat(stars.slice(0, start));
+  }
+
   private coldStarters(want = FAV_PER_RUN): ColdStarter[] {
+    const settings = this.settings();
+    const rows = this.historyRows();
+    const profile = settings['rank_v2'] !== false ? this.preferences(rows) : null;
+    const focus = moodFocus(this.currentDiscoveryMood(settings));
+    const tagsFor = this.tagReader();
+    const stars = this.rotatedStars().filter(a => !focus || matchFamily(tagsFor({ artists: [a.name] }), focus) !== false);
+    const colours = discoveryColours(this.moodColours(this.colourList(this.taste(rows))), profile?.colours ?? [], focus);
+    const blocked = new Set(rows.filter(r => r.kind === 'hide' || r.kind === 'dislike').map(r => r.key));
     return coldStarters({
-      starred: this.favArtists().map((a) => a.name),
-      rows: this.historyRows().map((r) => ({ kind: r.kind, ts: r.ts, track: (r.track as Dict | null) ?? null })),
-      colours: this.moodColours(this.colourList(this.taste())),
+      starred: stars.map(a => a.name),
+      rows: rows.filter(r => !blocked.has(r.key) && (!focus || (r.track && matchFamily(tagsFor(r.track), focus) !== false))),
+      // Use the requested styles for reference artists. Their broader
+      // genre remains available through the separate chart search.
+      colours: focus?.subs.length ? colours.filter(c => focus.subs.some(s => s.name === c.name)) : colours,
       now: unixNow(),
       cursor: Math.max(0, Math.trunc(Number(this.store.get(TASTE_CURSOR_KEY) ?? 0))),
     }, want);
   }
 
-  /** The colours the Sound card draws, as the gather step wants them (COLOR-DISCOVERY-001). */
   private colourList(taste: TasteProfile): Colour[] {
     const sum = tasteSummary(taste);
     const list = (sum?.['genres'] ?? []) as { name: string; label: string; score: number }[];
     return list.filter((g) => g.score > 0).map((g) => ({ name: g.name, label: g.label || g.name, score: g.score }));
   }
 
-  taste(): TasteProfile {
-    return buildTaste(this.historyRows().map((r) => ({ key: r.key, kind: r.kind, ts: r.ts, track: r.track })), unixNow());
+  private preferencesMemo?: { version: number; at: number; value: ReturnType<typeof listenerPreferences> };
+
+  private preferences(rows = this.historyRows()) {
+    const now = unixNow();
+    if (this.preferencesMemo?.version === this.store.version && now - this.preferencesMemo.at < 60) return this.preferencesMemo.value;
+    const held = this.store.get<Record<string, Dict>>(LIST_TRACKS_KEY) ?? {};
+    const library = this.storedPlaylists().flatMap(list => list.entries.map(e => held[e.key]).filter((t): t is Dict => !!t));
+    const value = listenerPreferences(rows, this.favArtists().map(a => a.name), this.tagReader(), now, library);
+    this.preferencesMemo = { version: this.store.version, at: now, value };
+    return value;
+  }
+
+  taste(rows = this.historyRows()): TasteProfile {
+    return buildTaste(rows.map((r) => ({ key: r.key, kind: r.kind, ts: r.ts, track: r.track })), unixNow());
   }
 
   /** v2 three-horizon taste (long / recent / this session), confidence-aware. */
-  taste2(): TasteBlend {
-    const rows = this.historyRows().map((r) => ({
+  taste2(history = this.historyRows()): TasteBlend {
+    const rows = history.map((r) => ({
       key: r.key, kind: r.kind, ts: r.ts, track: r.track,
       event_id: r.event_id, medium: r.medium ?? null, confidence: r.confidence ?? null, session: r.session ?? null,
     }));
@@ -3940,7 +4030,7 @@ export class LocalApi {
     const cfg = { ...engineFromSettings(settings), queueSize: Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize) };
     const now = unixNow();
     return buildProfile({
-      events: this.store.feedback(),
+      events: this.historyRows(),
       seeds: this.store.seeds() as Dict[],
       settings,
       impressions: this.store.impressions(now - cfg.exposureWindowDays * 86400),

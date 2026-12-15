@@ -124,7 +124,11 @@ describe('gather asks the colour sources and says where they came from (COLOR-DI
         if (u.host === 'api.deezer.com' && u.pathname === '/search') {
           const q = u.searchParams.get('q') ?? '';
           const page = Number(u.searchParams.get('index') ?? 0);
-          return { status: 200, headers: {}, body: enc(JSON.stringify({ data: [dzTrack(1000 + page, `Song ${q} ${page}`, 'Ken Carson')] })) };
+          return { status: 200, headers: {}, body: enc(JSON.stringify({ data: [
+            dzTrack(1000 + page, `Song ${q} ${page}`, 'Ken Carson'),
+            dzTrack(2000 + page, 'No shared style', 'Future Islands'),
+            dzTrack(3000 + page, 'Reference ' + q, q.split('"')[1] ?? ''),
+          ] })) };
         }
         return { status: 404, headers: {}, body: enc('{}') };
       },
@@ -149,6 +153,14 @@ describe('gather asks the colour sources and says where they came from (COLOR-DI
     const prov = out.cands.flatMap((c) => (c['provenance'] as E.Provenance[]) ?? []);
     expect(prov.some((p) => p.relation === TASTE_RELATION)).toBe(true);
     expect(prov.find((p) => p.relation === TASTE_RELATION)?.via).toBeTruthy();
+  });
+
+  it('ignores fuzzy artist search hits even when the artist query was for a matching style', async () => {
+    const { out } = await gather([{ ...RAGE, name: 'trap', label: 'Trap' }]);
+    const artists = out.cands.map(t => t['artists'][0]);
+    expect(artists).toContain('Future');
+    expect(artists).not.toContain('Future Islands');
+    expect(artists).not.toContain('Ken Carson');
   });
 
   it('asks nothing extra for a listener with no colours', async () => {
@@ -186,9 +198,16 @@ describe('a second run still brings new songs (COLOR-DISCOVERY-001)', () => {
           searches += 1;
           const q = u.searchParams.get('q') ?? '';
           const index = Number(u.searchParams.get('index') ?? 0);
-          // One answer per distinct ask: a song of its own, by an artist of its own, so the queue's
-          // per-artist cap is not what is being measured here.
-          return json({ data: [dzTrack(5000 + searches, `Found ${q} ${index}`, `Artist ${searches}`)] });
+          // Simulate a fresh collaboration credit on every page so the
+          // per-artist cap does not exhaust the three reference artists.
+          // A fuzzy search result without the reference credit must lose.
+          const primary = 'Collaborator ' + searches;
+          const requested = q.split('"')[1] ?? '';
+          return json({ data: [
+            dzTrack(5000 + searches, `Found ${q} ${index}`, `Artist ${searches}`),
+            { ...dzTrack(8000 + searches, `Release ${q} ${index}`, primary),
+              contributors: [{ name: primary }, { name: requested }] },
+          ] });
         }
         if (u.host === 'api.deezer.com' && u.pathname.startsWith('/artist/')) return json({ data: [] });
         return { status: 404, headers: {}, body: enc('{}') };
@@ -229,6 +248,7 @@ describe('a second run still brings new songs (COLOR-DISCOVERY-001)', () => {
     expect(Number((first['timings'] as Record<string, number>)?.['taste_colours'] ?? 0)).toBeGreaterThan(0);
     const firstKeys = new Set(((first['items'] ?? []) as { track: { key: string } }[]).map((x) => x.track.key));
     expect(firstKeys.size).toBeGreaterThan(0);
+    expect([...firstKeys].some(k => k.startsWith('artist '))).toBe(false);
     const second = await run();
     const secondItems = (second['items'] ?? []) as { track: { key: string }; why?: unknown }[];
     const added = secondItems.filter((x) => !firstKeys.has(x.track.key));

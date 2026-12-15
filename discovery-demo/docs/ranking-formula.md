@@ -25,6 +25,14 @@ The default final expression stays compatible with saved formulas. Ranking v2 no
 
 Custom final expressions keep their pre-mood affinity and base score. To add a smaller mood adjustment to a custom expression, one example is `base + 0.1 * has_mood * mood_confidence * (mood - base)`.
 
+## Listener preferences in 0.20.99
+
+With improved ranking enabled, the default score after coverage is `supported + preference * (1 - supported)`. The usual artist size, popularity and age adjustments follow. A custom formula retains its existing `base` and can opt in with an expression such as `base + preference * (1 - base)`. The example applies the boost to the custom base, which can differ from the default order of operations.
+
+For each supported match the engine computes `cap * (1 - exp(-net / 2))` internally. It uses the strongest positive match, with a cap of 0.26 for an exact artist, 0.22 for a subgenre, 0.14 for a service connection to a starred artist and 0.06 for a genre family. Reducing the taste weight below its default reduces the boost proportionally. These caps measure the fraction of remaining score headroom.
+
+The [listener preference checks](plans/2026-12-15-listener-preferences.md) cover the evidence, mood filter and queue behavior.
+
 ## Inputs
 
 - `base`: the existing score before exposure/repetition penalties.
@@ -32,6 +40,7 @@ Custom final expressions keep their pre-mood affinity and base score. To add a s
 - `coverage`: evidence coverage; `coverage_floor`: the configured confidence floor.
 - `audio`, `genre`, `artist`, `provider`, `feedback`, `tempo`, `freshness`, `novelty`, `taste`: actual normalized engine signals, each 0–1 when known.
 - `mood` is the current match after dislike penalties. `mood_confidence` is the strength of recent listening or a deliberate choice. Both use the 0-1 range when available.
+- `preference` is the strongest available listener match after taste scaling. `has_preference` equals 1 when a positive match is available.
 - `has_audio`, `has_genre`, and equivalent `has_` flags for the other signals: 1 if known, 0 if missing. Missing signal values are 0, **not proof of negative evidence**.
 
 Operators: `+ - * / ^` and parentheses. `^` is exponentiation, not JavaScript XOR. Functions: `min(a,b,...)`, `max(a,b,...)`, `abs(x)`, `sqrt(x)`, `pow(x,y)`, `log(x)`, `clamp(x,low,high)`. Min/max accept 2–16 arguments. The preview uses clearly labelled illustrative inputs, not invented song evidence.

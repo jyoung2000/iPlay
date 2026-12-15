@@ -190,7 +190,7 @@ function MoodPicker({ state, initial, onClose, onSave }: { state: MoodManualStat
           <button type="button" className="cdisc__close" aria-label="Close" title="Close" onClick={onClose}><Glyph name="close" size={16} /></button>
         </header>
         <div className="cdisc__body">
-          <p className="cdisc__intro">Pick the genres and subgenres your recommendations should lean on. Leave it empty for a blank mood.</p>
+          <p className="cdisc__intro">Pick a genre, then add subgenres to hear more of those styles. Leave it empty for a blank mood.</p>
           <div className="cdisc__sec-head moodpick__chosen-head">
             <p className="moodpick__count" aria-live="polite">{picked.length ? `${picked.length} of ${MOOD_MANUAL_MAX} chosen` : 'Nothing chosen: a blank mood.'}</p>
             {picked.length > 0 && <button type="button" className="linkbtn moodpick__clear" onClick={() => setPicked([])}>Clear all</button>}
@@ -225,10 +225,10 @@ function MoodPicker({ state, initial, onClose, onSave }: { state: MoodManualStat
                 <li key={f.slug} className="cdisc__fam">
                   <div className="cdisc__famrow">
                     <label className="cdisc__check">
-                      <input type="checkbox" checked={fam} disabled={!fam && full && count === 0} onChange={() => toggle(famKey)} aria-label={shown} />
+                      <input type="checkbox" checked={fam} disabled={!fam && full} onChange={() => toggle(famKey)} aria-label={shown} />
                       <span className="gdot" style={{ ['--c' as string]: familyIdentity(f.name)?.color }} aria-hidden="true" />
                       <span className="cdisc__famname">{shown}</span>
-                      {!fam && count > 0 && <span className="cdisc__count">{count} chosen</span>}
+                      {count > 0 && <span className="cdisc__count">{count} chosen</span>}
                     </label>
                     <button type="button" className="cdisc__expand" aria-expanded={isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${shown} subgenres`}
                       onClick={() => setExpanded((s) => { const n = new Set(s); if (n.has(f.slug)) n.delete(f.slug); else n.add(f.slug); return n; })}>
@@ -239,11 +239,11 @@ function MoodPicker({ state, initial, onClose, onSave }: { state: MoodManualStat
                     <ul className="cdisc__subs">
                       {subs.map((s) => {
                         const k = `sub:${s.key}`;
-                        const on = fam || has.has(k);
+                        const on = has.has(k);
                         return (
                           <li key={s.key}>
                             <label className="cdisc__check cdisc__check--sub">
-                              <input type="checkbox" checked={on} disabled={fam || (!on && full)} onChange={() => toggle(k)} aria-label={subShortName(s)} />
+                              <input type="checkbox" checked={on} disabled={!on && full} onChange={() => toggle(k)} aria-label={subShortName(s)} />
                               <span className="gchip" style={{ ['--c' as string]: subIdentity(s.name)?.color }}>{subShortName(s)}</span>
                             </label>
                           </li>

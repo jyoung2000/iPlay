@@ -70,11 +70,10 @@ function moodKeyColor(k: string): string | null {
   return (s && subIdentity(s.name)?.color) ?? null;
 }
 
-/** A whole family makes its own subgenres redundant; unknown keys and repeats are dropped; at most twelve are kept. */
+/** Selecting a style alongside its family gives that style priority within the wider selection. */
 export function normaliseMoodGenres(raw: unknown): string[] {
   const keys = [...new Set((Array.isArray(raw) ? raw : []).filter(knownMoodKey))];
-  const fams = new Set(keys.filter((k) => k.startsWith('family:')).map((k) => k.slice(7)));
-  return keys.filter((k) => !k.startsWith('sub:') || !fams.has(SUB_BY_KEY.get(k.slice(4))!.family)).slice(0, MOOD_MANUAL_MAX);
+  return keys.slice(0, MOOD_MANUAL_MAX);
 }
 
 /** What was stored, checked; null for anything unusable (the mood is then automatic). */

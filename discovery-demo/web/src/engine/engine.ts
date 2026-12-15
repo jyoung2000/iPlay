@@ -12,6 +12,7 @@ import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBAC
 import { splitArtists } from './identity';
 import { releaseYear, trackEraFit, type EraBand } from './era';
 import { TASTE_WEIGHT, tasteFit, type TasteProfile } from './taste';
+import type { ListenerFit, Preference } from './listener-preferences';
 import { tasteFit2, type TasteBlend } from './taste2';
 import { SEED_GUESS_SOURCE, SOUND_GUESS_SOURCE } from './infer';
 import { albumKeyOf, cleanAlbumTitle, type AlbumOf } from './album-key';
@@ -120,6 +121,7 @@ export interface Scored {
   /** REMOVE-FOREVER-001: pushed down for being like a song the listener removed. */
   removedNear?: boolean;
   reasons: Reason[];
+  preference?: Preference;
   uncertainty: string[];
   formulaError?: string;
   newRelease: boolean;
@@ -570,6 +572,7 @@ export interface Context {
    */
   moodGate?: boolean | undefined;
   /** Snapshot of the current listening mood, shared across scoring passes for one discovery. */
+  listenerFit?: ListenerFit | undefined;
   sessionFit?: ((track: Track, vector?: Float64Array) => { value: number; confidence: number } | null) | undefined;
 }
 
@@ -784,13 +787,22 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   const eraRelaxed = eraFit === null ? null : eraFit ** (1 - Math.abs(aLean));
   // Missing evidence is neutral. Custom expressions can opt in through the
   // two named inputs without silently changing their existing affinity/base.
+  const preference = ctx.rankV2 && tasteW > 0 ? ctx.listenerFit?.(c) : null;
+  if (preference) {
+    const strength = preference.weight * Math.min(1, tasteW / TASTE_WEIGHT);
+    g.preference = strength;
+  }
   const mood = ctx.rankV2 ? ctx.sessionFit?.(c, ctx.vectors.get(c.key)) : null;
   if (mood && Number.isFinite(mood.value) && Number.isFinite(mood.confidence)) {
     g.mood = clamp01(mood.value);
     g.mood_confidence = clamp01(mood.confidence);
     if (!cfg.rankingFormula) affinity += 0.18 * g.mood_confidence * (g.mood - affinity);
   }
-  const final = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage) * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? 1) * (ageFit ?? 1);
+  // A sparse comparison (e.g. genre only) may already have affinity 1.
+  // Apply independent listener evidence after coverage and before the sliders.
+  const supported = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage);
+  const personal = cfg.rankingFormula ? supported : supported + (g.preference ?? 0) * (1 - supported);
+  const final = personal * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? 1) * (ageFit ?? 1);
   const factors: Record<string, number | null> = bestKey ? { ...perSeedFactors[bestKey] } : {};
   Object.assign(factors, g);
   if (sizeFit !== null) factors['size'] = sizeRelaxed;
@@ -819,6 +831,7 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   return {
     track: c,
     final: custom?.score ?? final,
+    ...(preference && !cfg.rankingFormula ? { preference: { ...preference, weight: g.preference! } } : {}),
     ...(custom?.error ? { formulaError: custom.error } : {}),
     affinity,
     coverage,
@@ -1160,7 +1173,8 @@ export function explain(s: Scored, ctx: Context): [Reason[], string[]] {
   const t = s.track;
   const contrib: Record<string, number> = {};
   for (const k of Object.keys(s.weightsUsed)) contrib[k] = (s.weightsUsed[k] ?? 0) * (f[k] ?? 0);
-  if (f.taste !== null && f.taste !== undefined && f.taste >= 0.6 && ctx.taste) {
+  if (s.preference) reasons.push(s.preference);
+  if (!s.preference && f.taste !== null && f.taste !== undefined && f.taste >= 0.6 && ctx.taste) {
     const tf = tasteFit(t, ctx.taste);
     const g = tf?.genre;
     const what = g && (tf?.genrePart ?? 0) > 0.2 ? `${g.label} songs you have finished` : 'the tempo of songs you keep playing';

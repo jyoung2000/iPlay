@@ -96,7 +96,9 @@ async function survival(fx: Fixture = {}): Promise<{ counts: Record<string, numb
     // Keyed as the real genreIds keys it: our canonical genre, plus Deezer's own compound name.
     genreIds: async () => ({ 'hip-hop': 116, pop: 132, 'rap hip hop': 116, electro: 106 }),
     genreChart: async (gid: number) => full(`chart-${gid}`),
-    search: async (q: string, _limit: number, _c: unknown, page = 0) => full(`search-${q}-${page}`),
+    artistByName: async (name: string) => ({ id: '99', name }),
+    search: async (q: string, _limit: number, _c: unknown, page = 0) =>
+      full(`search-${q}-${page}`).map(t => ({ ...t, artists: [...t.artists, q.split('"')[1]] })),
   };
   const ytm = {
     related: async () => ({ songs: full('ytm-related'), artists: [{ name: 'Similar One' }] }),

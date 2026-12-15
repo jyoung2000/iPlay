@@ -1,7 +1,7 @@
 /** RANK-FORMULA-001. Bounded arithmetic, not JavaScript. No eval, property access or I/O. */
 export const DEFAULT_RANKING_FORMULA = 'affinity * (coverage_floor + (1 - coverage_floor) * coverage)';
 export const MAX_FORMULA_LENGTH = 2048;
-export const FORMULA_FACTORS = ['audio', 'genre', 'artist', 'provider', 'feedback', 'tempo', 'freshness', 'novelty', 'taste', 'mood', 'mood_confidence'] as const;
+export const FORMULA_FACTORS = ['audio', 'genre', 'artist', 'provider', 'feedback', 'tempo', 'freshness', 'novelty', 'taste', 'mood', 'mood_confidence', 'preference'] as const;
 export const FORMULA_VARIABLES = ['base', 'affinity', 'coverage', 'coverage_floor', ...FORMULA_FACTORS, ...FORMULA_FACTORS.map(k => `has_${k}`)];
 const variables = new Set(FORMULA_VARIABLES);
 type Inputs = Record<string, number>;

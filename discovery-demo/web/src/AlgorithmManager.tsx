@@ -23,8 +23,8 @@ import './algorithm-manager.css';
 type Panel = null | 'create' | 'reset' | 'import';
 
 const EXAMPLES = [
-  { name: 'Close match', affinity: 0.85, coverage: 0.9, factors: { audio: 0.9, genre: 0.9, artist: 1, provider: 0.8, feedback: 0.7, tempo: 0.8, freshness: 0.2, novelty: 0, taste: 0.8 } },
-  { name: 'New artist', affinity: 0.6, coverage: 0.65, factors: { audio: null, genre: 0.6, artist: 0, provider: 0.5, feedback: null, tempo: 0.6, freshness: 0.9, novelty: 1, taste: 0.6 } },
+  { name: 'Close match', affinity: 0.85, coverage: 0.9, factors: { audio: 0.9, genre: 0.9, artist: 1, provider: 0.8, feedback: 0.7, tempo: 0.8, freshness: 0.2, novelty: 0, taste: 0.8, preference: 0.18 } },
+  { name: 'New artist', affinity: 0.6, coverage: 0.65, factors: { audio: null, genre: 0.6, artist: 0, provider: 0.5, feedback: null, tempo: 0.6, freshness: 0.9, novelty: 1, taste: 0.6, preference: 0.07 } },
 ];
 
 /** Where the form is drawn. Only the title, the heading level and the element ids differ. */
@@ -346,6 +346,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       <details id={`${id}-final-help`} className="algo__help"><summary>Variables and formula syntax</summary>
         <p><code>base</code> is the existing engine score. The editable default combines <code>affinity</code> (seed and listening-taste fit), <code>coverage</code> (evidence coverage) and <code>coverage_floor</code> (the engine’s confidence floor).</p>
         <p>When several starting songs match, the default favors matches supported by more evidence. Listening mood contributes up to 18% of affinity as confidence grows. Custom formulas can use <code>mood</code> and <code>mood_confidence</code> directly.</p>
+        <p>The default also uses <code>preference</code> from your starred artists, saved music and listening history. It gives more weight to a matching style than to a broad genre. Custom formulas can use <code>base + preference * (1 - base)</code>.</p>
         <p>Individual signals: {FORMULA_FACTORS.map((key, i) => <span key={key}>{i > 0 && ', '}<code>{key}</code></span>)}. Each known signal is between 0 and 1. Missing signals are 0; <code>has_audio</code>, <code>has_genre</code>, and the other <code>has_</code> variables are 1 when known and 0 when missing. Zero is not proof of negative evidence.</p>
         <p>Use <code>+ - * / ^</code>, parentheses, or <code>min(a,b)</code>, <code>max(a,b)</code>, <code>abs(x)</code>, <code>sqrt(x)</code>, <code>pow(x,y)</code>, <code>log(x)</code>, <code>clamp(x,low,high)</code>. Example: <code>0.7 * genre + 0.3 * novelty</code>. <code>^</code> means exponentiation.</p>
         <p>Results are bounded to 0–1 before the engine’s existing repeat/exposure penalties and queue-selection rules. An unexpected non-finite result uses that song’s built-in score and reports the fallback in its evidence. Limits: {MAX_FORMULA_LENGTH} characters, 512 tokens, 32 nesting levels. JavaScript, network access and file access are not supported.</p>

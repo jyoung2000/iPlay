@@ -11,8 +11,8 @@ const sig = (key: string, kind: MoodSignal['kind'], ts: number, s: typeof sub): 
 const live = () => buildMood([sig('a', 'like', now - 60, other), sig('b', 'complete', now - 30, other)], now, { plan: 'v2' });
 
 describe('choosing genres', () => {
-  it('keeps known picker keys once, drops a subgenre its whole family already covers, at most twelve', () => {
-    expect(normaliseMoodGenres([`sub:${sub.key}`, `family:${fam.slug}`, `family:${fam.slug}`, 'family:nope', 7, `sub:${other.key}`])).toEqual([`family:${fam.slug}`, `sub:${other.key}`]);
+  it('keeps known picker keys once, keeps selected styles alongside the family, at most twelve', () => {
+    expect(normaliseMoodGenres([`sub:${sub.key}`, `family:${fam.slug}`, `family:${fam.slug}`, 'family:nope', 7, `sub:${other.key}`])).toEqual([`sub:${sub.key}`, `family:${fam.slug}`, `sub:${other.key}`]);
     expect(normaliseMoodGenres(SUBS.map((s) => `sub:${s.key}`)).length).toBe(12);
     expect(normaliseMoodGenres('x')).toEqual([]);
   });

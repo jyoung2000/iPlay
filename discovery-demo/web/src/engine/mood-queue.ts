@@ -15,6 +15,7 @@
  *    so a tiny score change never shuffles the list.
  * This module is pure: callers own what is movable (played, current, hand-added songs never are).
  */
+import { FAMILIES, SUBS } from './genre-table';
 import { tooClose } from './artist-variety';
 import { cosine, DIM } from './audio';
 import { calibrateAudio } from './engine';
@@ -144,6 +145,21 @@ export interface Mood {
   movedRun?: number;
 }
 
+const styleFamilies = new Map(SUBS.map(s => ['sub:' + s.key, s.family]));
+const familyNames = new Map(FAMILIES.map(f => [f.slug, f.name.split('/')[0]!]));
+
+// A second broad label must not crowd the specific style out of the mood panel.
+function moodLabels(ranked: [string, number][], labels: Record<string, string>, cutoff: number): string[] {
+  const strong = ranked.filter(([, w]) => w > cutoff);
+  const family = (k: string) => styleFamilies.get(k) ?? genreIdentity(labels[k]!)?.family;
+  const main = strong[0] && family(strong[0][0]);
+  const style = main && strong.find(([k]) => styleFamilies.get(k) === main);
+  const broad = strong.find(([k]) => k.startsWith('genre:') && family(k) === main);
+  const first = broad ? labels[broad[0]] : main && familyNames.get(main);
+  const second = style ?? strong.find(([k]) => family(k) !== main);
+  return [...new Set([first, second && labels[second[0]]].filter((x): x is string => !!x))];
+}
+
 const side = (): Side => ({ mains: new Map(), subs: new Map(), protos: [], weight: 0 });
 const add = (m: Map<string, number>, k: string, w: number) => m.set(k, (m.get(k) ?? 0) + w);
 const realVector = (v: ArrayLike<number> | null | undefined): v is ArrayLike<number> => Boolean(v && v.length === DIM);
@@ -201,7 +217,7 @@ export function buildMood(signals: MoodSignal[], nowS: number, o: { plan?: MoodP
     .map(([k, w]): [string, number] => [k, labelScore(k, w)]).sort((a, b) => b[1] - a[1]);
   const cutoff = v2 ? Math.max(0, (ranked[0]?.[1] ?? 0) * 0.15) : 0;
   const mainsFirst = [...ranked.filter(([k]) => k.startsWith('genre:')), ...ranked.filter(([k]) => !k.startsWith('genre:'))];
-  const leading = [...new Set(mainsFirst.filter(([, w]) => w > cutoff).map(([k]) => labels[k]!))].slice(0, 2);
+  const leading = v2 ? moodLabels(ranked, labels, cutoff) : [...new Set(mainsFirst.filter(([, w]) => w > cutoff).map(([k]) => labels[k]!))].slice(0, 2);
   const confidence = v2 ? Math.min(1, (active + 0.5 * passive) / 6) : Math.min(1, pos.weight / 6);
   // Option 1: the run of songs just played that the mood itself moved to the head (newest first), so the mood can be
   // stopped from leading song after song without end.
@@ -250,19 +266,33 @@ function blend(parts: [number | null, number][]): number | null {
   return den ? num / den : null;
 }
 
-/** M (fit to the mood) and D (fit to what was disliked); null M means nothing to judge it by. */
+// A shared parent is already represented in mains. Counting it again here
+// would make Trap and UK drill tie whenever both carry a Hip-hop tag.
+function styleAffinity(tags: string[], weights: Map<string, number>, version?: MoodPlanVersion): number | null {
+  if (version !== 'v2') return affinity(tags, weights);
+  let top = 0, match = 0;
+  for (const [k, w] of weights) {
+    if (!k.startsWith('sub:')) continue;
+    top = Math.max(top, w);
+    if (tags.includes(k)) match = Math.max(match, w);
+  }
+  if (!top) return affinity(tags, weights);
+  return tags.some(k => k.startsWith('sub:')) ? match / top : tags.length ? 0.35 : null;
+}
+
+/** M measures mood fit and D measures dislike. Missing evidence gives a null M. */
 export function moodMatch(c: MoodCandidate, mood: Mood): { m: number | null; d: number } {
   const m = mood.pos.weight > 0
-    ? blend([[affinity(c.tags.mains, mood.pos.mains), 0.4], [affinity(c.tags.subs, mood.pos.subs), 0.25], [soundAffinity(c.vector, mood.pos, mood.version), 0.35]])
+    ? blend([[affinity(c.tags.mains, mood.pos.mains), 0.4], [styleAffinity(c.tags.subs, mood.pos.subs, mood.version), 0.25], [soundAffinity(c.vector, mood.pos, mood.version), 0.35]])
     : null;
   let d = 0;
   if (mood.neg.weight > 0) {
     const sound = soundAffinity(c.vector, mood.neg, mood.version);
-    const tags = blend([[affinity(c.tags.mains, mood.neg.mains), 0.15], [affinity(c.tags.subs, mood.neg.subs), 0.2]]);
+    const tags = blend([[affinity(c.tags.mains, mood.neg.mains), 0.15], [styleAffinity(c.tags.subs, mood.neg.subs, mood.version), 0.2]]);
     // WP6 (M5): without the sound term the tag match is not stretched to the full penalty: it counts half.
     d = mood.version === 'v2' && sound === null
       ? (tags ?? 0) * 0.5
-      : blend([[affinity(c.tags.mains, mood.neg.mains), 0.15], [affinity(c.tags.subs, mood.neg.subs), 0.2], [sound, 0.65]]) ?? 0;
+      : blend([[affinity(c.tags.mains, mood.neg.mains), 0.15], [styleAffinity(c.tags.subs, mood.neg.subs, mood.version), 0.2], [sound, 0.65]]) ?? 0;
   }
   return { m, d: Math.max(0, Math.min(1, d)) };
 }
