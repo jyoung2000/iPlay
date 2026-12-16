@@ -374,6 +374,7 @@ object Downloads {
   fun onJobEvent(listener: (String) -> Unit): () -> Unit { events.add(listener); return { events.remove(listener) } }
 
   private fun finished(job: Job) {
+    MusicWork.transfer(null, job.id, false)
     synchronized(libraryLock) {
       if (jobs[job.id] !== job) return
       history.finish(job.id, android.os.SystemClock.elapsedRealtime()).forEach { id ->
@@ -577,6 +578,7 @@ object Downloads {
     val dir = File(File(context.cacheDir, "dl-jobs"), id).also { it.mkdirs() }
     val job = Job(id, url, format, label.take(200), dir, cache)
     jobs[id] = job
+    MusicWork.transfer(context, job.id, true)
     order.add(id)
     val app = context.applicationContext
     job.queueTask = queue.submit(job.id, background) {

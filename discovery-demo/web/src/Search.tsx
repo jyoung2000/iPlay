@@ -1,3 +1,4 @@
+import { usePageBack } from './navigation';
 import { memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { micPermission } from './mic-permission';
 import { CardCacheContext, SongCard } from './card-cache-context';
@@ -60,7 +61,9 @@ interface LikeProps {
 /** SEARCH-QUEUE-001: Play hands over the whole list the row is in, so the skip buttons walk it. */
 type PlayFrom = (t: Track, list: Track[]) => void;
 
+export interface SearchMemory { q: string; view: View; types: ReadonlySet<ResultType> }
 interface Props extends LikeProps {
+  memory?: { current: SearchMemory | null };
   /** SRC-BUDGET-001: opens Settings, where the daily download allowance is set. */
   onOpenSettings?: (() => void) | undefined;
   seeds: Track[];
@@ -180,15 +183,18 @@ export function mergeSongs(a: SearchResponse | null, b: SearchResponse): SearchR
   return { ...a, results, sources: { ...a.sources, ...b.sources }, ms: Math.max(a.ms ?? 0, b.ms ?? 0) };
 }
 
-export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
+export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
   const [saving, setSaving] = useState<string | null>(null);
   const onOpenAlbum = useMemo(() => (onOpenAlbumTarget ? (t: Track) => onOpenAlbumTarget({ track: t }) : undefined), [onOpenAlbumTarget]);
   const onOpenAlbumId = useMemo(() => (onOpenAlbumTarget ? (a: { id: string }) => onOpenAlbumTarget({ id: a.id }) : undefined), [onOpenAlbumTarget]);
   const likeProps: LikeProps = { onLike, onRemoveSeed, lists, onLists, saving, onSaving: setSaving, onQueueAdd, addLabel, addedKeys, onOpenAlbum, onOpenArtist, playingKey };
-  const [q, setQ] = useState('');
-  const [view, setView] = useState<View>({ kind: 'idle' });
+  const [q, setQ] = useState(memory?.current?.q ?? '');
+  const [view, setView] = useState<View>(memory?.current?.view ?? { kind: 'idle' });
   // RESULT-TYPES-001: held here so the chosen icons survive each new query while typing.
-  const [types, setTypes] = useState<ReadonlySet<ResultType>>(() => new Set());
+  const [types, setTypes] = useState<ReadonlySet<ResultType>>(() => memory?.current?.types ?? new Set());
+  useEffect(() => {
+    if (memory) memory.current = { q, types, view: view.kind === 'loading' || view.kind === 'audio' ? { kind: 'idle' } : view };
+  }, [memory, q, types, view]);
   const [artistFix, setArtistFix] = useState('');
   /** A newer answer is on its way; the list on screen is the previous one. */
   const [refreshing, setRefreshing] = useState(false);
@@ -638,6 +644,17 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
     }
   };
 
+  const leaveSearch = () => {
+    if (busyAudio) { stopAudio(); return true; }
+    if (!q && view.kind === 'idle') return false;
+    cancel();
+    setQ('');
+    setView({ kind: 'idle' });
+    input.current?.blur();
+    return true;
+  };
+  usePageBack(leaveSearch);
+
   const label = 'Search by song, artist, lyrics or music link';
   // The full sentence does not fit inside the phone's bar; the accessible label stays complete.
   const placeholder = !narrow ? label : 'Song, lyrics or link';
@@ -669,12 +686,7 @@ export function Search({ seeds, onAdd, onPreview, onDownload, onLike, onRemoveSe
               aria-label="Leave search"
               title="Leave search"
               disabled={busyAudio}
-              onClick={() => {
-                setQ('');
-                cancel();
-                setView({ kind: 'idle' });
-                input.current?.blur();
-              }}
+              onClick={leaveSearch}
             >
               <Glyph name="chevron-left" size={18} />
             </button>

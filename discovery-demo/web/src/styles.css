@@ -254,14 +254,12 @@ body {
    space-between row with three children stranded the button a third of the way across. */
 .queue__head {
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px 14px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
-.queue__head > .push {
-  margin-left: auto;
-}
+.queue__head > h2 { margin: 0; }
+.queue__head > .queue__meta { order: 2; }
 /* QUEUE-HYDRATE-001: the boot skeleton stands where the restored queue will, so its heading keeps
    the real heading's place and type while the rows load. */
 .queue__loading-h {
@@ -270,17 +268,17 @@ body {
   justify-content: flex-start;
   margin: 0;
 }
-/* LIST-METER-003: the header's actions as one group pinned right (QUEUE-HEAD-001 still holds - the
-   action stays on the right, the heading and status on the left). They must share a container:
-   as loose siblings the auto margin on .push drove them onto separate wrapped lines, measured 40px
-   apart on the desktop app and 225px apart on a 412px phone. */
 .queue__actions {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-left: auto;
+  margin-left: 0;
+  max-width: 100%;
   flex-shrink: 0;
 }
+.queue__actions > .queue__play { margin: 0; border-radius: 50%; }
 .queue__actions > .push {
   margin-left: 0;
 }

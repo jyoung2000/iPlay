@@ -910,3 +910,18 @@ it('a size that arrives with nothing playing unblocks a full cache and starts th
   expect(r.started.length).toBeGreaterThan(started);
   r.loader.dispose();
 });
+
+it('keeps a manual download active across a hidden queue refresh and drains when ready', async () => {
+  const r = rig();
+  expect(r.loader.hasWork()).toBe(false);
+  r.loader.downloadAll(tracks(1));
+  expect(r.loader.hasWork()).toBe(true);
+  r.loader.update([]);
+  await tick();
+  expect(r.started).toEqual(['url:t0']);
+  expect(r.loader.hasWork()).toBe(true);
+  r.finish('url:t0');
+  await tick();
+  expect(r.loader.hasWork()).toBe(false);
+  r.loader.dispose();
+});

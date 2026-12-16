@@ -100,7 +100,10 @@ describe('a list’s Play button is blue only when every song is downloaded (ALB
     expect(btn('Play album').title).toBe('Play album — every song downloaded');
   });
   it('album pages, saved albums and the artist page’s play buttons all use it', () => {
-    for (const f of ['Albums.tsx', 'SavedView.tsx']) expect(readFileSync(`${process.cwd()}/src/${f}`, 'utf8')).toMatch(/<ListPlayButton tracks=[\s\S]{0,260}label="Play album"/);
+    expect(readFileSync(process.cwd() + '/src/Albums.tsx', 'utf8')).toMatch(/<ListPlayButton tracks=[\s\S]{0,260}label="Play album"/);
+    const saved = readFileSync(process.cwd() + '/src/SavedView.tsx', 'utf8');
+    expect(saved).toMatch(/<ListPlayButton tracks=\{playable\}[\s\S]{0,260}albumOf \? 'Play album'[\s\S]{0,90}'Play all saved songs'/);
+    expect(saved).not.toContain('<ListDownloadBar');
     const artist = readFileSync(`${process.cwd()}/src/Artists.tsx`, 'utf8');
     expect(artist.match(/<ListPlayButton/g)?.length).toBe(2);
     const css = readFileSync(`${process.cwd()}/src/play-state.css`, 'utf8');

@@ -1,3 +1,12 @@
+# jPlay 0.20.101 for Android and Windows
+
+- Start **Find new music** or a download, then lock your phone, switch apps or dismiss jPlay from Recents. Android keeps active work in a foreground service even with playback paused. Reopening jPlay follows the original search. The preload queue respects your cache, network and preload settings.
+- Back dismisses dialogs, closes artist and album pages, leaves search and returns to earlier tabs. On Android, Back at the root minimizes jPlay. Windows also supports Alt + Left and the mouse Back button.
+- Play sits below the Now playing queue heading on the left. Saved uses the same Play ring and a compact download button. The ring counts each song once, includes partial downloads and turns blue only when every song is available.
+- A small waveform replaces the loading text on startup and while opening views. It stays still with reduced motion.
+- Background work is bounded to 45 minutes per continuous session to limit battery use. Force stop, Android background restrictions and loss of connectivity can interrupt it. jPlay does not schedule continuous discovery while idle.
+- This prerelease includes the two signed Android packages only. Use ARM64 for a modern ARM phone or universal for ARM64 and x86_64. Version code 164 updates 0.20.100 in place.
+
 # jPlay 0.20.100 for Android and Windows
 
 - Reopening jPlay on Android after the system reclaims the player screen now reconnects to the running session. If the screen repeatedly fails, use the temporary playback controls or tap **Reopen jPlay**.

@@ -7,11 +7,16 @@
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
     <title>jPlay</title>
+    <link rel="stylesheet" href="/src/music-loader.css" />
     <link rel="icon" type="image/png" sizes="64x64" href="/brand/favicon-64.png" />
     <link rel="apple-touch-icon" href="/brand/icon-192.png" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="music-loader music-loader--boot" role="status" aria-label="Loading jPlay">
+        <div aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
     <noscript>jPlay needs JavaScript.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>

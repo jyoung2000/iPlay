@@ -163,3 +163,21 @@ async function runStarted(a: LocalApi, id: string) {
   }
   throw new Error('resumed discovery never finished');
 }
+
+it('keeps the exact Find job through a task dismissal, before and after it finishes', { timeout: 120_000 }, async () => {
+  const service = api(await Store.open(new MemoryBackend()));
+  const events: boolean[] = [];
+  service.onDiscoveryChange = busy => events.push(busy);
+  await service.handle('POST', '/api/fav-artists', { op: 'add', artist: { name: 'Summrs' } });
+  const start = await service.handle('POST', '/api/recommend', {});
+  const id = (start.body as { job: string }).job;
+  expect(id).toBeTruthy();
+  expect(await service.handle('POST', '/api/jobs/pending/resume', {})).toMatchObject({ body: { job: id } });
+  expect((await runStarted(service, id)).error).toBeFalsy();
+  expect(await service.handle('POST', '/api/jobs/pending/resume', {})).toMatchObject({ body: { job: id, done: true } });
+  await service.handle('DELETE', '/api/jobs/pending/current', { job: 'older' });
+  expect(await service.handle('GET', '/api/jobs/pending/current')).toMatchObject({ body: { job: id } });
+  await service.handle('DELETE', '/api/jobs/pending/current', { job: id });
+  expect(await service.handle('GET', '/api/jobs/pending/current')).toMatchObject({ body: { job: null } });
+  expect(events).toEqual([true, false]);
+});

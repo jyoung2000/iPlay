@@ -323,3 +323,29 @@ describe('a pressed Find with the phone put down (FIND-OFFSCREEN-001)', () => {
     s.dispose();
   });
 });
+
+it.each([null, 'radio:live', 'saved/song'])('finishes a paused hidden Find without contaminating %s playback', async mediaId => {
+  const onAppended = vi.fn();
+  const acknowledgePending = vi.fn(async () => ({}));
+  const d = deps({ onAppended, acknowledgePending, pendingJob: async () => ({
+    job: 'original', done: true, result: { items: [{ track: track('found') }], discovery: { added: 1 } },
+  }) });
+  const s = new ServiceListening(d);
+  s.onState(state({ playing: false, mediaId }));
+  await s.idle();
+  expect(acknowledgePending).toHaveBeenCalledWith('original');
+  expect(onAppended).toHaveBeenCalledWith([track('found')]);
+  expect(d.appended).toEqual(mediaId === null ? [['found']] : []);
+  s.dispose();
+});
+
+it('never re-appends the whole queue for an empty Find result', async () => {
+  const d = deps({ pendingJob: async () => ({
+    job: 'empty', done: true, result: { items: [{ track: track('same') }], discovery: { added: 0 } },
+  }) });
+  const s = new ServiceListening(d);
+  s.onState(state({ playing: false }));
+  await s.idle();
+  expect(d.appended).toEqual([]);
+  s.dispose();
+});

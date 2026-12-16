@@ -41,6 +41,7 @@ interface ServiceBridge {
   library?: () => string;
   /** FIND-OFFSCREEN-001: keep the CPU awake while a handed-off discovery run finishes here, screen off. */
   discoveryWake?: (on: boolean) => void;
+  musicWork?: (finding: boolean, preparing: boolean) => void;
   catalogReady?: () => void;
 }
 
@@ -118,6 +119,31 @@ async function startService(n: FullBridge): Promise<void> {
     const queue = localQueueAudio();
     bootMark('queue');
     if (!queue) throw new Error('The service page must own the queue cache.');
+    let finding = false;
+    let preparing = false;
+    let hidden = false;
+    let discoverQueue = false;
+    const reportWork = () => n.musicWork?.(finding, preparing);
+    queue.subscribe(() => {
+      const active = queue.hasWork();
+      if (active === preparing) return;
+      preparing = active;
+      reportWork();
+    });
+    local.onDiscoveryChange = (running) => {
+      finding = running;
+      reportWork();
+      if (!running && hidden) {
+        // A paused or empty player may never emit another state. Feed the normal preload policy
+        // the committed list in queue order. Preserve manual downloads and other playback contexts.
+        void api.last().then(r => {
+          if (!hidden || finding || !r?.items?.length) return;
+          const tracks = r.items.map(x => x.track);
+          queueGrew(tracks);
+          if (discoverQueue) queue.update(tracks);
+        }).catch(() => undefined);
+      }
+    };
     const catalog = catalogFor((t) => queue.isReady(t));
     // Car-found songs first, then the saved queue and playlists by their original Tracks.
     const library = savedLibrary(n);
@@ -168,7 +194,7 @@ async function startService(n: FullBridge): Promise<void> {
         return api.pendingDiscovery();
       },
       resumePending: () => api.resumePendingDiscoveries(),
-      acknowledgePending: () => api.finishDiscoveryHandoff(),
+      acknowledgePending: id => api.finishDiscoveryHandoff(id),
       activeRecommend: (currentKey) => api.activeRecommend(currentKey),
       cancelJob: (id) => api.cancelJob(id),
       discoveryWake: (on: boolean) => (window as unknown as ServiceWindow).AirwaveNative?.discoveryWake?.(on),
@@ -178,7 +204,16 @@ async function startService(n: FullBridge): Promise<void> {
       onAppended: queueGrew,
       wait: phoneWait,
     });
-    w.__awServiceState = (json) => { cars.onState(json); listening.onState(json); };
+    w.__awServiceState = (json) => {
+      try {
+        const state = JSON.parse(json);
+        hidden = state.pageLive === false;
+        const id = String(state.mediaId ?? '');
+        discoverQueue = !id.includes('/') && !id.startsWith('radio:');
+      } catch { return; }
+      cars.onState(json);
+      listening.onState(json);
+    };
     let similarBusy = false;
     let moodDiscoverBusy = false;
     const carTrackFor = async (key: string) => (await api.last().catch(() => null))?.items.find((it) => it.track.key === key)?.track

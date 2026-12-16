@@ -96,7 +96,7 @@ it('shows saved albums in their own row in Saved, and opens one like a list', as
   expect(host.querySelector('.lists__bar')!.textContent).toContain('EP · Ken Carson · 2019');
   expect(byText('Rename')).toBeUndefined();
   expect(button('Remove First from Lost Files')).toBeNull();
-  await act(async () => byText('Play album')!.click());
+  await act(async () => button('Play album')!.click());
   expect(play).toHaveBeenCalledWith(tracks[0], 'A1');
   await act(async () => byText('Play as my queue')!.click());
   expect(queue).toHaveBeenCalledWith('A1');

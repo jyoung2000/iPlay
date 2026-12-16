@@ -362,6 +362,8 @@ class PlaybackService : MediaLibraryService() {
   override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
   override fun onTaskRemoved(rootIntent: Intent?) {
+    // The music work controller still needs the catalogue even when playback is paused.
+    if (MusicWork.active) return
     val p = player
     if (!p.playWhenReady || p.mediaItemCount == 0) {
       // Nothing is playing and the user swiped the app away: let the service die with the task.

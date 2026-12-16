@@ -55,12 +55,20 @@ export function listPlayState(keys: readonly string[], cacheOf: ((key: string) =
   const unique = [...new Set(keys)];
   let done = 0, sum = 0, moving = false;
   for (const k of unique) {
-    const c = isLocal(k) ? null : cacheOf?.(k) ?? null;
-    if (isLocal(k) || c?.state === 'ready') { done++; sum += 100; } else if (c?.state === 'downloading') { sum += clamp(c.progress); moving = true; }
+    const local = isLocal(k);
+    const c = local ? null : cacheOf?.(k) ?? null;
+    if (local || c?.state === 'ready') { done++; sum += 100; }
+    else if (c?.state === 'downloading') {
+      if (!c.indeterminate && Number.isFinite(c.progress)) sum += Math.max(0, Math.min(100, c.progress));
+      moving = true;
+    }
   }
   const total = unique.length;
   // `moving` says a song of the list is downloading right now; the ring still follows the measured share.
-  return { ready: total > 0 && done === total, done, total, progress: total ? clamp(sum / total) : 0, moving: moving && done < total };
+  const ready = total > 0 && done === total;
+  // Preserve sub-percent changes for long queues. Only a verified file can complete the ring.
+  const progress = ready ? 100 : total ? Math.min(99.99, Math.round(sum * 100 / total) / 100) : 0;
+  return { ready, done, total, progress, moving: moving && !ready };
 }
 
 /**

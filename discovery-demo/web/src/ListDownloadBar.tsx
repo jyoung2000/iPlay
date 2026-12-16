@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { CardCacheContext } from './card-cache-context';
+import { useListProgress } from './RowPlay';
 import type { Track } from './api';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { queueAudio } from './engine/queue-audio';
@@ -46,6 +48,17 @@ export function ListDownloadBar({ tracks, label }: { tracks: Track[]; label?: st
  * queue's songs are loaded, instead of the download card. Same snapshot as the card and the header button.
  */
 export function ListLoadedNote({ tracks }: { tracks: Track[] }) {
+  const cache = useContext(CardCacheContext);
+  if (!downloadsAvailable() || !tracks.length) return null;
+  return cache ? <MeasuredNote tracks={tracks} cache={cache} /> : <SnapshotNote tracks={tracks} />;
+}
+
+function MeasuredNote({ tracks, cache }: { tracks: Track[]; cache: Parameters<typeof useListProgress>[1] }) {
+  const { done, total } = useListProgress(tracks, cache);
+  return <p className="queue__loaded" role="status">{done} of {total} songs loaded</p>;
+}
+
+function SnapshotNote({ tracks }: { tracks: Track[] }) {
   const status = useListStatus(tracks);
   if (!downloadsAvailable() || !tracks.length || !status.total) return null;
   return <p className="queue__loaded" role="status">{status.ready} of {status.total} songs loaded</p>;

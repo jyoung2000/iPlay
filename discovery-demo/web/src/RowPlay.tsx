@@ -86,15 +86,19 @@ export function PlayDisc({ ready, local, playing, onPlay, label, title, size = 1
  * button for a whole list (an album, a saved album, an artist's songs): neutral with a blue ring filled to the share
  * of its songs on this device, solid blue once every one is.
  */
-export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given }: { tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {
-  const fromApp = useContext(CardCacheContext);
-  const cacheOf = given ?? fromApp;
+export function useListProgress(tracks: readonly Track[], cacheOf: ((key: string) => CardCache | null) | null) {
   const local = new Set(tracks.filter(isLocalTrack).map((t) => t.key));
   const keys = tracks.map(t => t.key);
-  const s = JSON.parse(useListSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k))))) as ReturnType<typeof listPlayState>;
+  return JSON.parse(useListSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k))))) as ReturnType<typeof listPlayState>;
+}
+
+export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given }: { tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {
+  const fromApp = useContext(CardCacheContext);
+  const s = useListProgress(tracks, given ?? fromApp);
   const words = s.ready ? 'every song downloaded' : `${s.done} of ${s.total} song${s.total === 1 ? '' : 's'} downloaded`;
   return (
     <button className={`${className} listplay`} type="button" disabled={disabled} onClick={onClick} aria-label={label}
+      aria-description={words + ' · ' + s.progress + '%'} data-percent={s.progress}
       title={`${title ?? label} — ${words}`} data-ready={s.ready || undefined} data-progress={!s.ready || undefined} data-moving={s.moving || undefined}
       style={s.ready ? undefined : ({ '--dl': String(s.progress) } as CSSProperties)}>
       {children}

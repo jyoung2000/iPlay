@@ -95,23 +95,20 @@ describe('the Your sound header marquees the genres, most to least dominant (TIC
   });
 });
 
-describe('the Songs header keeps Clear list cleanly on the right (QUEUE-HEAD-001)', () => {
-  it('orders the row heading, status, then the action, and pins the action to the right edge', () => {
-    // The owner, on the desktop: the button sat a third of the way across the row with 200px of
-    // nothing on either side — a three-item space-between row with the action stranded in the
-    // middle. The row is heading · status (left, together), action (right, always).
+describe('queue controls below the heading', () => {
+  it('puts Play first on a left-aligned row in both queue states, including during discovery', () => {
     const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
     const main = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
-    // In both headers (results, and seeds only) the button comes after everything else.
-    for (const m of app.matchAll(/<div className="queue__head">([\s\S]*?)<\/div>\s*(?:<Results|\{running)/g)) {
-      const head = m[1]!;
-      const button = head.indexOf('Clear now playing queue');
-      const meta = head.indexOf('queue__meta');
-      expect(button).toBeGreaterThan(-1);
-      if (meta > -1) expect(button).toBeGreaterThan(meta);
+    const heads = [...app.matchAll(/<div className="queue__head">([\s\S]*?)<div className="queue__actions">([\s\S]*?)<\/div>/g)];
+    expect(heads).toHaveLength(2);
+    for (const [, heading, actions] of heads) {
+      expect(heading).toContain('Now playing queue');
+      expect(actions?.trimStart()).toMatch(/^<ListPlayButton /);
+      expect(actions).toContain('Clear now playing queue');
     }
-    expect(main).toMatch(/\.queue__head \{[^}]*justify-content: flex-start;/);
-    expect(main).toMatch(/\.queue__head > \.push \{[^}]*margin-left: auto;/);
+    expect(main).toMatch(/\.queue__head \{[^}]*flex-direction: column;[^}]*align-items: flex-start;/);
+    expect(main).toMatch(/\.queue__head > \.queue__meta \{[^}]*order: 2;/);
+    expect(main).toMatch(/\.queue__actions \{[^}]*margin-left: 0;/);
   });
 });
 

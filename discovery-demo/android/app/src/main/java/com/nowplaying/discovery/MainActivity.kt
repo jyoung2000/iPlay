@@ -195,6 +195,11 @@ class MainActivity : Activity() {
     root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#f7f6f3")) }
     setContentView(root)
     edgeToEdge()
+    if (Build.VERSION.SDK_INT >= 33) {
+      onBackInvokedDispatcher.registerOnBackInvokedCallback(
+        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+      ) { navigateBack() }
+    }
     savedInstanceState?.getString("jsonExportFile")?.let { name ->
       if (jsonExports.restore(name) != null) pendingJsonExport = JsonExport(savedInstanceState.getInt("jsonExportId"), name)
     }
@@ -881,12 +886,20 @@ class MainActivity : Activity() {
 
   @Deprecated("Deprecated in Java")
   override fun onBackPressed() {
-    val w = web
-    if (w != null && w.canGoBack()) w.goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+    navigateBack()
+  }
+
+  private fun navigateBack() {
+    val view = web
+    if (view == null) { moveTaskToBack(true); return }
+    view.evaluateJavascript("Boolean(window.__jplayBack?.())") { handled ->
+      if (handled != "true" && web === view && !activityPaused && !isFinishing) moveTaskToBack(true)
+    }
   }
 
   override fun onPause() {
     activityPaused = true
+    EngineHub.visibilityChanged()
     // CAR-CATALOG-SERVICE-001: a hidden page no longer answers car searches; the service engine does.
     MediaHub.setPageVisible(mediaCommandSink, false)
     if (!pageNeeded()) web?.onPause()
@@ -895,6 +908,8 @@ class MainActivity : Activity() {
   override fun onResume() {
     super.onResume()
     activityPaused = false
+    MusicWork.resume(this)
+    EngineHub.visibilityChanged()
     MediaHub.setPageVisible(mediaCommandSink, true)
     web?.onResume()
     // Back in front: hand the page the engine's state and whatever played while it was away.

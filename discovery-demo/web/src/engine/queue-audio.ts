@@ -3,7 +3,7 @@ import { dl } from './downloads';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import { rescueSource } from './rescue';
 import { QueuePreloader } from './queue-preload';
-import { RemoteQueue, type QueueAudioPort, type ServiceQueue } from './queue-remote';
+import { RemoteQueue, type QueueAudioPort } from './queue-remote';
 import { DiscoveryExpiryMap, readySources } from './ready-source';
 import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
@@ -152,4 +152,4 @@ function remoteView(c: NonNullable<typeof client>): QueueAudioPort {
 export const queueAudio: QueueAudioPort = client ? remoteView(client) : localQueue();
 
 /** The loader itself when it runs in this page (the service page owns it); null for the UI's view. */
-export const localQueueAudio = (): ServiceQueue | null => (queueAudio instanceof QueuePreloader ? queueAudio : null);
+export const localQueueAudio = (): QueuePreloader | null => (queueAudio instanceof QueuePreloader ? queueAudio : null);

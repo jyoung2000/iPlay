@@ -54,7 +54,7 @@ describe('a list’s Play button is blue only when every song is downloaded (ALB
   const states: Record<string, CardCache> = { a: card('ready'), b: card('downloading', 50), c: card('queued') };
   const of = (k: string) => states[k] ?? null;
   it('counts the songs on hand and the share downloaded so far', () => {
-    expect(listPlayState(['a', 'b', 'c', 'd'], of)).toMatchObject({ ready: false, done: 1, total: 4, progress: 38 });
+    expect(listPlayState(['a', 'b', 'c', 'd'], of)).toMatchObject({ ready: false, done: 1, total: 4, progress: 37.5 });
     // PLAY-RING-004: a list with a song downloading right now says so; one with nothing moving does not.
     expect(listPlayState(['a', 'b'], of).moving).toBe(true);
     expect(listPlayState(['a', 'c'], of).moving).toBe(false);
@@ -65,4 +65,13 @@ describe('a list’s Play button is blue only when every song is downloaded (ALB
     expect(listPlayState([], of).ready).toBe(false);
     expect(listPlayState(['a'], null)).toMatchObject({ ready: false, progress: 0 });
   });
+});
+
+it('keeps small measured fractions and never marks unfinished or unknown transfers complete', () => {
+  const keys = Array.from({ length: 200 }, (_, i) => String(i));
+  expect(listPlayState(keys, k => k === '0' ? card('downloading', 40) : null).progress).toBe(0.2);
+  expect(listPlayState(keys, k => k === '0' ? card('downloading', 100) : card('ready')))
+    .toMatchObject({ ready: false, done: 199, progress: 99.99 });
+  expect(listPlayState(['a'], () => card('downloading', NaN)).progress).toBe(0);
+  expect(listPlayState(['a'], () => card('downloading', 99, true)).progress).toBe(0);
 });

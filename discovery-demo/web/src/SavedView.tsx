@@ -1,3 +1,4 @@
+import { usePageBack } from './navigation';
 import { SongCard } from './card-cache-context';
 import { radioTagBubbles, songTagBubbles } from './engine/display-tags';
 import { radioSession } from './engine/radio-client';
@@ -8,7 +9,8 @@ import { QueueTop } from './QueueTop';
 
 import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistSummary, type SavedItem, type Track } from './api';
 import { Art } from './Art';
-import { ListDownloadBar } from './ListDownloadBar';
+import { ListDownloadButton } from './ListDownloadBar';
+import { MusicLoader } from './MusicLoader';
 import { ListSaveButton } from './ListSaveButton';
 import { albumFolderName } from './engine/list-save';
 import { SaveMenu } from './SaveMenu';
@@ -33,6 +35,7 @@ import './saved-lists.css';
 import './list-strip.css';
 
 interface Props {
+  initialList?: string;
   saved: SavedItem[] | null;
   lists: PlaylistSummary[];
   onLists: (lists: PlaylistSummary[]) => void;
@@ -70,8 +73,8 @@ const ALL = 'all';
  * and the owner asked for that control to go. A whole list can become the now playing queue instead,
  * and then every song in it is a starting song (PLAYLIST-QUEUE-001).
  */
-export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
-  const [view, setView] = useState<string>(ALL);
+export function SavedView({ initialList, saved, lists, onLists, onPreview, onPlayAll, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
+  const [view, setView] = useState<string>(initialList ?? ALL);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -86,6 +89,14 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
     const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     chip.scrollIntoView?.({ inline: 'nearest', block: 'nearest', behavior: still ? 'auto' : 'smooth' });
   };
+  usePageBack(() => {
+    if (menuFor) setMenuFor(null);
+    else if (renaming) setRenaming(false);
+    else if (creating) setCreating(false);
+    else if (view !== ALL) setView(ALL);
+    else return false;
+    return true;
+  });
   const newId = useId();
   const renameId = useId();
 
@@ -179,11 +190,24 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
           .map((i) => ({ track: (String(i.track?.provider) === 'imported' ? i.track : byKey.get(i.key) ?? i.track) as Track | null, played: i.played, characteristics: (i as typeof i & { characteristics?: Characteristics }).characteristics }))
           .filter((r): r is { track: Track; played: boolean; characteristics: Characteristics | undefined } => Boolean(r.track));
 
+  const playable = rows.map(r => r.track).filter(t => t.kind !== 'radio-programme');
   return (
     <section className="card" aria-labelledby="saved-h">
       {/* SAVED-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
       <QueueTop headingId="saved-h" />
-      <h2 id="saved-h">Saved</h2>
+      <div className="queue__head">
+        <h2 id="saved-h">Saved</h2>
+        {playable.length > 0 && (
+          <div className="queue__actions">
+            <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+              label={albumOf ? 'Play album' : current ? 'Play ' + current.name : 'Play all saved songs'}
+              onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
+              <Glyph name="play" size={14} />
+            </ListPlayButton>
+            <ListDownloadButton tracks={playable} label={current?.name ?? 'all saved songs'} />
+          </div>
+        )}
+      </div>
 
       <div className="lists" role="group" aria-label="Your saved lists">
         {/* One row on a phone, swiped sideways for the lists that do not fit. The create field is
@@ -292,11 +316,6 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
           <p className="lists__state">
             {[ALBUM_KIND[albumOf.kind as AlbumSummary['kind']] ?? 'Album', albumOf.artist, albumOf.year].filter(Boolean).join(' · ')}
           </p>
-          {rows.length > 0 && (
-            <ListPlayButton tracks={rows.map((r) => r.track)} cacheOf={cacheOf} className="push push--default" label="Play album" onClick={() => (onPlayAll ? onPlayAll(rows.map((r) => r.track), current.id) : onPreview(rows[0]!.track, current.id))}>
-              <Glyph name="play" size={12} /> Play album
-            </ListPlayButton>
-          )}
           {onUseAsQueue && current.count > 0 && (
             queueListId === current.id ? (
               <span className="lists__inqueue">In your now playing queue</span>
@@ -406,16 +425,8 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
         </div>
       )}
 
-      {/*
-        PLAYLIST-ROOM-001 (owner, 2026-11-28): "ensure the playlist ui and ux is tall enough". An open list
-        used to put its Sound card and its availability card above the songs, which on a 412 x 839 phone
-        pushed the first song to y=694 — one row on screen. The songs come first now and both cards follow
-        them; they are still the open list's own cards, just no longer between the listener and the songs.
-      */}
       {saved == null ? (
-        <p className="state">
-          <span className="sdot sdot--busy" aria-hidden="true" /> Loading…
-        </p>
+        <MusicLoader />
       ) : rows.length === 0 ? (
         <p className="empty">{current ? 'Nothing in this list yet.' : 'Songs you like appear here.'}</p>
       ) : (
@@ -497,8 +508,6 @@ export function SavedView({ saved, lists, onLists, onPreview, onPlayAll, onRemov
             );
           })}
         </ul>
-        {/* PLAYLIST-ROOM-001: the list's context, under its songs. What is downloaded first, then its sound. */}
-        <ListDownloadBar tracks={rows.map((r) => r.track)} label={current ? current.name : 'All saved'} />
         </>
       )}
     </section>

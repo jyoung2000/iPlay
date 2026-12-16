@@ -1,0 +1,37 @@
+/* Only transforms animate. The idle waveform is also the reduced-motion frame. */
+.music-loader {
+  display: grid;
+  min-height: clamp(112px, 24vh, 240px);
+  place-items: center;
+  pointer-events: none;
+}
+.music-loader--boot { min-height: 94vh; }
+.music-loader > div {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  gap: 4px;
+  color: var(--accent, #3286ec);
+}
+.music-loader i {
+  width: 5px;
+  height: var(--peak, 16px);
+  border-radius: 6px;
+  background: linear-gradient(#56c5f4, currentColor 58%, #6661df);
+  animation: music-beat 1.12s cubic-bezier(.48, 0, .32, 1) infinite;
+  animation-delay: var(--delay, -1s);
+}
+.music-loader i:nth-child(2) { --peak: 30px; --delay: -.87s; }
+.music-loader i:nth-child(3) { --peak: 42px; --delay: -.74s; }
+.music-loader i:nth-child(4) { --peak: 26px; --delay: -.61s; }
+.music-loader i:nth-child(5) { --peak: 46px; --delay: -.48s; }
+.music-loader i:nth-child(6) { --peak: 32px; --delay: -.35s; }
+.music-loader i:nth-child(7) { --delay: -.22s; }
+@keyframes music-beat {
+  0%, 100% { transform: scaleY(.32); }
+  42% { transform: scaleY(1); }
+  72% { transform: scaleY(.54); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-loader i { animation: none; }
+}

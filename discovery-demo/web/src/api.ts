@@ -831,7 +831,7 @@ export const api = {
   pendingDiscoveries: () => call<{ jobs: string[] }>('/api/jobs/pending'),
   resumePendingDiscoveries: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/resume', { method: 'POST', body: json({}) }),
   pendingDiscovery: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/current'),
-  finishDiscoveryHandoff: () => call<{ ok: boolean }>('/api/jobs/pending/current', { method: 'DELETE' }),
+  finishDiscoveryHandoff: (job?: string) => call<{ ok: boolean }>('/api/jobs/pending/current', { method: 'DELETE', body: json({ job }) }),
   activeRecommend: (currentKey: string, signal?: AbortSignal) => call<{ job: string | null }>('/api/recommend/active', { method: 'POST', body: json({ current_key: currentKey }), signal }),
   similar: (track: Track) => call<{ job: string }>('/api/similar', { method: 'POST', body: json({ track }) }),
   /** NEXT-FAV-CUSTOM-001: Find my next favorite with chosen genres, artists, count, familiarity and era. */

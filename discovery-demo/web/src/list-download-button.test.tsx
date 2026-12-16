@@ -106,7 +106,7 @@ it('sits next to Clear list in the list header, not inside the availability card
  * `.queue__head > .push` takes `margin-left: auto` and forces the wrap. The two actions have to
  * travel as one group to actually sit next to each other.
  */
-it('groups the two actions in one right-aligned container so they stay adjacent', () => {
+it('groups the two actions in one left-aligned container so they stay adjacent', () => {
   const headers = appSource.match(/<div className="queue__head">[\s\S]{0,1600}?<\/div>\s*\)?\s*\}?/g) ?? [];
   const withClear = headers.filter((h) => /Clear now playing queue/.test(h));
   expect(withClear.length).toBeGreaterThan(0);
@@ -118,13 +118,15 @@ it('groups the two actions in one right-aligned container so they stay adjacent'
   }
 });
 
-it('right-aligns the action group as a non-shrinking row', () => {
+it('left-aligns the action group as a non-shrinking row', () => {
   const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'styles.css'), 'utf8');
   const at = css.indexOf('.queue__actions {');
   expect(at, '.queue__actions rule must exist').toBeGreaterThan(-1);
   const rule = css.slice(at, css.indexOf('}', at) + 1);
   expect(rule).toMatch(/display:\s*flex/);
-  expect(rule).toMatch(/margin-left:\s*auto/);
+  expect(rule).toMatch(/margin-left:\s*0/);
+  expect(rule).toMatch(/justify-content:\s*flex-start/);
+  expect(css).toMatch(/\.queue__head\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*flex-start/);
   expect(rule).toMatch(/flex-shrink:\s*0/);
   expect(rule).toMatch(/align-items:\s*center/);
 });

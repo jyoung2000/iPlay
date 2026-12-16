@@ -220,6 +220,17 @@ export class QueuePreloader {
   }
   /** Songs no source could supply within GIVE_UP_AFTER; the list drops these silently. */
   expiredKeys(): ReadonlySet<string> { return this.expired; }
+  /** A full cache or an evicted file is idle until a fresh instruction or capacity change. */
+  hasWork(): boolean {
+    if (this.stopped) return false;
+    for (const [key, e] of this.entries) {
+      if (!this.wantedKeys.has(key)) continue;
+      if (e.phase === 'preparing' || e.phase === 'downloading') return true;
+      if (!this.blocked && (e.phase === 'waiting' || e.phase === 'failed') && Number.isFinite(e.after)) return true;
+    }
+    return false;
+  }
+
   snapshot(): QueueCacheStatus {
     return this.snapshotFor([...this.entries.values()].map(e => e.track));
   }

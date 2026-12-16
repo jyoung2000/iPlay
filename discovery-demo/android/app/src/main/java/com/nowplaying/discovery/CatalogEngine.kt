@@ -162,6 +162,8 @@ class CatalogEngine(private val context: Context) {
     }
     clock?.dispose(); clock = null
     val old = web
+    holdDiscoveryWake(false)
+    if (claimed || old != null) MusicWork.engine(context, false, false)
     web = null
     // The only safe operation left on a dead WebView is destroy.
     if (!rendererGone) old?.stopLoading()
@@ -170,6 +172,11 @@ class CatalogEngine(private val context: Context) {
 
   /** What the catalogue page can ask for: guarded HTTP, native waits, and reporting its answers. */
   private inner class Bridge(private val view: WebView, private val clock: NativeClock) {
+    @JavascriptInterface
+    fun musicWork(finding: Boolean, preparing: Boolean) {
+      main.post { if (web === view && claimed) MusicWork.engine(context, finding, preparing) }
+    }
+
     @JavascriptInterface fun jobEvents(): Boolean = true
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
 
@@ -289,7 +296,10 @@ class CatalogEngine(private val context: Context) {
 
     /** FIND-OFFSCREEN-001: the service page says whether a handed-off discovery run is in flight. */
     @JavascriptInterface
-    fun discoveryWake(on: Boolean) = holdDiscoveryWake(on)
+    fun discoveryWake(on: Boolean) {
+      // The sync service already holds a bounded lock. Fall back only when it could not start.
+      main.post { if (web === view) holdDiscoveryWake(on && !MusicWork.active) }
+    }
 
     /** Sent by car-main once its engine and handlers are installed. */
     @JavascriptInterface

@@ -257,6 +257,11 @@ function createWindow() {
     }
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
   });
+  win.on('app-command', (_event, command) => {
+    if (command === 'browser-backward' && win && !win.isDestroyed()) {
+      void win.webContents.executeJavaScript('window.__jplayBack?.()').catch(() => {});
+    }
+  });
   win.on('closed', () => {
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
     win = null;

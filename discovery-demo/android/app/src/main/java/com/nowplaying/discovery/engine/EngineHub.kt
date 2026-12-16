@@ -174,6 +174,11 @@ object EngineHub {
     owedMood?.let { want -> if (cmd.has("mood_queue")) { if (cmd.optBoolean("mood_queue") == want) owedMood = null else cmd.remove("mood_queue") } }
   }
 
+  /** A paused player may not emit another event after the phone screen goes dark. */
+  fun visibilityChanged() = main.post {
+    player?.let { p -> nativeChanged(p, p.snapshotForPage()) }
+  }
+
   fun addObserver(listener: (String) -> Unit) = main.post {
     if (listener in observers) return@post
     observers += listener

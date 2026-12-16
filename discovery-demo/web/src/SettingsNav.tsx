@@ -1,3 +1,4 @@
+import { usePageBack } from './navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SIMILAR_PATHS } from './icons';
 import { collectSettings, navSections, revealSetting, searchSettings, type NavSection, type SettingEntry, type SettingsIcon } from './settings-index';
@@ -71,7 +72,19 @@ export function SettingsNav() {
   const asked = q.trim();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const results = useMemo<SettingEntry[]>(() => (asked ? searchSettings(collectSettings(root()), asked) : []), [asked, tick]);
-  const go = (e: SettingEntry) => revealSetting(e.el, e.focus, e.kind === 'section' ? 'start' : 'center');
+  const returnTo = useRef<number | null>(null);
+  usePageBack(() => {
+    if (returnTo.current !== null) {
+      window.scrollTo?.({ top: returnTo.current });
+      returnTo.current = null;
+    } else if (q) setQ('');
+    else return false;
+    return true;
+  });
+  const go = (e: SettingEntry) => {
+    returnTo.current = window.scrollY;
+    revealSetting(e.el, e.focus, e.kind === 'section' ? 'start' : 'center');
+  };
   const buttons = () => [...(list.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
 
   return (
@@ -142,7 +155,7 @@ export function SettingsNav() {
             <ul>
               {sections.map((s) => (
                 <li key={s.key}>
-                  <button type="button" className="snav__tile" aria-label={`Go to ${s.label}`} title={s.label} onClick={() => revealSetting(s.el, null, 'start')}>
+                  <button type="button" className="snav__tile" aria-label={`Go to ${s.label}`} title={s.label} onClick={() => { returnTo.current = window.scrollY; revealSetting(s.el, null, 'start'); }}>
                     <Icon name={s.icon} />
                     <span>{s.short}</span>
                   </button>

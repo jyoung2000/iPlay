@@ -1,3 +1,6 @@
+import { MusicLoader } from './MusicLoader';
+import { useAppBack } from './navigation';
+import type { SearchMemory } from './Search';
 import { listeningHistory } from './engine/listening-history';
 import { markPlay } from './engine/perf-marks';
 import { volumeStore } from './volume-store';
@@ -75,7 +78,7 @@ const AlbumView = lazy(() => import('./Albums').then(m => ({ default: m.AlbumVie
 const ArtistView = lazy(() => import('./Artists').then(m => ({ default: m.ArtistView })));
 const CustomDiscovery = lazy(() => import('./CustomDiscovery').then(m => ({ default: m.CustomDiscovery })));
 const MoodPanel = lazy(() => import('./MoodPanel').then(m => ({ default: m.MoodPanel })));
-const viewLoading = <div className="queue__loading" role="status">Loading…</div>;
+const viewLoading = <MusicLoader />;
 
 
 type Tab = 'discover' | 'radio' | 'saved' | 'profile' | 'settings';
@@ -157,7 +160,7 @@ function about(seconds: number): string {
 }
 
 export function App() {
-  const [tab, setTab] = useState<Tab>('discover');
+  const [tab, paintTab] = useState<Tab>('discover');
   const tabRef = useRef<Tab>('discover');
   tabRef.current = tab;
   // ALBUM-OPEN-001: an album open over the tab it was opened from; the tab's own view stays mounted
@@ -183,6 +186,27 @@ export function App() {
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     });
   };
+  const searchMemory = useRef<SearchMemory | null>(null);
+  const history = useRef<{ tab: Tab; pages: typeof pages; scroll: number; saved: string }[]>([]);
+  const setTab = (next: Tab) => {
+    if (next !== tab || pages.length) {
+      history.current.push({ tab, pages, scroll: window.scrollY, saved: visibleSavedList });
+      if (history.current.length > 24) history.current.shift();
+      setPages([]);
+      paintTab(next);
+      if (next === 'saved') setVisibleSavedList('all');
+      window.scrollTo?.({ top: 0 });
+    }
+  };
+  useAppBack(albumOpen ? closeAlbum : null, () => {
+    const last = history.current.pop();
+    if (!last) return false;
+    paintTab(last.tab);
+    setPages(last.pages);
+    setVisibleSavedList(last.saved);
+    requestAnimationFrame(() => window.scrollTo?.({ top: last.scroll }));
+    return true;
+  });
   const [seeds, setSeeds] = useState<Track[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [queueRestoring, setQueueRestoring] = useState(true);
@@ -517,6 +541,7 @@ export function App() {
           applyResult(s.result);
         } else if (s.result && s.done) applyResult(s.result);
         if (s.done) {
+          if (isNative()) void api.finishDiscoveryHandoff(id).catch(() => undefined);
           if (s.error) setRunErr(s.error);
           break;
         }
@@ -540,6 +565,14 @@ export function App() {
       try {
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         await settingWrites.current;
+        if (isNative()) {
+          const pending = await api.pendingDiscovery().catch(() => null);
+          if (pending?.job && !jobRef.current && !discoveryStarting.current) {
+            await follow(pending.job);
+            return;
+          }
+        }
+        if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         const { job: id, reason } = await api.openFill();
         if (id) {
           if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
@@ -2031,7 +2064,7 @@ export function App() {
             ] as const
           ).map(([id, label, g]) => (
             <li key={id}>
-              <button className={classNames('side__item', tab === id && 'is-on')} type="button" aria-label={label} aria-current={tab === id ? 'page' : undefined} onClick={() => { setPages([]); setTab(id); }}>
+              <button className={classNames('side__item', tab === id && 'is-on')} type="button" aria-label={label} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
                 {g === 'gear' ? <GearGlyph size={15} /> : <Glyph name={g} size={15} />}
                 <span>{label}</span>
                 {/* DOWNLOADS-IN-SETTINGS-001: the download list lives in Settings now; its running count shows here. */}
@@ -2111,6 +2144,7 @@ export function App() {
           <div className="tabpane" hidden={albumOpen}>
             <div ref={searchRef}>
               <Search
+                memory={searchMemory}
                 seeds={seeds}
                 onAdd={onAdd}
                 onPreview={playFromSearch}
@@ -2453,6 +2487,7 @@ export function App() {
             saved={saved}
             lists={lists}
             onLists={setLists}
+            initialList={visibleSavedList}
             onVisibleList={setVisibleSavedList}
             onPreview={playFromSaved}
             onPlayAll={playAllSaved}

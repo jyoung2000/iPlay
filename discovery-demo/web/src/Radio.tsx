@@ -1,3 +1,4 @@
+import { usePageBack } from './navigation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { STATION_LETTERS, STATION_NUMBERS, compareStations, stationMatchesInitial, stationMatchesQuery, MetadataPoller, BackgroundRetry, freshBroadcast, stationLocation, type RadioStation, type Broadcast } from './engine/radio';
 import { favouriteStations, saveFavouriteStations, matchSongBroadcast, radioDirectory, radioSession, stationMetadata, radioGeocode, shareRadioPlaces } from './engine/radio-client';
@@ -92,6 +93,17 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
   // RADIO-PLAYING-NOW-001 (owner, 2026-11-20): "search by artist name or song name the radio tab to find any station
   // playing that artist or song currently". The stations whose song on air names the search are listed first, and
   // only while it is still on air: a row whose live answer moves on to another song leaves the group.
+  usePageBack(() => {
+    if (menu) setMenu('');
+    else if (draft || query || playing) { setDraft(''); setQuery(''); setPlaying(null); }
+    else if (saved) setSaved(false);
+    else if (letter || numericMode) { setLetter(''); setNumericMode(false); }
+    else if (tag) setTag('');
+    else if (country) setCountry('');
+    else if (language) setLanguage('');
+    else return false;
+    return true;
+  });
   const [playing, setPlaying] = useState<{ query: string; rows: PlayingStation[]; done: boolean } | null>(null);
   // RADIO-PLAYING-NOW-002 (owner, 2026-11-21): the station being listened to is checked against the search with the
   // same song its player shows (stream title, feed or fingerprint), and stays in the group only while that song is on.
