@@ -13,6 +13,7 @@ import { MOOD, buildMood, moodFit, moodMatch, moodOrder, moodTags, type Mood, ty
 import { MOOD_MANUAL_KEY, applyMoodPatch, lockedMood, manualColours, moodState, readMoodManual, signalsWithManual, standingManual, type MoodManual } from './mood-manual';
 /** CAR-MOOD-001: the presses the car may send with a mood question. */
 const CAR_MOOD_KINDS = new Set(['like', 'dislike', 'similar', 'complete', 'skip']);
+import type { Track as QueueTrack } from '../api';
 import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
@@ -395,7 +396,10 @@ export class LocalApi {
   private currentJob: string | null = null;
   // Only the Android engine subscribes. Register here, before the UI can disappear between
   // pressing Find and receiving the job id. A replacement job owns the lifetime from then on.
-  onDiscoveryChange?: (running: boolean) => void;
+  onDiscoveryChange?: (running: boolean, cancelled?: boolean) => void;
+  onQueueCommit?: (tracks: QueueTrack[]) => void;
+  unavailableForPreload?: (key: string) => boolean;
+  private clearedForRefill = new Set<string>();
   private handoffWrite: Promise<unknown> = Promise.resolve();
 
   private beginDiscovery(job: Job, handoff = false): void {
@@ -409,7 +413,7 @@ export class LocalApi {
     if (job.done) return;
     job.done = true;
     job.phase = job.error ? (job.error === 'cancelled' ? 'cancelled' : 'failed') : 'done';
-    if (this.currentJob === job.id) this.onDiscoveryChange?.(false);
+    if (this.currentJob === job.id) this.onDiscoveryChange?.(false, job.token.cancelled);
   }
   /**
    * QUEUE-CLEAR-REFILL-001: the songs in the queue when it was last cleared, and, per refill job, the ones it must not
@@ -425,7 +429,11 @@ export class LocalApi {
    * cancel check could otherwise land after a Clear had dropped the queue and put the cleared songs back.
    */
   private async putFor(job: Job, key: 'last_result' | 'last_pool', value: Dict): Promise<boolean> {
-    return this.store.update<Dict>(key, () => (job.token.cancelled ? undefined : value));
+    const written = await this.store.update<Dict>(key, () => (job.token.cancelled ? undefined : value));
+    if (written && key === 'last_result' && !job.token.cancelled) {
+      this.onQueueCommit?.(((value['items'] ?? []) as { track: QueueTrack }[]).map(row => row.track));
+    }
+    return written;
   }
   /** A song the refill job `job` may offer: anything except a song just cleared. */
   private notCleared(job: string): (t: Dict) => boolean {
@@ -671,7 +679,16 @@ export class LocalApi {
         return await reset;
       }
       if (m === 'POST' && path === '/api/reset/taste') return this.resetTaste();
-      if (m === 'POST' && path === '/api/queue/clear') return await this.clearQueue();
+      if (m === 'POST' && path === '/api/queue/clear') {
+        const cleared = await this.clearQueue();
+        // The Android activity can disappear before it receives the clear acknowledgement.
+        // The service must own both halves of a refresh, even if its caller disconnects.
+        if (!this.onDiscoveryChange || body?.['refill'] !== true) return cleared;
+        await this.settingsWrite;
+        await this.syncNetwork();
+        const refill = this.recommend({ trigger: 'refill' });
+        return ok({ ok: true, refill: refill.body });
+      }
       if (m === 'POST' && path === '/api/queue/playlist') return await this.queueFromPlaylist(String(body?.['id'] ?? ''));
       if (m === 'POST' && path === '/api/queue/restore') return await this.restoreQueue();
       if (m === 'POST' && path === '/api/queue/add') return await this.queueAdd(body ?? {});
@@ -1737,6 +1754,8 @@ export class LocalApi {
   /** The songs discovered for the current queue, and everything a re-rank would compare against. */
   private dropDiscoveries(): void {
     this.store.drop('last_result');
+    this.clearedForRefill.clear();
+    this.onQueueCommit?.([]);
     this.pool = null;
     this.store.drop('last_pool');
     this.store.drop('discovery_events');
@@ -2007,9 +2026,11 @@ export class LocalApi {
       if (this.currentJob && !this.jobs.get(this.currentJob)?.done) return ok({ job: null, reason: 'A discovery run is already going.' });
       const job = new Job(newId());
       this.beginDiscovery(job, true);
+      if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
       // No setup required: when there are no plays, stars or starting songs yet, draw the first queue from
       // the public catalog. As soon as the listener plays something, subsequent opens use their own history.
-      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings));
+      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings))
+        .finally(() => this.refillAvoid.delete(job.id));
       return ok({ job: job.id });
     }
     // QUEUE-CLEAR-REFILL-001 (owner, 2026-12-08): "when the user presses the clear queue button it should
@@ -2032,6 +2053,7 @@ export class LocalApi {
       if (running && !running.done) running.token.cancel('the queue was cleared and is being filled again');
       const job = new Job(newId());
       this.beginDiscovery(job, true);
+      this.clearedForRefill = this.lastCleared;
       this.refillAvoid.set(job.id, this.lastCleared);
       this.lastCleared = new Set();
       void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)))
@@ -2832,7 +2854,7 @@ export class LocalApi {
         const fresh = this.notCleared(job.id);
         const refused = this.refusedTest();
         const ready = tracks.filter((raw) => {
-          if (!fresh(raw as unknown as Dict)) return false;
+          if (!fresh(raw as unknown as Dict) || this.unavailableForPreload?.(raw.key)) return false;
           // X-REMOVED-001: a chart pick the listener X'd or removed never comes back.
           if (refused(raw as unknown as Dict)) return false;
           const playback = playbackFor(raw as unknown as Dict);
@@ -3027,7 +3049,7 @@ export class LocalApi {
     const seen = new Set<string>();
     for (const x of items) {
       const key = String(x?.track?.['key'] ?? '');
-      if (!key || seen.has(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
+      if (!key || seen.has(key) || this.unavailableForPreload?.(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
       const playback = x.playback ?? playbackFor(x.track);
       if (!playback.preview && !playback.embed?.url) continue;
       seen.add(key);

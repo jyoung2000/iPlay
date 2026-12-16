@@ -1,3 +1,4 @@
+import { phoneTimer } from './native-http';
 import type { Track } from '../api';
 import { cacheStateOf, preloadPlan, type CardCache, type PreloadSetting } from './queue-controls';
 import type { LocalStatus } from './local-audio';
@@ -117,9 +118,9 @@ export const LOOK_BUDGET_MS = 800;
 export class QueuePreloader {
   private entries = new Map<string, Entry>();
   private listeners = new Set<() => void>();
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: (() => void) | undefined;
   private timerAt = Infinity;
-  private beat: ReturnType<typeof setInterval> | undefined;
+  private beat: (() => void) | undefined;
   private capacityAfter = 0;
   private checkingCapacity = false;
   private stopped = false;
@@ -130,6 +131,8 @@ export class QueuePreloader {
   private preload: PreloadSetting = { target: 'count', count: 100 };
   private wantedKeys = new Set<string>();
   private automaticKeys = new Set<string>();
+  private background: readonly Track[] = [];
+  private lastList: readonly Track[] = [];
   /** Songs given up on after GIVE_UP_AFTER, so the list can quietly stop showing them. */
   private expired: Set<string>;
   /** One-shot requests survive automatic queue updates, but stop overriding count once ready. */
@@ -162,11 +165,12 @@ export class QueuePreloader {
     const work = !this.stopped && [...this.entries].some(([key, e]) =>
       this.wantedKeys.has(key) && e.phase !== 'ready' && e.phase !== 'expired');
     if (work && this.beat === undefined) {
-      this.beat = setInterval(() => this.maintain(), MAINTENANCE_INTERVAL);
-      // Unref'd where supported so the beat never holds a test or CLI process open.
-      (this.beat as unknown as { unref?: () => void }).unref?.();
+      this.beat = phoneTimer(() => {
+        this.beat = undefined;
+        this.maintain();
+      }, MAINTENANCE_INTERVAL);
     } else if (!work && this.beat !== undefined) {
-      clearInterval(this.beat);
+      this.beat?.();
       this.beat = undefined;
     }
   }
@@ -286,7 +290,20 @@ export class QueuePreloader {
     void this.configure().catch(() => undefined);
     this.schedule(); this.emit();
   }
+  /** Retain the committed Discover order when the app is closed. A car context, an
+   * unmount cleanup or an empty first paint must not cancel these transfers. */
+  backgroundQueue(tracks: readonly Track[]): void {
+    this.background = tracks;
+    this.mergeLists();
+  }
+
   update(tracks: readonly Track[]): void {
+    this.lastList = tracks;
+    this.mergeLists();
+  }
+
+  private mergeLists(): void {
+    const tracks = this.background.length ? [...this.background, ...this.lastList] : this.lastList;
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
     for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.resolvedUrls.get(track.key) ?? this.backend.known?.(track) ?? undefined, phase: this.expired.has(track.key) ? 'expired' : 'waiting', attempts: 0, after: 0 });
@@ -350,8 +367,45 @@ export class QueuePreloader {
       givenUp: e?.phase === 'failed' || e?.phase === 'expired',
     };
   }
+  /** Keep alternate-source retries while filling the holes they leave from later rows.
+   * A space limit or a first transient failure is not evidence of a missing recording. */
+  unavailable(key: string): boolean {
+    if (this.expired.has(key)) return true;
+    const e = this.entries.get(key);
+    return !!e && e.attempts >= 2 && e.phase === 'failed' && Number.isFinite(e.after);
+  }
+
   private recomputeTarget(): void {
-    this.wantedKeys = new Set([...preloadPlan([...this.automaticKeys], this.preload), ...this.manualKeys]);
+    const order = [...this.automaticKeys];
+    const wanted = preloadPlan(order, this.preload);
+    let holes = 0;
+    for (const key of wanted) if (this.unavailable(key)) holes++;
+    for (let i = wanted.length; holes && i < order.length; i++) {
+      const key = order[i]!;
+      wanted.push(key);
+      if (!this.unavailable(key)) holes--;
+    }
+    this.wantedKeys = new Set([...wanted, ...this.manualKeys]);
+  }
+
+  /** Only discover additional candidates after the existing ones have had a chance.
+   * Do not spend data to work around an explicit lower limit or a full cache. */
+  needsMoreCandidates(tracks: readonly Track[], minimum: number): boolean {
+    if (this.stopped || this.blocked || !tracks.length ||
+        (this.preload.target === 'count' && this.preload.count < minimum)) return false;
+    const seen = new Set<string>();
+    let ready = 0;
+    for (const t of tracks) {
+      if (seen.has(t.key) || this.unavailable(t.key)) continue;
+      seen.add(t.key);
+      if (seen.size >= minimum) return false;
+      if (this.isReady(t)) ready++;
+      else {
+        const e = this.entries.get(t.key);
+        if (!e || e.phase === 'waiting' || e.phase === 'preparing' || e.phase === 'downloading') return false;
+      }
+    }
+    return ready > 0 || !seen.size;
   }
   /**
    * Failed songs try again. YT-COOKIES-001: with `signIn` (a YouTube sign-in was saved or removed), songs that YouTube
@@ -393,9 +447,9 @@ export class QueuePreloader {
   private schedule(delay = 0): void {
     const at = Date.now() + delay;
     if (this.stopped || (this.timer !== undefined && this.timerAt <= at)) return;
-    clearTimeout(this.timer);
+    this.timer?.();
     this.timerAt = at;
-    this.timer = setTimeout(() => { this.timer = undefined; this.timerAt = Infinity; this.pump(); }, delay);
+    this.timer = phoneTimer(() => { this.timer = undefined; this.timerAt = Infinity; this.pump(); }, delay);
   }
   private fail(e: Entry, error: string | null): void {
     e.phase = 'failed';
@@ -516,7 +570,7 @@ export class QueuePreloader {
   }
   private async prepare(e: Entry): Promise<void> {
     const live = () => !this.stopped && this.entries.get(e.track.key) === e;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: (() => void) | undefined;
     try {
       const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
       const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
@@ -526,7 +580,7 @@ export class QueuePreloader {
         : this.backend.resolve(e.track, e.attempts > 1, e.dead);
       // Even with just one slot a hung provider must eventually release it for the next row.
       const resolved = await Promise.race([match, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Song lookup timed out')), MATCH_TIMEOUT_MS);
+        timer = phoneTimer(() => reject(new Error('Song lookup timed out')), MATCH_TIMEOUT_MS);
       })]);
       if (!live()) return;
       if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
@@ -536,7 +590,7 @@ export class QueuePreloader {
     } catch (error) {
       if (live()) this.fail(e, error instanceof Error ? error.message : String(error));
     } finally {
-      clearTimeout(timer);
+      timer?.();
       e.resolvingUntil = undefined;
       this.schedule();
     }
@@ -588,8 +642,8 @@ export class QueuePreloader {
     }
   }
   dispose(): void {
-    this.stopped = true; this.unsubscribe(); clearTimeout(this.timer);
-    clearInterval(this.beat); this.beat = undefined;
+    this.stopped = true; this.unsubscribe(); this.timer?.();
+    this.beat?.(); this.beat = undefined;
     this.listeners.clear();
   }
 }

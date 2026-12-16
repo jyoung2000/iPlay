@@ -11,6 +11,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -25,6 +26,7 @@ internal object MusicWork {
   private var finding = false
   private var preparing = false
   private var requested = false
+  private var restoring = false
   private var denied = false
   var service: MusicWorkService? = null
   val active get() = requested
@@ -37,6 +39,7 @@ internal object MusicWork {
   }
 
   fun engine(context: Context, search: Boolean, queue: Boolean) {
+    if (search || queue) restoring = false
     finding = search
     preparing = queue
     reconcile(context)
@@ -55,14 +58,25 @@ internal object MusicWork {
     reconcile(context)
   }
 
+  // Reconnect the catalogue after Android reclaims the process. Give the database time
+  // to open, then drain normally if there is no remaining queue.
+  fun restore() {
+    requested = true
+    restoring = true
+    main.removeCallbacks(drain)
+    main.postDelayed(drain, 60_000L)
+  }
+
   private val drain = Runnable {
     if (!busy) {
+      restoring = false
       requested = false
       service?.stopSelf()
     }
   }
 
   private fun reconcile(context: Context?) {
+    if (restoring && !busy) return
     main.removeCallbacks(drain)
     if (!busy) {
       denied = false
@@ -72,7 +86,9 @@ internal object MusicWork {
     } else if (context != null && !denied) {
       requested = true
       try {
-        context.startForegroundService(Intent(context, MusicWorkService::class.java))
+        context.startForegroundService(Intent(context, MusicWorkService::class.java)
+          .putExtra("queue", finding || preparing)
+          .putExtra("started", SystemClock.elapsedRealtime()))
       } catch (e: RuntimeException) {
         // Android may refuse a new foreground start after the activity is already hidden.
         failed(e)
@@ -82,6 +98,7 @@ internal object MusicWork {
 
   fun failed(error: RuntimeException? = null) {
     Log.w("MusicWork", "Background execution limited", error)
+    restoring = false
     requested = false
     denied = true
   }
@@ -106,18 +123,25 @@ class MusicWorkService : Service() {
       )
       startForeground(ID, notification(MusicWork.label))
       MusicWork.service = this
+      val now = SystemClock.elapsedRealtime()
+      val remaining = LIMIT - (now - (intent?.getLongExtra("started", now) ?: now)).coerceAtLeast(0)
+      if (remaining <= 0) { expire(); return START_NOT_STICKY }
+      if (!MusicWork.active && flags and START_FLAG_REDELIVERY != 0 && intent?.getBooleanExtra("queue", false) == true) {
+        MusicWork.restore()
+      }
       if (!MusicWork.active) { stopSelf(startId); return START_NOT_STICKY }
       if (controller == null) {
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         lock = getSystemService(PowerManager::class.java)
-          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jPlay:MusicWork").apply { acquire(LIMIT) }
-        main.postDelayed(timeout, LIMIT)
+          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jPlay:MusicWork").apply { acquire(remaining) }
+        main.postDelayed(timeout, remaining)
       }
     } catch (e: RuntimeException) {
       MusicWork.failed(e)
       stopSelf(startId)
+      return START_NOT_STICKY
     }
-    return START_NOT_STICKY
+    return if (intent?.getBooleanExtra("queue", false) == true) START_REDELIVER_INTENT else START_NOT_STICKY
   }
 
   private fun notification(label: String): Notification {

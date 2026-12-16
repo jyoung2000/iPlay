@@ -1,3 +1,5 @@
+import { BackgroundFill } from './engine/background-fill';
+import { START_QUEUE_TARGET } from './engine/local-api';
 /**
  * CAR-CATALOG-SERVICE-001: the entry of car.html, the page the Android service's own catalogue
  * engine runs (never shown, no React, no audio). It answers the car's catalogue searches and Identify
@@ -119,31 +121,19 @@ async function startService(n: FullBridge): Promise<void> {
     const queue = localQueueAudio();
     bootMark('queue');
     if (!queue) throw new Error('The service page must own the queue cache.');
-    let finding = false;
-    let preparing = false;
-    let hidden = false;
-    let discoverQueue = false;
-    const reportWork = () => n.musicWork?.(finding, preparing);
-    queue.subscribe(() => {
-      const active = queue.hasWork();
-      if (active === preparing) return;
-      preparing = active;
-      reportWork();
-    });
-    local.onDiscoveryChange = (running) => {
-      finding = running;
-      reportWork();
-      if (!running && hidden) {
-        // A paused or empty player may never emit another state. Feed the normal preload policy
-        // the committed list in queue order. Preserve manual downloads and other playback contexts.
-        void api.last().then(r => {
-          if (!hidden || finding || !r?.items?.length) return;
-          const tracks = r.items.map(x => x.track);
-          queueGrew(tracks);
-          if (discoverQueue) queue.update(tracks);
-        }).catch(() => undefined);
-      }
-    };
+    // The service can be recreated without a UI. Apply the listener's own limits before
+    // handing it any tracks, including a smaller count or cache chosen on the phone.
+    const limits = await api.settings().catch(() => null);
+    if (limits) {
+      await queue.limits({ parallel: limits.dl_parallel || 2, preload: {
+        target: limits.preload_target ?? 'count', count: limits.preload_count ?? START_QUEUE_TARGET,
+      } }).catch(() => undefined);
+      await queue.protect(limits.cache_gb ?? 2).catch(() => undefined);
+    }
+    const fill = new BackgroundFill(queue, START_QUEUE_TARGET, () => api.openFill(),
+      (finding, preparing) => n.musicWork?.(finding, preparing));
+    local.unavailableForPreload = key => queue.unavailable(key);
+    local.onDiscoveryChange = (running, cancelled) => fill.discovery(running, cancelled);
     const catalog = catalogFor((t) => queue.isReady(t));
     // Car-found songs first, then the saved queue and playlists by their original Tracks.
     const library = savedLibrary(n);
@@ -168,6 +158,7 @@ async function startService(n: FullBridge): Promise<void> {
     });
     const contexts = new ChainedContexts([catalog, savedContexts]);
     const cars = new CarSources({ contexts, queue, emit: pushSourceUpdates });
+    if (limits) cars.setGb(limits.cache_gb ?? 2);
     const actor = new ServiceActor({ local, queue, cars, reply: (id, json) => n.apiReply(id, json) });
     const w = window as unknown as ServiceWindow;
     w.__awServiceApi = (json) => {
@@ -181,7 +172,15 @@ async function startService(n: FullBridge): Promise<void> {
     // them; before, nothing fetched them and the car's Next at the end of the queue had nothing playable to move to.
     const queueGrew = (tracks: Track[]) => { if (savedContexts.appendQueue(tracks)) cars.refresh(); };
     // The saved Discover queue already holds every earlier top-up (the page may not have sent them): fetch those too.
-    void api.last().then((r) => { if (r?.items?.length) queueGrew(r.items.map((x) => x.track)); }).catch(() => undefined);
+    let committed = false;
+    local.onQueueCommit = tracks => {
+      committed = true;
+      fill.commit(tracks);
+      if (tracks.length) queueGrew(tracks);
+    };
+    void api.last().then((r) => {
+      if (!committed && r?.items?.length) local.onQueueCommit?.(r.items.map(x => x.track));
+    }).catch(() => undefined);
     // QUEUE-HEARD-001: with the phone app closed, songs the engine finishes are recorded and the Discover queue is
     // topped up here, as the phone page does when it is open.
     const listening = new ServiceListening({
@@ -207,9 +206,7 @@ async function startService(n: FullBridge): Promise<void> {
     w.__awServiceState = (json) => {
       try {
         const state = JSON.parse(json);
-        hidden = state.pageLive === false;
-        const id = String(state.mediaId ?? '');
-        discoverQueue = !id.includes('/') && !id.startsWith('radio:');
+        fill.visibility(state.pageLive === false);
       } catch { return; }
       cars.onState(json);
       listening.onState(json);

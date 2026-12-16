@@ -1,3 +1,4 @@
+import { nativeHttpPort, phoneTimer } from './native-http';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LOOK_BUDGET_MS, QueuePreloader } from './queue-preload';
 import { youtubeAgeRefusal } from './source-failure';
@@ -923,5 +924,79 @@ it('keeps a manual download active across a hidden queue refresh and drains when
   r.finish('url:t0');
   await tick();
   expect(r.loader.hasWork()).toBe(false);
+  r.loader.dispose();
+});
+
+it('finishes 100 files with the screen timers frozen, a dismissed UI and a different playback context', async () => {
+  const scheduled = new Map<number, number>();
+  const bridge = {
+    request: vi.fn(), version: () => 'test',
+    delay(id: number, ms: number) { scheduled.set(id, ms); return true; },
+    cancelDelay(id: number) { scheduled.delete(id); },
+  };
+  vi.stubGlobal('window', { AirwaveNative: bridge });
+  nativeHttpPort();
+  const r = rig();
+  const fire = async (delay: number) => {
+    const match = [...scheduled].find(([, ms]) => ms === delay);
+    expect(match).toBeDefined();
+    scheduled.delete(match![0]);
+    window.__awDelay!(match![0]);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const drain = async () => {
+    for (let i = 0; i < 20 && [...scheduled.values()].includes(0); i++) await fire(0);
+  };
+  try {
+    r.loader.update(tracks(100));
+    await drain();
+    for (let i = 0; i < 100; i++) {
+      if (i === 36) {
+        r.loader.backgroundQueue(tracks(100));
+        r.loader.update([]);
+        r.loader.update([{ key: 'other', title: 'Other' } as Track]);
+      }
+      expect(r.started[i]).toBe('url:t' + i);
+      r.finish('url:t' + i);
+      await drain();
+    }
+    expect(r.loader.snapshotFor(tracks(100))).toMatchObject({ ready: 100, total: 100, active: 0 });
+    expect(r.loader.hasWork()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const fn = vi.fn();
+    const cancel = phoneTimer(fn, 300_000);
+    await fire(120_000);
+    await fire(120_000);
+    expect([...scheduled.values()]).toContain(60_000);
+    cancel();
+    expect(scheduled.size).toBe(0);
+    expect(fn).not.toHaveBeenCalled();
+  } finally {
+    r.loader.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('does not let expired rows consume slots and detects a 36 of 100 queue with failed sources', async () => {
+  const missing = new Set(tracks(100).slice(36).map(t => t.key));
+  const r = rig(undefined, missing);
+  for (let i = 0; i < 36; i++) r.states.set('url:t' + i, 'ready');
+  r.loader.update(tracks(100));
+  // Two slots admit the 36 previously cached files over several pump turns.
+  await vi.advanceTimersByTimeAsync(100);
+  expect(r.loader.snapshot().ready).toBe(36);
+  expect(r.loader.needsMoreCandidates(tracks(100), 100)).toBe(true);
+  await r.loader.limits({ preload: { target: 'count', count: 36 } });
+  expect(r.loader.needsMoreCandidates(tracks(100), 100)).toBe(false);
+  await r.loader.limits({ preload: { target: 'count', count: 100 } });
+  r.loader.update(tracks(164));
+  await tick();
+  for (let i = 100; i < 164; i++) {
+    expect(r.started[i - 100]).toBe('url:t' + i);
+    r.finish('url:t' + i);
+    await tick();
+  }
+  expect(r.loader.snapshot().ready).toBe(100);
+  expect(r.loader.needsMoreCandidates(tracks(164), 100)).toBe(false);
   r.loader.dispose();
 });

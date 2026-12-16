@@ -1,3 +1,11 @@
+# jPlay 0.20.102 for Android and Windows
+
+- Refresh the queue, then switch apps, lock the phone or dismiss jPlay from Recents: the catalogue service keeps finding and downloading songs until 100 are ready on the device. Songs whose sources fail twice no longer hold a place; later songs are prepared instead, and jPlay asks for more candidates when the list runs short. Your preload count, parallel download and storage settings still apply.
+- Download retries, timeouts and progress checks now run on Android's own clock, so a hidden screen does not pause them. If Android stops the service during a fill, it resumes with the saved queue and the original 45-minute budget.
+- Returning to jPlay shows songs found while you were away. A queue you cleared or a newer search is never overwritten.
+- Saved: your list bubbles sit under the Saved heading, above the Play and download controls.
+- Android version code 165 uses the same signing certificate as 0.20.101. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. This prerelease contains Android builds only; Windows builds were made locally.
+
 # jPlay 0.20.101 for Android and Windows
 
 - Start **Find new music** or a download, then lock your phone, switch apps or dismiss jPlay from Recents. Android keeps active work in a foreground service even with playback paused. Reopening jPlay follows the original search. The preload queue respects your cache, network and preload settings.

@@ -723,7 +723,7 @@ export function App() {
   const clearList = () => {
     jobRef.current = null;
     api.clearQueue().then(
-      () => {
+      (cleared) => {
         setSeeds([]);
         setQueueList(null);
         setCanRestore(false);
@@ -736,7 +736,7 @@ export function App() {
         void (async () => {
           try {
             await settingWrites.current;
-            const { job: id, reason } = await api.refill();
+            const { job: id, reason } = cleared.refill ?? await api.refill();
             if (id) {
               if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
               await follow(id);
@@ -1942,6 +1942,18 @@ export function App() {
   useEffect(() => {
     const onShow = () => {
       if (document.visibilityState !== 'visible') return;
+      // A background replacement batch can finish without an activity polling its job.
+      // Only adopt a newer superset. Never resurrect a cleared queue or overwrite a new search.
+      if (isNative()) {
+        const before = queueKeysRef.current;
+        const current = jobRef.current;
+        void api.last().then(r => {
+          if (!r?.items?.length || r.items.length <= before.length || before !== queueKeysRef.current ||
+              current !== jobRef.current || !before.length) return;
+          const after = new Set(r.items.map(x => x.track.key));
+          if (before.every(key => after.has(key))) applyResult(r);
+        }).catch(() => undefined);
+      }
       // SESSION-RESET-001: back after more than four minutes stopped is a new session.
       if (beginFreshSession(localStorage, Date.now())) {
         setPlays({});

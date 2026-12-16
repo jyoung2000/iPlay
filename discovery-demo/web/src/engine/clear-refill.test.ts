@@ -291,3 +291,31 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     expect((store.get('last_result') as { items: unknown[] }).items).toHaveLength(1);
   });
 });
+
+it('starts the refill inside the service before the UI can acknowledge a clear', async () => {
+  const { api, store } = await listener();
+  const runs = recordBatches(api, store);
+  const busy: boolean[] = [];
+  api.onDiscoveryChange = active => busy.push(active);
+  const cleared = await api.handle('POST', '/api/queue/clear', { refill: true });
+  const id = (cleared.body as { refill: { job: string } }).refill.job;
+  expect(id).toBeTruthy();
+  expect(await api.handle('GET', '/api/jobs/pending/current')).toMatchObject({ body: { job: id } });
+  await done(api, id);
+  expect(queueLength(store)).toBeGreaterThanOrEqual(100);
+  expect(runs[0]?.lane).toBe('interactive');
+  expect(busy).toEqual([true, false]);
+});
+
+it('counts only usable candidates when 64 out of the original 100 have exhausted their sources', async () => {
+  const { api, store } = await listener();
+  await store.put('last_result', { items: Array.from({ length: 100 }, (_, i) => item(i)) });
+  const broken = new Set(Array.from({ length: 64 }, (_, i) => 'dz:' + i));
+  api.unavailableForPreload = key => broken.has(key);
+  recordBatches(api, store);
+  const start = await api.handle('POST', '/api/recommend', { trigger: 'open' });
+  const id = (start.body as { job: string }).job;
+  expect(id).toBeTruthy();
+  await done(api, id);
+  expect(queueLength(store) - broken.size).toBeGreaterThanOrEqual(100);
+});

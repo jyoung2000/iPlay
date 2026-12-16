@@ -197,16 +197,6 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       <QueueTop headingId="saved-h" />
       <div className="queue__head">
         <h2 id="saved-h">Saved</h2>
-        {playable.length > 0 && (
-          <div className="queue__actions">
-            <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
-              label={albumOf ? 'Play album' : current ? 'Play ' + current.name : 'Play all saved songs'}
-              onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
-              <Glyph name="play" size={14} />
-            </ListPlayButton>
-            <ListDownloadButton tracks={playable} label={current?.name ?? 'all saved songs'} />
-          </div>
-        )}
       </div>
 
       <div className="lists" role="group" aria-label="Your saved lists">
@@ -267,6 +257,17 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {playable.length > 0 && (
+        <div className="queue__actions">
+          <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+            label={albumOf ? 'Play album' : current ? 'Play ' + current.name : 'Play all saved songs'}
+            onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
+            <Glyph name="play" size={14} />
+          </ListPlayButton>
+          <ListDownloadButton tracks={playable} label={current?.name ?? 'all saved songs'} />
         </div>
       )}
 

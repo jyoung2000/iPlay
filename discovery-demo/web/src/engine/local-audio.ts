@@ -1,3 +1,4 @@
+import { phoneTimer } from './native-http';
 /**
  * Full songs the decks can play.
  *
@@ -69,7 +70,7 @@ export class LocalLibrary {
   /** Source link to Blob URL, oldest first (a Map keeps insertion order), capped at BLOB_CACHE. */
   private readonly blobs = new Map<string, string>();
   private readonly blobbing = new Set<string>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timer: (() => void) | null = null;
 
   constructor(private readonly api: LocalApi = shellApi, private readonly memo: ReadyMemo = readyMemo) {}
 
@@ -166,7 +167,7 @@ export class LocalLibrary {
     const needsPoll = [...this.entries.values()].some(e => e.status === 'running' ||
       (this.listeners.size > 0 && (e.status === 'ready' || e.status === 'unknown')));
     if (!needsPoll) return;
-    this.timer = setTimeout(() => {
+    this.timer = phoneTimer(() => {
       this.timer = null;
       this.polling = true;
       void this.poll().finally(() => { this.polling = false; this.schedule(); });

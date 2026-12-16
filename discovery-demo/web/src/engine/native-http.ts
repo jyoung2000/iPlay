@@ -63,16 +63,25 @@ function nativeTimer(ms: number, fire: () => void): () => void {
 }
 
 /**
- * A pause that still ends while the page is hidden (CAR-SIMILAR-001 polls a job from the car with the
- * phone's screen off): the phone's clock when the bridge has one, else a DOM timer.
+ * A cancellable alarm for the catalogue engine. Chromium can freeze document timers when
+ * the activity is hidden. Long retry delays are split to stay within the native clock limit.
  */
+export function phoneTimer(fire: () => void, ms: number): () => void {
+  if (typeof window !== 'undefined' && hasClock() && window.__awDelay) {
+    try {
+      if (ms <= MAX_NATIVE_DELAY_MS) return nativeTimer(ms, fire);
+      let cancel = nativeTimer(MAX_NATIVE_DELAY_MS, () => {
+        cancel = phoneTimer(fire, ms - MAX_NATIVE_DELAY_MS);
+      });
+      return () => cancel();
+    } catch { /* No native slot available. Keep the ordinary timer as a fallback. */ }
+  }
+  const timer = setTimeout(fire, ms);
+  return () => clearTimeout(timer);
+}
+
 export function phoneWait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof window !== 'undefined' && hasClock() && window.__awDelay) {
-      try { nativeTimer(ms, resolve); return; } catch { /* fall back to the DOM timer */ }
-    }
-    setTimeout(resolve, ms);
-  });
+  return new Promise(resolve => { phoneTimer(resolve, ms); });
 }
 
 export function nativeHttpPort(): HttpPort {
