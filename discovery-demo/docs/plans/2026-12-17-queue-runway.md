@@ -1,5 +1,11 @@
 # jPlay 0.20.104 — queue runway and the car's pick in place
 
+## 0.20.105 local follow-up — two gaps in the shipped 0.20.104-rc.1
+
+- `App.tsx` still prepended `visibleSeeds` **outside** `preloadOrder`. When 100 starting songs were heard, they occupied all 100 download slots before the fresh Discover rows. It now passes seeds and Discover rows into one `preloadOrder`; `runway.test.ts` covers 100 heard seeds followed by 25 fresh songs.
+- `BackgroundFill` stopped trying after four no-growth rounds, forever until the queue was cleared. Failed searches now back off at 3/15/30/60 seconds and then every five minutes while the service's own work budget permits. A commit with new song keys resets the short cadence; unchanged scoring phases do not. `background-fill.test.ts` was red against the old cap and is green with the fix.
+- **0.20.104-rc.1 does not include either follow-up.** The owner approved a new branch and 0.20.105 Android prerelease, with Windows builds local. Verified: tsc; vitest 4340 passing with one 5-second load timeout passing alone (4/4); 713 Android JVM tests; 144 Windows node tests; Vite build; two signed APKs (vc168, same cert as vc167, identical 69-file web bundle in both) and Windows setup/portable (identical web bundle). Installed universal APK on emulator-5594: `versionName=0.20.105`, loaded queue UI; selected a queue song and native playback position advanced 5,576→12,784 ms with no error, then paused.
+
 ## Report
 
 1. "Improve and ensure the findings and recommendations load frequently and has a system or math to ensure the user

@@ -46,6 +46,15 @@ describe('the preload order follows the listener', () => {
     const out = preloadOrder(rows, (x) => x.key, { currentKey: 'c', heard: new Set(['a', 'b', 'c']) });
     expect(out.map((x) => x.key)).toEqual(['c', 'd', 'e', 'a', 'b']);
   });
+  it('a hundred heard starting songs do not occupy the preload window ahead of fresh top-up rows', () => {
+    const seeds = Array.from({ length: 100 }, (_, i) => t(`seed-${i}`));
+    const fresh = Array.from({ length: 25 }, (_, i) => t(`fresh-${i}`));
+    const heard = new Set(seeds.map((x) => x.key));
+    // This is the UI's input: starting songs first, then the queue in play order. Order the WHOLE input once.
+    const ordered = preloadOrder([...seeds, ...fresh], (x) => x.key, { currentKey: 'seed-99', heard });
+    expect(ordered.slice(0, 26).map((x) => x.key)).toEqual(['seed-99', ...fresh.map((x) => x.key)]);
+    expect(ordered.slice(0, 100).filter((x) => x.key.startsWith('fresh-'))).toHaveLength(25);
+  });
   it('drops duplicate keys and keeps the order given when nothing is heard', () => {
     const out = preloadOrder([...rows, t('a')], (x) => x.key, { currentKey: null, heard: new Set() });
     expect(out.map((x) => x.key)).toEqual(['a', 'b', 'c', 'd', 'e']);

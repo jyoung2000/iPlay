@@ -5,6 +5,9 @@ import { preloadOrder } from './runway';
 
 type Loader = Pick<QueuePreloader, 'subscribe' | 'backgroundQueue' | 'hasWork' | 'needsMoreCandidates'> & Partial<Pick<QueuePreloader, 'mayFill'>>;
 
+// A provider outage must not permanently disable discovery. Retry slowly while the service's own work budget permits.
+const RETRY_DELAYS = [3000, 15_000, 30_000, 60_000, 300_000] as const;
+
 /** The service, not the phone screen, owns a refresh until downloads drain.
  * Only an existing Discover queue can ask for replacements. Don't launch periodic
  * searches for an empty account, a full cache or an explicitly stopped search. */
@@ -43,7 +46,10 @@ export class BackgroundFill {
   }
 
   commit(tracks: readonly Track[]): void {
-    if (!tracks.length) {
+    // A new candidate is progress, not another failed round. Restart the short retry cadence even after four outages;
+    // unchanged scoring phases do not count as progress.
+    const before = new Set(this.tracks.map(t => t.key));
+    if (!tracks.length || tracks.some(t => !before.has(t.key))) {
       this.rounds = 0;
       this.cancelRetry();
     }
@@ -73,7 +79,7 @@ export class BackgroundFill {
   }
 
   private needsRefill(): boolean {
-    if (!this.hidden || this.finding || this.stopped || this.rounds >= 4) return false;
+    if (!this.hidden || this.finding || this.stopped) return false;
     // QUEUE-RUNWAY-001: heard songs are not candidates.
     const heard = this.heard();
     const unheard = heard.size ? this.tracks.filter((t) => !heard.has(t.key)) : this.tracks;
@@ -88,10 +94,10 @@ export class BackgroundFill {
       this.cancel = phoneTimer(() => {
         delete this.cancel;
         if (!this.needsRefill()) { this.check(); return; }
-        this.rounds++;
+        this.rounds = Math.min(this.rounds + 1, RETRY_DELAYS.length - 1);
         // openFill checks the budget, ranking, previous list, exclusions and active job again.
         void this.refill().catch(() => undefined).finally(() => this.check());
-      }, [3000, 15_000, 30_000, 60_000][this.rounds]!);
+      }, RETRY_DELAYS[this.rounds]!);
     }
     const preparing = this.queue.hasWork() || !!this.cancel;
     const signal = String(this.finding) + '/' + String(preparing);

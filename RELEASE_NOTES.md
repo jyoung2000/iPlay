@@ -1,3 +1,12 @@
+# jPlay 0.20.105 for Android and Windows
+
+- Preload the **entire** queue in play order: in 0.20.104, heard starting songs were still prepended before the reordered Discover rows and could occupy all 100 preload slots. Now the playing song comes first, every unheard starting or discovered song follows in play order, and all heard rows come last.
+- A hidden fill no longer gives up forever after four failed searches. It backs off to one retry every five minutes while the service's own work budget permits, and new candidate songs reset the backoff. Clear, explicit cancellation and coming back to the app still stop the hidden retry timer.
+- This follows 0.20.104-rc.1's 20-song runway, background refill based on *unheard* songs, and Android Auto queue selection in place. Those earlier changes remain included.
+- Verified: TypeScript, Vite build, 4,340 web tests passed (one full-suite 5-second timeout passed alone, 4/4), 713 Android JVM tests, 144 Windows node tests; both Android APKs signed with the 0.20.104 certificate and carrying identical web files to the signed Windows builds. The universal APK was installed on the emulator; a selected queue song played with progress advancing and no error.
+- Not verified: Android Auto head unit, physical phone, or recovery through a prolonged network outage. No software can promise uninterrupted music when network, storage, or sources are unavailable.
+- Android version code 168. The prerelease includes the universal and ARM64 Android APKs; signed Windows setup and portable builds remain local in `Documents/Airwave/jPlay 0.20.105 local/`.
+
 # jPlay 0.20.104 for Android and Windows
 
 - The queue now downloads ahead of the listener, not ahead of the list. The "Songs to preload" count used to cover the first rows of the queue in the order they were found, heard rows included, so songs a top-up added past that count were never downloaded while the app was open and the listener waited on a download when the queue reached them. The count now covers the song playing and the next songs in the order they will actually play; heard songs fall to the back.

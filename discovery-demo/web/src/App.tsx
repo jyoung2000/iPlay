@@ -1410,13 +1410,13 @@ export function App() {
   // song playing, then the unheard rows as the player will step through them, then the heard rows), not the result's
   // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
   // downloaded while the app was open, and the listener waited on a download when the queue reached them.
-  const queueTracks = useMemo(() => [
+  const queueTracks = useMemo(() => preloadOrder([
     ...visibleSeeds.filter(seed => !items.some(row => row.track.key === seed.key ||
       matchRecordings(row.track as never, seed as never).verdict === 'same')),
-    ...preloadOrder(queueRows.map(row => row.track), (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
-    ...items.map(row => row.track),
+    ...queueRows.map(row => row.track),
+  ], (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
-  ], [visibleSeeds, items, queueRows, playingKey, playingContext, heardOnRecord]);
+  [visibleSeeds, items, queueRows, playingKey, playingContext, heardOnRecord]);
   const listedTracks = useMemo(() => preparationTracks(null, [],
     queueTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),

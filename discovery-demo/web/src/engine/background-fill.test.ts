@@ -61,14 +61,31 @@ it.each(['clear', 'stop', 'return', 'dispose'])('does not restart a cancelled se
   fill.dispose();
 });
 
-it('bounds no-growth retries and releases the service after a provider outage', async () => {
-  const { fill, refill, report } = scenario();
+it('retries after four failed fills instead of giving up forever, with a five-minute cap', async () => {
+  const { fill, refill } = scenario();
   refill.mockRejectedValue(new Error('offline'));
   fill.commit(list);
   fill.visibility(true);
-  await vi.advanceTimersByTimeAsync(1200_000);
+  await vi.advanceTimersByTimeAsync(108_000); // 3 s + 15 s + 30 s + 60 s
   expect(refill).toHaveBeenCalledTimes(4);
-  expect(report).toHaveBeenLastCalledWith(false, false);
-  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(299_999);
+  expect(refill).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refill).toHaveBeenCalledTimes(5);
+  fill.dispose();
+});
+
+it('new queue candidates reset the backoff and get checked promptly', async () => {
+  const { fill, refill } = scenario();
+  refill.mockRejectedValue(new Error('offline'));
+  fill.commit(list);
+  fill.visibility(true);
+  await vi.advanceTimersByTimeAsync(108_000);
+  expect(refill).toHaveBeenCalledTimes(4);
+  fill.commit([...list, { key: 'newer', title: 'newer' } as Track]);
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(refill).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refill).toHaveBeenCalledTimes(5);
   fill.dispose();
 });
