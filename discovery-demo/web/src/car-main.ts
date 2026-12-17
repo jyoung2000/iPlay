@@ -131,7 +131,9 @@ async function startService(n: FullBridge): Promise<void> {
       await queue.protect(limits.cache_gb ?? 2).catch(() => undefined);
     }
     const fill = new BackgroundFill(queue, START_QUEUE_TARGET, () => api.openFill(),
-      (finding, preparing) => n.musicWork?.(finding, preparing));
+      (finding, preparing) => n.musicWork?.(finding, preparing),
+      // QUEUE-RUNWAY-001: heard songs are not candidates and go to the back of the hidden download window.
+      () => local.heardQueueKeys());
     local.unavailableForPreload = key => queue.unavailable(key);
     local.onDiscoveryChange = (running, cancelled) => fill.discovery(running, cancelled);
     const catalog = catalogFor((t) => queue.isReady(t));
@@ -210,6 +212,8 @@ async function startService(n: FullBridge): Promise<void> {
       } catch { return; }
       cars.onState(json);
       listening.onState(json);
+      // QUEUE-RUNWAY-001: a song the engine finished or skipped changes the unheard count; judge the runway again.
+      fill.poke();
     };
     let similarBusy = false;
     let moodDiscoverBusy = false;

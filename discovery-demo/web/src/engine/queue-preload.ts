@@ -391,8 +391,7 @@ export class QueuePreloader {
   /** Only discover additional candidates after the existing ones have had a chance.
    * Do not spend data to work around an explicit lower limit or a full cache. */
   needsMoreCandidates(tracks: readonly Track[], minimum: number): boolean {
-    if (this.stopped || this.blocked || !tracks.length ||
-        (this.preload.target === 'count' && this.preload.count < minimum)) return false;
+    if (!this.mayFill(minimum) || !tracks.length) return false;
     const seen = new Set<string>();
     let ready = 0;
     for (const t of tracks) {
@@ -406,6 +405,10 @@ export class QueuePreloader {
       }
     }
     return ready > 0 || !seen.size;
+  }
+  /** QUEUE-RUNWAY-001: whether a fill may be asked for at all (not stopped, cache not full, count not set below the minimum). */
+  mayFill(minimum: number): boolean {
+    return !this.stopped && !this.blocked && !(this.preload.target === 'count' && this.preload.count < minimum);
   }
   /**
    * Failed songs try again. YT-COOKIES-001: with `signIn` (a YouTube sign-in was saved or removed), songs that YouTube

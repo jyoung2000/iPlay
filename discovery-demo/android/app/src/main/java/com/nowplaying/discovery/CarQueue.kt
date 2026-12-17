@@ -22,6 +22,27 @@ object CarQueue {
    * The queue a car-chosen single plays in. Null means no plan — the caller restores the song's
    * surrounding list instead (CAR-SKIP-001): collection-scoped or radio ids, and an empty queue.
    */
+  /**
+   * CAR-PICK-IN-PLACE-001 (owner, 2026-12-17): "queue on android auto sometimes deletes songs or gets stuck when
+   * selecting and playing a song from queue". A tap on a row of the car's queue list arrives as setMediaItems with a
+   * list built from the PUBLISHED timeline, which under shuffle is only the song playing and the songs still to come
+   * (AA-SHUFFLE-ONCE-001). Replacing the engine's queue with that list deleted every song already played; a played
+   * song tapped from the list (the list shows the whole queue) was not in it, so it went to the front of a queue
+   * that had just lost its history; and a song the library could not resolve dropped out, so the first row played
+   * instead, or nothing did.
+   *
+   * A request whose songs are all already in the queue, the chosen one included, is a PICK: the queue stays exactly
+   * as it is and the chosen song is selected in place. Returns the chosen song's index in the queue, or null when
+   * the request brings a song the queue does not hold (a new list, or a found single: planFor's business).
+   */
+  fun pickInPlace(chosenId: String?, queueIds: List<String>, requestedIds: List<String>): Int? {
+    if (chosenId == null || queueIds.isEmpty() || requestedIds.isEmpty()) return null
+    val at = queueIds.indexOf(chosenId)
+    if (at < 0) return null
+    val held = queueIds.toHashSet()
+    return if (requestedIds.all { it in held }) at else null
+  }
+
   fun <T> planFor(chosen: T, queue: List<T>, idOf: (T) -> String): Plan<T>? {
     val id = idOf(chosen)
     if (collectionScoped(id) || radioId(id)) return null

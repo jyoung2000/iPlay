@@ -327,6 +327,9 @@ object EngineHub {
   /** CAR-QUEUE-SYNC-001: the queue the car lists — the engine's own, and the page's pushed copy only before it exists. */
   fun queueForCar(): List<MediaHub.Song> = CarQueueView.shown(player?.queueSongs(), MediaHub.songs)
 
+  /** CAR-PICK-IN-PLACE-001: the engine's WHOLE queue as (mediaId, song), for a car tap's plan; empty before the player exists. */
+  fun queueEntries(): List<Pair<String, MediaHub.Song>> = player?.queueEntries() ?: emptyList()
+
   /** A song the page sent. Its file is trusted only through an allowed download link, and only when ready. */
   private fun songFrom(o: JSONObject?): MediaHub.Song? {
     if (o == null) return null

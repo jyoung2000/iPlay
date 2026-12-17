@@ -1517,7 +1517,12 @@ class PlaybackService : MediaLibraryService() {
       rowPick(mediaItems)?.let { (choice, songId) -> applyPick(choice, songId); return Futures.immediateFuture(stayOnCurrent(songId)) }
       pickTarget(mediaItems)?.let { (list, songId) -> addPicked(list, songId); return Futures.immediateFuture(stayOnCurrent(songId)) }
       // AUTO-QUEUE-001: the queue as it stands when the driver taps, read on the session thread.
-      val queueNow = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+      // CAR-PICK-IN-PLACE-001: the engine's WHOLE queue, not the published timeline — under shuffle that timeline is
+      // only the song playing and the songs to come (AA-SHUFFLE-ONCE-001), and a plan built from it replaced the queue
+      // with that window, deleting every song already played.
+      val engineQueue = EngineHub.queueEntries()
+      val queueNow = if (engineQueue.isNotEmpty()) engineQueue.map { (mediaId, song) -> songItem(song, mediaId) }
+        else (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
       return Futures.transform(Futures.allAsList(mediaItems.map(::resolveAsync)), { resolved ->
         val items = resolved!!
         // AUTO-QUEUE-001: a single found song plays at the FRONT of the current queue and keeps

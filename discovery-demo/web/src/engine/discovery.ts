@@ -149,8 +149,10 @@ export function needsListeningDiscovery(
   kind: string,
   inList: boolean,
   remaining: number,
+  // QUEUE-RUNWAY-001: the caller's runway (runwayLowWater); the old five when not given.
+  lowWater: number = LISTENING_LOW_WATER,
 ): boolean {
   // QUEUE-KEEP-DISCOVER-001: a skip is listening too; skipping through a queue must not leave it to run dry.
   // WP3 (A3): a Next press mid-song (partial) is listening as well.
-  return enabled && (kind === 'complete' || kind === 'skip' || kind === 'partial') && inList && remaining <= LISTENING_LOW_WATER;
+  return enabled && (kind === 'complete' || kind === 'skip' || kind === 'partial') && inList && remaining <= lowWater;
 }

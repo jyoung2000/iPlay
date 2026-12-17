@@ -37,6 +37,7 @@ import { withJob } from './engine/play-state';
 import { useKeptKeys } from './useKeptKeys';
 import { useQueueGenres } from './useQueueGenres';
 import { savedTracks, playbackRows, preparationTracks, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
+import { preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { moodMovable } from './engine/mood-apply';
@@ -1405,11 +1406,17 @@ export function App() {
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   // Match Results: a seed already represented by a queue row stays at that
   // position. Neither the current track nor the shuffle deal moves the window.
+  // QUEUE-RUNWAY-001: the preloader takes the first `preload_count` of this list, so the list is the PLAY order (the
+  // song playing, then the unheard rows as the player will step through them, then the heard rows), not the result's
+  // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
+  // downloaded while the app was open, and the listener waited on a download when the queue reached them.
   const queueTracks = useMemo(() => [
     ...visibleSeeds.filter(seed => !items.some(row => row.track.key === seed.key ||
       matchRecordings(row.track as never, seed as never).verdict === 'same')),
+    ...preloadOrder(queueRows.map(row => row.track), (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
     ...items.map(row => row.track),
-  ], [visibleSeeds, items]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
+  ], [visibleSeeds, items, queueRows, playingKey, playingContext, heardOnRecord]);
   const listedTracks = useMemo(() => preparationTracks(null, [],
     queueTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),

@@ -28,6 +28,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.nowplaying.discovery.Downloads
+import com.nowplaying.discovery.CarQueue
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
@@ -656,7 +657,21 @@ class EnginePlayer(
       page?.command(JSONObject().put("type", "playId").put("id", chosen))
       return Futures.immediateVoidFuture()
     }
+    // CAR-PICK-IN-PLACE-001: a row of the queue tapped in the car selects that song where it is; the queue, its
+    // played songs and its round are untouched. Only a list with a song the queue lacks replaces the queue.
+    val inPlace = CarQueue.pickInPlace(chosen, queue.items.map { it.mediaId }, mediaItems.map { it.mediaId })
+    if (inPlace != null) {
+      queue.select(inPlace)
+      nativeChange()
+      loadCurrent(if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs, chosen = true)
+      return Futures.immediateVoidFuture()
+    }
     val entries = mediaItems.mapNotNull { item -> find(item.mediaId)?.let { Entry(it, item.mediaId) } }
+    // A chosen song the library cannot resolve must not make the first row play in its place.
+    if (chosen != null && entries.none { it.mediaId == chosen }) {
+      Log.w(TAG, "car chose ${chosen.take(60)}, which is not a song this phone knows; nothing changed")
+      return Futures.immediateVoidFuture()
+    }
     queue.set(entries, entries.indexOfFirst { it.mediaId == chosen }.coerceAtLeast(0))
     nativeChange()
     loadCurrent(if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs, chosen = true)
@@ -1458,6 +1473,9 @@ class EnginePlayer(
    * changes the queue while the page is not open to hear about it.
    */
   fun queueSongs(): List<MediaHub.Song> = queue.items.map { it.song }
+
+  /** CAR-PICK-IN-PLACE-001: the whole queue with the ids the car knows each song by (a playlist row keeps its scoped id). */
+  fun queueEntries(): List<Pair<String, MediaHub.Song>> = queue.items.map { it.mediaId to it.song }
 
   private fun nativeChange() {
     rev++

@@ -1,8 +1,9 @@
 import type { Track } from '../api';
 import type { QueuePreloader } from './queue-preload';
 import { phoneTimer } from './native-http';
+import { preloadOrder } from './runway';
 
-type Loader = Pick<QueuePreloader, 'subscribe' | 'backgroundQueue' | 'hasWork' | 'needsMoreCandidates'>;
+type Loader = Pick<QueuePreloader, 'subscribe' | 'backgroundQueue' | 'hasWork' | 'needsMoreCandidates'> & Partial<Pick<QueuePreloader, 'mayFill'>>;
 
 /** The service, not the phone screen, owns a refresh until downloads drain.
  * Only an existing Discover queue can ask for replacements. Don't launch periodic
@@ -19,8 +20,26 @@ export class BackgroundFill {
 
   constructor(private readonly queue: Loader, private readonly minimum: number,
     private readonly refill: () => Promise<unknown>,
-    private readonly report: (finding: boolean, downloading: boolean) => void) {
+    private readonly report: (finding: boolean, downloading: boolean) => void,
+    /**
+     * QUEUE-RUNWAY-001: the songs already heard. They are not candidates — the minimum is a minimum of UNHEARD songs —
+     * and they go to the back of the hidden loader's list so the download window follows the listener. Measured before
+     * this: with the phone closed the fill judged a queue of 100 rows "full" with 90 of them heard, and never asked.
+     */
+    private readonly heard: () => ReadonlySet<string> = () => new Set()) {
     this.unsubscribe = queue.subscribe(() => this.check());
+  }
+
+  /** The queue as the hidden loader should want it: unheard first, heard last. */
+  private ordered(): readonly Track[] {
+    const heard = this.heard();
+    return heard.size ? preloadOrder(this.tracks, (t) => t.key, { currentKey: null, heard }) : this.tracks;
+  }
+
+  /** Something that is not the queue changed (a song was heard): judge the runway again. */
+  poke(): void {
+    if (this.hidden) this.queue.backgroundQueue(this.ordered());
+    this.check();
   }
 
   commit(tracks: readonly Track[]): void {
@@ -29,7 +48,7 @@ export class BackgroundFill {
       this.cancelRetry();
     }
     this.tracks = tracks;
-    if (this.hidden) this.queue.backgroundQueue(tracks);
+    if (this.hidden) this.queue.backgroundQueue(this.ordered());
     this.check();
   }
 
@@ -37,7 +56,7 @@ export class BackgroundFill {
     if (this.hidden === hidden) return;
     this.hidden = hidden;
     if (!hidden) this.cancelRetry();
-    this.queue.backgroundQueue(hidden ? this.tracks : []);
+    this.queue.backgroundQueue(hidden ? this.ordered() : []);
     this.check();
   }
 
@@ -54,8 +73,13 @@ export class BackgroundFill {
   }
 
   private needsRefill(): boolean {
-    return this.hidden && !this.finding && !this.stopped && this.rounds < 4 &&
-      this.queue.needsMoreCandidates(this.tracks, this.minimum);
+    if (!this.hidden || this.finding || this.stopped || this.rounds >= 4) return false;
+    // QUEUE-RUNWAY-001: heard songs are not candidates.
+    const heard = this.heard();
+    const unheard = heard.size ? this.tracks.filter((t) => !heard.has(t.key)) : this.tracks;
+    // A queue heard to the end is the clearest case of all: nothing unheard is left to have "had a chance".
+    if (!unheard.length) return this.tracks.length > 0 && (this.queue.mayFill?.(this.minimum) ?? true);
+    return this.queue.needsMoreCandidates(unheard, this.minimum);
   }
 
   private check(): void {

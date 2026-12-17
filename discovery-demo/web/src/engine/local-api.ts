@@ -18,7 +18,8 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { appendDiscovery, appendFillPhase, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
+import { runwayLowWater } from './runway';
+import { appendDiscovery, appendFillPhase, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2514,12 +2515,14 @@ export class LocalApi {
     // MOOD-DISCOVER-001: a queue with songs left can still lack any that fit the listening mood; then the
     // mood's own songs seed a search (at most once every ten minutes, never for a saved list).
     const enabled = settings['discover_while_listening'] !== false;
+    // The fixed five stays the hard floor that asks regardless of what was asked before; the runway (QUEUE-RUNWAY-001)
+    // rides with the 60% share rule below, which asks once per new first play (topUpShare).
     const lowWater = needsListeningDiscovery(enabled, String(event['kind'] ?? ''), inList, remaining);
     // AA-TOPUP-60-001 (owner, 2026-11-25): 60% of the queue's songs played for the first time tops it up too.
     // AA-TOPUP-60-002 (owner, 2026-12-04): any song that has been in the player counts, a 0-second skip included.
     // A replay is not a song new to the player; the queue path (queueShareGuard) asks on every change of song instead.
     const listened = ['complete', 'skip', 'partial'].includes(String(event['kind'] ?? ''));
-    const share = !listId && listened ? this.topUpShare(items, played, inList, enabled) : null;
+    const share = !listId && listened ? this.topUpShare(items, played, inList, enabled, settings) : null;
     const low = lowWater || share !== null;
     const want = !lowWater && !listId && enabled && inList && event['kind'] === 'complete' ? this.moodWantsMore(items, played, settings) : null;
     if (!low && !want) return { skip: true, reason: 'The list does not need more songs yet.' };
@@ -2554,14 +2557,17 @@ export class LocalApi {
    * that reaches 60% of the queue (only 40% still unplayed) and has moved past the last top-up's count. Null otherwise.
    * A top-up that adds nothing waits for the next song new to the player, so it cannot repeat on replays.
    */
-  private topUpShare(items: { track: Dict }[], played: ReadonlySet<string>, inList: boolean, enabled: boolean): number | null {
+  private topUpShare(items: { track: Dict }[], played: ReadonlySet<string>, inList: boolean, enabled: boolean, settings: Dict = {}): number | null {
     if (!enabled || !inList) return null;
     const queue = new Set(items.map((x) => String(x?.track?.['key'] ?? '')).filter(Boolean));
     if (!queue.size) return null;
     let heard = 0;
     for (const k of queue) if (played.has(k)) heard++;
     const askedAt = this.toppedUpAt(queue.size);
-    return heard > askedAt && heard * 100 >= queue.size * 60 ? heard : null;
+    // QUEUE-RUNWAY-001: 60% in the player, OR fewer unheard songs left than the runway (the skip-proof lead); either
+    // way once per new first play, so a replay does not ask again.
+    const due = heard * 100 >= queue.size * 60 || queue.size - heard <= runwayLowWater(Number(settings['preload_count'] ?? START_QUEUE_TARGET), queue.size);
+    return heard > askedAt && due ? heard : null;
   }
 
   /** AA-TOPUP-60-002: the in-player count at the last top-up of this queue; 0 for a queue started since. */
@@ -2599,7 +2605,8 @@ export class LocalApi {
     const remaining = queue.size - inPlayer;
     const dry = body['dry'] === true && remaining === 0;
     const askedAt = this.toppedUpAt(queue.size);
-    const due = inPlayer * 100 >= queue.size * 60 || remaining <= LISTENING_LOW_WATER;
+    // QUEUE-RUNWAY-001: the runway (skip-proof lead) replaces the fixed five; the 60% share rule stays.
+    const due = inPlayer * 100 >= queue.size * 60 || remaining <= runwayLowWater(Number(settings['preload_count'] ?? START_QUEUE_TARGET), queue.size);
     if (!dry && !(due && inPlayer > askedAt)) return { skip: true, reason: 'The list does not need more songs yet.' };
     const active = this.currentJob ? this.jobs.get(this.currentJob) : null;
     if (active && !active.done) return { skip: true, reason: 'Discovery is already running.' };
@@ -4282,6 +4289,9 @@ export class LocalApi {
 
   /** Every song the listener has actually finished, which is what gates a list's own discovery. */
   /** QUEUE-HEARD-001: songs the listener has heard at least once: finished or skipped, in any session. */
+  /** QUEUE-RUNWAY-001: the heard songs for the service's background fill, which must not count them as candidates. */
+  heardQueueKeys(): Set<string> { return this.heardKeys(); }
+
   private heardKeys(): Set<string> {
     // WP3: a partial listen (Next pressed mid-song) is heard too.
     return new Set(this.store.feedback().filter((r) => r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial').map((r) => r.key));
