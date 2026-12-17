@@ -8,6 +8,8 @@ import * as G from './genres';
 import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBACK_WEIGHTS, FRESH_WEIGHT_MULTIPLIER,
   POP_FLOOR,
   AGE_FLOOR,
+  leanFloor,
+  unknownLeanFit,
   AGE_OLDEST, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
 import { splitArtists } from './identity';
 import { releaseYear, trackEraFit, type EraBand } from './era';
@@ -44,6 +46,11 @@ export const RELATION: Record<string, [number, string, boolean]> = {
   collab_1: [0.6, 'A song by an artist who has shared a credit with', true],
   collab_2: [0.45, 'A song by a collaborator of a collaborator of', true],
   collab_3: [0.3, 'A song by someone three collaborations out from', true],
+  // DISCOVER-LEAN-001: the dials' own lanes. Related acts chosen for having few followers, and albums opened at the
+  // asked end of a connected artist's catalogue. Relatedness is real but one step out, like a related act's top song.
+  underground_artist_top: [0.5, 'A top song by a less-followed artist Deezer relates to', true],
+  era_album: [0.5, 'From an album of the period you asked for, by an artist connected to', true],
+  deep_cut: [0.6, 'A lesser-played song by the artist of', true],
 };
 export const EXPLORATION_RELATIONS = new Set(['genre_chart', 'taste_colour']);
 
@@ -767,19 +774,25 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   const pLean = 2 * popularityOf(ctx.settings) - 1;
   const m = pLean !== 0 && ctx.popSignal ? ctx.popSignal(c) : null;
   let popFit: number | null = null;
+  let popUnknown: number | null = null;
   if (pLean !== 0 && typeof m === 'number' && Number.isFinite(m)) {
     const liked = pLean > 0 ? Math.min(1, Math.max(0, m)) : 1 - Math.min(1, Math.max(0, m));
-    popFit = Math.max(POP_FLOOR, 1 - Math.abs(pLean) * (1 - liked));
+    popFit = Math.max(ctx.rankV2 ? leanFloor(POP_FLOOR, pLean) : POP_FLOOR, 1 - Math.abs(pLean) * (1 - liked));
+  } else if (pLean !== 0 && ctx.rankV2) {
+    popUnknown = unknownLeanFit(pLean); // DISCOVER-LEAN-001: no listen data is half a match past the deadband
   }
   // AGE-SLIDER-001: the Newer↔Older wish over release YEARS (freshness only sees the last two months).
   const aLean = 2 * newnessOf(ctx.settings) - 1;
   const relYear = aLean !== 0 ? releaseYear(c.release ?? null) : null;
   let ageFit: number | null = null;
+  let ageUnknown: number | null = null;
   if (aLean !== 0 && relYear !== null) {
     const span = Math.max(1, ctx.now.getUTCFullYear() - AGE_OLDEST);
     const t = Math.min(1, Math.max(0, (relYear - AGE_OLDEST) / span));
     const liked = aLean > 0 ? t : 1 - t;
-    ageFit = Math.max(AGE_FLOOR, 1 - Math.abs(aLean) * (1 - liked));
+    ageFit = Math.max(ctx.rankV2 ? leanFloor(AGE_FLOOR, aLean) : AGE_FLOOR, 1 - Math.abs(aLean) * (1 - liked));
+  } else if (aLean !== 0 && ctx.rankV2) {
+    ageUnknown = unknownLeanFit(aLean); // DISCOVER-LEAN-001: no release year is half a match past the deadband
   }
   // POP-SLIDER-002 / AGE-SLIDER-002: an explicit wish must not be fought by the automatic bands — at full
   // lean the scene-size and era bands are relaxed away entirely.
@@ -802,13 +815,16 @@ export function scoreOne(c: Track, ctx: Context): Scored {
   // Apply independent listener evidence after coverage and before the sliders.
   const supported = affinity * (cfg.coverageFloor + (1 - cfg.coverageFloor) * coverage);
   const personal = cfg.rankingFormula ? supported : supported + (g.preference ?? 0) * (1 - supported);
-  const final = personal * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? 1) * (ageFit ?? 1);
+  const final = personal * (sizeRelaxed ?? 1) * (eraRelaxed ?? 1) * (popFit ?? popUnknown ?? 1) * (ageFit ?? ageUnknown ?? 1);
   const factors: Record<string, number | null> = bestKey ? { ...perSeedFactors[bestKey] } : {};
   Object.assign(factors, g);
   if (sizeFit !== null) factors['size'] = sizeRelaxed;
   if (eraFit !== null) factors['era'] = eraRelaxed;
   if (popFit !== null) factors['listeners'] = popFit;
   if (ageFit !== null) factors['age'] = ageFit;
+  // The unknown-data pull is shown under its own name so a row's listeners/age factor still means "measured".
+  if (popUnknown !== null) factors['listeners_unknown'] = popUnknown;
+  if (ageUnknown !== null) factors['age_unknown'] = ageUnknown;
   // DISCOVER-BREADTH-002: the best sound and genre match across every starting song. Read by the breadth gate only.
   let bestSonic: number | null = null;
   let bestGenre: number | null = null;

@@ -7,7 +7,7 @@
  */
 import * as A from './audio';
 import { tasteAsks, tasteWideAsk, deezerGenreTerms, TASTE_ASKS_PER_RUN, TASTE_RELATION, type Colour } from './taste-gather';
-import { type EngineConfig, TRANSFER } from './config';
+import { type EngineConfig, LEAN_DEADBAND, TRANSFER } from './config';
 import { decodeToMono48k } from './decode';
 import { type Ctx, type Deezer, ProviderError, cached } from './deezer';
 import { albumKeyOf } from './album-key';
@@ -106,6 +106,26 @@ const NO_LENGTH = 'no duration to compare';
 const hasRealTag = (t: Dict): boolean => ((t['tags'] as Tag[] | undefined) ?? []).some((g) => g && !g.inferred);
 const NO_MATCH: { match: Track | null; uncertain: Track[] } = { match: null, uncertain: [] };
 const DAY_MS = 86_400_000;
+export { LEAN_DEADBAND };
+/** The Underground lane reads this many related acts, keeps the least-followed, and opens this many of them. */
+export const UNDERGROUND_RELATED_READ = 20;
+export const UNDERGROUND_ARTISTS = 3;
+/** Past this lean (slider at or below 0.25) the Underground lane walks a second hop of related acts. */
+export const UNDERGROUND_HOP2_LEAN = 0.5;
+/** Deep cuts: how far the starting artist's listing is read (Deezer's page cap), and how many low-listen songs are kept. */
+export const DEEP_CUT_LISTING = 100;
+export const DEEP_CUTS = 3;
+/** A deep cut's listen rank: at most this, and at most this share of the artist's biggest song's rank. */
+export const DEEP_CUT_RANK_CEILING = 200_000;
+export const DEEP_CUT_SHARE_OF_BIGGEST = 0.25;
+/** Follower ceiling for a "less-followed" act: 300k at the deadband, 40k at full Underground, log-interpolated. */
+export function undergroundFanCeiling(lean: number): number {
+  const t = Math.min(1, Math.max(0, (Math.abs(lean) - LEAN_DEADBAND) / (1 - LEAN_DEADBAND)));
+  return Math.round(10 ** (Math.log10(300_000) + t * (Math.log10(40_000) - Math.log10(300_000))));
+}
+/** The era lane: the starting artist plus this many related acts, this many albums listed per act. */
+export const ERA_RELATED = 2;
+export const ERA_ALBUMS_READ = 60;
 
 export class Pipeline {
   constructor(
@@ -223,7 +243,8 @@ export class Pipeline {
     colour: { colours: Colour[]; cursor: number } = { colours: [], cursor: 0 },
     /** ARTIST-SIZE-001: an underground listener's run skips the genre charts, which list the biggest acts. */
     /** QUEUE-DATA-FLOW-001: `cheapFirst` asks the small sources before YouTube Music (a top-up on mobile data). */
-    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean; includeUnofficial?: boolean } = {},
+    /** DISCOVER-LEAN-001: the Underground↔Mainstream and Older↔Newer dials (0..1), which add lanes of their own. */
+    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean; includeUnofficial?: boolean; lean?: { popularity: number; newness: number } } = {},
   ): Promise<{ cands: Dict[]; related: Map<string, Set<string>> }> {
     const n = Math.max(1, seeds.length);
     const perSeed = Math.max(6, Math.ceil(cfg.perSourceCap / n));
@@ -233,6 +254,10 @@ export class Pipeline {
     const add = (source: string, seed: Dict, fn: () => Promise<Rel[]>) => tasks.push({ source, seedKey: String(seed['key']), fn });
     const collabShared = { left: COLLAB_RUN_BUDGET, perSeed: collabSeedBudget(seeds.length) };
     const rel = (ts: Dict[], relation: string, via: string | null = null): Rel[] => ts.map((t) => [t, relation, via]);
+    // Rounded to the slider's own step so 0.4 reads as a lean of exactly -0.2, not -0.19999.
+    const leanOf = (v: number | undefined) => Math.round((2 * Math.min(1, Math.max(0, v ?? 0.5)) - 1) * 100) / 100;
+    const popLean = leanOf(opts.lean?.popularity);
+    const ageLean = leanOf(opts.lean?.newness);
 
     let scBridges = 0;
     for (const s of seeds) {
@@ -279,6 +304,16 @@ export class Pipeline {
         add('deezer-related-artists', s, () => this.relatedArtistTracks(dzArtist, k, job));
         add('deezer-recent', s, () => this.recent(dzArtist, fresh ? 6 : 3, cfg, job));
         add('deezer-collaborators', s, () => this.collaborators(dzArtist, job, collabShared));
+        // DISCOVER-LEAN-001: the dials add music the relatedness lanes never reach. Every lane above lists the
+        // starting artist's radio, top songs, related acts and collaborators, which is the mainstream of that
+        // scene by construction; measured at full Underground the pool held no artist under ~400k Deezer rank.
+        // Two sources, not one: a source's rows share one per-source cap taken a row at a time across the seeds, and
+        // five seeds' nine related-act rows fill it before any later row of the same list is reached.
+        if (popLean <= -LEAN_DEADBAND) {
+          add('deezer-underground', s, () => this.undergroundTracks(dzArtist, -popLean, job));
+          add('deezer-deep-cuts', s, () => this.deepCuts(dzArtist, job));
+        }
+        if (Math.abs(ageLean) >= LEAN_DEADBAND) add('deezer-era', s, () => this.eraTracks(dzArtist, ageLean, cfg, job));
       }
     }
 
@@ -342,7 +377,8 @@ export class Pipeline {
       const dz = (profiles[String(s['key'])] as Dict)['dz'] as Dict | null;
       for (const g of (dz?.['tags'] as Dict[] | undefined) ?? []) tagNames.push({ name: g['name'], s });
     }
-    if (tagNames.length && !opts.skipCharts) {
+    // DISCOVER-LEAN-001: an explicit Mainstream lean keeps the charts even for a small-scene listener.
+    if (tagNames.length && !(opts.skipCharts && popLean < LEAN_DEADBAND)) {
       const ids = await this.call<Record<string, number>>(job, 'deezer-genre-ids', () => this.dz.genreIds(c), {});
       for (const { name, s } of tagNames.slice(0, 2)) {
         // genreIds is keyed by our canonical genre (normalize), not by Deezer's display name: asking
@@ -461,7 +497,7 @@ export class Pipeline {
               if ((searchTaken[si] as number) >= SEARCH_MATCH_PER_SEED) return;
               searchTaken[si] = (searchTaken[si] as number) + 1;
             }
-            if (relation === 'related_artist_top') relatedNames.get(String((seeds[si] as Dict)['key']))?.add(fold(String((t['artists'] as string[])[0] ?? '')));
+            if (relation === 'related_artist_top' || relation === 'underground_artist_top') relatedNames.get(String((seeds[si] as Dict)['key']))?.add(fold(String((t['artists'] as string[])[0] ?? '')));
             rows.push({ t, prov: { seed: (seeds[si] as Dict)['key'], relation, rank: i, source, via } });
             taken += 1;
           });
@@ -526,6 +562,94 @@ export class Pipeline {
     for (const a of (await this.dz.relatedArtists(artistId, k, c)).slice(0, k)) {
       job.token.check();
       for (const t of await this.dz.artistTop(a.id, 3, c)) out.push([t, 'related_artist_top', a.name]);
+    }
+    return out;
+  }
+
+  /**
+   * DISCOVER-LEAN-001 (owner, 2026-12-16: "a slider for underground to mainstream songs / artist in that genre, so
+   * a user can pick to either hear songs / artist that have amount listens or low amount of listens"). Two reads
+   * the relatedness lanes never make:
+   *  - LESS-FOLLOWED ARTISTS: Deezer's related list for the starting artist, sorted by followers ascending (the
+   *    relatedness lanes take the first, most popular acts). Measured: a pop star's 20 related acts all have over a
+   *    million fans, so past half lean the walk goes one hop further, to the related acts of the three least-followed,
+   *    where 55k-90k-fan artists appear. The ceiling tightens with the lean (300k at the deadband, 40k at full); when
+   *    nobody fits, the least-followed stand in, so the lane always widens the pool downward.
+   *  - DEEP CUTS: the starting artist's own catalogue listing runs to a hundred songs sorted by listens; its tail
+   *    (rank ~20k-100k against 500k-1M for the hits) is the low-listen music of an artist the listener already likes.
+   */
+  private async undergroundTracks(artistId: string, lean: number, job: Job): Promise<Rel[]> {
+    const c = this.ctx(job);
+    const out: Rel[] = [];
+    const hop1 = (await this.dz.relatedArtists(artistId, UNDERGROUND_RELATED_READ, c)).filter((a) => typeof a.fans === 'number');
+    const ceiling = undergroundFanCeiling(lean);
+    const byFans = (xs: typeof hop1) => [...xs].sort((a, b) => (a.fans ?? 0) - (b.fans ?? 0));
+    let acts = byFans(hop1);
+    if (acts.length && lean >= UNDERGROUND_HOP2_LEAN) {
+      const seen = new Set<string>([artistId, ...acts.map((a) => a.id)]);
+      const further: typeof hop1 = [];
+      for (const a of acts.slice(0, UNDERGROUND_ARTISTS)) {
+        job.token.check();
+        for (const b of await this.dz.relatedArtists(a.id, UNDERGROUND_RELATED_READ, c)) {
+          if (typeof b.fans !== 'number' || seen.has(b.id)) continue;
+          seen.add(b.id);
+          further.push(b);
+        }
+      }
+      acts = byFans([...acts, ...further]);
+    }
+    const under = acts.filter((a) => (a.fans ?? Infinity) <= ceiling);
+    for (const a of (under.length ? under : acts).slice(0, UNDERGROUND_ARTISTS)) {
+      job.token.check();
+      for (const t of await this.dz.artistTop(a.id, 3, c)) out.push([t, 'underground_artist_top', a.name]);
+    }
+    return out;
+  }
+
+  /** DISCOVER-LEAN-001: the starting artist's own least-listened songs (see undergroundTracks). */
+  private async deepCuts(artistId: string, job: Job): Promise<Rel[]> {
+    const c = this.ctx(job);
+    const listens = (t: Dict): number => { const r = Number(t['popularity']); return Number.isFinite(r) && r > 0 ? r : Number.POSITIVE_INFINITY; };
+    const catalogue = ((await this.dz.artistTop(artistId, DEEP_CUT_LISTING, c)) as unknown as Dict[]).filter((t) => Number.isFinite(listens(t)));
+    // A deep cut is low-listen in its own right: well under the artist's biggest song AND under an absolute ceiling,
+    // so a four-song catalogue does not hand its second hit over as a "rarity".
+    const biggest = Math.max(0, ...catalogue.map(listens));
+    return catalogue.filter((t) => listens(t) <= Math.min(DEEP_CUT_RANK_CEILING, biggest * DEEP_CUT_SHARE_OF_BIGGEST))
+      .sort((a, b) => listens(a) - listens(b)).slice(0, DEEP_CUTS)
+      .map((t) => [t, 'deep_cut', null] as Rel);
+  }
+
+  /**
+   * DISCOVER-LEAN-001: the Older↔Newer lean reads the starting artist's and two related artists' album listings
+   * (one call each, every album dated) and opens the albums at the asked end of each catalogue: the earliest for
+   * Older, the latest outside the new-release window for Newer (`recent` already covers that window). Three songs
+   * per album, each carrying the album's release date, so the age factor has a year to read at the first ranking:
+   * Deezer's radio and top-song listings carry no date at all, which left Older↔Newer blind to nine rows in ten.
+   */
+  private async eraTracks(artistId: string, lean: number, cfg: EngineConfig, job: Job): Promise<Rel[]> {
+    const c = this.ctx(job);
+    const now = new Date();
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const artists: { id: string; name: string | null }[] = [{ id: artistId, name: null }, ...(await this.dz.relatedArtists(artistId, ERA_RELATED, c)).slice(0, ERA_RELATED)];
+    const perArtist = Math.abs(lean) >= 0.75 ? 2 : 1;
+    const out: Rel[] = [];
+    for (const a of artists) {
+      job.token.check();
+      const dated = (await this.dz.recentAlbums(a.id, ERA_ALBUMS_READ, c))
+        .map((alb) => ({ alb, when: Date.parse(`${String(alb['release_date'] ?? '')}T00:00:00Z`) }))
+        .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(String(x.alb['release_date'] ?? '')) && !Number.isNaN(x.when) && String(x.alb['record_type'] ?? 'album') !== 'single');
+      if (!dated.length) continue;
+      const chosen = lean < 0
+        ? dated.sort((x, y) => x.when - y.when).slice(0, perArtist)
+        : dated.filter((x) => (today - x.when) / DAY_MS > cfg.newReleaseDays).sort((x, y) => y.when - x.when).slice(0, perArtist);
+      for (const { alb } of chosen) {
+        job.token.check();
+        const full = await this.dz.album(String(alb['id']), c);
+        for (const t of ((full['tracks'] as Dict[]) ?? []).slice(0, 3)) {
+          if (t['readable'] === false) continue;
+          out.push([this.dz.toTrack(t, full) as Dict, 'era_album', a.name]);
+        }
+      }
     }
     return out;
   }

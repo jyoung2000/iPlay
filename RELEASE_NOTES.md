@@ -1,3 +1,14 @@
+# jPlay 0.20.103 for Android and Windows
+
+- The three Discover dials now change what a search looks for, not only how it ranks what it found. Underground↔Mainstream toward Underground asks Deezer for the least-followed artists related to your starting artists (walking one step further out at a strong lean) and for your starting artists' own least-played songs; the ranking already preferred low-listen songs, but the search had only ever brought back each scene's biggest names. Older↔Newer opens albums at the asked end of connected artists' catalogues, each with its release date, so the age preference has years to read; before, nine rows in ten reached the queue with no date.
+- Toward Mainstream keeps the genre charts in the search even for a listener whose scene is small.
+- Past the middle, a dial also judges harder: at the end of a dial a mismatched song keeps a tenth of its score instead of a quarter, and a song the dial cannot judge (no listen data, or no release year) counts as half a match rather than a full one. Before, songs with no data led a full-Underground list.
+- The middle of each dial is unchanged: a neutral run makes exactly the requests it made before.
+- Measured on the Android emulator with five starred pop artists: full Underground + Older put 15 of 50 songs from the new lanes in the list, with the median listen rank 1.8× lower and the median release year 2012 against 2023 for Mainstream + Newer; on 0.20.102 the two settings produced indistinguishable lists.
+- A row shown by a search's first wave now takes the search's final reading of it (release date, genres, factors) even when the final ranking did not choose it again.
+- Dial positions were already saved on every move and restored after a restart; this was re-verified on Android, including a force stop.
+- Android version code 166 uses the same signing certificate as 0.20.102. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. This prerelease contains Android builds only; Windows builds were made locally.
+
 # jPlay 0.20.102 for Android and Windows
 
 - Refresh the queue, then switch apps, lock the phone or dismiss jPlay from Recents: the catalogue service keeps finding and downloading songs until 100 are ready on the device. Songs whose sources fail twice no longer hold a place; later songs are prepared instead, and jPlay asks for more candidates when the list runs short. Your preload count, parallel download and storage settings still apply.

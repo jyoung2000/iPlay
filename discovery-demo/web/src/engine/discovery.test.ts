@@ -30,6 +30,22 @@ describe('QUEUE-FILL-KEEP-001: a later phase of one run keeps every row the run 
     expect(keys(later)).toEqual(['q1', 'q2', 'a', 'b']);
     expect(later[3]).toMatchObject({ reasons: ['louder'], rank: 4, track: { tags: ['Rap and Hip Hop'] } });
   });
+  // DISCOVER-LEAN-001: measured on the emulator, 103 of 153 queue rows had no factors, release date or genre. They
+  // were first-wave rows the later phases did not choose again, so they kept the first wave's blank copy for good.
+  it('a shown row NOT chosen again still takes the later phase\'s reading of it from `refresh`', () => {
+    const shown = appendFillPhase(stored, [], [item('a'), item('b')], 5);
+    const scoredA = { ...item('a'), factors: { age: 0.4 }, track: { ...track('a'), release: { date: '1998-10-30' } } };
+    const later = appendFillPhase(stored, shown, [item('c')], 5, { refresh: [scoredA, item('zz')] });
+    expect(keys(later)).toEqual(['q1', 'q2', 'a', 'b', 'c']);
+    expect(later[2]).toMatchObject({ rank: 3, factors: { age: 0.4 }, track: { release: { date: '1998-10-30' } } });
+    expect(later[3]).toMatchObject({ rank: 4, track: { key: 'b' } });
+  });
+  it('a row in the batch wins over its `refresh` copy', () => {
+    const shown = appendFillPhase(stored, [], [item('a')], 5);
+    const with_ = (reasons: string[]) => ({ ...item('a'), reasons });
+    const later = appendFillPhase(stored, shown, [with_(['chosen'])], 5, { refresh: [with_(['scored'])] });
+    expect(later[2]).toMatchObject({ reasons: ['chosen'] });
+  });
   it('the run as a whole still adds at most the limit', () => {
     const shown = appendFillPhase(stored, [], [item('a'), item('b'), item('c')], 4);
     const later = appendFillPhase(stored, shown, [item('d'), item('e'), item('f')], 4);

@@ -123,17 +123,21 @@ export function appendDiscovery<T extends Item>(existing: T[], incoming: T[], li
  * removed meanwhile (Clear, X, a playlist load) is not brought back, and `drop` says which kept rows must go too
  * (one the listener cleared or heard since it was shown).
  */
-export function appendFillPhase<T extends Item>(stored: T[], shown: T[], batch: T[], limit: number, o: { before?: T[]; drop?: (x: T) => boolean } = {}): T[] {
+export function appendFillPhase<T extends Item>(stored: T[], shown: T[], batch: T[], limit: number, o: { before?: T[]; drop?: (x: T) => boolean; refresh?: T[] } = {}): T[] {
   const inStore = new Set(stored.map((x) => x.track.key));
   const wasThere = new Set((o.before ?? []).map((x) => x.track.key));
   const byKey = new Map(batch.map((x) => [x.track.key, x] as const));
+  // DISCOVER-LEAN-001: a kept row the phase did not choose again still takes this phase's reading of it (its release
+  // date, genres, factors), from `refresh`: the phase's scoring of every candidate. Before, a row shown by the first
+  // ranking kept that ranking's blank copy for good, so nine rows in ten reached the queue without a year or a genre.
+  const fallback = new Map((o.refresh ?? []).map((x) => [x.track.key, x] as const));
   const seen = new Set<string>();
   const kept: T[] = [];
   for (const x of shown) {
     const k = x.track.key;
     if (inStore.has(k) || wasThere.has(k) || seen.has(k) || o.drop?.(x)) continue;
     seen.add(k);
-    const fresh = byKey.get(k);
+    const fresh = byKey.get(k) ?? fallback.get(k);
     kept.push(fresh ? { ...x, ...fresh } : x);
   }
   return appendDiscovery([...stored, ...kept], batch.filter((x) => !seen.has(x.track.key)), Math.max(0, limit - kept.length));

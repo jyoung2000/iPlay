@@ -3,7 +3,7 @@
 // The neutral middle must change nothing at all — that pin protects every other scoring test.
 import { describe, expect, it } from 'vitest';
 import * as E from './engine';
-import { POP_FLOOR } from './config';
+import { LEAN_DEADBAND, LEAN_FLOOR_FULL, POP_FLOOR, UNKNOWN_LEAN_SHARE, leanFloor } from './config';
 
 const NOW = new Date('2026-12-06T00:00:00Z');
 const track = (key: string, over: Partial<E.Track> = {}): E.Track =>
@@ -43,17 +43,27 @@ describe('the Underground↔Mainstream slider (POP-SLIDER-001)', () => {
     expect(E.scoreAll([big, small], ctx).map((x) => x.track.key)[0]).toBe('drake|hit');
   });
 
-  it('a song with no listen data is left alone at any slider position', () => {
+  // DISCOVER-LEAN-001: inside the deadband a song with no listen data is left alone; past it, it is half a match
+  // (1 - |lean| * UNKNOWN_LEAN_SHARE), so at the end of a dial the songs the dial can judge come before those it cannot.
+  // Measured before: at full Underground the list was led by songs with no rank at all.
+  it('a song with no listen data is left alone inside the deadband and half-pulled past it', () => {
     const unknown = related('mystery|song');
     const plain = E.scoreOne(unknown, ctxOf());
+    const mild = E.scoreOne(unknown, ctxOf({ settings: { adventurous: 0.5, popularity: 0.5 - LEAN_DEADBAND / 2 + 0.01, vocals: 'any' }, popSignal: signal }));
+    expect(mild.final).toBeCloseTo(plain.final, 10);
+    expect(mild.factors['listeners_unknown']).toBeUndefined();
     const pulled = E.scoreOne(unknown, ctxOf({ settings: { adventurous: 0.5, popularity: 0, vocals: 'any' }, popSignal: signal }));
-    expect(pulled.final).toBeCloseTo(plain.final, 10);
+    expect(pulled.final).toBeCloseTo(plain.final * (1 - UNKNOWN_LEAN_SHARE), 10);
     expect(pulled.factors['listeners']).toBeUndefined();
+    expect(pulled.factors['listeners_unknown']).toBeCloseTo(1 - UNKNOWN_LEAN_SHARE, 10);
+    // The v1 parity scorer keeps the old rule.
+    const v1 = E.scoreOne(unknown, ctxOf({ rankV2: false, settings: { adventurous: 0.5, popularity: 0, vocals: 'any' }, popSignal: signal }));
+    expect(v1.final).toBeCloseTo(E.scoreOne(unknown, ctxOf({ rankV2: false })).final, 10);
   });
 
   it('the pull bottoms out at the floor instead of erasing a song', () => {
     const ctx = ctxOf({ settings: { adventurous: 0.5, popularity: 0, vocals: 'any' }, popSignal: signalOf({ 'drake|hit': 1 }) });
-    expect(E.scoreOne(big, ctx).factors['listeners']).toBe(POP_FLOOR);
+    expect(E.scoreOne(big, ctx).factors['listeners']).toBe(leanFloor(POP_FLOOR, -1));
   });
 
   it('a full lean relaxes the automatic scene-size band away (POP-SLIDER-002)', () => {
@@ -69,5 +79,24 @@ describe('the Underground↔Mainstream slider (POP-SLIDER-001)', () => {
     const s = E.scoreOne(small, ctx);
     const [reasons] = E.explain(s, ctx);
     expect(reasons.find((r) => r.factor === 'listeners')?.text).toMatch(/Underground/);
+  });
+});
+
+// DISCOVER-LEAN-001: up to half lean the floor is the old quarter; past it the floor falls to a tenth at the end of the
+// dial, so a full lean reorders the list instead of scaling every mismatched row by the same amount.
+describe('the floor falls past half lean (DISCOVER-LEAN-001)', () => {
+  it('is the base floor up to half lean, LEAN_FLOOR_FULL at the end, linear between', () => {
+    expect(leanFloor(POP_FLOOR, 0)).toBe(POP_FLOOR);
+    expect(leanFloor(POP_FLOOR, -0.5)).toBe(POP_FLOOR);
+    expect(leanFloor(POP_FLOOR, 0.75)).toBeCloseTo((POP_FLOOR + LEAN_FLOOR_FULL) / 2, 10);
+    expect(leanFloor(POP_FLOOR, 1)).toBe(LEAN_FLOOR_FULL);
+    expect(leanFloor(POP_FLOOR, -1)).toBe(LEAN_FLOOR_FULL);
+  });
+  it('a half lean still bottoms out at the old floor', () => {
+    // popularity 0.25 is a lean of -0.5: the mismatch multiplier is 1 - 0.5 * (1 - 0) = 0.5, above the floor, so a
+    // fully mainstream song (signal 1) keeps half; the floor itself is still POP_FLOOR there.
+    const ctx = ctxOf({ settings: { adventurous: 0.5, popularity: 0.25, vocals: 'any' }, popSignal: signalOf({ 'drake|hit': 1 }) });
+    expect(E.scoreOne(related('drake|hit'), ctx).factors['listeners']).toBeCloseTo(0.5, 10);
+    expect(leanFloor(POP_FLOOR, -0.5)).toBe(POP_FLOOR);
   });
 });

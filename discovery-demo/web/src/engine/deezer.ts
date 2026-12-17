@@ -212,10 +212,11 @@ export class Deezer {
     });
   }
 
-  relatedArtists(artistId: string, limit: number, c: Ctx = {}): Promise<{ id: string; name: string }[]> {
+  relatedArtists(artistId: string, limit: number, c: Ctx = {}): Promise<{ id: string; name: string; fans: number | null }[]> {
     return cached(this.store, `dz:artrel:${artistId}:${limit}`, 'related', 24 * H, async () => {
       const d = await this.get(`/artist/${artistId}/related?limit=${limit}`, c);
-      return ((d.data as Json[]) ?? []).map((a) => ({ id: String(a.id), name: a.name as string }));
+      // DISCOVER-LEAN-001: Deezer lists each related artist's follower count; the Underground lean reads it.
+      return ((d.data as Json[]) ?? []).map((a) => ({ id: String(a.id), name: a.name as string, fans: typeof a.nb_fan === 'number' ? a.nb_fan : null }));
     });
   }
 

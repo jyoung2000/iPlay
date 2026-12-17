@@ -91,6 +91,31 @@ export const FRESH_WEIGHT_MULTIPLIER = 5.0;
 export const POP_FLOOR = 0.25;
 /** AGE-SLIDER-001: how far a release-age mismatch can pull a score down (floor of the multiplier). */
 export const AGE_FLOOR = 0.25;
+/**
+ * DISCOVER-LEAN-001: past half lean the floor falls toward this, so at the end of a dial a mismatched song keeps a
+ * tenth of its score, not a quarter. Measured before: at full Underground every mainstream row kept 25%, and since
+ * they all did, their order was unchanged and the less-followed rows only ever reached the middle of the list.
+ */
+export const LEAN_FLOOR_FULL = 0.1;
+/**
+ * DISCOVER-LEAN-001: how far from the middle a dial must sit (in lean units, 2*slider-1) before it adds gathering
+ * lanes or judges songs with no data. Inside the band a run is exactly the run it was before.
+ */
+export const LEAN_DEADBAND = 0.2;
+/**
+ * DISCOVER-LEAN-001: past the deadband a song with NO listen data (or no release year) is half a match, not a full
+ * one: multiplier 1 - |lean| * UNKNOWN_LEAN_SHARE, so 0.9 at the deadband and 0.5 at the end of the dial. Measured
+ * before: at full Underground the list was led by songs with no rank at all, because unknown read as neutral 1.0
+ * while every judged mainstream row was pulled to the floor.
+ */
+export const UNKNOWN_LEAN_SHARE = 0.5;
+export function unknownLeanFit(lean: number): number | null {
+  return Math.abs(lean) >= LEAN_DEADBAND ? 1 - Math.abs(lean) * UNKNOWN_LEAN_SHARE : null;
+}
+export function leanFloor(base: number, lean: number): number {
+  const t = Math.min(1, Math.max(0, (Math.abs(lean) - 0.5) / 0.5));
+  return base - (base - LEAN_FLOOR_FULL) * t;
+}
 /** AGE-SLIDER-001: where “oldest” sits on the Newer↔Older lean; matches custom discovery's era curve. */
 export const AGE_OLDEST = 1960;
 

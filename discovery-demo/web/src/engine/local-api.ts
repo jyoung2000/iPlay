@@ -3089,7 +3089,7 @@ export class LocalApi {
     const limit = trigger === 'search'
       ? Math.min(QUEUE_SIZE_MAX, Math.min(pressSize ?? Number.POSITIVE_INFINITY, Math.max(PRESS_MIN_SONGS, configured)))
       : configured;
-    const merge = (batch: Dict): Dict => {
+    const merge = (batch: Dict, refresh?: Dict): Dict => {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.
       const now = (this.store.get<Dict>('last_result')?.['items'] ?? previous) as { track: Dict }[];
@@ -3097,7 +3097,7 @@ export class LocalApi {
       // by this phase; the phase's own new rows follow them. The listener's queue never loses a row to a later phase.
       const shown = ((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[];
       const refused = this.refusedTest();
-      const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track) });
+      const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
       if (job.pressTiming) job.pressTiming.visibleThisPass = Math.max(0, items.length - now.length);
       const from = coldReason(coldUsed);
@@ -3250,7 +3250,7 @@ export class LocalApi {
       const colours = discoveryColours(this.moodColours(this.colourList(taste)), listener?.colours ?? [], focus);
       if (colours.length || this.favArtists().length > FAV_PER_RUN) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true });
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true, lean: { popularity: E.popularityOf(es), newness: E.newnessOf(es) } });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).
@@ -3302,7 +3302,8 @@ export class LocalApi {
         if (fit) { ctx.artistFit = fit; scored = E.scoreAll(cands as never, ctx); chosen = choose(eligible(scored), ctx); }
       }
       job.timings['metadata_ms'] = since();
-      job.result = merge(this.serialise(chosen, ctx, 'metadata', job));
+      // DISCOVER-LEAN-001: every scored candidate rides along so a kept first-wave row takes this phase's reading of it.
+      job.result = merge(this.serialise(chosen, ctx, 'metadata', job), this.serialise(scored, ctx, 'metadata', job));
 
       job.token.check();
       job.phase = 'enriching';
@@ -3423,7 +3424,7 @@ export class LocalApi {
       // entirely of catalogue songs. Off (the default) leaves the batch exactly as chosen.
       if (settings['include_unofficial'] === true) chosen = reserveUnofficial(chosen, eligible(scored, true), Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
       job.timings['total_ms'] = since();
-      job.result = merge(this.serialise(chosen, ctx, 'final', job));
+      job.result = merge(this.serialise(chosen, ctx, 'final', job), this.serialise(scored, ctx, 'final', job));
       // The pool keeps every song the list holds, so a later re-rank can reorder all of them.
       // WP2 (plan 2026-11-24, A2): a carried row keeps its raw candidate (provenance, dz_id, links) from the old pool,
       // related artists and seeds are unioned across runs, and the best non-chosen rows wait on a separate bench.

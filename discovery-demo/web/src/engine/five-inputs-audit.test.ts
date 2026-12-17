@@ -17,7 +17,7 @@ import { MemoryBackend, Store } from './store';
 import { Deezer } from './deezer';
 import * as E from './engine';
 import { breadthShare } from './breadth';
-import { POP_FLOOR, AGE_FLOOR, DEFAULT_ENGINE } from './config';
+import { POP_FLOOR, AGE_FLOOR, DEFAULT_ENGINE, leanFloor } from './config';
 
 const LOG = join(process.env['TMPDIR'] || tmpdir(), 'jplay-five-inputs-audit.log');
 const note = (...parts: unknown[]): void => {
@@ -250,7 +250,7 @@ describe('AUDIT 2 — the Underground↔Mainstream slider', () => {
     // Each song gets its own reading, instead of one shared artist-follower figure for all of them.
     expect(Number(loud.factors['listeners'])).toBeGreaterThan(Number(soft.factors['listeners']));
     expect(Number(loud.factors['listeners'])).toBeGreaterThan(0.9);
-    expect(Number(soft.factors['listeners'])).toBeCloseTo(POP_FLOOR, 6);
+    expect(Number(soft.factors['listeners'])).toBeCloseTo(leanFloor(POP_FLOOR, 1), 6);
   });
 
   it('the slider itself IS wired: with different-size artists it reverses the list', { timeout: 180_000 }, async () => {
@@ -269,7 +269,7 @@ describe('AUDIT 2 — the Underground↔Mainstream slider', () => {
     const small = items(main.out.body).find((x) => (x.track.artists[0] ?? '').startsWith('Quiet'))!;
     note('[2 popularity] listeners factor big / small at Mainstream =', big.factors['listeners'], '/', small.factors['listeners']);
     expect(Number(big.factors['listeners'])).toBeGreaterThan(0.9);
-    expect(Number(small.factors['listeners'])).toBeCloseTo(POP_FLOOR, 6);
+    expect(Number(small.factors['listeners'])).toBeCloseTo(leanFloor(POP_FLOOR, 1), 6);
   });
 
   it('the neutral middle writes no popularity factor at all', { timeout: 180_000 }, async () => {
@@ -317,7 +317,10 @@ describe('AUDIT 3 — the Older↔Newer slider', () => {
     const stale = l.find((x) => (x.track.artists[0] ?? '').startsWith('Old'))!;
     note('[3 newness] age factor new / old at Newer =', fresh.factors['age'], '/', stale.factors['age']);
     expect(Number(fresh.factors['age'])).toBeGreaterThan(0.9);
-    expect(Number(stale.factors['age'])).toBeCloseTo(AGE_FLOOR, 6);
+    // DISCOVER-LEAN-001: the floor at full lean fell from AGE_FLOOR to leanFloor(AGE_FLOOR, 1); this 1971 fixture's
+    // real pull (0.167) now shows instead of being masked by the old floor.
+    expect(Number(stale.factors['age'])).toBeGreaterThanOrEqual(leanFloor(AGE_FLOOR, 1) - 1e-6);
+    expect(Number(stale.factors['age'])).toBeLessThanOrEqual(AGE_FLOOR + 1e-6);
   });
 
   it('the neutral middle writes no age factor at all', { timeout: 180_000 }, async () => {

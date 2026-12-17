@@ -86,6 +86,10 @@ export const SOURCE_LABELS: Readonly<Record<string, string>> = {
   'deezer-related-artists': 'Deezer · related artists',
   'deezer-artist-top': 'Deezer · artist top tracks',
   'deezer-recent': 'Deezer · recent releases',
+  // DISCOVER-LEAN-001: the Underground↔Mainstream and Older↔Newer dials' own lanes.
+  'deezer-underground': 'Deezer · less-followed related artists',
+  'deezer-deep-cuts': 'Deezer · least-played songs by your artists',
+  'deezer-era': 'Deezer · albums from the period you asked for',
   'deezer-genre-chart': 'Deezer · genre chart (exploration)',
   'soundcloud-recommended': 'SoundCloud · recommended',
   // UNOFFICIAL-YT-001: asked of youtube.com itself (searchYouTube), so these are YouTube, not YouTube Music.

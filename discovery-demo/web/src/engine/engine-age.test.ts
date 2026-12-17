@@ -2,7 +2,7 @@
 // prefer new releases check box". newness 1.0 must reproduce the old checkbox exactly; 0.5 must change nothing.
 import { describe, expect, it } from 'vitest';
 import * as E from './engine';
-import { AGE_FLOOR, DEFAULT_ENGINE, FRESH_WEIGHT_MULTIPLIER } from './config';
+import { AGE_FLOOR, DEFAULT_ENGINE, FRESH_WEIGHT_MULTIPLIER, UNKNOWN_LEAN_SHARE, leanFloor } from './config';
 import { eraBand } from './era';
 
 const NOW = new Date('2026-12-06T00:00:00Z');
@@ -48,12 +48,13 @@ describe('the Older↔Newer slider replaces the fresh checkbox (AGE-SLIDER-001)'
     expect(E.scoreAll([current, oldie], ctx).map((x) => x.track.key)[0]).toBe('new rapper|drop');
   });
 
-  it('a song with no readable year is left alone, and the pull bottoms out at the floor', () => {
+  it('a song with no readable year is half a match at full lean (DISCOVER-LEAN-001), and the pull bottoms out at the floor', () => {
     const ctx = ctxOf({ settings: { adventurous: 0.5, newness: 0, vocals: 'any' } });
     const unknown = E.scoreOne(related('mystery|song'), ctx);
     expect(unknown.factors['age']).toBeUndefined();
-    expect(unknown.final).toBeCloseTo(E.scoreOne(related('mystery|song'), ctxOf()).final, 10);
-    expect(E.scoreOne(related('day one|fresh', rel('2026-12-01')), ctx).factors['age']).toBe(AGE_FLOOR);
+    expect(unknown.factors['age_unknown']).toBeCloseTo(1 - UNKNOWN_LEAN_SHARE, 10);
+    expect(unknown.final).toBeCloseTo(E.scoreOne(related('mystery|song'), ctxOf()).final * (1 - UNKNOWN_LEAN_SHARE), 10);
+    expect(E.scoreOne(related('day one|fresh', rel('2026-12-01')), ctx).factors['age']).toBe(leanFloor(AGE_FLOOR, -1));
   });
 
   it('a full lean relaxes the automatic era band away (AGE-SLIDER-002)', () => {

@@ -139,7 +139,8 @@ export function listenerPreferences(rows: FeedbackRow[], stars: string[], tagsFo
     for (const artist of t.artists ?? []) consider('artist:' + fold(artist), artist, 0.26);
     for (const p of t.provenance ?? []) {
       const star = starredSeeds.get(p.seed);
-      if (star && ['artist_radio', 'related_artist_top', 'seed_artist_top', 'ytm_related_artist'].includes(p.relation)) {
+      // DISCOVER-LEAN-001: the dials' lanes are artist relationships too (a less-followed related act, a deep cut).
+      if (star && ['artist_radio', 'related_artist_top', 'seed_artist_top', 'ytm_related_artist', 'underground_artist_top', 'deep_cut', 'era_album'].includes(p.relation)) {
         consider('artist:' + fold(star), 'Music related to ' + star, 0.14);
       }
     }
@@ -243,7 +244,10 @@ export function discoveryFilter(focus: Focus, tagsFor: (t: Dict) => Tag[], seeds
         return !!family && focus.mains.has(family);
       }
       return compatible.has(p.seed) &&
-        ['artist_radio', 'related_artist_top', 'seed_artist_top', 'same_album', 'sc_recommended', 'related_song', 'radio', 'ytm_related_artist'].includes(p.relation);
+        ['artist_radio', 'related_artist_top', 'seed_artist_top', 'same_album', 'sc_recommended', 'related_song', 'radio', 'ytm_related_artist',
+          // DISCOVER-LEAN-001: a song reached through a starting artist's related acts or its own catalogue is as
+          // direct a connection as its radio; an untagged deep cut must not be dropped as an unrelated search hit.
+          'underground_artist_top', 'deep_cut', 'era_album'].includes(p.relation);
     });
   });
 }
