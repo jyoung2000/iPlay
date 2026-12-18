@@ -173,6 +173,33 @@ describe('Http guard', () => {
   });
 });
 
+describe('MOBILE-SPEED-001: metadata deadlines on a metered connection', () => {
+  it('bounds metadata on mobile data but not audio, Wi-Fi, or a caller with an explicit timeout', async () => {
+    const seen: HttpRequest[] = [];
+    let metered = true;
+    const http = new Http({ metered: async () => metered, async request(req) { seen.push(req); return resp(200, '{}'); } }, fastPacer());
+    await http.metered();
+    await http.getJson('https://api.deezer.com/search?q=a', { maxBytes: 1000, category: 'metadata' });
+    await http.get('https://audio-ssl.itunes.apple.com/song.m4a', { maxBytes: 1000, category: 'audio' });
+    await http.getJson('https://api.deezer.com/artist/1', { maxBytes: 1000, category: 'metadata', timeoutMs: 45_000 });
+    metered = false; await http.metered();
+    await http.getJson('https://api.deezer.com/artist/2', { maxBytes: 1000, category: 'metadata' });
+    expect(seen.map(x => x.timeoutMs)).toEqual([18_000, undefined, 45_000, undefined]);
+  });
+
+  it('honours an explicit retry count and does not spend a third metadata retry on metered data', async () => {
+    let calls = 0;
+    const http = new Http({ metered: async () => true, async request() { calls++; throw new TypeError('network unavailable'); } }, fastPacer());
+    await http.metered();
+    await expect(http.get('https://api.deezer.com/search?q=a', { maxBytes: 1000, category: 'metadata' })).rejects.toThrow(FetchError);
+    expect(calls).toBe(2);
+    await expect(http.get('https://api.deezer.com/search?q=b', { maxBytes: 1000, category: 'metadata', retries: 0 })).rejects.toThrow(FetchError);
+    expect(calls).toBe(3);
+    await expect(http.get('https://api.deezer.com/search?q=c', { maxBytes: 1000, category: 'metadata', timeoutMs: 45_000 })).rejects.toThrow(FetchError);
+    expect(calls).toBe(6); // a caller's explicit, longer policy keeps the normal retry count
+  });
+});
+
 describe('Meter.reserve', () => {
   it('gives a spent request a small allowance that still counts against the day', () => {
     const seen: number[] = [];

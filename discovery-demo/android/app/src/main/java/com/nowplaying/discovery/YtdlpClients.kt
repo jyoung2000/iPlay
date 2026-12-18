@@ -15,6 +15,22 @@ import java.net.URI
  */
 object YtdlpClients {
   const val FAST = "youtube:player_client=visionos"
+
+  /** MOBILE-SPEED-001: a metered connection should not spend minutes repeating a stalled socket before trying
+   * the next source/client. These yt-dlp options bound *inactivity and network retries*, not the length or
+   * quality of a song. A slowly progressing full download may still take as long as it needs. On unmetered Wi-Fi, or
+   * if Android cannot report whether this connection is metered, keep yt-dlp's own defaults. */
+  fun meteredOptions(metered: Boolean, signedIn: Boolean = false): List<Pair<String, String>> = if (metered && !signedIn) listOf(
+    "--socket-timeout" to "15",
+    "--retries" to "2",
+  ) else emptyList()
+
+  /** A slowly *progressing* whole song has no deadline. Only an anonymous YouTube attempt on metered data that
+   * has delivered no new download percentage for 75 seconds can yield to the next client/queue song. */
+  const val STALL_MS = 75_000L
+  fun stalled(metered: Boolean, anonymousYouTube: Boolean, lastProgressMs: Long, nowMs: Long, complete: Boolean = false): Boolean =
+    metered && anonymousYouTube && !complete && nowMs - lastProgressMs >= STALL_MS
+
   private val YOUTUBE = setOf("youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
 
   /**

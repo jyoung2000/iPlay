@@ -216,6 +216,8 @@ class Retryable extends Error {}
 export class Http {
   /** ALLOWANCE-ARCH-001: told what each answer says about the connection (metered or not). */
   onMetered?: (metered: boolean) => void;
+  /** MOBILE-SPEED-001: only metadata, never audio/full-song transfers, takes a shorter deadline on mobile data. */
+  private connectionMetered: boolean | null = null;
 
   constructor(private readonly port: HttpPort, private readonly pacer: HostPacer = PACER) {}
 
@@ -223,6 +225,7 @@ export class Http {
   async metered(): Promise<boolean | null> {
     try {
       const m = (await this.port.metered?.()) ?? null;
+      this.connectionMetered = m;
       if (m !== null) this.onMetered?.(m);
       return m;
     } catch {
@@ -231,11 +234,16 @@ export class Http {
   }
 
   async get(url: string, opt: GetOptions): Promise<{ response: HttpResponse; finalUrl: string }> {
-    const retries = opt.retries ?? 2;
+    // MOBILE-SPEED-001: a failed *metadata* provider is optional to finding and playing whole songs. On metered
+    // data, avoid three full network timeouts (30s each) before moving to the next source. An explicit caller
+    // timeout/retry policy wins; audio and downloads do not pass through this branch.
+    const fastMetadata = this.connectionMetered === true && opt.category === 'metadata';
+    const policy = fastMetadata && opt.timeoutMs === undefined ? { ...opt, timeoutMs: 18_000 } : opt;
+    const retries = opt.retries ?? (fastMetadata && opt.timeoutMs === undefined ? 1 : 2);
     let attempt = 0;
     for (;;) {
       try {
-        return await this.getOnce(url, opt);
+        return await this.getOnce(url, policy);
       } catch (e) {
         if (!(e instanceof Retryable) && !isTransportError(e)) throw e;
         attempt += 1;
@@ -302,7 +310,7 @@ export class Http {
       if (declared && /^\d+$/.test(declared) && Number(declared) > cap) {
         throw new BudgetExceeded(`${host} declared ${declared} bytes, over the ${cap}-byte cap`);
       }
-      if (typeof response.metered === 'boolean') this.onMetered?.(response.metered);
+      if (typeof response.metered === 'boolean') { this.connectionMetered = response.metered; this.onMetered?.(response.metered); }
       // ALLOWANCE-ARCH-001: the allowance is charged what the network carried; the unpacked answer (7 to 17
       // times larger, measured) is bounded by the request's own size limit only. A shell that reports no
       // wire size is charged the answer itself, as before.

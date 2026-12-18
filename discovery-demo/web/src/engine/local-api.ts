@@ -629,8 +629,9 @@ export class LocalApi {
         return ok(this.settings());
       }
       if (m === 'POST' && path === '/api/recommend') {
-        // ALLOWANCE-ARCH-001: a top-up decides on the connection as it is now (the phone may have joined Wi-Fi since).
-        if (body?.['trigger'] === 'listening' || body?.['trigger'] === 'queue' || body?.['trigger'] === 'open' || body?.['trigger'] === 'refill') await this.syncNetwork();
+        // MOBILE-SPEED-001: interactive "Find new music" needs the same current-network answer as a hidden fill.
+        // Otherwise a new cellular connection runs the Wi-Fi metadata timeouts for the entire first pass.
+        await this.syncNetwork();
         return this.recommend(body ?? {});
       }
       if (m === 'POST' && path === '/api/recommend/active') {
@@ -3257,7 +3258,9 @@ export class LocalApi {
       const colours = discoveryColours(this.moodColours(this.colourList(taste)), listener?.colours ?? [], focus);
       if (colours.length || this.favArtists().length > FAV_PER_RUN) await this.store.put(TASTE_CURSOR_KEY, colourCursor + 1);
       job.timings['taste_colours'] = colours.length;
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: topUp && !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true, lean: { popularity: E.popularityOf(es), newness: E.newnessOf(es) } });
+      // MOBILE-SPEED-001: the manual Find button gets the same cheap-first provisional wave on cellular as a
+      // listening top-up. Every source still runs; the final merge preserves original order and ranking.
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true, lean: { popularity: E.popularityOf(es), newness: E.newnessOf(es) } });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).
