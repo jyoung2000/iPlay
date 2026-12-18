@@ -219,10 +219,11 @@ object Downloads {
     // Keep the entire active playlist, not just the currently cued decks. Only obsolete BACKGROUND
     // list work is cancelled: a song the listener asked for by hand runs in the foreground lane and
     // a change of list never throws it away.
-    jobs.values.filter {
-      it.cache && it.queueTask?.background != false && !next.retains(it.url) &&
-        (it.state == "queued" || it.state == "running")
-    }.forEach { cancel(it.id) }
+    // DL-KEEP-RUNNING-001 (owner, 2026-12-17): "ensure the queue can't cancel when downloading music". A job whose
+    // bytes are already arriving is never cancelled by a change of list; only QUEUED obsolete work is dropped. The
+    // finished file is simply the first to go when the cache next needs room (evictions rank unwanted files first).
+    jobs.values.filter { next.dropsOnListChange(it.url, it.state, background = it.queueTask?.background != false, cache = it.cache) }
+      .forEach { cancel(it.id) }
     JSONObject().put("ok", true).put("limitGb", gb).put("limitBytes", limit).put("bytes", cacheBytes(context)).put("parallel", parallel)
   }
 

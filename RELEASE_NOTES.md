@@ -1,3 +1,11 @@
+# jPlay 0.20.106 for Android and Windows
+
+- **A download that has started is never cancelled by a change of the queue** (DL-KEEP-RUNNING-001, owner: "ensure the queue can't cancel when downloading music"). Before, pressing Clear, a refresh, a saved list taking the queue, or a later fill phase dropping a heard row told the shell a new wanted list, and every background transfer missing from it was killed mid-stream — a ring at 80% snapped back to grey and the bytes were thrown away. Now only *queued* work that nobody wants any more is dropped; a transfer whose bytes are arriving finishes, and its file is simply the first to be evicted when the cache next needs room. The same rule on Android (`Downloads.kt`, `DownloadSelection.dropsOnListChange`) and Windows (`downloads.cjs`).
+- The web preloader keeps a running transfer in the list it sends the shell until that transfer ends, so neither shell sees an in-flight song vanish. A song still looking up its source is not kept. Finishing transfers do not count towards "N of M loaded" or hold the list's download slots.
+- Measured on the emulator (0.20.106, vc169): queue cleared from the UI button while two background transfers were running — both finished (`done` at +16 s and +21 s, the second after a retry), zero cancellations in the download log, and the refill went on to 90 rows.
+- Verified: TypeScript, Vite build, web tests, 29 Windows shell tests (two rewritten for the new rule), Android JVM tests including `DownloadSelectionTest`, both APKs and Windows setup/portable.
+- Android version code 169.
+
 # jPlay 0.20.105 for Android and Windows
 
 - Preload the **entire** queue in play order: in 0.20.104, heard starting songs were still prepended before the reordered Discover rows and could occupy all 100 preload slots. Now the playing song comes first, every unheard starting or discovered song follows in play order, and all heard rows come last.

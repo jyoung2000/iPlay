@@ -106,15 +106,20 @@ test('rejected quota leaves evictable files untouched and simultaneous completio
 });
 
 
-test('latest configuration cancels obsolete jobs and their late output never enters the cache', async t => {
+// DL-KEEP-RUNNING-001 (owner, 2026-12-17): a change of list cancels only QUEUED obsolete work; a running transfer
+// finishes (before this, `b` at 80% was cancelled the moment it left the list).
+test('latest configuration cancels obsolete QUEUED jobs, lets a running one finish, and starts the wanted one', async t => {
   const { dl, active } = controlled(t);
-  const a = start(dl, 'a'), b = start(dl, 'b'), far = start(dl, 'far');
+  const a = start(dl, 'a'), b = start(dl, 'b'), c = start(dl, 'c'), far = start(dl, 'far');
   await tick();
+  assert.deepEqual(active.map(j => j.url), [url('a'), url('b')], 'two run, c and far are queued');
   dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [url('a')], wanted: [url('far')] });
   assert.throws(() => dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: Array(10001).fill(url('a')) }), /wanted/i);
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.find(j => j.id === c.id).state, 'cancelled', 'queued and unwanted: cancelled');
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.find(j => j.id === b.id).state, 'running', 'running and unwanted: left to finish');
   active[1].finish(); await tick();
-  assert.equal(dl.handle({ op: 'jobs' }).jobs.find(j => j.id === b.id).state, 'cancelled');
-  assert.equal(dl.localFile(url('b')), null);
+  assert.equal((await done(dl, b.id)).state, 'done');
+  assert.ok(dl.localFile(url('b')), 'the finished bytes are kept until the cache needs the room');
   assert.equal(active[2].url, url('far'));
   active[0].finish(); active[2].finish();
   assert.equal((await done(dl, a.id)).state, 'done');
@@ -273,23 +278,24 @@ test('eviction never reaches a protected deck or a song kept in the Music folder
   assert.equal(fs.readdirSync(path.join(dir, 'music')).filter((f) => f.endsWith('.opus')).length, 1);
 });
 
-test('a change of list cancels only obsolete background work, never a manual download', async (t) => {
+test('a change of list cancels only obsolete QUEUED background work, never a running or manual download', async (t) => {
   const { dl, active } = controlled(t);
-  dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: ['a', 'b', 'c'].map(url) });
+  dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: ['a', 'b', 'c', 'd'].map(url), parallel: 3 });
   const auto = start(dl, 'a');
   const manual = start(dl, 'b', false);
   const keeping = start(dl, 'c');
   await dl.handle({ op: 'keep', url: url('c') });
   await settle();
-  dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: [url('zzzzzzzzzzz')] });
-  // A running job reaches 'cancelled' only once its killed process closes, so let every one finish:
-  // a cancelled download discards its output, a surviving one completes.
+  const queued = start(dl, 'd'); // the three slots are taken: this one waits
+  dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: [url('zzzzzzzzzzz')], parallel: 3 });
+  // DL-KEEP-RUNNING-001: the running background song is left to finish; only the queued one is dropped.
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.find((j) => j.id === queued.id).state, 'cancelled', 'a queued song nobody is waiting for is dropped');
   for (const a of active) if (!a.done) { a.done = true; a.finish(); }
   await settle();
   await done(dl, keeping.id);
   const state = (id) => dl.handle({ op: 'jobs' }).jobs.find((j) => j.id === id).state;
-  assert.equal(state(auto.id), 'cancelled', 'a background song nobody is waiting for is dropped');
-  assert.equal(dl.localFile(url('a')), null, 'and its late output never enters the cache');
+  assert.equal(state(auto.id), 'done', 'a background song already arriving finishes');
+  assert.ok(dl.localFile(url('a')), 'its bytes are kept, first to go when room is needed');
   assert.equal(state(manual.id), 'done', 'a foreground download the listener asked for runs on');
   assert.equal(state(keeping.id), 'done', 'a download a Keep is riding on runs on');
   assert.equal(dl.handle({ op: 'local', url: url('c') }).kept, true, 'the Keep landed in the Music folder');

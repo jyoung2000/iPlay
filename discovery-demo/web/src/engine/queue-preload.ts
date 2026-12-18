@@ -137,6 +137,8 @@ export class QueuePreloader {
   private expired: Set<string>;
   /** One-shot requests survive automatic queue updates, but stop overriding count once ready. */
   private manualKeys = new Set<string>();
+  /** DL-KEEP-RUNNING-001: songs no longer listed whose transfer is still running; kept until it ends. */
+  private finishing = new Set<string>();
   private resolvedUrls = new Map<string, string>();
   private protectedUrls: string[] = [];
   private blocked = false;
@@ -228,6 +230,8 @@ export class QueuePreloader {
   hasWork(): boolean {
     if (this.stopped) return false;
     for (const [key, e] of this.entries) {
+      // DL-KEEP-RUNNING-001: a transfer finishing for a song no longer listed is still work the service must stay up for.
+      if (this.finishing.has(key) && e.phase === 'downloading') return true;
       if (!this.wantedKeys.has(key)) continue;
       if (e.phase === 'preparing' || e.phase === 'downloading') return true;
       if (!this.blocked && (e.phase === 'waiting' || e.phase === 'failed') && Number.isFinite(e.after)) return true;
@@ -236,8 +240,10 @@ export class QueuePreloader {
   }
 
   snapshot(): QueueCacheStatus {
-    return this.snapshotFor([...this.entries.values()].map(e => e.track));
+    // DL-KEEP-RUNNING-001: a transfer finishing for a song no longer listed is not part of the list's count.
+    return this.snapshotFor(this.listed().map(e => e.track));
   }
+  private listed(): Entry[] { return [...this.entries.values()].filter(e => !this.finishing.has(e.track.key)); }
   /** Unique songs in this list, not the global queue. Readiness always comes from the library. */
   snapshotFor(tracks: readonly Track[]): QueueCacheStatus {
     const result: QueueCacheStatus = { total: 0, ready: 0, active: 0, failed: 0, blocked: false, queued: 0, parallel: this.parallel, bulkActive: false, retrying: 0 };
@@ -311,6 +317,15 @@ export class QueuePreloader {
       const e = this.entries.get(key);
       if (e && !next.has(key)) next.set(key, e);
     }
+    // DL-KEEP-RUNNING-001 (owner, 2026-12-17): "ensure the queue can't cancel when downloading music". A song whose
+    // bytes are already arriving stays known to the shell until the transfer ends, whatever the list does meanwhile
+    // (a Clear, a refresh, the radio taking the page, a later phase dropping a heard row). Before this the entry was
+    // dropped here, the next cache-config went out without its URL, and the shell cancelled the running job: the
+    // listener watched a ring at 80% snap back to grey. The entry leaves in pump() once it is ready or failed.
+    for (const [key, e] of this.entries) {
+      if (!next.has(key) && e.phase === 'downloading') { next.set(key, e); this.finishing.add(key); }
+    }
+    for (const key of this.finishing) if (!next.has(key) || this.automaticKeys.has(key) || this.manualKeys.has(key)) this.finishing.delete(key);
     // Order affects native eviction priority even when a manual edit kept the same songs.
     const before = [...this.entries.keys()];
     const after = [...next.keys()];
@@ -531,13 +546,25 @@ export class QueuePreloader {
       const state = this.backend.library.status(e.url);
       if (state === 'ready') { e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined; this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false); this.backend.remember?.(e.track, e.url); }
       else if (e.phase === 'downloading' && state === 'missing') this.fail(e, this.backend.library.error(e.url));
+      // DL-KEEP-RUNNING-001: the shell has no record of a transfer we believed running (a reset library, a
+      // forgotten job): the song is asked for again rather than waited on forever. ensure() is idempotent.
+      else if (e.phase === 'downloading' && state === 'unknown') { e.phase = 'waiting'; e.after = 0; }
       // Eviction is not a fresh download request: avoid an endless fill/evict loop.
       else if (e.phase === 'ready') { e.phase = 'waiting'; e.attempts = 0; e.after = Infinity; }
     }
+    // DL-KEEP-RUNNING-001: a song kept only for its transfer leaves once the transfer has ended, either way.
+    let finished = false;
+    for (const key of this.finishing) {
+      const e = this.entries.get(key);
+      if (!e || e.phase !== 'downloading') { this.finishing.delete(key); this.entries.delete(key); finished = true; }
+    }
+    if (finished) void this.configure().catch(() => undefined);
     this.recomputeTarget();
     if (this.backend.capacity && this.blocked) {
       this.blocked = [...this.entries.values()].some(e => this.wantedKeys.has(e.track.key) && e.phase === 'failed' && e.after === Infinity);
     }
+    // DL-KEEP-RUNNING-001: transfers finishing for songs no longer listed do not hold this list's slots; the shell
+    // runs its own lanes (a pressed song goes in the foreground lane), so the next listed song is admitted now.
     let active = this.snapshot().active;
     // A lowered limit never cancels work in flight; it just stops new starts until active drops.
     // PRELOAD-FAIR-001: keep listening order within each group. Reserve a lane for

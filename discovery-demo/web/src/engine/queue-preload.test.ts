@@ -1000,3 +1000,30 @@ it('does not let expired rows consume slots and detects a 36 of 100 queue with f
   expect(r.loader.needsMoreCandidates(tracks(164), 100)).toBe(false);
   r.loader.dispose();
 });
+
+// DL-KEEP-RUNNING-001 (owner, 2026-12-17): "ensure the queue can't cancel when downloading music".
+it('keeps a running transfer known to the shell when its song leaves the list, and lets it go once it ends', async () => {
+  const r = rig();
+  r.loader.update(tracks(2)); await tick();
+  expect(r.started).toEqual(['url:t0', 'url:t1']);
+  // The list is replaced (a Clear, a refresh, the radio taking the page) while both songs download.
+  r.loader.update([]); await tick();
+  const wanted = r.configure.mock.lastCall?.[2] ?? [];
+  expect(wanted).toEqual(expect.arrayContaining(['url:t0', 'url:t1']));
+  expect(r.loader.hasWork()).toBe(true);
+  // One finishes, one fails: both leave, and the shell is told a list without them.
+  r.finish('url:t0'); r.fail('url:t1', 'network'); await tick();
+  expect(r.configure.mock.lastCall?.[2]).toEqual([]);
+  expect(r.loader.snapshot().total).toBe(0);
+  expect(r.loader.hasWork()).toBe(false);
+  r.loader.dispose();
+});
+it('does not keep a song that was only looking up its source when it leaves the list', async () => {
+  const r = rig(); let done!: (u: string) => void;
+  r.resolve.mockImplementationOnce(() => new Promise<string>(f => { done = f; }));
+  r.loader.update(tracks(1)); await tick();
+  r.loader.update([]); done('url:t0'); await tick();
+  expect(r.started).toEqual([]);
+  expect(r.loader.snapshot().total).toBe(0);
+  r.loader.dispose();
+});

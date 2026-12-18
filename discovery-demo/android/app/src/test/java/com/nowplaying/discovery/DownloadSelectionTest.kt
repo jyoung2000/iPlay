@@ -44,4 +44,16 @@ class DownloadSelectionTest {
     // Protection is the decks only: blanket-protecting the list deadlocked a long one.
     assertEquals(emptySet<String>(), selection.evictionProtection(true))
   }
+
+  // DL-KEEP-RUNNING-001 (owner, 2026-12-17): a change of list never cancels a transfer already running.
+  @Test fun aListChangeDropsOnlyQueuedBackgroundWorkTheNewListDoesNotRetain() {
+    val next = DownloadSelection(listOf(a), listOf(far))
+    val stale = "https://music.youtube.com/watch?v=stale"
+    assertTrue("queued, background, unwanted: dropped", next.dropsOnListChange(stale, "queued", background = true))
+    assertFalse("running, background, unwanted: left to finish", next.dropsOnListChange(stale, "running", background = true))
+    assertFalse("queued but asked for by hand: kept", next.dropsOnListChange(stale, "queued", background = false))
+    assertFalse("queued and still wanted: kept", next.dropsOnListChange(far, "queued", background = true))
+    assertFalse("queued and protected: kept", next.dropsOnListChange(a, "queued", background = true))
+    assertFalse("not a cache job: never touched here", next.dropsOnListChange(stale, "queued", background = true, cache = false))
+  }
 }

@@ -19,6 +19,13 @@ internal class DownloadSelection(protected: List<String>, wanted: List<String> =
   }
   fun retains(url: String) = url in protected || url in wanted
   /**
+   * DL-KEEP-RUNNING-001 (owner, 2026-12-17): "ensure the queue can't cancel when downloading music". Whether a change
+   * of list drops this cache job: only a BACKGROUND job still QUEUED for a song the new list does not retain. A job
+   * whose bytes are already arriving is never cancelled by a list change, and a foreground (hand-asked) job never is.
+   */
+  fun dropsOnListChange(url: String, state: String, background: Boolean, cache: Boolean = true): Boolean =
+    cache && background && state == "queued" && !retains(url)
+  /**
    * Protected decks are untouchable in both lanes. Wanted songs are no longer blanket-protected in
    * the background lane: that deadlocked a list larger than the quota. Ordering in
    * `planCacheEvictions` is what keeps a background song from taking an earlier song's place.

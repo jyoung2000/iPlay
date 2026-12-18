@@ -648,9 +648,11 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         backgroundParallel = nextParallel;
         // Only obsolete BACKGROUND list work is cancelled. A song the listener asked for by hand -
         // a foreground job, or one a Keep is riding on - is never thrown away by a change of list.
+        // DL-KEEP-RUNNING-001 (owner, 2026-12-17): nor is a job whose bytes are already arriving; only QUEUED
+        // obsolete work is dropped. The finished file is the first the cache evicts when it next needs room.
         for (const j of jobs.values()) {
           if (!j.cache || !j.background || j.keep) continue;
-          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && (j.state === 'queued' || j.state === 'running')) cancel(j.id);
+          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && j.state === 'queued') cancel(j.id);
         }
         // A raised limit must start queued songs now, not when a running download happens to end.
         pump();
