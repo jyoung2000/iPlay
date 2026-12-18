@@ -1,3 +1,14 @@
+# jPlay 0.20.107 for Android and Windows
+
+- **Discovery, downloads and preloading carry on with the phone off** (PHONE-OFF-001, owner: "ensure songs can be discovered, downloaded, and preloaded with the phone off"). Measured first on the emulator with the display off and the device forced into deep Doze: the hidden service kept finding and downloading (0 → 50 → 140 queue rows over six minutes, transfers completing, Doze held the whole time). Three things a real phone adds are now covered:
+  - **Battery optimisation.** Samsung-style battery management stops a hidden service it deems idle unless the app is exempt. On the first play, after the notification permission is settled, jPlay asks once with Android's own "Let app always run in background?" dialog. Allow once and it stays; Deny and jPlay never asks again (Settings › Apps can change it later).
+  - **Wi-Fi.** The service holds a Wi-Fi lock while it works so Wi-Fi is not powered down under the transfers with the screen off.
+  - **Time.** One stretch of hidden work was capped at 45 minutes, and once the cap expired nothing restarted until the app was opened. On a slow or throttled network 100 songs take longer than that. The cap is now two hours (Android's own six-hours-a-day limit still applies).
+- The first-play asks (notifications, battery) now hang off the native engine's own "playing" state; the page's media snapshot no longer carried it, so on the native player neither dialog had a trigger.
+- Verified: Android JVM 716 tests (`PhoneOffTest` new), Windows node 144, both APKs signed with the 0.20.106 certificate, web bundle byte-identical to 0.20.106 (no web change). On the emulator: the dialog appeared once on first play and never again; Allow put the app on the device-idle whitelist; `WifiLock{jPlay:MusicWork type=4}` and the partial wake lock were held while the service worked.
+- Not verified: a physical phone or an OEM battery manager; the emulator cannot show those. Download failures in today's runs were YouTube's "confirm you're not a bot" throttling of the emulator's address, equally with the screen on.
+- Android version code 170.
+
 # jPlay 0.20.106 for Android and Windows
 
 - **A download that has started is never cancelled by a change of the queue** (DL-KEEP-RUNNING-001, owner: "ensure the queue can't cancel when downloading music"). Before, pressing Clear, a refresh, a saved list taking the queue, or a later fill phase dropping a heard row told the shell a new wanted list, and every background transfer missing from it was killed mid-stream — a ring at 80% snapped back to grey and the bytes were thrown away. Now only *queued* work that nobody wants any more is dropped; a transfer whose bytes are arriving finishes, and its file is simply the first to be evicted when the cache next needs room. The same rule on Android (`Downloads.kt`, `DownloadSelection.dropsOnListChange`) and Windows (`downloads.cjs`).

@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -111,6 +113,7 @@ class MusicWorkService : Service() {
   private val main = Handler(Looper.getMainLooper())
   private var controller: ListenableFuture<MediaController>? = null
   private var lock: PowerManager.WakeLock? = null
+  private var wifi: WifiManager.WifiLock? = null
   private var lastLabel = ""
   private val timeout = Runnable { expire() }
 
@@ -134,6 +137,11 @@ class MusicWorkService : Service() {
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         lock = getSystemService(PowerManager::class.java)
           .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jPlay:MusicWork").apply { acquire(remaining) }
+        // PHONE-OFF-001: Wi-Fi must not power down under the transfers while the screen is off.
+        wifi = runCatching {
+          val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+          applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "jPlay:MusicWork").apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
         main.postDelayed(timeout, remaining)
       }
     } catch (e: RuntimeException) {
@@ -176,6 +184,7 @@ class MusicWorkService : Service() {
     main.removeCallbacks(timeout)
     if (MusicWork.service === this) MusicWork.service = null
     lock?.let { if (it.isHeld) it.release() }
+    wifi?.let { runCatching { if (it.isHeld) it.release() } }
     controller?.let { MediaController.releaseFuture(it) }
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
@@ -184,6 +193,7 @@ class MusicWorkService : Service() {
   private companion object {
     const val CHANNEL = "music_sync"
     const val ID = 7164
-    const val LIMIT = 45 * 60_000L
+    // PHONE-OFF-001: two hours, was 45 minutes (too short for 100 songs on a slow or throttled network).
+    const val LIMIT = PhoneOff.WORK_LIMIT_MS
   }
 }

@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -86,6 +88,9 @@ class MainActivity : Activity() {
   private fun pageNeeded() = webAudioPlaying || engineWaiting
   private val engineWatch: (String) -> Unit = { json ->
     val o = runCatching { JSONObject(json) }.getOrNull()
+    // PHONE-OFF-001: the native engine's own "playing" is the first play's signal; the page's media snapshot no
+    // longer carries it, so the notification and battery-exemption asks hang off the engine state here.
+    if (o != null && o.optBoolean("playing")) mainHandler.post { if (!isFinishing) maybeAskNotifications() }
     val waiting = o != null && o.optBoolean("playWhenReady") && o.optBoolean("waiting")
     if (waiting != engineWaiting) {
       engineWaiting = waiting
@@ -95,6 +100,7 @@ class MainActivity : Activity() {
   }
   private var activityPaused = false
   private var notificationRequested = false
+  private var batteryChecked = false
   private var mediaControllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -291,7 +297,28 @@ class MainActivity : Activity() {
     ) {
       notificationRequested = true
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
-    }
+    } else maybeAskUnrestrictedBattery()
+  }
+
+  /**
+   * PHONE-OFF-001 (owner, 2026-12-18): "ensure songs can be discovered, downloaded, and preloaded with the phone off".
+   * OEM battery management stops a foreground service it deems idle unless the app is exempt from battery
+   * optimisation. Asked once per install with the system's own dialog, on a play, in the foreground, after the
+   * notification permission is settled; the answer is the system's to keep (see [PhoneOff]).
+   */
+  @SuppressLint("BatteryLife")
+  private fun maybeAskUnrestrictedBattery() {
+    if (batteryChecked || activityPaused) return
+    batteryChecked = true
+    val prefs = getSharedPreferences("phone_off", MODE_PRIVATE)
+    val exempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    val settled = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    val ask = PhoneOff.shouldAskBattery(exempt, prefs.getBoolean("battery_asked", false), settled, !activityPaused)
+    Log.i("PhoneOff", "battery exemption: exempt=$exempt asked=${prefs.getBoolean("battery_asked", false)} notificationsSettled=$settled foreground=${!activityPaused} -> ${if (ask) "asking" else "not asking"}")
+    if (!ask) return
+    prefs.edit().putBoolean("battery_asked", true).apply()
+    runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+      .onFailure { Log.w("PhoneOff", "battery exemption dialog unavailable", it) }
   }
 
   /**
