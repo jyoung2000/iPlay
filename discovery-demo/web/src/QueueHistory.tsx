@@ -1,0 +1,56 @@
+import { useEffect, useState } from 'react';
+import type { RecItem } from './api';
+import { Art } from './Art';
+import { ROW_COVER } from './row-cover';
+import { historyChanged, listeningHistory, recentPlays, type HistoryRow } from './engine/listening-history';
+
+const when = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+export function QueueHistory({ items, play }: { items: RecItem[]; play: (item: RecItem) => void }) {
+  const [rows, setRows] = useState<HistoryRow[] | null>(null);
+  const [limit, setLimit] = useState(40);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let request = 0;
+    const load = async () => {
+      const n = ++request;
+      try {
+        const plays = await listeningHistory();
+        if (n === request) { setRows(recentPlays(plays)); setFailed(false); }
+      } catch { if (n === request) setFailed(true); }
+    };
+    void load();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setRows(old => old && recentPlays(old));
+    }, 60000);
+    window.addEventListener(historyChanged, load);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      ++request;
+      window.clearInterval(timer);
+      window.removeEventListener(historyChanged, load);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, []);
+  const byId = new Map(items.map(item => [item.track.key, item]));
+  return <>
+    <div className="queue__head"><h2 id="queue-h">Last 7 days <span className="count">{rows?.length}</span></h2></div>
+    {failed && <p role="alert">Could not load listening history.</p>}
+    {!failed && !rows?.length && <p className="empty">{rows ? 'No songs played in the last 7 days.' : 'Loading history…'}</p>}
+    {!!rows?.length && <ol className="recs" aria-label="Listening history">
+      {rows.slice(0, limit).map((row, i) => {
+        const item = row.id ? byId.get(row.id) : undefined;
+        return <li className="rec history-row" key={row.at + '-' + i}>
+          <span className="rec__art"><Art src={item?.track.artwork} size={ROW_COVER} /></span>
+          <div className="rec__text">
+            <strong className="rec__title">{row.title}</strong>
+            <span className="rec__artist">{row.artist || 'Unknown artist'}</span>
+            <time className="note" dateTime={new Date(row.at).toISOString()}>{when.format(row.at)}</time>
+          </div>
+          {item && <button className="push push--small" type="button" aria-label={'Replay ' + row.title} onClick={() => play(item)}>Replay</button>}
+        </li>;
+      })}
+    </ol>}
+    {rows && limit < rows.length && <button type="button" className="push" onClick={() => setLimit(n => n + 40)}>Show more plays</button>}
+  </>;
+}

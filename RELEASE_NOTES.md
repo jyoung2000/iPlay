@@ -1,3 +1,13 @@
+# jPlay 0.20.109 for Android and Windows
+
+- **Listening history** — Open History · 7 days in the Now playing queue to see recent plays, including repeats. Songs still in the queue have artwork and a Replay button. The log holds up to 5,000 entries, subject to available storage.
+- **Shuffle** — Press Shuffle again to change upcoming songs without interrupting the current song or restarting the round. Use Turn off shuffle in the queue or Android Auto controls to return to regular playback.
+- **Discovery** — Song-level genre evidence takes priority over weaker artist tags. Subgenre matching now uses the original provider label where available. The Newer ranking bonus follows the slider more gradually. Tune discovery explains the controls and can center all three sliders.
+- **Recovery and controls** — Recover pending discovery slider changes, keep the shuffle order across restarts and save playback position more frequently. Active blue controls use white icons.
+- **Mobile data** — Includes the 0.20.108 changes to shorten stalled metadata requests and move past stalled anonymous YouTube transfers on metered networks.
+
+Android version code 172. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. On Windows x64, choose setup to install jPlay or portable to run without installing. The Windows builds use the project's self-signed certificate, so Windows may display a SmartScreen prompt.
+
 # jPlay 0.20.108 — local LTE/data performance candidate (not published)
 
 - **MOBILE-SPEED-001:** on a metered connection, metadata calls default to an 18-second deadline and one retry rather than waiting for multiple 30-second timeouts. Explicit caller deadlines/retries win; audio and full-song transfers never use this metadata rule. The Find button checks the current network too. It asks small catalogue sources before larger YouTube Music sources for its provisional first wave; all sources still run and the final ordering/ranking is unchanged.

@@ -7,6 +7,13 @@ import { DEFAULT_ENGINE, DEFAULT_WEIGHTS, engineWithWeights, validateWeights } f
 const NOW = new Date(Date.UTC(2026, 9, 26));
 const NOW_TS = 1_793_000_000.0;
 
+it('scales the v2 release bonus continuously from neutral to Newer', () => {
+  const bonus = (newness: number) => E.releaseBonus({ settings: E.normaliseSettings({ newness }), rankV2: true });
+  expect(bonus(0.5)).toBe(0);
+  expect(bonus(0.51)).toBeCloseTo(0.003);
+  expect(bonus(1)).toBe(0.15);
+});
+
 function track(
   key: string,
   artist: string,

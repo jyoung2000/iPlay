@@ -43,3 +43,16 @@
 .iconbtn[aria-pressed='true'] svg.glyph--stroke,
 .moodset__lock[data-on='true'] svg.glyph--stroke { fill: none; }
 .typefilter__btn.is-on svg { fill: none; }
+
+/* The glyph inherits the foreground even when its own component supplies a tint. */
+:is(.tbtn--main, .tbtn--mode.is-on, .listplay[data-ready='true'],
+    .iconbtn[aria-pressed='true'], .typefilter__btn.is-on,
+    .playbtn:is([data-ready='true'], [data-playing='true'])) svg {
+  color: #fff;
+}
+:is(.tbtn--main, .tbtn--mode.is-on, .listplay[data-ready='true'],
+    .iconbtn[aria-pressed='true'], .typefilter__btn.is-on,
+    .playbtn:is([data-ready='true'], [data-playing='true'])) svg:not(.glyph--stroke):not([fill='none']) {
+  fill: currentColor;
+}
+.tbtn--mode.is-on svg.glyph--stroke { fill: none; stroke: #fff; }

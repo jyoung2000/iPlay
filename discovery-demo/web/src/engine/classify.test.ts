@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG } from './taste-catalog';
 import { SUBS } from './genre-table';
-import { classify, familyHue, tempoFitIn } from './classify';
+import { classify, classifyAll, familyHue, tempoFitIn } from './classify';
 import type { Tag } from './genres';
 
 const tag = (name: string, confidence = 0.9): Tag => ({ name, label: name, source: 't', scope: 'track', confidence, inferred: false });
@@ -17,6 +17,13 @@ describe('genre table', () => {
 });
 
 describe('classify', () => {
+  it('refines the recording family without replacing it with an artist crossover', () => {
+    const tags = [tag('hip-hop', 0.85), { ...tag('tech-house', 1), scope: 'artist' }, tag('trap', 0.4)];
+    expect(classify(tags, null)?.key).toBe('trap');
+    expect(classifyAll(tags, null).map(c => c.key)).toEqual(['trap', 'tech-house']);
+    expect(classify([tag('constructor')], null)).toBeNull();
+    expect(classify([tag('soundcloud')], null)).toBeNull();
+  });
   it('a tag naming a subgenre gives its family, colour and tempo fit', () => {
     const c = classify([tag('trap')], 140)!;
     expect(c.subgenre).toBe('Trap');

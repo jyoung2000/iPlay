@@ -185,6 +185,9 @@ class NativeStateCodecTest {
     // The round is restored as saved, not restarted.
     assertEquals(control, back.control)
     assertEquals(61_000L, back.positionMs)
+    assertFalse(back.wasPlaying)
+    val interrupted = NativeStateCodec.nativeJson(back.copy(wasPlaying = true))
+    assertTrue(NativeStateCodec.nativeOf(interrupted, allowed)!!.wasPlaying)
     // REPEAT-COUNT-001: every offered repeat state survives a restart; the retired repeat-list
     // setting (wire value 2) comes back as off rather than as something the button cannot show.
     for (r in listOf(PlayQueue.Repeat.OFF, PlayQueue.Repeat.ONCE, PlayQueue.Repeat.TWICE, PlayQueue.Repeat.ONE)) {

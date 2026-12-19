@@ -131,6 +131,7 @@ object NativeStateCodec {
     val positionMs: Long,
     /** Wall-clock ms when audio last stopped; 0 when unknown (older saves). Persisted, so never a monotonic clock. */
     val savedAtMs: Long = 0L,
+    val wasPlaying: Boolean = false,
   )
 
   fun nativeJson(q: NativeQueue): JSONObject {
@@ -150,6 +151,7 @@ object NativeStateCodec {
       .put("played", JSONArray(c.played.takeLast(MAX_QUEUE)))
       .put("trail", JSONArray(c.trail.takeLast(com.nowplaying.discovery.engine.PlayQueue.TRAIL_MAX)))
       .put("savedAt", q.savedAtMs)
+      .put("wasPlaying", q.wasPlaying)
   }
 
   /** SESSION-PLAYED-001: audio stopped longer than this ends the session (the page's SESSION-RESET-001 window). */
@@ -189,7 +191,7 @@ object NativeStateCodec {
       keys("played"),
       keys("trail"),
     )
-    return NativeQueue(entries, control, o.optLong("positionMs", 0).coerceAtLeast(0), o.optLong("savedAt", 0).coerceAtLeast(0))
+    return NativeQueue(entries, control, o.optLong("positionMs", 0).coerceAtLeast(0), o.optLong("savedAt", 0).coerceAtLeast(0), o.optBoolean("wasPlaying"))
   }
 
   /**

@@ -434,7 +434,7 @@ class PlaybackService : MediaLibraryService() {
     // menu when there are more, so Star and Dislike come right after Shuffle; Repeat and Find similar
     // (side by side, CAR-SIMILAR-001) follow and show on wider screens, else in the menu.
     return listOf(
-      shuffleButton(shuffle, if (shuffle) "Shuffle on" else "Shuffle off"),
+      shuffleButton(shuffle, if (shuffle) "Reshuffle upcoming songs" else "Shuffle"),
       starButton(starred),
       // DISLIKE-X-001 (owner, 2026-11-19): an X, as on the phone, instead of Media3's thumbs down.
       CommandButton.Builder(CommandButton.ICON_UNDEFINED)
@@ -447,7 +447,11 @@ class PlaybackService : MediaLibraryService() {
       repeatButton(),
       similarButton(),
       volumeButton(),
-    )
+    ) + if (shuffle) listOf(CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+      .setCustomIconResId(R.drawable.car_shuffle_off)
+      .setDisplayName("Turn off shuffle")
+      .setSessionCommand(SHUFFLE_OFF)
+      .setSlots(CommandButton.SLOT_OVERFLOW).build()) else emptyList()
   }
 
   /**
@@ -1106,7 +1110,7 @@ class PlaybackService : MediaLibraryService() {
       if (controller.packageName == CarInstall.ANDROID_AUTO && carWarm.carConnected()) mainHandler.post(warmForCar)
       return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
         .setAvailableSessionCommands(
-          MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(STAR).add(DISLIKE).add(SHUFFLE).add(REPEAT).add(SIMILAR).add(VOLUME).add(STAR_TO_PLAYLIST).add(FAVOURITE_STATION).add(STAR_ARTISTS).add(PICK_LIST).build(),
+          MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(STAR).add(DISLIKE).add(SHUFFLE).add(SHUFFLE_OFF).add(REPEAT).add(SIMILAR).add(VOLUME).add(STAR_TO_PLAYLIST).add(FAVOURITE_STATION).add(STAR_ARTISTS).add(PICK_LIST).build(),
         )
         .setMediaButtonPreferences(carButtons())
         .build()
@@ -1181,7 +1185,8 @@ class PlaybackService : MediaLibraryService() {
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
       }
       when (customCommand.customAction) {
-        ACTION_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+        ACTION_SHUFFLE -> if (player.shuffleModeEnabled) player.reshuffle(fromCar = true) else player.shuffleModeEnabled = true
+        ACTION_SHUFFLE_OFF -> player.shuffleModeEnabled = false
         ACTION_REPEAT -> player.cycleSongRepeat()
         ACTION_VOLUME -> EngineHub.carVolumeStep()
         // CAR-SIMILAR-ID-001 (owner, 2026-11-23): "sometimes the find similar songs ... buttons don't work".
@@ -1738,6 +1743,8 @@ class PlaybackService : MediaLibraryService() {
     const val ACTION_STAR = "com.nowplaying.discovery.STAR"
     const val ACTION_DISLIKE = "com.nowplaying.discovery.DISLIKE"
     const val ACTION_SHUFFLE = "com.nowplaying.discovery.SHUFFLE"
+    const val ACTION_SHUFFLE_OFF = "com.nowplaying.discovery.SHUFFLE_OFF"
+    val SHUFFLE_OFF = SessionCommand(ACTION_SHUFFLE_OFF, Bundle.EMPTY)
     const val ACTION_REPEAT = "com.nowplaying.discovery.REPEAT"
     val STAR = SessionCommand(ACTION_STAR, Bundle.EMPTY)
     val DISLIKE = SessionCommand(ACTION_DISLIKE, Bundle.EMPTY)

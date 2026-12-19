@@ -113,7 +113,7 @@ describe('an earlier random pick never overrides the order shown', () => {
 describe('the Discover queue uses it', () => {
   const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
   it('builds a separate shuffle order and sends original rows to Results', () => {
-    expect(app).toContain('const r = arrangeShuffle(result.items, {');
+    expect(app).toContain('const r = arrangeShuffle(queueBase, {');
     expect(app).toContain('const keys = r.items.map(x => x.track.key)');
     expect(app).toContain('setPlayOrder(prev =>');
     expect(app).toMatch(/<Results plays=\{plays\}[\s\S]*?items=\{items\}/);
@@ -121,7 +121,7 @@ describe('the Discover queue uses it', () => {
   it('turning shuffle off restores playback order, playing elsewhere preserves the deal', () => {
     expect(app).toMatch(/if \(!shuffle\) \{[^]*?forgetOrder\(\);\s*setPlayOrder\(\[\]\);/);
     expect(app).toMatch(/if \(!discoverShuffle\) return;\s*let reshuffle/);
-    expect(app).toContain('shuffle && playOrder.length ? restoreOrder(items, playOrder) : items');
+    expect(app).toContain('shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase');
   });
   it('playback follows the private deal, and the mood does not re-order a shuffled queue', () => {
     expect(app).toMatch(/inOrder: discoverShuffle/);

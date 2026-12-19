@@ -125,6 +125,12 @@ export function arrangeShuffle(items: RecItem[], o: ArrangeShuffleOpts): { items
     const i = order.findIndex((k) => rowArtist(byKey.get(k)!.track) !== run && (!o.ready || o.ready(byKey.get(k)!)));
     if (i > 0) order.unshift(...order.splice(i, 1));
   }
+  // A fresh random draw can repeat the previous first pick, especially with two left.
+  if (o.reshuffle && order.length > 1 && order[0] === o.order[0]) {
+    const alternative = order.findIndex((k, i) => i > 0 && (!o.ready || o.ready(byKey.get(k)!))
+      && (!run || rowArtist(byKey.get(k)!.track) !== run));
+    if (alternative > 0) order.unshift(...order.splice(alternative, 1));
+  }
   const out = [...history, ...(current ? [current] : []), ...order.map((k) => byKey.get(k)!), ...hiddenRows];
   const same = out.length === items.length && out.every((x, i) => x === items[i]) && out.every((x, i) => x.rank === i + 1);
   return { items: same ? items : out.map((x, i) => (x.rank === i + 1 ? x : { ...x, rank: i + 1 })), order, dealtFit };

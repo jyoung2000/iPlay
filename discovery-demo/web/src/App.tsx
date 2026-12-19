@@ -7,6 +7,9 @@ import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
+import { QueueHistory } from './QueueHistory';
+import { pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
+import { forgetShuffleNext } from './util';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { RadioPlayer } from './RadioPlayer';
@@ -211,6 +214,7 @@ export function App() {
   const [seeds, setSeeds] = useState<Track[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [queueRestoring, setQueueRestoring] = useState(true);
+  const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
   const savedSettings = useRef<Settings | null>(null);
@@ -412,9 +416,10 @@ export function App() {
     (signature, ms) => api.identifyAudio(signature, ms), () => import('./engine/listen'),
   ));
 
+  const initialSettings = useRef<Promise<Settings> | null>(null);
   // ---------------------------------------------------------------- load persisted state
   useEffect(() => {
-    Promise.all([api.seeds(), api.settings(), api.feedbackState()])
+    Promise.all([api.seeds(), initialSettings.current ??= recoverDials(api.settings, api.putSettings), api.feedbackState()])
       .then(([s, st, fb]) => {
         setSeeds(s.seeds);
         setQueueList(s.playlist ?? null);
@@ -484,10 +489,20 @@ export function App() {
   };
 
   const patchSettings = (p: Partial<Settings>) => {
+    rememberDials(p);
     pendingSettings.current.add(p);
     paintSettings((s) => (s ? { ...s, ...p } : s));
     const write = settingWrites.current.then(async () => {
+      // During a drag, skip intermediate values still waiting behind an older write.
+      const keys = Object.keys(p);
+      const key = keys[0];
+      if (keys.length === 1 && key && ['adventurous', 'newness', 'popularity'].includes(key)
+        && [...pendingSettings.current].some(other => other !== p && key in other)) {
+        pendingSettings.current.delete(p);
+        return;
+      }
       const saved = await api.putSettings(p);
+      rememberDials(p, true);
       pendingSettings.current.delete(p);
       setSettings(saved);
     });
@@ -1032,20 +1047,21 @@ export function App() {
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
   const queueRows = useMemo(() => {
-    const rows = shuffle && playOrder.length ? restoreOrder(items, playOrder) : items;
+    const rows = items;
     if (!queueList) return rows;
     const own = new Set(visibleSeeds.map((t) => t.key));
     return [...playbackRows(visibleSeeds), ...rows.filter((x) => !own.has(x.track.key))];
-  }, [queueList, items, visibleSeeds, shuffle, playOrder]);
+  }, [queueList, items, visibleSeeds]);
   // QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear
   // button". What that Play starts: the queue's rows, or the starting songs before any are found (shuffle: a downloaded one).
   // The list shows the starting songs that are not among the found ones first (Results' seedRows), so Play starts there,
   // exactly as tapping the top row would: a starting song plays like its own row, a found song like its queue row.
-  const queuePlayRows = useMemo(() => {
+  const queueBase = useMemo(() => {
     const same = (x: Track, y: Track) => x.key === y.key || matchRecordings(x as never, y as never).verdict === 'same';
     const seedsOnTop = visibleSeeds.filter((s) => !queueRows.some((it) => same(it.track, s)));
     return [...playbackRows(seedsOnTop), ...queueRows];
   }, [queueRows, visibleSeeds]);
+  const queuePlayRows = useMemo(() => shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, [queueBase, shuffle, playOrder]);
   const playQueue = () => {
     const found = new Set(queueRows.map((x) => x.track.key));
     startList(queuePlayRows.map((x) => x.track), (t) => {
@@ -1261,15 +1277,21 @@ export function App() {
     if (owed !== playingKey) { owedNextRef.current = null; return; }
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
   }, [activeItems, playingKey, readySignature]);
-  const toggleShuffle = () =>
-    setShuffle((s) => {
-      const on = !s;
-      writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
-      // Toggling shuffle is not permission to replay songs while unheard ones remain.
-      if (playingKey) heardRef.current.add(playingKey);
-      if (on) setShuffleEpoch((n) => n + 1);
-      return on;
-    });
+  const changeShuffle = (on: boolean, fromCar = false) => {
+    writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
+    forgetShuffleNext();
+    shuffleKeptRead.current = true;
+    if (playingKey) heardRef.current.add(playingKey);
+    if (on) {
+      if (shuffle) {
+        historyRef.current.length = historyPosRef.current + 1;
+        if (!fromCar && engineAvailable()) engineSend({ op: 'reshuffle' });
+        flash('Reshuffled upcoming songs');
+      }
+      setShuffleEpoch(n => n + 1);
+    } else forgetOrder();
+    setShuffle(on);
+  };
   const cycleRepeat = () =>
     setRepeat((r) => {
       const n = nextRepeat(r);
@@ -1282,7 +1304,7 @@ export function App() {
 
   // Keep the shuffle deal private to playback.
   useEffect(() => {
-    if (!result || result.sample) return;
+    if (result?.sample || !queueBase.length) return;
     // Preserve the current deal while browsing another list.
     if (!shuffle) {
       if (shuffleSeedRef.current !== null) {
@@ -1298,7 +1320,7 @@ export function App() {
     // its keys are still in the queue (keptOrder). Below that the queue has moved on under it, and this round deals.
     if (reshuffle && !shuffleKeptRead.current) {
       shuffleKeptRead.current = true;
-      const kept = keptOrder(shuffleEpoch, new Set(result.items.map((x) => x.track.key)));
+      const kept = keptOrder(0, new Set(queueBase.map((x) => x.track.key)));
       if (kept) { shuffleOrderRef.current = kept.order; shuffleSeedRef.current = kept.seed; reshuffle = false; }
     }
     shuffleEpochDone.current = shuffleEpoch;
@@ -1306,17 +1328,18 @@ export function App() {
     if (reshuffle || shuffleSeedRef.current === null) shuffleSeedRef.current = newShuffleSeed();
     const seed = shuffleSeedRef.current;
     const fit = moodOn && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
-    const r = arrangeShuffle(result.items, { playingKey, heard: heardNow(), order: shuffleOrderRef.current, reshuffle, rand: seededRand(seed), mood: fit, hidden, recentArtists: artistRunRef.current,
+    const r = arrangeShuffle(queueBase, { playingKey, heard: heardNow(), order: shuffleOrderRef.current, reshuffle, rand: seededRand(seed), mood: fit, hidden, recentArtists: artistRunRef.current,
       ready: (x) => canPlayHere(x.playback) && (!stepReady || stepReady(x.track)), dealtFit: shuffleDealtFitRef.current, activeSignal: activeNow(fit) });
     shuffleOrderRef.current = r.order;
     shuffleDealtFitRef.current = r.dealtFit;
     // WP5 (plan step 4): keep the order shown (with its round and its seed) for the next start.
-    keepOrder({ order: r.order, epoch: shuffleEpoch, seed });
+    // Epoch is a component-local trigger and starts at zero on every launch.
+    keepOrder({ order: r.order, epoch: 0, seed });
     if (activeNow(fit)) activeSignalRef.current = null;
     const keys = r.items.map(x => x.track.key);
     setPlayOrder(prev => prev.length === keys.length && prev.every((key, i) => key === keys[i]) ? prev : keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shuffle, discoverShuffle, result?.items, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
+  }, [shuffle, discoverShuffle, queueBase, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
   /**
    * QUEUE-ADD-001: the search row's add button puts a song into what the listener is listening to: the
    * saved list being played from, the saved list in the queue (whose songs are starting songs, so the
@@ -1571,7 +1594,7 @@ export function App() {
         if (!hit) return;
         playFromSearch(hit, [hit]);
       },
-      shuffle: (on) => { if (on !== shuffle) toggleShuffle(); },
+      shuffle: (on, again) => { if (again || on !== shuffle) changeShuffle(on, true); },
       // CAR-ACTIONS-001: the car's Star and Dislike buttons teach the same taste as the app's own.
       feedback: (id, kind, carTrack) => {
         const t = trackById(id) ?? (playing?.track.key === id ? playing.track : undefined) ?? onAirSong(id) ?? carTrack;
@@ -2196,7 +2219,7 @@ export function App() {
                     aria-valuetext={`${adventureLabel(adventurous)} (${Math.round(adventurous * 100)}%)`}
                     style={{ ['--pct' as string]: `${adventurous * 100}%` }}
                     disabled={!settings}
-                    onChange={(e) => { void patchSettings({ adventurous: e.currentTarget.valueAsNumber }); }}
+                    onChange={(e) => { void patchSettings({ adventurous: e.currentTarget.valueAsNumber }).catch(() => {}); }}
                   />
                   <span className="dial__end">Adventurous</span>
                 </label>
@@ -2215,7 +2238,7 @@ export function App() {
                     aria-valuetext={`${popularityLabel(popularity)} (${Math.round(popularity * 100)}%)`}
                     style={{ ['--pct' as string]: `${popularity * 100}%` }}
                     disabled={!settings}
-                    onChange={(e) => { void patchSettings({ popularity: e.currentTarget.valueAsNumber }); }}
+                    onChange={(e) => { void patchSettings({ popularity: e.currentTarget.valueAsNumber }).catch(() => {}); }}
                   />
                   <span className="dial__end">Mainstream</span>
                 </label>
@@ -2234,13 +2257,20 @@ export function App() {
                     aria-valuetext={`${newnessLabel(newness)} (${Math.round(newness * 100)}%)`}
                     style={{ ['--pct' as string]: `${newness * 100}%` }}
                     disabled={!settings}
-                    onChange={(e) => { void patchSettings({ newness: e.currentTarget.valueAsNumber }); }}
+                    onChange={(e) => { void patchSettings({ newness: e.currentTarget.valueAsNumber }).catch(() => {}); }}
                   />
                   <span className="dial__end">Newer</span>
                 </label>
                 <div className="go__line">
                   <p className="go__hint go__level" aria-live="polite">{[adventureLabel(adventurous), popularityLabel(popularity), newnessLabel(newness)].filter(Boolean).join(' · ')}</p>
                 </div>
+                <details className="discovery-tips">
+                  <summary>Tune discovery</summary>
+                  <p className="note">Use Familiar to stay close to your starting songs or Adventurous to explore. The middle of the other two sliders leaves popularity and release year open. Changes apply to the next search and automatic refill.</p>
+                  <p className="note">Star songs and artists to hear more like them. Dislike a song to remove it. You can edit the ranking formula in Settings.</p>
+                  <button className="push push--small" type="button" disabled={!settings}
+                    onClick={() => void patchSettings({ adventurous: 0.5, popularity: 0.5, newness: 0.5 }).catch(() => {})}>Center all three</button>
+                </details>
               </div>
               <Suspense fallback={viewLoading}><MoodPanel
                 state={moodSet ? { ...moodSet, following: settings ? settings.mood_queue !== false : moodSet.following } : null}
@@ -2326,6 +2356,13 @@ export function App() {
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
+              <div className="queue-switch">
+                <button className="push push--small" type="button" aria-pressed={showHistory} onClick={() => setShowHistory(v => !v)}>
+                  {showHistory ? 'Back to queue' : 'History · 7 days'}
+                </button>
+                {shuffle && <button className="linkbtn" type="button" onClick={() => changeShuffle(false)}>Turn off shuffle</button>}
+              </div>
+              {showHistory ? <QueueHistory items={queueBase} play={play} /> : <>
               {queueList && (
                 <div className="banner banner--list" role="note">
                   <span>
@@ -2494,6 +2531,7 @@ export function App() {
                   <p>Press “Find new music” and this reads your starred artists, your listening and your sound. Or search for a song you love and press Add to start from it.</p>
                 </div>
               )}
+              </>}
             </section>
           </div>
         )}
@@ -2585,6 +2623,7 @@ export function App() {
                 // YT-COOKIES-001: back to how it shipped includes no saved YouTube sign-in.
                 await listeningHistory(true).catch(() => undefined);
                 if (downloadsAvailable()) await dl.ytCookiesClear().catch(() => undefined);
+                rememberDials(pendingDials(), true);
                 setSettings(await api.settings());
                 flash(songs > 0
                   ? `Reset to defaults. Now playing queue, starting songs, feedback, settings and ${songs} downloaded songs cleared. Songs kept in your Music folder stay.`
@@ -2636,7 +2675,7 @@ export function App() {
             onSimilar: playing ? () => { void findSimilar(playing.track); } : undefined,
             similarBusy,
           }}
-          onShuffle={toggleShuffle}
+          onShuffle={() => changeShuffle(true)}
           onRepeat={cycleRepeat}
           onRepeatConsumed={(remaining) => setRepeat(() => { writeFlag(REPEAT_KEY, remaining); return remaining; })}
           onPrev={goPrev}

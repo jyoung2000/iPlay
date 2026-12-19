@@ -13,6 +13,21 @@ class PlayQueueTest {
   private fun queue(vararg s: S, seed: Int = 7) = PlayQueue<S>({ it.key }, { it.ready }, Random(seed))
     .apply { set(s.toList(), 0) }
 
+  @Test fun repeatedShuffleChangesNextWithoutReplayingOrMovingTheCurrentSong() {
+    repeat(20) { seed ->
+      val q = queue(S("a"), S("b"), S("c"), S("d"), seed = seed)
+      q.shuffle = true
+      val current = q.advance(pressed = true)
+      val before = q.peekNextPressed()
+      q.reshuffle()
+      assertTrue(q.shuffle)
+      assertEquals(current, q.index)
+      assertNotEquals(before, q.peekNextPressed())
+      assertEquals(setOf(0, 1, 2, 3), setOf(0, current, q.advance(true), q.advance(true)))
+      assertNull(q.advance(true))
+    }
+  }
+
   @Test fun inOrderAndStopsAtTheEndWithRepeatOff() {
     val q = queue(S("a"), S("b"), S("c"))
     assertEquals(1, q.advance(pressed = false))

@@ -4,7 +4,8 @@ import type { Track, Reason, Scored } from './engine';
 import type { FeedbackRow } from './store';
 import type { Dict } from './shape';
 import { fold } from './identity';
-import { FAMILIES, FAMILY_TAGS, SUBS } from './genre-table';
+import { FAMILIES, SUBS } from './genre-table';
+import { familyOfGenre, styleOfTag } from './classify';
 import { subShortName } from './genre-identity';
 import { CATALOG } from './taste-catalog';
 import { makeTag, normalize, type Tag } from './genres';
@@ -25,7 +26,7 @@ for (const f of CATALOG) for (const sub of f.subs) {
 
 export function familyOf(name: string): string | undefined {
   const key = normalize(name) ?? name;
-  return styles.get(key)?.family ?? FAMILY_TAGS[key] ?? (families.has(key) ? key : undefined);
+  return styles.get(key)?.family ?? familyOfGenre(key) ?? (families.has(key) ? key : undefined);
 }
 const real = (tags?: Tag[]) => currentTags(Array.isArray(tags) ? tags : []).filter(t => t?.name && !t.inferred);
 
@@ -81,10 +82,10 @@ export function listenerPreferences(rows: FeedbackRow[], stars: string[], tagsFo
     const mains = new Set<string>();
     const subs = new Set<string>();
     for (const t of tags) {
-      const k = normalize(t.name) ?? t.name;
-      const family = familyOf(k);
+      const style = styleOfTag(t);
+      const family = style?.family ?? familyOf(t.name);
       if (family) mains.add(family);
-      if (styles.has(k)) subs.add(k);
+      if (style) subs.add(style.key);
     }
     for (const k of mains) add('family:' + k, source, weight / mains.size);
     for (const k of subs) add('sub:' + k, source, weight / subs.size);
@@ -145,10 +146,9 @@ export function listenerPreferences(rows: FeedbackRow[], stars: string[], tagsFo
       }
     }
     for (const tag of tagsFor(t)) {
-      const k = normalize(tag.name) ?? tag.name;
-      const style = styles.get(k);
-      if (style) consider('sub:' + k, subShortName(style), 0.22);
-      const f = familyOf(k);
+      const style = styleOfTag(tag);
+      if (style) consider('sub:' + style.key, subShortName(style), 0.22);
+      const f = style?.family ?? familyOf(tag.name);
       if (f) consider('family:' + f, families.get(f)!, 0.06);
     }
     return best;

@@ -67,6 +67,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
+  it('a second shuffle press changes the next song even with the same random draw', async () => {
+    render(<App />);
+    await screen.findByRole('button', { name: 'Queue a' });
+    click('Queue a');
+    const next = () => screen.getByTestId('upnext').textContent!.split(',')[0];
+    const before = next();
+    click('Fixture Shuffle');
+    expect(current()).toBe('a');
+    expect(next()).not.toBe(before);
+    expect(localStorage.getItem('airwave.shuffle')).toBe('on');
+    const promised = next();
+    click('Fixture Next');
+    expect(current()).toBe(promised);
+    click('Turn off shuffle');
+    expect(localStorage.getItem('airwave.shuffle')).toBe('off');
+  });
   it('does not shuffle to an unready song after a search pick joins Discover', async () => {
     shell.on = true; ['a', 'c', 'd'].forEach(k => shell.ready.add(k));
     render(<App />); await screen.findByRole('button', { name: 'Queue a' });

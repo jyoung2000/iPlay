@@ -39,7 +39,7 @@ const ALIAS = new Map<string, SubDef>();
 for (const s of SUBS) {
   for (const a of [s.key, s.name, ...s.aliases]) {
     const k = fold(a);
-    if (k && !ALIAS.has(k)) ALIAS.set(k, s);
+    if (k && k !== 'soundcloud' && !ALIAS.has(k)) ALIAS.set(k, s);
   }
 }
 
@@ -61,16 +61,9 @@ export function tempoFitIn(bpm: number, lo: number, hi: number, halftime: boolea
 }
 
 /** Subgenre whose name or alias appears in a tag or genre label. */
-function subFromTags(tags: Tag[]): SubDef | null {
-  // Strongest tags first; a subgenre match beats a family match.
-  const ordered = [...tags].sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
-  for (const t of ordered) {
-    // GENRE-CLASS-001: the word the service sent first. A tag stored under a broader canonical name
-    // ('bedroom pop' kept as indie-pop, 'vaporwave' as synthwave) still names the subgenre it meant.
-    const hit = ALIAS.get(fold(t.label ?? '')) ?? ALIAS.get(fold(t.name));
-    if (hit) return hit;
-  }
-  return null;
+export function styleOfTag(t: Tag): SubDef | undefined {
+  // The original label can be more precise than its stored key (e.g. vaporwave).
+  return ALIAS.get(fold(typeof t.label === 'string' ? t.label : '')) ?? ALIAS.get(fold(t.name));
 }
 
 /**
@@ -79,30 +72,30 @@ function subFromTags(tags: Tag[]): SubDef | null {
  */
 export function familyOfGenre(name: string): string | null {
   for (const g of [name, ...ancestors(name)]) {
-    const f = FAMILY_TAGS[g];
+    const f = Object.hasOwn(FAMILY_TAGS, g) ? FAMILY_TAGS[g] : undefined;
     if (f) return f;
   }
   return null;
 }
 
-function familyFromTags(tags: Tag[]): string | null {
-  const ordered = [...tags].sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
-  for (const t of ordered) {
-    const f = familyOfGenre(t.name);
-    if (f) return f;
-  }
-  return null;
+function evidence(t: Tag): number {
+  const scope = t.scope === 'artist' ? 0.55 : t.scope === 'album' ? 0.8 : 1;
+  return (t.inferred ? 0.1 : 1) * scope * (Number.isFinite(t.confidence) ? t.confidence : 0);
 }
 
 /**
- * Classify a song. Subgenre from its tags first; if the tags only name a family, the tempo picks the
- * subgenre inside that family (best fit). With no genre tag, the tempo alone places it.
+ * Establish the family from the strongest evidence, then refine it only within that family.
  */
 export function classify(tags: Tag[] | null | undefined, bpm: number | null | undefined): Classification | null {
-  const tg = (tags ?? []).filter((t) => t && typeof t.name === 'string');
+  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => evidence(b) - evidence(a));
   const b = typeof bpm === 'number' && bpm > 30 && bpm < 300 ? bpm : null;
-  let sub = subFromTags(tg);
-  const familySlug = sub?.family ?? familyFromTags(tg);
+  let familySlug: string | null = null;
+  let sub: SubDef | undefined;
+  for (const t of tg) {
+    const style = styleOfTag(t);
+    familySlug ??= style?.family ?? familyOfGenre(t.name);
+    if (style && style.family === familySlug) { sub = style; break; }
+  }
   // A family word alone ('alternative', 'electronic') does not name a subgenre, however the tempo
   // falls: the family stays and the subgenre is left null.
   //
@@ -114,7 +107,8 @@ export function classify(tags: Tag[] | null | undefined, bpm: number | null | un
   // is no genre evidence at all: a song with no genre tag is simply not placed, and the Profile
   // lists it as "not on the map".
   if (!familySlug) return null;
-  const family = FAMILIES.find((f) => f.slug === familySlug)!;
+  const family = FAMILIES.find((f) => f.slug === familySlug);
+  if (!family) return null;
   const cat = sub ? CATALOG_BY_NAME.get(sub.name) : undefined;
   const hue = familyHue(familySlug);
   const fit = sub && cat && b !== null ? tempoFitIn(b, cat.lo, cat.hi, cat.halftime) : null;
@@ -140,7 +134,7 @@ export function classify(tags: Tag[] | null | undefined, bpm: number | null | un
  * from tempo, and a family already named by one of its own subgenres is not repeated.
  */
 export function classifyAll(tags: Tag[] | null | undefined, bpm: number | null | undefined): Classification[] {
-  const tg = (tags ?? []).filter((t) => t && typeof t.name === 'string').sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
+  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => evidence(b) - evidence(a));
   const out: Classification[] = [];
   const seen = new Set<string>();
   const familiesWithSub = new Set<string>();
@@ -154,7 +148,9 @@ export function classifyAll(tags: Tag[] | null | undefined, bpm: number | null |
     out.push(one);
   }
   // A bare family bubble is noise next to its own subgenre ('Hip-hop' beside 'Rage'), so it goes.
-  return out.filter((c) => c.subgenre !== null || !familiesWithSub.has(c.familySlug));
+  const primary = out[0]?.familySlug;
+  return out.filter((c) => c.subgenre !== null || !familiesWithSub.has(c.familySlug))
+    .sort((a, b) => Number(b.familySlug === primary) - Number(a.familySlug === primary));
 }
 
 function bestByTempo(list: SubDef[], bpm: number): SubDef | null {

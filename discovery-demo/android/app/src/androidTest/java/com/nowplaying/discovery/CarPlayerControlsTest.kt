@@ -84,7 +84,7 @@ class CarPlayerControlsTest {
     main {
       // CAR-HEART-ALWAYS-001: the service outlives a test; a picker left open would be the next test's buttons.
       controller?.transportControls?.sendCustomAction("com.nowplaying.discovery.PICK_LIST", null)
-      controller?.let { c -> c.playbackState?.customActions?.firstOrNull { it.name.toString() == "Shuffle on" }?.let { c.transportControls.sendCustomAction(it.action, null) } }
+      controller?.let { c -> c.playbackState?.customActions?.firstOrNull { it.name.toString() == "Turn off shuffle" }?.let { c.transportControls.sendCustomAction(it.action, null) } }
       controller?.transportControls?.stop()
       browser?.disconnect()
       compat?.disconnect()
@@ -194,8 +194,8 @@ class CarPlayerControlsTest {
     main { seed() }
     val c = connect()
     playTone(c, 1)
-    until("all the buttons") { names(c).containsAll(listOf("Shuffle off", "Repeat song: off", "Find similar songs", "Star", "Dislike", "Star the artist")) }
-    assertEquals(listOf("Shuffle off", "Star", "Dislike", "Star the artist", "Repeat song: off", "Find similar songs"), names(c).filterNot { it.startsWith("Volume") })
+    until("all the buttons") { names(c).containsAll(listOf("Shuffle", "Repeat song: off", "Find similar songs", "Star", "Dislike", "Star the artist")) }
+    assertEquals(listOf("Shuffle", "Star", "Dislike", "Star the artist", "Repeat song: off", "Find similar songs"), names(c).filterNot { it.startsWith("Volume") })
   }
 
   /** CAR-SIMILAR-001 (owner, 2026-11-18): "add the button to find similar songs ... next to the repeat icon". */
@@ -272,11 +272,11 @@ class CarPlayerControlsTest {
     main { seed() }
     val c = connect()
     playTone(c, 1)
-    until("shuffle off") { "Shuffle off" in names(c) }
-    assertEquals(R.drawable.car_shuffle_off, actions(c).first { it.name.toString() == "Shuffle off" }.icon)
+    until("shuffle off") { "Shuffle" in names(c) }
+    assertEquals(R.drawable.car_shuffle_off, actions(c).first { it.name.toString() == "Shuffle" }.icon)
     press(c, ".SHUFFLE")
-    until("shuffle on") { "Shuffle on" in names(c) }
-    assertEquals(R.drawable.car_shuffle_on, actions(c).first { it.name.toString() == "Shuffle on" }.icon)
+    until("shuffle on") { "Reshuffle upcoming songs" in names(c) }
+    assertEquals(R.drawable.car_shuffle_on, actions(c).first { it.name.toString() == "Reshuffle upcoming songs" }.icon)
   }
 
   @Test fun shuffleOnPictureHasAMarkUnderTheArrowsAndOffHasNone() {

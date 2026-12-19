@@ -159,9 +159,10 @@ export interface QueueStep {
  * (cued, downloaded, blended into) the same one must come back until it plays (SHUFFLE-NEXT-001).
  */
 let shuffleNext: { from: string | null; key: string; heard: ReadonlySet<string>; wrapped: boolean } | null = null;
-export function resetShuffleNextForTests(): void {
+export function forgetShuffleNext(): void {
   shuffleNext = null;
 }
+export const resetShuffleNextForTests = forgetShuffleNext;
 
 export function stepQueue(
   items: RecItem[],

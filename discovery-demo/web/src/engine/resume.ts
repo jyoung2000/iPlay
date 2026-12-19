@@ -43,8 +43,11 @@ export function readResume(now = Date.now()): ResumePoint | null {
     const p = JSON.parse(raw) as Partial<ResumePoint>;
     if (!p || typeof p !== 'object') return null;
     const { track, playback, t, saved_at } = p;
-    if (!track?.key || !playback || typeof t !== 'number' || !Number.isFinite(t) || t < 0) return null;
-    if (typeof saved_at !== 'number' || now / 1000 - saved_at > MAX_AGE_S) return null;
+    if (typeof track?.key !== 'string' || !track.key || typeof track.title !== 'string'
+      || (track.artists != null && (!Array.isArray(track.artists) || !track.artists.every(a => typeof a === 'string')))
+      || !playback || typeof playback !== 'object' || !Array.isArray(playback.open)
+      || typeof t !== 'number' || !Number.isFinite(t) || t < 0) return null;
+    if (typeof saved_at !== 'number' || !Number.isFinite(saved_at) || now / 1000 - saved_at > MAX_AGE_S) return null;
     return { track, playback, t, saved_at };
   } catch {
     // Corrupt or written by an older version: a lost place is not worth a crash on launch.
@@ -52,10 +55,11 @@ export function readResume(now = Date.now()): ResumePoint | null {
   }
 }
 
-export function writeResume(track: Track, playback: Playback, t: number, duration: number, now = Date.now()): boolean {
+export function writeResume(track: Track, playback: Playback, t: number, duration: number, now = Date.now(), fullSong = false): boolean {
   // A 30-second preview has no place worth keeping, and neither does a song just started or nearly
   // over. `duration` 0 means it is not known yet, which is itself a reason to wait.
-  if (!(t >= MIN_T_S) || !(duration > 0) || duration - t <= MIN_LEFT_S) return false;
+  if (!Number.isFinite(t) || !Number.isFinite(duration) || !(duration > 0)) return false;
+  if (fullSong ? t < 1 || t >= duration : t < MIN_T_S || duration - t <= MIN_LEFT_S) return false;
   try {
     const point: ResumePoint = { track, playback, t: Math.round(t), saved_at: Math.round(now / 1000) };
     window.localStorage.setItem(KEY, JSON.stringify(point));

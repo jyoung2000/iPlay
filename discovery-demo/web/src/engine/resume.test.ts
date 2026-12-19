@@ -31,6 +31,12 @@ describe('resume point (RESUME-001)', () => {
     expect(readResume(NOW)).toBeNull();
   });
 
+  it('replaces a stale point within the first seconds of a confirmed full song', () => {
+    writeResume(track('previous'), playback, 96, 180, NOW);
+    writeResume(track('playing'), playback, 3, 210, NOW, true);
+    expect(readResume(NOW)).toMatchObject({ track: { key: 'playing' }, t: 3 });
+  });
+
   it('drops a place older than a week instead of resurrecting it', () => {
     writeResume(track(), playback, 94, 240, NOW);
     expect(readResume(NOW + 6 * 24 * 3600 * 1000)).not.toBeNull();

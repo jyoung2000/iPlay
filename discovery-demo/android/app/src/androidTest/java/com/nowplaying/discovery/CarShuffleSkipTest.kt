@@ -153,6 +153,26 @@ class CarShuffleSkipTest {
    * CAR-SKIP-002. The song playing is the last row of the queue and shuffle has three unplayed songs
    * earlier in the list. A Next press must reach one of them.
    */
+  @Test fun repeatedCarShuffleChangesThePublishedNextAndKeepsPlaying() {
+    carTaps("q4")
+    assertEquals("q4", settled())
+    fun press(action: String) {
+      val command = androidx.media3.session.SessionCommand("com.nowplaying.discovery.$action", android.os.Bundle.EMPTY)
+      val result = await { controller!!.sendCustomCommand(command, android.os.Bundle.EMPTY) }
+      assertEquals(0, result.resultCode)
+      assertEquals("q4", settled())
+    }
+    press("SHUFFLE")
+    assertTrue(on { it.shuffleModeEnabled })
+    val first = on { it.getMediaItemAt(1).mediaId }
+    press("SHUFFLE")
+    assertTrue(on { it.shuffleModeEnabled })
+    val next = on { it.getMediaItemAt(1).mediaId }
+    assertTrue("the car should show a different next song", first != next)
+    carPressesNext()
+    assertEquals(next, settled(changedFrom = "q4"))
+  }
+
   @Test fun nextWorksWhenTheShuffledRoundLandsOnTheLastRowOfTheQueue() {
     carTaps("q4")
     instr.runOnMainSync { controller!!.pause(); controller!!.shuffleModeEnabled = true }

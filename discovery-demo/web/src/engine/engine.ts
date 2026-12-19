@@ -75,7 +75,7 @@ export function normaliseSettings(s: Partial<Settings>): Settings {
   const a = Number(s.adventurous ?? 0.5);
   const n = typeof s.newness === 'number' && Number.isFinite(s.newness) ? clamp01(s.newness) : s.fresh ? 1.0 : 0.5;
   const p = typeof s.popularity === 'number' && Number.isFinite(s.popularity) ? clamp01(s.popularity) : 0.5;
-  return { adventurous: clamp01(a), newness: n, popularity: p, fresh: n > 0.5, vocals: 'any' };
+  return { adventurous: Number.isFinite(a) ? clamp01(a) : 0.5, newness: n, popularity: p, fresh: n > 0.5, vocals: 'any' };
 }
 
 export interface Release {
@@ -906,6 +906,12 @@ export function assignTiers(scored: Scored[], ctx: Context): void {
   }
 }
 
+// A one-step nudge toward Newer should not have the same effect as the end stop.
+export function releaseBonus(ctx: Pick<Context, 'settings' | 'rankV2'>): number {
+  const lean = Math.max(0, newnessOf(ctx.settings) * 2 - 1);
+  return 0.15 * (ctx.rankV2 ? lean : Number(lean > 0));
+}
+
 export function tierShares(adventurous: number, cfg: EngineConfig = DEFAULT_ENGINE): Record<string, number> {
   const t = cfg.tiers;
   const base = { strong: t.strong, related: t.related, emerging: t.emerging, experimental: t.experimental };
@@ -995,7 +1001,7 @@ export function select(scored: Scored[], ctx: Context): Scored[] {
       const expected = (seedShare[s.bestSeed] ?? 0) * (chosen.length + 1);
       val += 0.06 * Math.max(-1.0, Math.min(1.0, expected - (perSeed[s.bestSeed] ?? 0)));
     }
-    if (newnessOf(ctx.settings) > 0.5 && s.newRelease) val += 0.15;
+    if (s.newRelease) val += releaseBonus(ctx);
     return val;
   };
   const br = ctx.breadth;
@@ -1161,7 +1167,7 @@ export function orderAll(scored: Scored[], ctx: Context): Scored[] {
         const expected = (seedShare[s.bestSeed] ?? 0) * (chosen.length + 1);
         val += 0.06 * Math.max(-1.0, Math.min(1.0, expected - (perSeed[s.bestSeed] ?? 0)));
       }
-      if (newnessOf(ctx.settings) > 0.5 && s.newRelease) val += 0.15;
+      if (s.newRelease) val += releaseBonus(ctx);
       if (bi < 0 || val > bestVal || (val === bestVal && s.track.key < left[bi]!.track.key)) {
         bi = i;
         bestVal = val;

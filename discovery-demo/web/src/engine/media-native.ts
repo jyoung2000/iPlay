@@ -110,7 +110,7 @@ export interface MediaHandlers {
   catalogSearch?: (query: string, opts: { album: boolean; mode?: CarSearchMode }) => Promise<NativeSong[] | CatalogAnswer> | NativeSong[] | CatalogAnswer;
   /** CAR-SEARCH-TYPES-001: the car's Identify icon: name the music in this 16 kHz mono clip. */
   identifyAudio?: (samples: Float32Array) => Promise<NativeSong[]>;
-  shuffle?: (on: boolean) => void;
+  shuffle?: (on: boolean, again?: boolean) => void;
   repeat?: (mode: number) => void;
   /** VOLUME-BOOST-001: the car's Volume button set the engine to `value` (0..2); the slider follows. */
   volume?: (value: number) => void;
@@ -492,6 +492,7 @@ export function installMediaCommands(): void {
         break;
       }
       case 'shuffle': handlers.shuffle?.(Boolean(cmd.on)); break;
+      case 'reshuffle': handlers.shuffle?.(true, true); break;
       case 'repeat': handlers.repeat?.(Number(cmd.mode) || 0); break;
       case 'volume': { const v = Number(cmd.value); if (Number.isFinite(v) && v >= 0 && v <= 2) handlers.volume?.(v); break; }
       case 'carSettings': { const c = carSettingsFrom(cmd as Record<string, unknown>); if (c) handlers.carSettings?.(c); break; }

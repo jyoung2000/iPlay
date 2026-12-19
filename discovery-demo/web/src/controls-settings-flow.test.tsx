@@ -48,6 +48,30 @@ describe('the startup queue fill (START-QUEUE-100-001)', () => {
 });
 
 describe('settings and discovery actions use one current state',()=>{
+ it('recovers a drag interrupted before the settings store acknowledged the final position',async()=>{
+  const { rememberDials, pendingDials } = await import('./engine/dial-recovery');
+  rememberDials({newness: .1, popularity: 0});
+  rememberDials({newness: .85});
+  rememberDials({newness: .1}, true);
+  await mount();
+  expect(api.putSettings).toHaveBeenCalledWith({popularity:0,newness:.85});
+  expect((screen.getByRole('slider',{name:'Older to newer releases'}) as HTMLInputElement).value).toBe('0.85');
+  expect(pendingDials()).toEqual({});
+ });
+ it('switches to seven days of plays and back without changing the queue',async()=>{
+  const { recordPlayback } = await import('./engine/listening-history');
+  await mount();
+  localStorage.setItem('jplay.play-log.v1',JSON.stringify([{title:'Old',artist:'Band',at:Date.now()-8*86400000}]));
+  recordPlayback('Recent','Band');
+  fireEvent.click(screen.getByRole('button',{name:/History · 7 days/}));
+  await screen.findByText('Recent');
+  expect(screen.queryByText('Old')).toBeNull();
+  await act(async()=>recordPlayback('Another','Band'));
+  await screen.findByText('Another');
+  fireEvent.click(screen.getByRole('button',{name:'Back to queue'}));
+  expect(screen.queryByText('Recent')).toBeNull();
+  expect(api.recommend).not.toHaveBeenCalled();
+ });
  it('stores both new dials on change and replaces the releases checkbox',async()=>{
   let stored={...settings};
   vi.mocked(api.putSettings).mockImplementation(async patch=>{stored={...stored,...patch};return stored as never;});

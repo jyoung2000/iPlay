@@ -485,6 +485,7 @@ class EnginePlayer(
   /** NATIVE-COLD-STATE-001: the queue, its shuffle round and the native millisecond position, to save. */
   internal fun queueSnapshot() = NativeStateCodec.NativeQueue(
     queue.items.map { it.mediaId to it.song }, queue.control(), positionMs(engine.snapshot), savedAtMs(),
+    wasPlaying = playWhenReady && !ended && error == null && !radioLive,
   )
 
   fun nativeState(): JSONObject = NativeStateCodec.nativeJson(queueSnapshot())
@@ -501,12 +502,14 @@ class EnginePlayer(
     queue.restore(q.entries.map { (m, s) -> Entry(s, m) }, q.control)
     // SESSION-PLAYED-001: a restore long after the audio stopped is a new session.
     val now = System.currentTimeMillis()
-    if (NativeStateCodec.isNewSession(q.savedAtMs, now)) queue.newSession()
-    idleSince = q.savedAtMs
+    // A process that disappeared during playback never recorded a deliberate stop.
+    // Keep its round and position, then start the normal idle timer on recovery.
+    idleSince = if (q.wasPlaying) now else q.savedAtMs
+    if (NativeStateCodec.isNewSession(idleSince, now)) queue.newSession()
     engine.setRepeatOne(queue.repeatsSong)
     // SESSION-RESET-001: a new session opens the song paused at its beginning, not where it stopped.
     playWhenReady = false
-    pendingStartMs = NativeStateCodec.restorePositionMs(q.savedAtMs, q.positionMs, now)
+    pendingStartMs = NativeStateCodec.restorePositionMs(idleSince, q.positionMs, now)
     ended = false
     error = null
     restored = true
@@ -879,6 +882,20 @@ class EnginePlayer(
     if (mode == 0 && (queue.repeat == PlayQueue.Repeat.ONCE || queue.repeat == PlayQueue.Repeat.TWICE)) return Futures.immediateVoidFuture()
     applyRepeat(mode)
     return Futures.immediateVoidFuture()
+  }
+
+  fun reshuffle(fromCar: Boolean) {
+    if (radioLive) return
+    queue.reshuffle()
+    if (pageLive) {
+      if (fromCar) page?.command(JSONObject().put("type", "reshuffle"))
+    } else {
+      cue = null
+      cueFor = null
+      prepareNext()
+    }
+    invalidateState()
+    emitSoon()
   }
 
   override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {

@@ -16,7 +16,7 @@ export function ListeningHistory() {
     const load = () => {
       const n = ++current;
       void listeningHistory().then(plays => {
-        if (current === n) { setRows(plays); setError(false); }
+        if (current === n) { setRows(plays.slice(0, 500)); setError(false); }
       }, () => { if (current === n) setError(true); });
     };
     load();

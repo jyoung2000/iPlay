@@ -72,7 +72,7 @@ class CarActionButtonsTest {
     main {
       // CAR-HEART-ALWAYS-001: the service outlives a test; a picker left open would be the next test's buttons.
       controller?.transportControls?.sendCustomAction("com.nowplaying.discovery.PICK_LIST", null)
-      controller?.let { c -> actionNamed(c, "Shuffle on")?.let { c.transportControls.sendCustomAction(it.action, null) } }
+      controller?.let { c -> actionNamed(c, "Turn off shuffle")?.let { c.transportControls.sendCustomAction(it.action, null) } }
       controller?.let { c ->
         // REPEAT-COUNT-001: the service outlives a test; leave the song repeat off for the next one.
         for (n in 0 until 3) {
@@ -124,7 +124,7 @@ class CarActionButtonsTest {
     main { seed() }
     val c = connect()
     playTone(c, 2)
-    until("star, dislike and shuffle buttons") { names(c).containsAll(listOf("Star", "Dislike", "Shuffle off")) }
+    until("star, dislike and shuffle buttons") { names(c).containsAll(listOf("Star", "Dislike", "Shuffle")) }
     val a = actions(c)
     assertTrue("each button carries an icon the car can draw", a.all { it.icon != 0 })
     val transport = main { c.playbackState!!.actions }
@@ -190,9 +190,9 @@ class CarActionButtonsTest {
     main { seed() }
     val c = connect()
     playTone(c, 1)
-    until("shuffle button") { "Shuffle off" in names(c) }
+    until("shuffle button") { "Shuffle" in names(c) }
     press(c, ".SHUFFLE")
-    until("shuffle on") { "Shuffle on" in names(c) }
+    until("shuffle on") { "Reshuffle upcoming songs" in names(c) }
     for (gone in listOf(4, 3)) {
       main { c.transportControls.playFromMediaId("act-tone-$gone", null) }
       until("tone $gone plays") { title(c) == "Action test tone $gone" }
@@ -216,16 +216,18 @@ class CarActionButtonsTest {
     until("the disliked song stops") { main { c.playbackState?.state } != PlaybackState.STATE_PLAYING }
   }
 
-  @Test fun shuffleButtonTogglesTheSessionShuffleMode() {
+  @Test fun shuffleButtonRedrawsAndOffEndsShuffle() {
     MediaHub.setCommandSink(sink)
     main { seed() }
     val c = connect()
     playTone(c, 1)
-    until("shuffle button") { "Shuffle off" in names(c) }
+    until("shuffle button") { "Shuffle" in names(c) }
     press(c, ".SHUFFLE")
-    until("shuffle turned on") { "Shuffle on" in names(c) }
+    until("shuffle turned on") { "Reshuffle upcoming songs" in names(c) }
     press(c, ".SHUFFLE")
-    until("shuffle turned off") { "Shuffle off" in names(c) }
+    until("shuffle stays on") { "Reshuffle upcoming songs" in names(c) && "Turn off shuffle" in names(c) }
+    press(c, ".SHUFFLE_OFF")
+    until("shuffle turned off") { "Shuffle" in names(c) }
     assertTrue("shuffle is not a taste judgement", sent.isEmpty())
   }
 
@@ -250,7 +252,7 @@ class CarActionButtonsTest {
     assertTrue("every state has an icon the car can draw", icons.all { it != 0 })
     assertEquals("each count is its own picture", 4, icons.toSet().size)
     assertTrue("repeat is not a taste judgement", sent.isEmpty())
-    assertTrue("star, dislike and shuffle keep their places", names(c).containsAll(listOf("Star", "Dislike", "Shuffle off")))
+    assertTrue("star, dislike and shuffle keep their places", names(c).containsAll(listOf("Star", "Dislike", "Shuffle")))
   }
 
   /**

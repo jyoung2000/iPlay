@@ -273,7 +273,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     if (token === lastLogged.current) return;
     lastLogged.current = token;
     if (native) window.dispatchEvent(new Event(historyChanged));
-    else recordPlayback(playing.track.title, artistOf(playing.track));
+    else recordPlayback(playing.track.title, artistOf(playing.track), playing.track.key);
   };
   const volRef = useRef(vol);
   volRef.current = vol;
@@ -1188,7 +1188,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       onClick={onShuffle}
       aria-pressed={shuffle}
       aria-label="Shuffle"
-      title={shuffle ? 'Shuffle is on: songs play in a random order' : 'Shuffle is off'}
+      title={shuffle ? 'Reshuffle upcoming songs' : 'Shuffle is off'}
     >
       <ShuffleGlyph size={16} />
     </button>
@@ -1476,9 +1476,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
    */
   const noteResume = (t: number, duration: number) => {
     if (mode !== 'local' || !playing) return;
-    if (t - savedAt.current < 5 && savedAt.current <= t) return;
+    if (t - savedAt.current < 2 && savedAt.current <= t) return;
     savedAt.current = t;
-    writeResume(playing.track, playing.playback, t, duration);
+    writeResume(playing.track, playing.playback, t, duration, Date.now(), true);
   };
   /**
    * What the engine reports, about the song this page has current. Position drives the progress

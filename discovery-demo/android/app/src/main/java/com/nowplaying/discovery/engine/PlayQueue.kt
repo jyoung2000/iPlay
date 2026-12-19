@@ -217,6 +217,20 @@ class PlayQueue<T>(
       rebuildOrder()
     }
 
+  /** Explicit press only. A page synchronising the mode must never redraw the round. */
+  fun reshuffle() {
+    if (!shuffle) { shuffle = true; return }
+    val previous = peekNextPressed()
+    if (trailAt >= 0) trail.subList(trailAt + 1, trail.size).clear()
+    ownOrder = true
+    rebuildOrder()
+    // Move a repeated first pick behind its peers. findNext still enforces readiness,
+    // listening windows, artist limits and the no-replay rule.
+    if (previous != null && peekNextPressed() == previous) {
+      order = order.filterNot { it == previous } + previous
+    }
+  }
+
   /** Bumped by every change of items, current song, mode or round, so a saver can skip unchanged state. */
   var version: Long = 0
     private set

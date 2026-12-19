@@ -17,7 +17,8 @@ internal class AudibleStarts {
 
 /** Append and clear on the same writer. The settings read also runs off the main thread. */
 internal object ListeningHistory {
-  private const val LIMIT = 500
+  private const val LIMIT = 5000
+  private const val WEEK = 7L * 86400000
   private fun prefs(context: Context) = context.getSharedPreferences("jplay-listening", Context.MODE_PRIVATE)
   private fun read(context: Context) = runCatching {
     JSONArray(prefs(context).getString("plays", "[]"))
@@ -27,10 +28,13 @@ internal object ListeningHistory {
     val now = System.currentTimeMillis()
     val app = context.applicationContext
     NativeLibraryState.writer.execute {
-      val entry = JSONObject().put("at", now).put("title", song.title.take(240)).put("artist", song.artist.take(240))
+      val entry = JSONObject().put("at", now).put("title", song.title.take(240)).put("artist", song.artist.take(240)).put("id", song.id.take(256))
       val prior = read(app)
       val rows = JSONArray().put(entry)
-      for (i in 0 until minOf(prior.length(), LIMIT - 1)) rows.put(prior.get(i))
+      for (i in 0 until minOf(prior.length(), LIMIT - 1)) {
+        val row = prior.optJSONObject(i) ?: continue
+        if (i < 499 || row.optLong("at") >= now - WEEK) rows.put(row)
+      }
       prefs(app).edit().putString("plays", rows.toString()).apply()
     }
   }

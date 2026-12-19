@@ -297,6 +297,7 @@ object EngineHub {
         p.pageLoad(song, mediaId, cmd.optLong("positionMs", 0), cmd.optBoolean("play", true), cmd.optInt("rev", Int.MAX_VALUE), press)
       }
       "cue" -> p.pageCue(songFrom(cmd.optJSONObject("song")))
+      "reshuffle" -> p.reshuffle(fromCar = false)
       "play" -> p.pagePlay(true)
       "pause" -> p.pagePlay(false)
       "seek" -> p.pageSeek(cmd.optLong("positionMs", 0))
@@ -385,5 +386,5 @@ object EngineHub {
   }
 
   private const val TAG = "AirwaveEngineHub"
-  private const val POSITION_SAVE_MS = 5000L
+  private const val POSITION_SAVE_MS = 2000L
 }
