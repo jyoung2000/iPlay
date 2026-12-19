@@ -70,6 +70,11 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
   it('a second shuffle press changes the next song even with the same random draw', async () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Queue a' });
+    const actions = screen.getByRole('button', { name: 'Play now playing queue' }).parentElement;
+    const history = screen.getByRole('button', { name: 'History · 7 days' });
+    expect(history.parentElement).toBe(actions);
+    expect(history.querySelector('svg')).not.toBeNull();
+    expect(history.textContent).toBe('');
     click('Queue a');
     const next = () => screen.getByTestId('upnext').textContent!.split(',')[0];
     const before = next();
@@ -80,7 +85,10 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
     const promised = next();
     click('Fixture Next');
     expect(current()).toBe(promised);
-    click('Turn off shuffle');
+    const inOrder = screen.getByRole('button', { name: 'Turn off shuffle' });
+    expect(inOrder.textContent).toBe('');
+    expect(inOrder.querySelector('svg')).not.toBeNull();
+    fireEvent.click(inOrder);
     expect(localStorage.getItem('airwave.shuffle')).toBe('off');
   });
   it('does not shuffle to an unready song after a search pick joins Discover', async () => {

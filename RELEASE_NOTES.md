@@ -1,3 +1,10 @@
+# jPlay 0.20.110 for Android and Windows
+
+- **Queue controls** — The seven-day History clock button sits beside Play, Download and Folder in the now playing queue. The shuffle-off control is now an icon without visible text. Both controls remain labeled for accessibility.
+- **Layout** — The queue toolbar keeps all six touch-sized buttons on one row at 320-pixel phone width.
+
+Android version code 173. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. On Windows x64, choose setup to install jPlay or portable to run without installing. The Windows builds use the project's self-signed certificate, so Windows may display a SmartScreen prompt.
+
 # jPlay 0.20.109 for Android and Windows
 
 - **Listening history** — Open History · 7 days in the Now playing queue to see recent plays, including repeats. Songs still in the queue have artwork and a Replay button. The log holds up to 5,000 entries, subject to available storage.

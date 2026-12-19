@@ -16,6 +16,7 @@ import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { Glyph } from '@now-playing/aqua-ui/icons';
+import { PlayInOrderGlyph } from './icons';
 import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type MoodManualState, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
 import { Art } from './Art';
 import { CUSTOM_KEY, readCustom } from './custom-preferences';
@@ -2086,6 +2087,20 @@ export function App() {
     };
   }, [docked, Boolean(playing), Boolean(radioStation)]);
 
+  const historyLabel = showHistory ? 'Back to queue' : 'History · 7 days';
+  const queueTools = <>
+    <button className="iconbtn" type="button" aria-label={historyLabel} title={historyLabel}
+      aria-pressed={showHistory} onClick={() => setShowHistory(v => !v)}>
+      <Glyph name="history" size={16} />
+    </button>
+    {shuffle && (
+      <button className="iconbtn" type="button" aria-label="Turn off shuffle" title="Play in queue order" onClick={() => changeShuffle(false)}>
+        <PlayInOrderGlyph />
+      </button>
+    )}
+  </>;
+  const standaloneTools = <div className="queue__actions queue__actions--standalone">{queueTools}</div>;
+
   return (
     <div className={classNames('app', docked && 'app--docked', (playing || radioStation) && docked && 'has-dock', !docked && 'has-strip')}>
       <a className="skip" href="#main">
@@ -2356,13 +2371,8 @@ export function App() {
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
-              <div className="queue-switch">
-                <button className="push push--small" type="button" aria-pressed={showHistory} onClick={() => setShowHistory(v => !v)}>
-                  {showHistory ? 'Back to queue' : 'History · 7 days'}
-                </button>
-                {shuffle && <button className="linkbtn" type="button" onClick={() => changeShuffle(false)}>Turn off shuffle</button>}
-              </div>
-              {showHistory ? <QueueHistory items={queueBase} play={play} /> : <>
+              {showHistory ? <QueueHistory items={queueBase} play={play} actions={standaloneTools} /> : <>
+              {!result && (running || !visibleSeeds.length) && standaloneTools}
               {queueList && (
                 <div className="banner banner--list" role="note">
                   <span>
@@ -2418,17 +2428,14 @@ export function App() {
                     {running && (result.phase === 'gathering' || result.phase === 'metadata') && (
                       <span className="queue__meta"><span className="sdot sdot--busy" aria-hidden="true" /> {result.phase === 'gathering' ? 'First songs found; still asking the other services…' : 'Listening to previews to refine the order…'}</span>
                     )}
-                    {!sample && (
-                      /* LIST-METER-003: one group, so the two actions stay side by side. Loose
-                         siblings wrapped onto separate lines, because .push takes margin-left:auto. */
+                    {sample ? standaloneTools : (
                       <div className="queue__actions">
                         <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                           <Glyph name="play" size={14} />
                         </ListPlayButton>
                         <ListDownloadButton tracks={queueTracks} label="now playing queue" />
                         <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
-                        {/* CLEAR-ICON-001: the same icon-button shape as the download action beside it, so the
-                            pair reads as one set of list controls rather than two unrelated widgets. */}
+                        {queueTools}
                         <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
                           <Glyph name="clear" size={14} />
                         </button>
@@ -2498,7 +2505,7 @@ export function App() {
                       </ListPlayButton>
                       <ListDownloadButton tracks={queueTracks} label="now playing queue" />
                       <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
-                      {/* CLEAR-ICON-001: matches the download icon beside it. */}
+                      {queueTools}
                       <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
                         <Glyph name="clear" size={14} />
                       </button>

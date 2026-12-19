@@ -72,9 +72,6 @@ ul.tracks--saved .track__actions .iconbtn:not(.playbtn) {
   padding: 12px 14px 12px 10px;
 }
 .recs > .rec .rec__actions { gap: 8px; }
-.queue-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-block: 8px; }
-.queue-switch .push { margin: 0; }
-.queue-switch .push[aria-pressed=true] { background: var(--accent); color: white; }
 .recs > .rec.history-row {
   grid-template-columns: var(--row-cover) minmax(0, 1fr) auto;
   grid-template-areas: 'art text replay';

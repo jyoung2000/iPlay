@@ -279,6 +279,10 @@ body {
   flex-shrink: 0;
 }
 .queue__actions > .queue__play { margin: 0; border-radius: 50%; }
+@media (max-width: 360px) {
+  /* Keep all six 44px targets together on a 320px phone. */
+  .queue__actions { gap: clamp(1px, calc((100vw - 314px) / 5), 8px); }
+}
 .queue__actions > .push {
   margin-left: 0;
 }

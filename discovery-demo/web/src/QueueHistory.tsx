@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { RecItem } from './api';
 import { Art } from './Art';
 import { ROW_COVER } from './row-cover';
@@ -6,7 +6,7 @@ import { historyChanged, listeningHistory, recentPlays, type HistoryRow } from '
 
 const when = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-export function QueueHistory({ items, play }: { items: RecItem[]; play: (item: RecItem) => void }) {
+export function QueueHistory({ items, play, actions }: { items: RecItem[]; play: (item: RecItem) => void; actions: ReactNode }) {
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [limit, setLimit] = useState(40);
   const [failed, setFailed] = useState(false);
@@ -34,7 +34,10 @@ export function QueueHistory({ items, play }: { items: RecItem[]; play: (item: R
   }, []);
   const byId = new Map(items.map(item => [item.track.key, item]));
   return <>
-    <div className="queue__head"><h2 id="queue-h">Last 7 days <span className="count">{rows?.length}</span></h2></div>
+    <div className="queue__head">
+      <h2 id="queue-h">Last 7 days <span className="count">{rows?.length}</span></h2>
+      {actions}
+    </div>
     {failed && <p role="alert">Could not load listening history.</p>}
     {!failed && !rows?.length && <p className="empty">{rows ? 'No songs played in the last 7 days.' : 'Loading history…'}</p>}
     {!!rows?.length && <ol className="recs" aria-label="Listening history">

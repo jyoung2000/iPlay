@@ -31,6 +31,14 @@ export const SHUFFLE_PATHS = [
   'M17 15l3 3-3 3',
 ] as const;
 
+export function PlayInOrderGlyph({ size = 16 }: Props) {
+  return (
+    <svg className="glyph glyph--stroke" {...svg(size)}>
+      <path d="M4 6h16m-3-3 3 3-3 3M4 18h16m-3-3 3 3-3 3" />
+    </svg>
+  );
+}
+
 export function ShuffleGlyph({ size = 16 }: Props) {
   return (
     <svg className="glyph glyph--stroke" {...svg(size)}>

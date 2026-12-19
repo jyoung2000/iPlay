@@ -68,7 +68,9 @@ describe('settings and discovery actions use one current state',()=>{
   expect(screen.queryByText('Old')).toBeNull();
   await act(async()=>recordPlayback('Another','Band'));
   await screen.findByText('Another');
-  fireEvent.click(screen.getByRole('button',{name:'Back to queue'}));
+  const back=screen.getByRole('button',{name:'Back to queue',pressed:true});
+  expect(back.querySelector('svg')).not.toBeNull();
+  fireEvent.click(back);
   expect(screen.queryByText('Recent')).toBeNull();
   expect(api.recommend).not.toHaveBeenCalled();
  });
