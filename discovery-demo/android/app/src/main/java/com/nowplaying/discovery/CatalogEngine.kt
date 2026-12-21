@@ -187,15 +187,24 @@ class CatalogEngine(private val context: Context) {
 
     @JavascriptInterface fun cancelDelay(id: Int) = clock.cancel(id)
 
+    private val requests = java.util.concurrent.ConcurrentHashMap<Int, NativeHttp.Request>()
+
+    @JavascriptInterface
+    fun cancelRequest(id: Int) { requests.remove(id)?.cancel() }
+
     @JavascriptInterface
     fun request(id: Int, json: String) {
+      val request = NativeHttp.Request()
+      requests[id] = request
       runCatching {
         pool.execute {
-          val out = NativeHttp.perform(json)
+          if (requests[id] !== request) return@execute
+          val out = NativeHttp.perform(json, request)
+          if (!requests.remove(id, request)) return@execute
           val script = "window.__awHttp($id, ${JSONObject.quote(out.toString())})"
           main.post { if (web === view) view.evaluateJavascript(script, null) }
         }
-      }
+      }.onFailure { requests.remove(id, request) }
     }
 
     /**

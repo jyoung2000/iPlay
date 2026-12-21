@@ -14,6 +14,7 @@ import { ownVideoId } from './explicit-pref';
 import { urlAllowedFor } from './downloads';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import { PlayWarmer } from './warm-play';
+import { canWarmAudio } from './shell';
 
 type Shell = { warmStream?: (url: string) => void; engine?: (json: string) => void };
 const shell = (): Shell | undefined =>
@@ -21,7 +22,7 @@ const shell = (): Shell | undefined =>
 
 /** Ask this shell to name a source's audio file now. Fire and forget; nothing waits on it. */
 export function warmSource(source: string | null | undefined): void {
-  if (!source || !urlAllowedFor('yt-dlp', source)) return;
+  if (!canWarmAudio() || !source || !urlAllowedFor('yt-dlp', source)) return;
   const s = shell();
   try {
     if (typeof s?.warmStream === 'function') s.warmStream(source);
@@ -36,6 +37,7 @@ let instance: PlayWarmer | null = null;
 /** The page's warmer. One per page, so a row hovered on two screens is still warmed once. */
 export function warmer(): PlayWarmer {
   instance ??= new PlayWarmer({
+    enabled: canWarmAudio,
     known: (track: Track) => (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null),
     find: async (track: Track) => {
       const r = await api.fullSong(track);

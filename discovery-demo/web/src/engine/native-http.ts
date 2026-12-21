@@ -9,6 +9,8 @@ declare global {
   interface Window {
     AirwaveNative?: {
       request(id: number, json: string): void;
+      cancelRequest?(id: number): void;
+      sendToCodex?(environment: string, events: string[]): Promise<{ ok: boolean; missing?: boolean; cancelled?: boolean }>;
       version(): string;
       /** NATIVE-CLOCK-001 (newer bridges only): call window.__awDelay(id) once, no sooner than ms. */
       delay?(id: number, ms: number): boolean;
@@ -117,16 +119,18 @@ export function nativeHttpPort(): HttpPort {
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
         const id = next++;
-        const disarm = deadline((req.timeoutMs ?? 30_000) + 5_000, () => {
-          pending.delete(id);
-          reject(new Error('The request timed out.'));
-        });
-        signal?.addEventListener('abort', () => {
+        const cancel = (error: Error) => {
+          if (!pending.delete(id)) return;
+          signal?.removeEventListener('abort', onAbort);
           disarm();
-          pending.delete(id);
-          reject(new DOMException('Aborted', 'AbortError'));
-        });
+          reject(error);
+          window.AirwaveNative?.cancelRequest?.(id);
+        };
+        const onAbort = () => cancel(new DOMException('Aborted', 'AbortError'));
+        const disarm = deadline((req.timeoutMs ?? 30_000) + 5_000, () => cancel(new Error('The request timed out.')));
+        signal?.addEventListener('abort', onAbort, { once: true });
         pending.set(id, (r) => {
+          signal?.removeEventListener('abort', onAbort);
           disarm();
           if (r.error) return reject(new Error(r.error));
           resolve({

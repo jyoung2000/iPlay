@@ -739,13 +739,24 @@ class MainActivity : Activity() {
     }
 
     /** Fire-and-forget; the answer comes back through window.__awHttp(id, json). */
+    private val requests = java.util.concurrent.ConcurrentHashMap<Int, NativeHttp.Request>()
+
+    @JavascriptInterface
+    fun cancelRequest(id: Int) { requests.remove(id)?.cancel() }
+
     @JavascriptInterface
     fun request(id: Int, json: String) {
-      pool.execute {
-        val out = NativeHttp.perform(json)
-        val script = "window.__awHttp($id, ${JSONObject.quote(out.toString())})"
-        mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
-      }
+      val request = NativeHttp.Request()
+      requests[id] = request
+      runCatching {
+        pool.execute {
+          if (requests[id] !== request) return@execute
+          val out = NativeHttp.perform(json, request)
+          if (!requests.remove(id, request)) return@execute
+          val script = "window.__awHttp($id, ${JSONObject.quote(out.toString())})"
+          mainHandler.post { if (web === view) view.evaluateJavascript(script, null) }
+        }
+      }.onFailure { requests.remove(id, request) }
     }
 
     /**

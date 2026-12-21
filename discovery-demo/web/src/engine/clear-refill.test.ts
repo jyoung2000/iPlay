@@ -107,14 +107,25 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     expect(runs[0]!.mood).toBe(false);
   });
 
-  it('is never refused because an earlier fill was still running when the queue was cleared', async () => {
+  it('requires explicit Stop before a clear, replacement or competing search, then accepts a fresh refill', async () => {
     const { api, store } = await listener();
     await store.put('last_result', { items: [item(0)] });
     // An opening fill that never finishes on its own.
     Object.assign(api, { runJob: () => new Promise(() => {}) });
     const open = (await api.handle('POST', '/api/recommend', { trigger: 'open' })).body as { job: string | null };
     expect(open.job).toBeTruthy();
-    await api.handle('POST', '/api/queue/clear', {});
+    expect((await api.handle('POST', '/api/queue/clear', { refill: true })).status).toBe(409);
+    expect((await api.handle('POST', '/api/reset', {})).status).toBe(409);
+    expect((await api.handle('POST', '/api/discover/custom', {})).status).toBe(409);
+    for (const trigger of ['refill', 'open', 'listening', 'queue', 'manual']) {
+      expect((await api.handle('POST', '/api/recommend', { trigger })).body).toMatchObject({ job: null });
+    }
+    const path = '/api/jobs/' + open.job;
+    expect((await api.handle('GET', path)).body).toMatchObject({ done: false });
+    await api.handle('DELETE', path);
+    expect((await api.handle('GET', path)).body).toMatchObject({ done: true, error: 'cancelled', result: null });
+    expect((await api.handle('POST', '/api/recommend', { trigger: 'open' })).body).toMatchObject({ job: null });
+    expect((await api.handle('POST', '/api/queue/clear', {})).status).toBe(200);
     const runs = recordBatches(api, store);
     const r = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null; reason?: string };
     expect(r.reason).toBeUndefined();
@@ -210,14 +221,16 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     const keys = () => ((store.get('last_result') as { items?: { track: { key: string } }[] } | null)?.items ?? []).map((x) => x.track.key);
     const open = (await api.handle('POST', '/api/recommend', { trigger: 'open' })).body as { job: string };
     for (let i = 0; i < 400 && keys().length < 99; i++) await new Promise((r) => setTimeout(r, 2));
-    void open;
+    let previous = open.job;
     const comeBack: number[] = [];
     for (let round = 0; round < 12; round++) {
       // Clear as soon as the list looks full, as a listener would; the fill behind it may still be running.
       const cleared = new Set(keys());
+      await api.handle('DELETE', '/api/jobs/' + previous);
       await api.handle('POST', '/api/queue/clear', {});
       const r = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null };
       expect(r.job).toBeTruthy();
+      previous = r.job!;
       for (let i = 0; i < 600 && keys().length < 99; i++) await new Promise((res) => setTimeout(res, 2));
       comeBack.push(keys().filter((k) => cleared.has(k)).length);
     }

@@ -275,6 +275,23 @@ it('a song the app reopened on is loaded paused at its place and starts only on 
   expect(deck.paused, 'Play starts it').toBe(false);
 });
 
+it('Windows waits for Play before fetching a restored song with preloading off', async () => {
+  const source = 'https://music.youtube.com/watch?v=restoreoff1';
+  sourceHints.set('deferred', source);
+  const playing = { ...song('deferred'), restored: true, resumeAt: 42 };
+  const resume = vi.fn();
+  const view = render(createElement(Player, { ...props, playing, allowPreload: false, onResumeRestored: resume }));
+  await settle();
+  expect(started).toEqual([]);
+  expect(deckSrc()).toBeNull();
+  await act(async () => { view.container.querySelector<HTMLButtonElement>('.tbtn--main')!.click(); });
+  expect(resume).toHaveBeenCalledOnce();
+  view.rerender(createElement(Player, { ...props, playing: { ...playing, restored: false }, allowPreload: false }));
+  await settle(); await settle();
+  expect(deckSrc()).toBe(streamAudioUrl(source));
+  expect(view.container.querySelector('audio')!.paused).toBe(false);
+});
+
 it('a song chosen now (not restored) still starts at once', async () => {
   const SRC = 'https://music.youtube.com/watch?v=chosennow01';
   sourceHints.set('pick', SRC);

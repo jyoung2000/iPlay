@@ -19,6 +19,25 @@ vi.mock('./engine/queue-audio', async () => {
   }) };
 });
 afterEach(() => { cleanup(); rig.states.clear(); rig.started.length = 0; });
+it('waits for a Windows opt-in and keeps only requested downloads after opt-out', async () => {
+  vi.stubGlobal('AirwaveNative', { downloads: vi.fn() });
+  try {
+    const { queueAudio } = await import('./engine/queue-audio');
+    const tracks = ['first', 'second', 'third'].map(key => ({ key, title: key, artist: 'Test' } as Track));
+    const view = render(<QueuePreparation tracks={tracks} parallel={1} />);
+    await act(async () => { window.dispatchEvent(new Event('online')); await new Promise(r => setTimeout(r, 30)); });
+    expect(rig.started).toEqual([]);
+    view.rerender(<QueuePreparation tracks={tracks} parallel={1} windowsPreload />);
+    await waitFor(() => expect(rig.started).toEqual(['first']));
+    view.rerender(<QueuePreparation tracks={tracks} parallel={1} windowsPreload={false} />);
+    await waitFor(() => expect(rig.configures.at(-1)?.wanted).toBe(0));
+    act(() => queueAudio.downloadAll([tracks[2]!]));
+    await waitFor(() => expect(rig.started).toEqual(['first', 'third']));
+    act(() => { rig.states.set('third', 'ready'); rig.changed(); });
+    await waitFor(() => expect(queueAudio.snapshot().bulkActive).toBe(false));
+    await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+  } finally { vi.unstubAllGlobals(); }
+});
 it('starts without pressing Play and reaches far rows, drawing nothing above the player', async () => {
   const tracks = Array.from({ length: 8 }, (_, i) => ({ key: `s${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
   // The slot count is stated rather than left to the device default, so this pins the two-at-a-time path.

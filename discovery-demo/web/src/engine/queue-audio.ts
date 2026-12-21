@@ -56,7 +56,7 @@ function localQueue(): QueuePreloader {
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),
-    configure: (gb, protectedUrls, wanted, parallel) => dl.cacheConfig(gb, protectedUrls, wanted, parallel),
+    configure: (gb, protectedUrls, wanted, parallel, manualOnly) => dl.cacheConfig(gb, protectedUrls, wanted, parallel, manualOnly),
     capacity: async () => {
       const h = await dl.health();
       const bytes = h.cache_bytes, limit = h.cache_limit_bytes;

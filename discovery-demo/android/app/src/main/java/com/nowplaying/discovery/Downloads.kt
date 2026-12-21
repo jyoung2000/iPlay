@@ -226,7 +226,11 @@ object Downloads {
     // DL-KEEP-RUNNING-001 (owner, 2026-12-17): "ensure the queue can't cancel when downloading music". A job whose
     // bytes are already arriving is never cancelled by a change of list; only QUEUED obsolete work is dropped. The
     // finished file is simply the first to go when the cache next needs room (evictions rank unwanted files first).
-    jobs.values.filter { next.dropsOnListChange(it.url, it.state, background = it.queueTask?.background != false, cache = it.cache) }
+    val stop = req.optBoolean("manualOnly")
+    jobs.values.filter {
+      next.dropsOnListChange(it.url, it.state, background = it.queueTask?.background != false, cache = it.cache) ||
+        (stop && it.cache && it.state == "running" && it.queueTask?.background == true && !next.retains(it.url))
+    }
       .forEach { cancel(it.id) }
     JSONObject().put("ok", true).put("limitGb", gb).put("limitBytes", limit).put("bytes", cacheBytes(context)).put("parallel", parallel)
   }

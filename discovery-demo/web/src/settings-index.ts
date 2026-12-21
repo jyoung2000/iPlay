@@ -41,6 +41,7 @@ export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: Settin
   { test: /^listening history$/i, short: 'Listening history', icon: 'history' },
   { test: /^import listening history/i, short: 'History import', icon: 'history' },
   { test: /^microphone$/i, short: 'Microphone', icon: 'mic' },
+  { test: /^live logs$/i, short: 'Live logs', icon: 'data' },
   { test: /^local music$/i, short: 'Local music', icon: 'music' },
   { test: /^local music folders$/i, short: 'Folders', icon: 'folder' },
   { test: /^youtube sign-in$/i, short: 'YouTube', icon: 'youtube' },

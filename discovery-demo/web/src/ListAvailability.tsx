@@ -78,7 +78,7 @@ export function ListAvailability({ total, ready, active, failed, blocked, retryi
     : failed ? 'Still fetching some songs. Retrying automatically while the app is running.'
     : active ? 'Downloading missing songs using your cache and speed settings.'
     : complete ? 'All songs are on this device. Cached songs may be removed to free space.'
-    : 'Loads songs automatically within your preload and cache limits. The download button prioritizes this list, not your permanent Music folder.';
+    : 'Use Download to load this list into the queue cache. Songs saved to your Music folder are kept separately.';
   // The visual count changes on every event. Batch announcements, not the meter, to avoid chatter.
   const [announced, setAnnounced] = useState('');
   useEffect(() => {

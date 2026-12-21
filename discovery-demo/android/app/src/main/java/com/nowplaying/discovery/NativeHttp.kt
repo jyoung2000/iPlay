@@ -114,7 +114,25 @@ object NativeHttp {
    * `{status, headers, body(base64), wire, metered}` or `{error}`. `{probe: "network"}` asks only whether the
    * connection is metered and uses no network.
    */
-  fun perform(json: String): JSONObject {
+  class Request {
+    @Volatile private var connection: HttpURLConnection? = null
+    @Volatile private var cancelled = false
+
+    fun attach(c: HttpURLConnection) {
+      connection = c
+      if (cancelled) {
+        c.disconnect()
+        throw java.io.InterruptedIOException("Stopped")
+      }
+    }
+
+    fun cancel() {
+      cancelled = true
+      runCatching { connection?.disconnect() }
+    }
+  }
+
+  fun perform(json: String, request: Request? = null): JSONObject {
     val out = JSONObject()
     try {
       val req = JSONObject(json)
@@ -128,6 +146,7 @@ object NativeHttp {
         instanceFollowRedirects = false // the page re-checks each hop against the allow-list
         // Asking for gzip by name turns off the platform's silent unpacking, so the packed bytes can be counted.
         outgoingHeaders(req.optJSONObject("headers")).forEach { (k, v) -> setRequestProperty(k, v) }
+        request?.attach(this)
         if (req.has("body") && !req.isNull("body")) {
           doOutput = true
           outputStream.use { it.write(req.getString("body").toByteArray(Charsets.UTF_8)) }

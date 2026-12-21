@@ -185,7 +185,9 @@ export const dl = {
   cacheClear: () => call<{ removed: number; bytes: number }>({ op: 'cache-clear' }, 120_000),
   /** REMOVE-FOREVER-001: drop one song's cached copy (a copy kept in the Music folder stays). */
   evict: (url: string) => call<{ removed: boolean }>({ op: 'evict', url }),
-  cacheConfig: (limitGb: number, protectedUrls: string[], wanted?: string[], parallel?: number) => call<{ bytes: number; limitBytes: number }>({ op: 'cache-config', limitGb, protected: protectedUrls, ...(wanted ? { wanted } : {}), ...(parallel ? { parallel } : {}) }),
+  cacheConfig: (limitGb: number, protectedUrls: string[], wanted?: string[], parallel?: number, manualOnly?: boolean) =>
+    call<{ bytes: number; limitBytes: number }>({ op: 'cache-config', limitGb, protected: protectedUrls,
+      ...(wanted ? { wanted } : {}), ...(parallel ? { parallel } : {}), ...(manualOnly ? { manualOnly } : {}) }),
   exportJson: (name: string, text: string) => call<{ saved: boolean }>({ op: 'export-json', name, text }, 120_000),
   chooseFolder: () => call<{ saves_to: string }>({ op: 'choose-folder' }, 120_000),
   jobs: (active = false) => call<{ jobs: DlJob[] }>({ op: 'jobs', ...(active ? { active: true } : {}) }),

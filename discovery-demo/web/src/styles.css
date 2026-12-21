@@ -260,14 +260,6 @@ body {
 }
 .queue__head > h2 { margin: 0; }
 .queue__head > .queue__meta { order: 2; }
-/* QUEUE-HYDRATE-001: the boot skeleton stands where the restored queue will, so its heading keeps
-   the real heading's place and type while the rows load. */
-.queue__loading-h {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  margin: 0;
-}
 .queue__actions {
   display: flex;
   align-items: center;
@@ -4465,3 +4457,19 @@ ul.radio-stations > li.radio-station > .skel-develop { display: grid; grid-templ
   white-space: nowrap;
   border: 0;
 }
+
+.diagnostics pre {
+  max-height: 15rem;
+  padding: .75rem;
+  border: 1px solid currentColor;
+  border-radius: .65rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: .8rem;
+  line-height: 1.6;
+}
+.diagnostics summary { cursor: pointer; font-weight: 600; }
+.diagnostics label { display: grid; gap: .4rem; }
+.diagnostics input, .diagnostics textarea { min-width: 0; width: 100%; box-sizing: border-box; }
+.diagnostics__actions { display: flex; flex-wrap: wrap; gap: .5rem; }

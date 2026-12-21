@@ -1027,3 +1027,23 @@ it('does not keep a song that was only looking up its source when it leaves the 
   expect(r.loader.snapshot().total).toBe(0);
   r.loader.dispose();
 });
+
+it('Stop suspends automatic admissions through list changes and hidden fills until the next search', async () => {
+  const { loader, started, configure } = rig();
+  loader.update(tracks(2));
+  await tick();
+  expect(started.length).toBeGreaterThan(0);
+  loader.stopDiscovery(true);
+  loader.backgroundQueue(tracks(8));
+  loader.update(tracks(12));
+  const count = started.length;
+  await tick();
+  expect(started).toHaveLength(count);
+  expect(configure).toHaveBeenLastCalledWith(expect.any(Number), [], [], expect.any(Number), true);
+  loader.downloadAll([tracks(12)[11]!]);
+  await tick();
+  expect(started).toContain('url:t11');
+  loader.stopDiscovery(false);
+  expect(loader.snapshot().total).toBeGreaterThan(1);
+  loader.dispose();
+});

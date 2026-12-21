@@ -25,12 +25,19 @@ describe('asking the shell to warm a song (FAST-PLAY-002)', () => {
     vi.resetModules();
   });
 
-  it('uses the Windows shell’s warmStream', async () => {
+  it('only warms Windows songs while the listener has opted in', async () => {
     const warmStream = vi.fn();
-    win().AirwaveNative = { warmStream };
+    win().AirwaveNative = { warmStream, downloads: vi.fn() };
+    const { setWindowsPreload } = await import('./engine/shell');
     const { warmSource } = await import('./engine/warm-shell');
     warmSource('https://music.youtube.com/watch?v=abc');
+    expect(warmStream).not.toHaveBeenCalled();
+    setWindowsPreload(true);
+    warmSource('https://music.youtube.com/watch?v=abc');
     expect(warmStream).toHaveBeenCalledWith('https://music.youtube.com/watch?v=abc');
+    setWindowsPreload(false);
+    warmSource('https://music.youtube.com/watch?v=def');
+    expect(warmStream).toHaveBeenCalledTimes(1);
   });
 
   it('uses the Android engine’s own warm command, which the service runs off the main thread', async () => {

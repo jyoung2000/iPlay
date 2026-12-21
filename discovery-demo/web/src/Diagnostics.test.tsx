@@ -1,0 +1,50 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Diagnostics } from './Diagnostics';
+import { liveLog, logEvent, logFailure, logJob, report } from './engine/diagnostics';
+import { saveJsonFile } from './engine/save-json';
+
+vi.mock('./engine/save-json', () => ({ saveJsonFile: vi.fn(async () => true) }));
+beforeEach(() => { liveLog.clear(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('bounds the live log and omits provider messages, search terms and identifiers', () => {
+  for (let n = 0; n < 240; n++) logEvent('downloads', 'active', n);
+  logFailure('/api/search?q=PRIVATE', new Error('https://PRIVATE'), 500);
+  const job = { job: 'PRIVATE', phase: 'gathering', progress: 'PRIVATE', sources: { a: { state: 'failed', detail: 'PRIVATE' } },
+    done: false, result: null, elapsed_ms: 10, error: null };
+  logJob(job);
+  logJob(job);
+  expect(report().events).toHaveLength(200);
+  expect(report().events.at(-1)).toContain('discovery gathering 0 0 0 1');
+  expect(report().events.at(-2)).toContain('api failed 500');
+  expect(JSON.stringify(report())).not.toContain('PRIVATE');
+});
+
+it('streams, exports, explicitly submits to a configured environment and clears the report', async () => {
+  const send = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal('AirwaveNative', { sendToCodex: send, version: () => '0.20.110' });
+  render(<Diagnostics />);
+  act(() => logEvent('discovery', 'stop'));
+  expect(screen.getByLabelText('Live events').textContent).toContain('discovery stop');
+  fireEvent.click(screen.getByText('Export logs'));
+  await screen.findByText('Log exported.');
+  expect(JSON.parse(vi.mocked(saveJsonFile).mock.calls[0]![1])).toEqual(report());
+  fireEvent.change(screen.getByLabelText('Codex environment ID'), { target: { value: 'env_test' } });
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Send to Codex for a fix'));
+  await waitFor(() => expect(send).toHaveBeenCalledWith('env_test', report().events));
+  fireEvent.click(screen.getByText('Clear logs'));
+  expect(report().events).toEqual([]);
+});
+
+it('copies a request and opens Codex without placing events in the URL', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  logEvent('playback', 'paused');
+  render(<Diagnostics />);
+  fireEvent.click(screen.getByText('Copy and open Codex'));
+  await waitFor(() => expect(open).toHaveBeenCalledWith('https://chatgpt.com/codex', '_blank', 'noopener,noreferrer'));
+  expect(write).toHaveBeenCalledWith(expect.stringContaining('playback paused'));
+});

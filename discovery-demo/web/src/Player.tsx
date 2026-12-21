@@ -82,6 +82,8 @@ export interface UpNext {
 interface Props {
   playing: Playing | null;
   upNext: UpNext[];
+  allowPreload?: boolean;
+  onResumeRestored?: () => void;
   docked: boolean;
   canPrev: boolean;
   canNext: boolean;
@@ -167,7 +169,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onMoodListen }: Props) {
+export function Player({ playing, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -399,7 +401,8 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
   const heldGuess = guessStatus === 'ready' ? directGuess : null;
   const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
-  const needsLookup = Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
+  const deferRestored = !allowPreload && holdRestored();
+  const needsLookup = !deferRestored && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
   const lookingUp = needsLookup && !lookedUp;
   const candidate = stayPreview ? null : knownId ?? (lookedUp ? found.id : null);
@@ -437,11 +440,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // PREVIEW-FALLBACK-001: in the installed apps a song that no platform holds in full would
   // otherwise be silent. Play its public preview clip instead — but only after the last-ditch
   // full-song attempt (`rescue`) has also come up empty, so a preview never pre-empts a recording.
-  const localSource = replacement?.key === key ? replacement.url : originalSource;
+  const localSource = deferRestored ? null : replacement?.key === key ? replacement.url : originalSource;
   const recoveryFallback = recoveryResolved?.key === key && !recoveryResolved.url && recoveryPreview?.key === key;
   const previewPick = previewBrowser ?? (canLocal && recoveryFallback ? previewSrc :
     canLocal && !localSource && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
-  const nextTrackForCache = upNext[0]?.track;
+  const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
   const upcomingSource = canLocal && nextTrackForCache
     ? readyLocalUrl(nextTrackForCache) ?? knownLocalUrl(nextTrackForCache) ?? sourceUrlFor(ownVideoId(nextTrackForCache))
     : null;
@@ -468,10 +471,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   // source lookup and yt-dlp after the tap. Name up to three unheld upcoming songs while this one plays; the shared
   // warmer bounds network work and de-duplicates rows seen in Search or Now Playing.
   useEffect(() => {
+    if (!allowPreload) return;
     warmUpcoming(upNext.map((u) => u.track),
       (track) => (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) || Boolean(readyLocalUrl(track)),
       (track) => warmer().warm(track));
-  }, [upNext]);
+  }, [upNext, allowPreload]);
 
   // RING-CLOSE-001: the song's row follows this very download, so its ring closes with it.
   useEffect(() => { if (key && localSource) songSources.set(key, localSource); }, [key, localSource]);
@@ -603,7 +607,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   const [engineStreams, setEngineStreams] = useState<string | null>(null);
   const streaming = Boolean(streamSrc) || (native && engineStreams !== null && engineStreams === key);
   // A downloadable full song never silently turns into a short catalogue preview.
-  const src = streamSrc ?? localSrc ?? previewPick;
+  const src = deferRestored ? null : streamSrc ?? localSrc ?? previewPick;
   const embed = embedPick;
   const mode: Mode = localSrc || streaming ? 'local' : askingLocal || fetchingLocal ? 'none' : src ? 'preview' : canLocal ? 'none' : videoId ? 'full' : embed ? 'embed' : 'none';
   const hasSound = mode === 'full' || mode === 'local' || mode === 'preview';
@@ -715,10 +719,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     endsThisInstance.current = 0;
     clearScrub();
     seekPending.current = null;
-    setCur(0);
+    setCur(deferRestored ? resumeAtRef.current ?? 0 : 0);
     setDur(0);
     setErr(null);
     setPaused(true);
+    if (deferRestored) { setLoading(false); return; }
     if (native) {
       if (!playing) return;
       // PREVIEW-FALLBACK-001: a preview clip is a plain media URL, so the engine's own download path
@@ -853,7 +858,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       a.load();
       setPaused(true);
     }
-  }, [key, src]);
+  }, [key, src, deferRestored]);
 
   // The mixing graph is built only once the listener asks for it. Routing an element through Web
   // Audio lasts for that element's life, so an unwanted graph is not worth creating; and both
@@ -899,7 +904,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     // libraryTick: the next song's download finishing makes it ready to cue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
-  const cueSource = nextReady ?? upcomingSource;
+  const cueSource = allowPreload ? nextReady ?? upcomingSource : null;
   useEffect(() => {
     if (!native && canLocal && onDeck && !repeatingThis && cueSource && localLibrary.status(cueSource) === 'unknown') {
       void localLibrary.refresh(cueSource);
@@ -907,6 +912,11 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
   }, [native, canLocal, onDeck, repeatingThis, cueSource]);
   useEffect(() => {
     if (native) return;
+    if (!allowPreload) {
+      void mixer.current?.prepare(null);
+      setMixNote(null);
+      return;
+    }
     // Windows can buffer a held file before Next even when blending is off.
     if ((!canLocal && mix <= 0) || !onDeck || !nextKey || repeatingThis) {
       if (mix <= 0 || !onDeck) mixer.current?.cancel();
@@ -941,7 +951,7 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       }).catch(preview);
     }
     return () => { live = false; };
-  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native]);
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;
@@ -981,6 +991,12 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
     }).finally(() => { if (recovering.current === token) recovering.current = null; });
   };
   const toggle = () => {
+    if (deferRestored) {
+      resumeEngine();
+      told(true);
+      onResumeRestored?.();
+      return;
+    }
     // NATIVE-TAP-001: Pause must stop playback intent even while a file is opening/downloading.
     // A failed download may be retried on Play, never in place of a Pause command.
     if (native) {
@@ -1203,9 +1219,9 @@ export function Player({ playing, upNext, docked, canPrev, canNext, canAdvance =
       className="tbtn tbtn--main"
       type="button"
       onClick={toggle}
-      disabled={native ? !playing : heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
+      disabled={deferRestored ? false : native ? !playing : heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
       aria-label={!native && !heldShown && canLocal && localSource && localStatus === 'missing' ? 'Retry full-song download' : shownPaused ? 'Play' : 'Pause'}
-      title={hasSound ? undefined : localError ?? (lookingUp ? 'Finding the full song…' : 'Waiting for a local full song')}
+      title={deferRestored ? 'Resume playback' : hasSound ? undefined : localError ?? (lookingUp ? 'Finding the full song…' : 'Waiting for a local full song')}
     >
       <Glyph name={shownPaused ? 'play' : 'pause'} size={18} />
     </button>

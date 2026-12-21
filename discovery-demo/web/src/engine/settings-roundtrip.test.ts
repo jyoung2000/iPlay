@@ -13,7 +13,7 @@ describe('installed settings round-trip', () => {
     const { api, store, backend } = await setup();
     // AGE-SLIDER-001: a legacy checkbox body is accepted and lands as the slider position it means.
     const patches = [{ adventurous: 0.22, fresh: true }, { queue_size: 12, cache_gb: 2.5, dl_parallel: 2 },
-      { preload_target: 'count', preload_count: 17, discover_while_listening: false },
+      { windows_preload: true, preload_target: 'count', preload_count: 17, discover_while_listening: false },
       { mood_queue: false, mood_lead: false, mood_plan: 'v1', genre_run_limit: 3 },
       { similar_percent: 87, audio: false, rank_v2: false, sample_mode: true },
       { daily_mb: 140, request_mb: 24, mix: 25, play_through: 100, adventurous: 0.68 }];

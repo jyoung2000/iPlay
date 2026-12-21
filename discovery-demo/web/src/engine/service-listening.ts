@@ -33,7 +33,6 @@ export interface ListeningDeps<S extends { id: string } = { id: string; [k: stri
   resumePending?: () => Promise<{ job: string | null; done?: boolean; reason?: string; error?: string | null; result?: { items?: { track: Track }[]; discovery?: { added?: number } } | null }>;
   acknowledgePending?: (job: string) => Promise<unknown>;
   activeRecommend?: (currentKey: string) => Promise<{ job: string | null }>;
-  cancelJob?: (id: string) => Promise<unknown>;
   /**
    * FIND-OFFSCREEN-001: hold the CPU awake while a run the page handed off is finishing here. With the screen off
    * and nothing playing, nothing else keeps the device from sleeping, and a sleeping device runs no timers.
@@ -219,27 +218,21 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     if (!this.isLiveDiscover() || !isCurrent() || !this.d.activeRecommend) return;
     const started = await this.d.activeRecommend(currentKey);
     if (!started.job) return;
-    const cancel = () => { void this.d.cancelJob?.(started.job!); };
-    signal.addEventListener('abort', cancel, { once: true });
     const before = new Set(((await this.d.last())?.items ?? []).map((item) => item.track.key));
     const until = Date.now() + JOB_WAIT_MS;
-    try {
-      for (;;) {
-        if (!isCurrent() || !this.isLiveDiscover()) { cancel(); return; }
-        const status = await this.d.job(started.job);
-        if (status.done) {
-          if (status.error) return;
-          const last = await this.d.last();
-          const added = Math.max(0, Math.min(last?.items.length ?? 0, Math.trunc(Number(status.result?.discovery?.added ?? 0))));
-          const fresh = (last?.items ?? []).slice(-added).map((item) => item.track).filter((track) => track?.key && !before.has(track.key));
-          if (fresh.length && isCurrent() && this.isLiveDiscover()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
-          return;
-        }
-        if (Date.now() > until) return;
-        await this.d.wait(POLL_MS);
+    for (;;) {
+      if (signal.aborted || !isCurrent() || !this.isLiveDiscover()) return;
+      const status = await this.d.job(started.job);
+      if (status.done) {
+        if (status.error) return;
+        const last = await this.d.last();
+        const added = Math.max(0, Math.min(last?.items.length ?? 0, Math.trunc(Number(status.result?.discovery?.added ?? 0))));
+        const fresh = (last?.items ?? []).slice(-added).map((item) => item.track).filter((track) => track?.key && !before.has(track.key));
+        if (fresh.length && isCurrent() && this.isLiveDiscover()) { this.d.onAppended?.(fresh); this.d.append(fresh.map((track) => this.d.song(track))); }
+        return;
       }
-    } finally {
-      signal.removeEventListener('abort', cancel);
+      if (Date.now() > until) return;
+      await this.d.wait(POLL_MS);
     }
   }
 }

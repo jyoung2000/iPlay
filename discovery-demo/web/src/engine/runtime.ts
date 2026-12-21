@@ -85,6 +85,9 @@ export function startLocal(): Promise<LocalApi> {
     void navigator.storage?.persist?.();
     // START-FAST-003: first paint, search and saved music don't need the model.
     const api = new LocalApi({ store, port: defaultHttpPort(), encoder: null, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
+    api.onAutomaticQueuePause = paused => {
+      void import('./queue-audio').then(({ localQueueAudio }) => localQueueAudio()?.stopDiscovery(paused));
+    };
     void api.installModel().then(() => bootMark('encoder'), () => bootMark('model-unavailable'));
     return api;
   })();

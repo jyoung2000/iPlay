@@ -3,6 +3,7 @@
  * needs no server. `handle()` takes what the UI would have sent to /api/* and returns what the server
  * would have answered, status code included. Jobs run as async tasks; the browser polls them as before.
  */
+import { canWarmAudio } from './shell';
 import { BUILT_IN_ID, activeAlgorithm, applyAlgorithmPatch, engineFromSettings, settingsWithAlgorithms } from './algorithms';
 import * as A from './audio';
 import { isSimilarityPercent, selectSimilar, measureSound, relatedEvidence, SIMILAR_DEFAULT, SIMILAR_FLOOR, SIMILAR_LIMIT, type SoundHit, type SoundTrack } from './similar-sound';
@@ -195,7 +196,7 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, windows_preload: false, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 100;
@@ -395,15 +396,22 @@ export class LocalApi {
     for (const listener of this.playlistListeners) { try { listener(); } catch { /* a view cannot fail a saved edit */ } }
   }
   private currentJob: string | null = null;
+  private stopped = false;
+  private get finding(): boolean {
+    return !!this.currentJob && this.jobs.get(this.currentJob)?.done === false;
+  }
   // Only the Android engine subscribes. Register here, before the UI can disappear between
   // pressing Find and receiving the job id. A replacement job owns the lifetime from then on.
   onDiscoveryChange?: (running: boolean, cancelled?: boolean) => void;
+  onAutomaticQueuePause?: (paused: boolean) => void;
   onQueueCommit?: (tracks: QueueTrack[]) => void;
   unavailableForPreload?: (key: string) => boolean;
   private clearedForRefill = new Set<string>();
   private handoffWrite: Promise<unknown> = Promise.resolve();
 
   private beginDiscovery(job: Job, handoff = false): void {
+    if (this.stopped) this.onAutomaticQueuePause?.(false);
+    this.stopped = false;
     this.jobs.set(job.id, job);
     this.currentJob = job.id;
     this.onDiscoveryChange?.(true);
@@ -685,7 +693,7 @@ export class LocalApi {
         const cleared = await this.clearQueue();
         // The Android activity can disappear before it receives the clear acknowledgement.
         // The service must own both halves of a refresh, even if its caller disconnects.
-        if (!this.onDiscoveryChange || body?.['refill'] !== true) return cleared;
+        if (cleared.status !== 200 || !this.onDiscoveryChange || body?.['refill'] !== true) return cleared;
         await this.settingsWrite;
         await this.syncNetwork();
         const refill = this.recommend({ trigger: 'refill' });
@@ -1250,7 +1258,7 @@ export class LocalApi {
       seeds.push({ ...cleanTrack(t), key: e.key, emphasis: 1 });
     }
     if (!seeds.length) return fail(400, list.entries.length ? 'None of the songs in this list can be looked up any more.' : 'This list is empty. Save some songs to it first.');
-    for (const j of this.jobs.values()) j.token.cancel('a saved list replaced the now playing queue');
+    if (this.finding) return fail(409, 'Press Stop before replacing the queue.');
     if ((this.store.get(QUEUE_SAVED_KEY) ?? null) === null) {
       await this.store.put(QUEUE_SAVED_KEY, { seeds: this.store.seeds(), last_result: this.store.get('last_result') });
     }
@@ -1743,7 +1751,7 @@ export class LocalApi {
   private async restoreQueue(): Promise<LocalResponse> {
     const held = this.store.get<{ seeds: Dict[]; last_result: Dict | null }>(QUEUE_SAVED_KEY);
     if (!held) return fail(409, 'There is no earlier queue to bring back.');
-    for (const j of this.jobs.values()) j.token.cancel('the earlier queue was restored');
+    if (this.finding) return fail(409, 'Press Stop before replacing the queue.');
     this.dropDiscoveries();
     await this.store.setSeeds(held.seeds ?? []);
     if (held.last_result) await this.store.put('last_result', held.last_result);
@@ -1836,6 +1844,7 @@ export class LocalApi {
       if (!Number.isFinite(n) || n < 0 || n > 6) return fail(400, 'dl_parallel must be between 0 and 6');
       cur['dl_parallel'] = n;
     }
+    if ('windows_preload' in body) cur['windows_preload'] = body['windows_preload'] === true;
     if ('preload_target' in body) {
       const t = String(body['preload_target']);
       if (t !== 'all' && t !== 'count') return fail(400, "preload_target must be 'all' or 'count'");
@@ -2010,6 +2019,10 @@ export class LocalApi {
    * nearly run out is the other, and both add at most `queue_size` songs the list does not hold.
    */
   private recommend(body: Dict = {}, handoff = true): LocalResponse {
+    if (this.finding) return ok({ job: null, reason: 'Discovery is already running.' });
+    if (this.stopped && ['open', 'listening', 'queue'].includes(String(body['trigger']))) {
+      return ok({ job: null, reason: 'Press Find new music to resume discovery.' });
+    }
     let seeds = this.store.seeds() as Dict[];
     const settings = this.settings();
     // START-QUEUE-100-001: an app open fills the Discover queue to START_QUEUE_TARGET songs, in chained
@@ -2025,7 +2038,6 @@ export class LocalApi {
       const bootstrap = !openSeeds.length && !this.coldStarters().length;
       const allowance = this.budget.state();
       if (allowance.paused) return ok({ job: null, reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
-      if (this.currentJob && !this.jobs.get(this.currentJob)?.done) return ok({ job: null, reason: 'A discovery run is already going.' });
       const job = new Job(newId());
       this.beginDiscovery(job, true);
       if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
@@ -2039,8 +2051,7 @@ export class LocalApi {
     // automatically find and load 100 more songs for the user based on their current 3 slider settings, listening
     // algorithm, and listening mood". The opening fill's chained batches towards START_QUEUE_TARGET, with three
     // differences: the listening mood leads (MOOD-DEFAULT-001, so "Follow my listening mood" off means none), it
-    // is interactive work because the listener pressed a button, and it replaces whatever run was going instead of
-    // being refused by it. The sliders and the ranking choice ride in `settings` to every batch, and each top-up
+    // is interactive work because the listener pressed a button, and the queue has just been cleared. The sliders and the ranking choice ride in `settings` to every batch, and each top-up
     // batch also asks the listener's own artists (QUEUE-DATA-FLOW-001), so all of it is theirs.
     if (body['trigger'] === 'refill') {
       if (this.openFillNeed() <= 0) return ok({ job: null, reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
@@ -2051,8 +2062,6 @@ export class LocalApi {
       const refillSeeds = [...(mood?.seeds ?? []), ...lastSessionSeeds(this.store.feedback() as never), ...seeds]
         .filter((t) => { const k = String(t['key']); if (seen.has(k)) return false; seen.add(k); return true; });
       const bootstrap = !refillSeeds.length && !this.coldStarters().length;
-      const running = this.currentJob ? this.jobs.get(this.currentJob) : undefined;
-      if (running && !running.done) running.token.cancel('the queue was cleared and is being filled again');
       const job = new Job(newId());
       this.beginDiscovery(job, true);
       this.clearedForRefill = this.lastCleared;
@@ -2094,7 +2103,6 @@ export class LocalApi {
       return fail(400, 'Nothing to go on yet. Play, like or star something \u2014 or add a starting song \u2014 and this finds music from it.');
     }
     if (!seeds.length && listening && !this.favArtists().length) return fail(400, 'Add at least one starting song first.');
-    if (this.currentJob) this.jobs.get(this.currentJob)?.token.cancel('superseded by a newer request');
     const job = new Job(newId());
     this.beginDiscovery(job, !listening && handoff);
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
@@ -2115,7 +2123,7 @@ export class LocalApi {
   private discoverCustom(body: Dict): LocalResponse {
     const crit = normaliseCriteria(body['criteria'] as Dict | undefined);
     const exclude = new Set((Array.isArray(body['exclude']) ? body['exclude'] : []).filter((k): k is string => typeof k === 'string').slice(0, 5000));
-    if (this.currentJob) this.jobs.get(this.currentJob)?.token.cancel('superseded by a newer request');
+    if (this.finding) return fail(409, 'Press Stop before starting another search.');
     const job = new Job(newId());
     this.beginDiscovery(job);
     void this.runCustom(job, crit, exclude, this.settings());
@@ -2280,7 +2288,7 @@ export class LocalApi {
     if (!seed || typeof seed['key'] !== 'string' || !seed['key'] || !seed['title'] || !(seed['artists'] as unknown[])?.length) return fail(400, 'Choose a song from a list first.');
     const settings = this.settings();
     if (!isSimilarityPercent(settings['similar_percent'])) return fail(400, 'Set a whole-number sound match from 40 to 95% in Settings.');
-    if (this.currentJob) this.jobs.get(this.currentJob)?.token.cancel('superseded by a newer request');
+    if (this.finding) return fail(409, 'Press Stop before starting another search.');
     // MOOD-QUEUE-001: asking for songs that sound like this one is the strongest mood signal there is.
     this.noteMood(seed, 'similar');
     const job = new Job(newId());
@@ -2704,6 +2712,7 @@ export class LocalApi {
   private jobStatus(id: string): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
+    if (j.token.cancelled) return ok({ job: id, phase: 'cancelled', done: true, error: 'cancelled', progress: 'Stopped', result: null, elapsed_ms: 0, sources: {} });
     const found = j.found && { ...j.found };
     const timing = j.pressTiming;
     if (found && timing && !j.done) {
@@ -2724,7 +2733,7 @@ export class LocalApi {
   private async trackPendingJob(id: string): Promise<LocalResponse> {
     if (!/^[A-Za-z0-9]{1,80}$/.test(id)) return fail(400, 'Invalid discovery job id.');
     const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
-    if (this.jobs.has(id) && id !== this.currentJob) return ok({ job: null });
+    if (this.jobs.get(id)?.token.cancelled || (this.jobs.has(id) && id !== this.currentJob)) return ok({ job: null });
     if (pending.length !== 1 || pending[0] !== id) {
       await this.store.putBatch([['pending_discovery_jobs', [id]], ['pending_discovery_resumed', {}]]);
     }
@@ -2755,9 +2764,8 @@ export class LocalApi {
     return this.jobStatus(newId);
   }
 
-  private forgetPendingJob(id: string): void {
-    const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
-    if (pending.includes(id)) void this.store.put('pending_discovery_jobs', pending.filter((x) => x !== id));
+  private async forgetPendingJob(id: string): Promise<void> {
+    await this.store.update<string[]>('pending_discovery_jobs', pending => pending?.includes(id) ? pending.filter(x => x !== id) : undefined);
   }
 
   private pendingJobs(): LocalResponse {
@@ -2780,10 +2788,10 @@ export class LocalApi {
     const id = pending[pending.length - 1];
     if (!id) return ok({ ok: true });
     if (expected && id !== expected && this.store.get<Record<string, string>>('pending_discovery_resumed')?.[id] !== expected) return ok({ ok: true });
+    const activeId = this.store.get<Record<string, string>>('pending_discovery_resumed')?.[id] ?? id;
+    if (this.jobs.get(activeId)?.done === false) return ok({ ok: false });
     await this.store.putBatch([['pending_discovery_jobs', pending.filter((job) => job !== id)]]);
     const resumed = { ...(this.store.get<Record<string, string>>('pending_discovery_resumed') ?? {}) };
-    const resumedId = resumed[id];
-    if (resumedId) this.jobs.get(resumedId)?.token.cancel('cancelled by you');
     delete resumed[id];
     await this.store.putBatch([['pending_discovery_resumed', resumed]]);
     await this.store.flush();
@@ -2791,6 +2799,7 @@ export class LocalApi {
   }
 
   private async activeRecommend(currentKey: string): Promise<LocalResponse> {
+    if (this.stopped) return ok({ job: null, reason: 'Discovery stopped.' });
     const settings = this.settings();
     if (settings['discover_while_listening'] === false) return ok({ job: null, reason: 'Discovery while listening is turned off.' });
     const now = unixNow();
@@ -2813,8 +2822,23 @@ export class LocalApi {
   }
 
   private cancelJob(id: string): LocalResponse {
-    this.jobs.get(id)?.token.cancel('cancelled by you');
-    this.forgetPendingJob(id);
+    const resumed = this.store.get<Record<string, string>>('pending_discovery_resumed') ?? {};
+    const job = this.jobs.get(resumed[id] ?? id);
+    if (job && job.id === this.currentJob && !this.stopped) {
+      this.stopped = true;
+      this.onAutomaticQueuePause?.(true);
+      // A final batch can finish between the last progress poll and the tap.
+      if (job.done) this.onDiscoveryChange?.(false, true);
+      else {
+        job.error = 'cancelled';
+        job.result = null;
+        job.token.cancel('cancelled by you');
+        this.endDiscovery(job);
+      }
+    }
+    const original = Object.keys(resumed).find(key => resumed[key] === id) ?? id;
+    // The original native handoff can still be waiting on its disk check.
+    this.handoffWrite = this.handoffWrite.then(() => this.forgetPendingJob(original)).catch(() => undefined);
     return ok({ ok: true });
   }
 
@@ -3321,13 +3345,16 @@ export class LocalApi {
       const leadKeys = scored.slice(0, 40).map((x) => x.track.key);
       const lead = leadKeys.map((k) => cands.find((c) => c['key'] === k)).filter((c): c is Dict => Boolean(c));
       await p.enrich(job, lead, 40);
-      if (settings['audio'] !== false && this.encoder) {
+      // Automatic queue fills can still rank metadata without downloading audio previews.
+      const useAudio = () => settings['audio'] !== false && (trigger === 'search' || canWarmAudio());
+      if (useAudio() && this.encoder) {
         job.phase = 'listening';
         job.progress = 'Comparing how the songs sound (30-second previews)';
         const ta = performance.now();
         try {
           // Previews are fetched only for the songs asked about this run; the rest use a stored vector.
           for (const sv of gatherViews) {
+            if (!useAudio()) break;
             if (!seedViews.includes(sv)) continue;
             const did = sv['dz_preview_id'] || (sv['provider'] === 'deezer' ? sv['platform_id'] : null);
             const prof = (profiles[sv['key']] as Dict)['dz'] as Dict | null;
@@ -3359,6 +3386,7 @@ export class LocalApi {
             // Three at a time: the next previews download while the worker analyses one.
             await pmap(todo.slice(0, budgetN), 3, async (c) => {
               job.token.check();
+              if (!useAudio()) return;
               job.progress = `Comparing how the songs sound (${(job.audio['embedded'] ?? 0) + 1} of ${Math.min(budgetN, todo.length)})`;
               const v = await p.vectorFor(job, c['dz_id'], c['preview']);
               if (v) vectors.set(c['key'], v);
@@ -3379,18 +3407,21 @@ export class LocalApi {
       } else if (!this.encoder) {
         job.audio['skipped'] = 'Audio model not available on this device.';
       } else {
-        job.audio['skipped'] = 'Audio matching is turned off in Settings.';
+        job.audio['skipped'] = settings['audio'] === false ? 'Audio matching is turned off in Settings.' : 'Background preloading is off.';
       }
       job.token.check();
       // Tempo for leading songs the embedding did not reach: a few preview downloads, so a song
       // with no genre tag can still be placed on the map by how fast it is.
-      if (settings['audio'] !== false) {
+      if (useAudio()) {
         const needTempo = E.scoreAll(cands as never, ctx)
           .map((x) => cands.find((cd) => cd['key'] === x.track.key))
           .filter((t): t is Dict => Boolean(t && !t['bpm'] && t['dz_id'] && t['preview']))
           .slice(0, 10);
         try {
-          for (const t of needTempo) await p.tempoFor(job, String(t['dz_id']), String(t['preview']));
+          for (const t of needTempo) {
+            if (!useAudio()) break;
+            await p.tempoFor(job, String(t['dz_id']), String(t['preview']));
+          }
         } catch (e) {
           if (!(e instanceof BudgetExceeded)) throw e;
         }
@@ -4845,9 +4876,9 @@ export class LocalApi {
   }
 
   private reset(clearCache: boolean): LocalResponse {
+    if (this.finding) return fail(409, 'Press Stop before resetting the app.');
     this.store.reset(!clearCache);
     this.playlistsChanged();
-    for (const j of this.jobs.values()) j.token.cancel('the app was reset');
     this.pool = null;
     return ok({ ok: true, cache_kept: !clearCache });
   }
@@ -4860,7 +4891,7 @@ export class LocalApi {
 
   /** Empty the song list: starting songs and the remembered queue. Taste, history and settings stay. */
   private async clearQueue(): Promise<LocalResponse> {
-    for (const j of this.jobs.values()) j.token.cancel('the list was cleared');
+    if (this.finding) return fail(409, 'Press Stop before replacing the queue.');
     // QUEUE-CLEAR-REFILL-001: what was on the list, so the refill that follows finds new songs rather than these.
     const was = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track?: Dict }[];
     this.lastCleared = new Set([...was.map((x) => String(x?.track?.['key'] ?? '')), ...(this.store.seeds() as Dict[]).map((t) => String(t['key'] ?? ''))].filter(Boolean));

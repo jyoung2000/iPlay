@@ -14,8 +14,10 @@ contextBridge.exposeInMainWorld('AirwaveNative', {
   request: (id, json) => {
     const n = Number(id);
     if (!Number.isInteger(n) || typeof json !== 'string') return;
-    ipcRenderer.invoke('aw:http', json).then((out) => reply('__awHttp', n, out));
+    ipcRenderer.invoke('aw:http', json, n).then((out) => reply('__awHttp', n, out));
   },
+  sendToCodex: (env, events) => ipcRenderer.invoke('aw:codex', env, events),
+  cancelRequest: id => { if (Number.isInteger(id)) ipcRenderer.send('aw:http-cancel', id); },
   playback: (playing) => {
     if (typeof playing === 'boolean') ipcRenderer.send('aw:playback', playing);
   },

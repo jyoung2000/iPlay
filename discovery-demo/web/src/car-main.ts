@@ -135,7 +135,10 @@ async function startService(n: FullBridge): Promise<void> {
       // QUEUE-RUNWAY-001: heard songs are not candidates and go to the back of the hidden download window.
       () => local.heardQueueKeys());
     local.unavailableForPreload = key => queue.unavailable(key);
-    local.onDiscoveryChange = (running, cancelled) => fill.discovery(running, cancelled);
+    local.onDiscoveryChange = (running, cancelled) => {
+      if (running || cancelled) queue.stopDiscovery(!!cancelled);
+      fill.discovery(running, cancelled);
+    };
     const catalog = catalogFor((t) => queue.isReady(t));
     // Car-found songs first, then the saved queue and playlists by their original Tracks.
     const library = savedLibrary(n);
@@ -197,7 +200,6 @@ async function startService(n: FullBridge): Promise<void> {
       resumePending: () => api.resumePendingDiscoveries(),
       acknowledgePending: id => api.finishDiscoveryHandoff(id),
       activeRecommend: (currentKey) => api.activeRecommend(currentKey),
-      cancelJob: (id) => api.cancelJob(id),
       discoveryWake: (on: boolean) => (window as unknown as ServiceWindow).AirwaveNative?.discoveryWake?.(on),
       last: () => api.last().catch(() => null),
       song: carSong,

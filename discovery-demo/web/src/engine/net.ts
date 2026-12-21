@@ -101,16 +101,17 @@ export function validateUrl(url: string): string {
 
 export class CancelToken {
   reason = '';
-  private flag = false;
+  private readonly controller = new AbortController();
+  readonly signal = this.controller.signal;
   cancel(reason = 'cancelled'): void {
     this.reason = reason;
-    this.flag = true;
+    this.controller.abort();
   }
   get cancelled(): boolean {
-    return this.flag;
+    return this.signal.aborted;
   }
   check(): void {
-    if (this.flag) throw new Cancelled(this.reason || 'cancelled');
+    if (this.signal.aborted) throw new Cancelled(this.reason || 'cancelled');
   }
 }
 
@@ -142,18 +143,32 @@ export class Meter {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+function sleep(ms: number, token?: CancelToken): Promise<void> {
+  return new Promise((resolve, reject) => {
+    token?.check();
+    const abort = () => {
+      clearTimeout(timer);
+      reject(new Cancelled(token?.reason));
+    };
+    const timer = setTimeout(() => {
+      token?.signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    token?.signal.addEventListener('abort', abort, { once: true });
+  });
+}
 
 /** Waits on the port's native clock when it has one; a refused native wait falls back to the full DOM wait. */
-async function pause(ms: number, port?: Pick<HttpPort, 'delay'>): Promise<void> {
+async function pause(ms: number, port?: Pick<HttpPort, 'delay'>, token?: CancelToken): Promise<void> {
   if (port?.delay) {
     try {
-      return await port.delay(ms);
+      return await (token ? port.delay(ms, token.signal) : port.delay(ms));
     } catch {
+      token?.check();
       // Refused (out of range, too many pending, bridge gone): never shorten, wait the whole time instead.
     }
   }
-  await sleep(ms);
+  await sleep(ms, token);
 }
 
 /** Minimum spacing between calls to one host (Deezer documents 50 requests / 5 s). */
@@ -163,13 +178,13 @@ export class HostPacer {
     private readonly spacing: Record<string, number>,
     private readonly fallback = 0.05,
   ) {}
-  async wait(host: string, clock?: Pick<HttpPort, 'delay'>): Promise<void> {
+  async wait(host: string, clock?: Pick<HttpPort, 'delay'>, token?: CancelToken): Promise<void> {
     const gapMs = (this.spacing[host] ?? this.fallback) * 1000;
     const now = Date.now();
     const at = Math.max(now, this.next.get(host) ?? 0);
     this.next.set(host, at + gapMs);
     const delay = at - now;
-    if (delay > 0) await pause(delay, clock);
+    if (delay > 0) await pause(delay, clock, token);
   }
 }
 
@@ -245,11 +260,12 @@ export class Http {
       try {
         return await this.getOnce(url, policy);
       } catch (e) {
+        opt.token?.check();
         if (!(e instanceof Retryable) && !isTransportError(e)) throw e;
         attempt += 1;
         if (attempt > retries) throw new FetchError(`${hostOf(url)}: ${(e as Error).message}`);
         opt.token?.check();
-        await pause(Math.min(4000, 400 * 2 ** (attempt - 1)), this.port);
+        await pause(Math.min(4000, 400 * 2 ** (attempt - 1)), this.port, opt.token);
       }
     }
   }
@@ -285,7 +301,8 @@ export class Http {
       opt.token?.check();
       validateUrl(current);
       const host = hostOf(current);
-      await this.pacer.wait(host, this.port);
+      await this.pacer.wait(host, this.port, opt.token);
+      opt.token?.check();
       let cap = opt.maxBytes;
       if (opt.meter) {
         cap = Math.min(cap, opt.meter.remaining());
@@ -297,8 +314,9 @@ export class Http {
         post
           ? { url: current, method: 'POST', headers, body: opt.body ?? '', timeoutMs: opt.timeoutMs }
           : { url: current, method: 'GET', headers, timeoutMs: opt.timeoutMs },
-        undefined,
+        opt.token?.signal,
       );
+      opt.token?.check();
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const loc = response.headers['location'];
         if (!loc) throw new FetchError('redirect without location');

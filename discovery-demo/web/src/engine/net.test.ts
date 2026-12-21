@@ -220,3 +220,20 @@ describe('Meter.reserve', () => {
     expect(m.reserve(300).remaining()).toBe(0);
   });
 });
+
+it('Stop aborts a running provider request immediately without a retry', async () => {
+  const token = new CancelToken();
+  let started!: () => void;
+  const sent = new Promise<void>(resolve => { started = resolve; });
+  let calls = 0;
+  const http = new Http({ request: (_, signal) => new Promise((_, reject) => {
+    calls++;
+    signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    started();
+  }) }, fastPacer());
+  const work = http.get('https://api.deezer.com/search', { maxBytes: 512, token });
+  await sent;
+  token.cancel('Stop');
+  await expect(work).rejects.toBeInstanceOf(Cancelled);
+  expect(calls).toBe(1);
+});

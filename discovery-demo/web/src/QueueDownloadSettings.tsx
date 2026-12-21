@@ -19,7 +19,9 @@ export function QueueDownloadSettings({ settings, onSettings }: {
   const [picking, setPicking] = React.useState(false);
   const [err, setErr] = React.useState<string | null>(null);
   const available = downloadsAvailable();
-  const range = parallelRange(shellPlatform());
+  const platform = shellPlatform();
+  const range = parallelRange(platform);
+  const windows = platform === 'windows';
 
   React.useEffect(() => {
     if (!available) return;
@@ -66,6 +68,19 @@ export function QueueDownloadSettings({ settings, onSettings }: {
           </p>
         </>
       )}
+      {windows && <>
+        <label className="chk discovery-settings__toggle">
+          <input type="checkbox" checked={settings?.windows_preload === true} disabled={!settings}
+            aria-describedby="windows-preload-help"
+            onChange={e => onSettings({ windows_preload: e.target.checked })} />
+          <span className="box" aria-hidden="true" />
+          <span>Preload music in the background</span>
+        </label>
+        <p className="note" id="windows-preload-help">
+          Download upcoming songs before they play. When off, songs load as you play them or when you choose Download.
+        </p>
+      </>}
+      {(!windows || settings?.windows_preload === true) && <>
       <div className="discovery-settings__heading">
         <span id="preload-target-label">Preload target</span>
       </div>
@@ -88,6 +103,7 @@ export function QueueDownloadSettings({ settings, onSettings }: {
         Now Playing loads from top to bottom up to this target and your storage limit.
         Parallel downloads can finish in a different order. Tap Play to prioritize any song.
       </p>
+      </>}
       <div className="discovery-settings__heading">
         <span id="kept-folder-label">Music & radio download folder</span>
         <button type="button" className="push" onClick={choose} disabled={picking}

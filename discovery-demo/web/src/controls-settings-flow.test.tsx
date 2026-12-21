@@ -136,3 +136,36 @@ it('reset clears the volume/microphone/custom choices and reloads starred artist
  await waitFor(()=>expect(favArtistsStore.get()).toEqual([]));
  reset.mockRestore();
 });
+
+it('Stop releases the controls before a late discovery id arrives and cancels only that run',async()=>{
+ await mount();
+ let finish!:(value:{job:string})=>void;
+ vi.mocked(api.recommend).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+ fireEvent.click(screen.getByRole('button',{name:'Find new music'}));
+ await waitFor(()=>expect(api.recommend).toHaveBeenCalledTimes(1));
+ fireEvent.click(screen.getByRole('button',{name:'Stop'}));
+ const next=screen.getByRole('button',{name:'Find new music'}) as HTMLButtonElement;
+ expect(next.disabled).toBe(false);
+ fireEvent.click(next);
+ await screen.findByText('Choose an artist first.');
+ await act(async()=>{finish({job:'old'});});
+ expect(api.cancelJob).toHaveBeenCalledWith('old');
+ expect(api.job).not.toHaveBeenCalledWith('old');
+ expect(screen.getByText('Choose an artist first.')).toBeTruthy();
+});
+
+it('keeps Stop usable during a poll and ignores a late successful result',async()=>{
+ await mount();
+ let finish!:(value:Awaited<ReturnType<typeof api.job>>)=>void;
+ vi.mocked(api.recommend).mockResolvedValueOnce({job:'running'});
+ vi.mocked(api.job).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+ fireEvent.click(screen.getByRole('button',{name:'Find new music'}));
+ await waitFor(()=>expect(api.job).toHaveBeenCalledWith('running'));
+ expect(api.cancelJob).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Stop'}));
+ expect(api.cancelJob).toHaveBeenCalledWith('running');
+ expect((screen.getByRole('button',{name:'Find new music'}) as HTMLButtonElement).disabled).toBe(false);
+ await act(async()=>finish({job:'running',done:true,error:null,result:{...empty,started_from:'discard me'}} as never));
+ expect(screen.queryByText('discard me')).toBeNull();
+ expect(screen.getByText('Stopped. Nothing more will be added.')).toBeTruthy();
+});

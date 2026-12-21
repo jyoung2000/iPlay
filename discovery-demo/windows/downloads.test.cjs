@@ -40,6 +40,18 @@ function controlled(t) {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const start = (dl, id, background = true) => dl.handle({ op: 'start', url: url(id), tool: 'yt-dlp', format: 'original', cache: true, background }).job;
 
+test('turning preloading off stops automatic work but preserves manual and foreground songs', async t => {
+  const { dl, active } = controlled(t);
+  const automatic = start(dl, 'auto'), manual = start(dl, 'manual'), playing = start(dl, 'playing', false);
+  await tick();
+  dl.handle({ op: 'cache-config', limitGb: 1, manualOnly: true, wanted: [url('manual')], protected: [] });
+  assert.throws(() => start(dl, 'late'), /preloading is off/);
+  for (const j of active) j.finish();
+  assert.equal((await done(dl, manual.id)).state, 'done');
+  assert.equal((await done(dl, playing.id)).state, 'done');
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.find(j => j.id === automatic.id).state, 'cancelled');
+});
+
 test('two background slots and independent foreground slot; queued background promotes without duplicates', async t => {
   const { dl, active } = controlled(t);
   const a = start(dl, 'a'), b = start(dl, 'b'), c = start(dl, 'c');

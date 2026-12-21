@@ -12,6 +12,7 @@ import { parseHistoryFile, type ImportSummary } from './engine/import';
 import { saveJsonFile } from './engine/save-json';
 import { MicSettings } from './MicSettings';
 import { QueueDownloadSettings } from './QueueDownloadSettings';
+import { Diagnostics } from './Diagnostics';
 import { DownloadsSettings } from './DownloadsSettings';
 import { YouTubeSignIn } from './YouTubeSignIn';
 import type { Downloads } from './Downloads';
@@ -250,7 +251,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               style={{ '--pct': `${(((settings?.cache_gb ?? 1) - 0.25) / 19.75) * 100}%` } as React.CSSProperties}
               onChange={(e) => { onSettings({ cache_gb: Number(e.target.value) }); void refreshStorage(); }} />
           </div>
-          <p className="note" id="cache-gb-help">Full songs for the player are kept in a private, reusable queue cache up to this limit. The whole list loads ahead in the background; older unpinned songs leave first. Songs you explicitly download are kept separately and never deleted by this setting.</p>
+          <p className="note" id="cache-gb-help">The player keeps songs in a private queue cache up to this limit. Older unpinned songs leave first. Songs you explicitly download are kept separately and never deleted by this setting.</p>
           <QueueDownloadSettings settings={settings} onSettings={onSettings} />
           <label className="chk discovery-settings__toggle">
             <input
@@ -558,6 +559,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
 
       {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
       {downloads && <DownloadsSettings downloads={downloads} />}
+      <Diagnostics />
 
       {/* YT-COOKIES-001: the YouTube sign-in for age-restricted songs; Windows and Android apps only. */}
       <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />

@@ -18,6 +18,7 @@
 import type { Track } from '../api';
 
 export interface WarmPorts {
+  enabled?: () => boolean;
   /** The song's source link if the page already holds one — no network. */
   known: (track: Track) => string | null;
   /** Find the song's full-song source (cached by the engine's store). */
@@ -74,7 +75,7 @@ export class PlayWarmer {
 
   /** Warm one song: the row under the pointer, the keyboard's row, the song queued next. */
   warm(track: Track | null | undefined): void {
-    if (!track?.key) return;
+    if (!track?.key || this.ports.enabled?.() === false) return;
     const at = this.opts.now();
     const last = this.seen.get(track.key);
     if (last !== undefined && at - last < this.opts.ttlMs) return;
@@ -100,6 +101,7 @@ export class PlayWarmer {
 
   private pump(): void {
     while (this.running < this.opts.concurrency && this.queue.length) {
+      if (this.ports.enabled?.() === false) { this.queue.length = 0; return; }
       const at = this.opts.now();
       if (!this.budgetLeft(at)) {
         this.queue.length = 0;

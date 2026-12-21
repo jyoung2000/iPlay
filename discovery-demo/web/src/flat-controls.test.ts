@@ -123,8 +123,9 @@ describe('one flat button, two weights (FLAT-BTN-001)', () => {
     const app = read('App.tsx');
     const row = app.slice(app.indexOf('className="go__row"'), app.indexOf('id="go-why"'));
     const buttons = [...row.matchAll(/<button className="([^"]*)"/g)].map((m) => m[1]);
-    // DISCOVER-TIDY-001: Find (75%) and the Customize icon (25%) side by side, then Stop.
-    expect(buttons).toEqual(['push push--default push--big', 'push push--big go__custom', 'push push--big']);
+    // Keep Stop beside Find inside the same grid, above mobile navigation.
+    expect(row.slice(0, row.indexOf('</div>'))).toContain('onClick={cancel}>Stop</button>');
+    expect(buttons).toEqual(['push push--default push--big', 'push push--big', 'push push--big go__custom']);
     expect(row).toMatch(/Find new music/);
     expect(row).toMatch(/Stop/);
     // Same height, so the pair reads as one control group.

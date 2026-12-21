@@ -10,7 +10,7 @@ import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
@@ -31,6 +31,7 @@ import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-target
 import type { ArtistTarget } from './api';
 import { SoundCard } from './SoundCard';
 import { listMixNote } from './list-mix-note';
+import { logEvent, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { ListPlayButton } from './RowPlay';
@@ -41,6 +42,7 @@ import { withJob } from './engine/play-state';
 import { useKeptKeys } from './useKeptKeys';
 import { useQueueGenres } from './useQueueGenres';
 import { savedTracks, playbackRows, preparationTracks, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
+import { preloadAllowed, setWindowsPreload } from './engine/shell';
 import { preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
@@ -218,6 +220,11 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
+  const autoPreload = preloadAllowed(settings?.windows_preload);
+  useLayoutEffect(() => {
+    setWindowsPreload(settings?.windows_preload === true);
+    return () => setWindowsPreload(false);
+  }, [settings?.windows_preload]);
   const savedSettings = useRef<Settings | null>(null);
   const settingWrites = useRef<Promise<void>>(Promise.resolve());
   const pendingSettings = useRef(new Set<Partial<Settings>>());
@@ -264,7 +271,21 @@ export function App() {
   const [customStatus, setCustomStatus] = useState<CustomStatus>({ running: false, text: '' });
   const customJob = useRef<string | null>(null);
   const customActive = useRef(false);
-  const customStopRequested = useRef(false);
+  // Every start and poll belongs to the generation in which the user requested it.
+  // Only Stop advances it. A delayed id still needs cancelling, even after another start.
+  const stopGeneration = useRef(0);
+  const extraJob = useRef<string | null>(null);
+  const stopped = (generation: number, id?: string | null) => {
+    if (generation === stopGeneration.current) return false;
+    if (id) void api.cancelJob(id).catch(() => undefined);
+    return true;
+  };
+  const finding = () => !!jobRef.current || discoveryStarting.current || customActive.current || similarRef.current || moodDiscoverRef.current;
+  const blockReplacement = () => {
+    if (!finding()) return false;
+    flash('Press Stop before replacing the queue.');
+    return true;
+  };
   const discoveryStarting = useRef(false);
   const [startingDiscovery, setStartingDiscovery] = useState(false);
   const [result, setResult] = useState<RecResult | null>(null);
@@ -471,6 +492,11 @@ export function App() {
     window.setTimeout(() => setNotice((x) => (x === m ? null : x)), 3200);
   };
   const dls = useDownloads(flash);
+  useEffect(monitorRuntime, []);
+  const failedDownloads = dls.jobs?.filter(j => j.state === 'failed').length ?? 0;
+  useEffect(() => {
+    if (dls.on) logEvent('downloads', 'active', dls.activeCount, failedDownloads);
+  }, [dls.on, dls.activeCount, failedDownloads]);
 
   const saveSeeds = (next: Track[]) => {
     setSeeds(next);
@@ -543,21 +569,40 @@ export function App() {
     });
   }, []);
 
+  // A temporary loss of contact with the service is not a Stop. Keep the button
+  // available and resume observing the same job when the bridge recovers.
+  const pollDiscovery = async (id: string, generation: number): Promise<JobStatus | null> => {
+    while (!stopped(generation)) {
+      try { return await api.job(id); }
+      catch (error) {
+        const status = (error as { status?: number }).status;
+        if (status && status < 500) throw error;
+        if (!stopped(generation)) await phoneWait(1200);
+      }
+    }
+    return null;
+  };
+
   /** Watch one discovery batch, showing each phase's list as it arrives. */
   const follow = useCallback(
-    async (id: string) => {
+    async (id: string, generation: number) => {
+      if (stopped(generation, id) || jobRef.current === id) return;
       jobRef.current = id;
       setJob({ job: id, phase: 'starting', progress: 'Starting…', done: false, error: null, result: null, elapsed_ms: 0, sources: {} });
       let lastPhase = '';
       while (jobRef.current === id) {
-        const s = await api.job(id);
-        if (jobRef.current !== id) break;
+        const s = await pollDiscovery(id, generation).catch(error => {
+          if (jobRef.current === id) jobRef.current = null;
+          throw error;
+        });
+        if (!s || jobRef.current !== id || stopped(generation)) break;
         setJob(s);
         if (s.result && s.result.phase !== lastPhase) {
           lastPhase = s.result.phase;
           applyResult(s.result);
         } else if (s.result && s.done) applyResult(s.result);
         if (s.done) {
+          jobRef.current = null;
           if (isNative()) void api.finishDiscoveryHandoff(id).catch(() => undefined);
           if (s.error) setRunErr(s.error);
           break;
@@ -578,22 +623,25 @@ export function App() {
   const openFill = () => {
     if (openFillDone.current) return;
     openFillDone.current = true;
+    const generation = stopGeneration.current;
     void (async () => {
       try {
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         await settingWrites.current;
         if (isNative()) {
           const pending = await api.pendingDiscovery().catch(() => null);
-          if (pending?.job && !jobRef.current && !discoveryStarting.current) {
-            await follow(pending.job);
+          if (stopped(generation)) return;
+          if (pending?.job && !finding()) {
+            await follow(pending.job, generation);
             return;
           }
         }
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
+        if (stopped(generation)) return;
         const { job: id, reason } = await api.openFill();
         if (id) {
-          if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
-          await follow(id);
+          if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
+          await follow(id, generation);
         } else if (reason) console.info(`[open-fill] ${reason}`);
       } catch {
         /* the open fill never bothers the listener; the next listening top-up tries again */
@@ -606,23 +654,26 @@ export function App() {
     // their listening and their taste map, so a press is never refused here; the engine answers when it truly
     // has nothing to go on.
     void force;
-    if (discoveryStarting.current || customActive.current || similarRef.current) return;
+    if (finding()) return;
+    const generation = stopGeneration.current;
     discoveryStarting.current = true;
     setStartingDiscovery(true);
     setCustomStatus({ running: false, text: '' });
     setRunErr(null);
-    if (jobRef.current) void api.cancelJob(jobRef.current).catch(() => undefined);
     try {
       await settingWrites.current;
+      if (stopped(generation)) return;
       const { job: id, reason } = await api.recommend();
+      if (stopped(generation, id)) return;
       discoveryStarting.current = false;
       setStartingDiscovery(false);
       if (id) {
-        if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
-        await follow(id);
+        if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
+        await follow(id, generation);
       }
       else { setJob(null); if (reason) setRunErr(reason); }
     } catch (e) {
+      if (stopped(generation)) return;
       discoveryStarting.current = false;
       setStartingDiscovery(false);
       setRunErr((e as Error).message);
@@ -635,24 +686,22 @@ export function App() {
    * already listed or removed are never added again.
    */
   const runCustom = async (criteria: CustomCriteria) => {
-    if (customActive.current || discoveryStarting.current || similarRef.current) return;
+    if (finding()) return;
+    const generation = stopGeneration.current;
     customActive.current = true;
-    customStopRequested.current = false;
-    if (jobRef.current && !job?.done) void api.cancelJob(jobRef.current).catch(() => undefined);
-    jobRef.current = null;
     setJob(null);
     setRunErr(null);
     setCustomStatus({ running: true, text: 'Starting\u2026' });
     try {
       const exclude = [...(result?.items ?? []).map((x) => x.track.key), ...hidden];
       await settingWrites.current;
-      if (customStopRequested.current) { setCustomStatus({ running: false, text: 'Stopped. Nothing was added.' }); return; }
+      if (stopped(generation)) return;
       const { job: id } = await api.discoverCustom(criteria, exclude);
+      if (stopped(generation, id)) return;
       customJob.current = id;
-      if (customStopRequested.current) await api.cancelJob(id);
       for (;;) {
-        const status = await api.job(id);
-        if (customJob.current !== id) return;
+        const status = await pollDiscovery(id, generation);
+        if (!status || stopped(generation) || customJob.current !== id) return;
         if (status.done) {
           if (status.error === 'cancelled') { setCustomStatus({ running: false, text: 'Stopped. Nothing was added.' }); break; }
           if (status.error) throw new Error(status.error);
@@ -668,24 +717,23 @@ export function App() {
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
     } catch (e) {
+      if (stopped(generation)) return;
       setCustomStatus({ running: false, text: `Could not finish: ${(e as Error).message}` });
     } finally {
-      customJob.current = null;
-      customActive.current = false;
-      nudgeMood();
+      if (!stopped(generation)) {
+        customJob.current = null;
+        customActive.current = false;
+        nudgeMood();
+      }
     }
-  };
-  const stopCustom = () => {
-    customStopRequested.current = true;
-    const id = customJob.current;
-    if (id) void api.cancelJob(id).catch(() => undefined);
   };
 
   /** SIMILAR-SOUND-001: the selected song itself, not a general taste seed. Its job is distinct
    * from discovery's progressive job: only the final, audio-verified additions update the queue. */
   /** Returns what it found (or why not), for a caller that is not showing the queue's status line. */
   const findSimilar = async (track: Track): Promise<string | null> => {
-    if (similarRef.current || customActive.current || discoveryStarting.current) return 'Another discovery is running.';
+    if (finding()) return 'Another discovery is running.';
+    const generation = stopGeneration.current;
     activeSignalRef.current = { fit: moodFitState?.fit ?? null };
     let said = '';
     const setSimilarStatus = (m: string) => { said = m; setSimilarStatusState(m); };
@@ -693,12 +741,12 @@ export function App() {
     showSimilarNote({ phase: 'busy', title: track.title, progress: 'Looking on every service…' });
     const before = new Set((result?.items ?? []).map((x) => x.track.key));
     try {
-      if (jobRef.current && !job?.done) void api.cancelJob(jobRef.current).catch(() => undefined);
-      // Stop the old progressive result from replacing this queue after the new request starts.
-      jobRef.current = null;
       const { job: id } = await api.similar(track);
-      for (;;) {
-        const status = await api.job(id);
+      if (stopped(generation, id)) return null;
+      extraJob.current = id;
+      while (!stopped(generation)) {
+        const status = await pollDiscovery(id, generation);
+        if (!status || stopped(generation)) return null;
         if (status.done) {
           if (status.error) throw new Error(status.error);
           const out = status.result as unknown as { added: number; reached?: number; below?: number; unmeasured?: number; minimum: number; queue?: RecResult; reason?: string } | null;
@@ -715,19 +763,27 @@ export function App() {
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
     } catch (e) {
+      if (stopped(generation)) return null;
       setSimilarStatus(`Could not find similar songs: ${(e as Error).message}`);
       showSimilarNote({ phase: 'error', title: track.title, detail: (e as Error).message });
     }
-    finally { similarRef.current = false; setSimilarBusy(false); nudgeMood(); }
+    finally { if (!stopped(generation)) { extraJob.current = null; similarRef.current = false; setSimilarBusy(false); nudgeMood(); } }
     return said;
   };
 
   const cancel = () => {
-    const id = jobRef.current;
-    if (!id) return;
-    void api.cancelJob(id).catch(() => undefined);
-    void api.finishDiscoveryHandoff().catch(() => undefined);
-    jobRef.current = null;
+    stopGeneration.current++;
+    logEvent('discovery', 'stop');
+    const wasCustom = customActive.current;
+    const id = jobRef.current ?? customJob.current ?? extraJob.current;
+    if (id) void api.cancelJob(id).catch(() => flash('Could not reach the discovery engine to stop it.'));
+    jobRef.current = customJob.current = extraJob.current = null;
+    discoveryStarting.current = customActive.current = similarRef.current = moodDiscoverRef.current = false;
+    setStartingDiscovery(false);
+    setSimilarBusy(false);
+    showSimilarNote(null);
+    setSimilarStatusState('');
+    setCustomStatus({ running: false, text: wasCustom ? 'Stopped. Nothing was added.' : 'Stopped. Nothing more will be added.' });
     setJob(null);
   };
 
@@ -738,7 +794,8 @@ export function App() {
    * listening mood". Only once the old queue is really gone, a new one is asked for and followed like any run.
    */
   const clearList = () => {
-    jobRef.current = null;
+    if (blockReplacement()) return;
+    const generation = stopGeneration.current;
     api.clearQueue().then(
       (cleared) => {
         setSeeds([]);
@@ -753,10 +810,11 @@ export function App() {
         void (async () => {
           try {
             await settingWrites.current;
+            if (stopped(generation, cleared.refill?.job)) return;
             const { job: id, reason } = cleared.refill ?? await api.refill();
             if (id) {
-              if (isNative()) await api.handoffDiscovery(id).catch(() => undefined);
-              await follow(id);
+              if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
+              await follow(id, generation);
             } else if (reason) setRunErr(reason);
           } catch (e) {
             setRunErr(`Could not find new songs: ${(e as Error).message}`);
@@ -772,7 +830,7 @@ export function App() {
    * starting songs, the first one plays, and discovery runs from all of them.
    */
   const useListAsQueue = (id: string) => {
-    jobRef.current = null;
+    if (blockReplacement()) return;
     api.queuePlaylist(id).then(
       (r) => {
         setSeeds(r.seeds);
@@ -796,7 +854,7 @@ export function App() {
 
   /** Bring back the now playing queue a saved list replaced. */
   const restoreQueue = () => {
-    jobRef.current = null;
+    if (blockReplacement()) return;
     api.restoreQueue().then(
       (r) => {
         setSeeds(r.seeds);
@@ -827,7 +885,7 @@ export function App() {
   const shownMix = queueList && listMix?.id === queueList.id ? listMix : null;
 
   const loadSample = () => {
-    jobRef.current = null;
+    if (blockReplacement()) return;
     setJob(null);
     setRunErr(null);
     api
@@ -1026,7 +1084,7 @@ export function App() {
    * examined already, and bounded by LIST_LOOK_MS. Anything the listener plays meanwhile wins.
    */
   const startList = (list: readonly Track[], go: (t: Track) => void) => {
-    const ready = readyFilter(queueAudio, downloadsAvailable());
+    const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload);
     const token = ++startTokenRef.current;
     const begin = () => {
       if (token !== startTokenRef.current) return;
@@ -1152,7 +1210,7 @@ export function App() {
   const playingLiked = Boolean(playingKey && flags[playingKey]?.like);
   const playingDisliked = Boolean(playingKey && flags[playingKey]?.dislike);
   const inQueue = playingKey != null && activeItems.some((x) => x.track.key === playingKey);
-  const ready = readyFilter(queueAudio, downloadsAvailable());
+  const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload);
   const readySignature = useSyncExternalStore(subscribeQueue, () => ready ? activeItems.filter(x => ready(x.track)).map(x => x.track.key).join('\0') : '');
   // SEARCH-QUEUE-001: sequential search Next may fetch its selected full song. Shuffle, however,
   // must obey local readiness even in a search list (SHUFFLE-ROUND-001).
@@ -1264,8 +1322,9 @@ export function App() {
   const askQueueTopUp = (current: string, dry = false) => {
     if (result?.sample || customActive.current || discoveryStarting.current || similarRef.current) return;
     const played = [...new Set([...playedRef.current, ...heardOnRecord])];
+    const generation = stopGeneration.current;
     void api.queueRecommend({ played, current_key: current, ...(dry ? { dry: true } : {}) })
-      .then(({ job: id, mood }) => (id ? follow(id).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
+      .then(({ job: id, mood }) => (id ? follow(id, generation).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
       .catch(() => undefined);
   };
   useEffect(() => {
@@ -1455,38 +1514,17 @@ export function App() {
   const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
   useEffect(() => {
     if (!downloadsAvailable() || mediaNativeAvailable()) return;
-    const ticker = new ActiveDiscoveryTicker(async (currentKey, isCurrent, signal) => {
-      if (!isCurrent()) return;
-      const before = new Set(((await api.last().catch(() => null))?.items ?? []).map((item) => item.track.key));
+    const ticker = new ActiveDiscoveryTicker(async (currentKey, isCurrent) => {
+      if (!isCurrent() || finding()) return;
+      const generation = stopGeneration.current;
       const started = await api.activeRecommend(currentKey);
-      if (!started.job) return;
-      const cancel = () => { void api.cancelJob(started.job!).catch(() => undefined); };
-      if (!isCurrent()) { cancel(); return; }
-      signal.addEventListener('abort', cancel, { once: true });
-      const until = Date.now() + 240_000;
-      try {
-        for (;;) {
-          if (!isCurrent()) { cancel(); return; }
-          const status = await api.job(started.job, signal);
-          if (status.done) {
-            if (status.error) return;
-            const latest = await api.last().catch(() => null);
-            const added = Math.max(0, Math.trunc(Number((status.result as unknown as { discovery?: { added?: number } } | null)?.discovery?.added ?? 0)));
-            const fresh = (latest?.items ?? []).slice(-added).filter((item) => !before.has(item.track.key));
-            if (latest && fresh.length && isCurrent()) setResult(latest);
-            return;
-          }
-          if (Date.now() > until) return;
-          await phoneWait(1500);
-        }
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
+      if (started.job) await follow(started.job, generation);
     });
     activeDiscoveryTicker.current = ticker;
     return () => { ticker.dispose(); activeDiscoveryTicker.current = null; };
   }, []);
   useEffect(() => {
+    if (playingKey) logEvent('playback', songPlaying ? 'playing' : 'paused');
     activeDiscoveryTicker.current?.update({ playing: songPlaying, pageLive: false, mediaId: playingKey ?? '' });
   }, [songPlaying, playingKey]);
   // SESSION-RESET-001: play counts per listening session, and the stop marker that starts the next one.
@@ -1641,16 +1679,21 @@ export function App() {
       },
       // CAR-SIMILAR-001: the car's Find similar button runs the phone's own sound match for the car's song.
       findSimilar: async (id) => {
-        if (similarRef.current) throw new Error('Already looking for similar songs. Try again when that finishes.');
+        const generation = stopGeneration.current;
+        if (finding()) throw new Error('Already looking for similar songs. Try again when that finishes.');
         similarRef.current = true; setSimilarBusy(true);
         try {
-          if (jobRef.current && !job?.done) void api.cancelJob(jobRef.current).catch(() => undefined);
-          jobRef.current = null;
           const out = await runCarSimilar(id, {
             findTrack: (k) => trackById(k) ?? (playing?.track.key === k ? playing.track : null),
-            similar: api.similar, job: api.job, song: nativeSong, wait: phoneWait,
-            onQueue: (q) => setResult(q as RecResult),
+            similar: async track => {
+              const started = await api.similar(track);
+              if (stopped(generation, started.job)) throw new Error('Stopped');
+              extraJob.current = started.job;
+              return started;
+            }, job: api.job, song: nativeSong, wait: phoneWait,
+            onQueue: (q) => { if (!stopped(generation)) setResult(q as RecResult); },
           });
+          if (stopped(generation)) throw new Error('Stopped');
           setSimilarStatus(out.added
             ? `Added ${out.added} new song${out.added === 1 ? '' : 's'} with at least ${out.minimum}% sound match, from the car.`
             : out.reason || `No new songs reached ${out.minimum}% sound match. The list is unchanged.`);
@@ -1660,20 +1703,26 @@ export function App() {
           else showSimilarNote({ phase: 'none', title, detail: out.reason || `No new songs reached ${out.minimum}% sound match. The list is unchanged.` });
           return out;
         } catch (e) {
-          setSimilarStatus(`Could not find similar songs: ${(e as Error).message}`);
+          if (!stopped(generation)) setSimilarStatus(`Could not find similar songs: ${(e as Error).message}`);
           throw e;
-        } finally { similarRef.current = false; setSimilarBusy(false); nudgeMood(); }
+        } finally { if (!stopped(generation)) { extraJob.current = null; similarRef.current = false; setSimilarBusy(false); nudgeMood(); } }
       },
       // MOOD-DEFAULT-CAR-001: the car's "Discover for my mood" runs the phone's own Discover run (mood-led by default).
       discoverMood: async () => {
-        if (moodDiscoverRef.current) throw new Error('Already discovering for your mood. Try again when that finishes.');
-        moodDiscoverRef.current = true;
+        const generation = stopGeneration.current;
+        if (finding()) throw new Error('Already discovering for your mood. Try again when that finishes.');
+        moodDiscoverRef.current = true; setStartingDiscovery(true);
         try {
           return await runCarMoodDiscover({
-            recommend: () => api.recommend(), job: api.job, last: () => api.last().catch(() => null),
-            song: nativeSong, wait: phoneWait, onQueue: (q) => setResult(q as RecResult),
+            recommend: async () => {
+              const started = await api.recommend();
+              if (stopped(generation, started.job)) throw new Error('Stopped');
+              extraJob.current = started.job;
+              return started;
+            }, job: api.job, last: () => api.last().catch(() => null),
+            song: nativeSong, wait: phoneWait, onQueue: (q) => { if (!stopped(generation)) setResult(q as RecResult); },
           });
-        } finally { moodDiscoverRef.current = false; nudgeMood(); }
+        } finally { if (!stopped(generation)) { extraJob.current = null; moodDiscoverRef.current = false; setStartingDiscovery(false); nudgeMood(); } }
       },
       repeat: (mode) => {
         const target: RepeatMode = mode === 1 ? 'one' : mode === 3 ? 'once' : mode === 4 ? 'twice' : 'off';
@@ -1773,12 +1822,13 @@ export function App() {
       })
       .then(() => {
         if (sample || !result || customActive.current || discoveryStarting.current || similarRef.current || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
+        const generation = stopGeneration.current;
         return api
           // When the song was started from a saved list, the engine applies that list's stricter
           // rule instead of the queue's: nothing new until everything in the list has been played.
           .recommend({ event_id: eventId, exclude: [...playedRef.current], list_id: playingListRef.current ?? undefined })
           // MOOD-DISCOVER-001: songs found for the mood are then put in their place by the mood.
-          .then(({ job: id, mood }) => (id ? follow(id).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
+          .then(({ job: id, mood }) => (id ? follow(id, generation).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
           .catch(() => undefined);
       })
       .catch(() => undefined);
@@ -2019,6 +2069,8 @@ export function App() {
 
   // ---------------------------------------------------------------- render
   const running = Boolean(job && !job.done);
+  const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
+  useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.
   useQueueGenres(result, running, setResult);
   // ALLOWANCE-SEEN-001: every source the last discovery asked was refused for the day's allowance.
@@ -2294,20 +2346,16 @@ export function App() {
               /></Suspense>
               <div className="go__row">
                 {/* DISCOVER-TIDY-001 (owner): one row, Find my next favorite 75% and Customize discovery 25% as an icon. */}
-                <div className="go__pair">
+                <div className="go__pair" data-finding={showStop}>
                   <button className="push push--default push--big" type="button" disabled={running || startingDiscovery || customStatus.running || similarBusy || !loaded} aria-describedby="go-why" onClick={findNext}>
-                    {running || startingDiscovery || customStatus.running ? 'Finding…' : 'Find new music'}
+                    {showStop || customStatus.running ? 'Finding…' : 'Find new music'}
                   </button>
+                  {showStop && <button className="push push--big" type="button" onClick={cancel}>Stop</button>}
                   <button className="push push--big go__custom" type="button" disabled={!loaded} aria-haspopup="dialog" aria-expanded={customOpen}
                     aria-label="Customize discovery" title="Customize discovery" onClick={() => setCustomOpen(true)}>
                     <Glyph name="eq" size={20} />
                   </button>
                 </div>
-                {running && (
-                  <button className="push push--big" type="button" onClick={cancel}>
-                    Stop
-                  </button>
-                )}
                 {/* PRESS-PROGRESS-001 (owner, 2026-12-10): a bar that means something — how many of the fifty songs are
                     in, and how long the rest should take, from what the finished passes actually cost. */}
                 {running && job?.found && job.found.target > 0 && (
@@ -2334,17 +2382,14 @@ export function App() {
                   {/* NEXT-FAV-COLD-001: when a run had no starting song, the line under the button says what it read. */}
                   {customStatus.text && (customStatus.running || !customOpen) ? customStatus.text : running ? (job?.found ? '' : job?.progress) : result?.started_from ?? ''}
                 </span>
-                {customStatus.running && !customOpen && (
-                  <button className="push push--big" type="button" onClick={stopCustom}>Stop</button>
-                )}
                 {customOpen && <Suspense fallback={viewLoading}><CustomDiscovery
                   open={customOpen}
                   onClose={() => setCustomOpen(false)}
                   defaults={customDefaults}
                   status={customStatus}
                   onRun={(c) => void runCustom(c)}
-                  blocked={startingDiscovery || similarBusy}
-                  onStop={stopCustom}
+                  blocked={running || startingDiscovery || similarBusy}
+                  onStop={cancel}
                 /></Suspense>}
                 {settings?.sample_mode && (
                   <button className="linkbtn go__sample" type="button" onClick={loadSample}>
@@ -2372,7 +2417,6 @@ export function App() {
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
               {showHistory ? <QueueHistory items={queueBase} play={play} actions={standaloneTools} /> : <>
-              {!result && (running || !visibleSeeds.length) && standaloneTools}
               {queueList && (
                 <div className="banner banner--list" role="note">
                   <span>
@@ -2411,10 +2455,28 @@ export function App() {
                   </button>
                 </div>
               )}
+              {!result && <>
+                  <ListLoadedNote tracks={queueTracks} />
+                  <div className="queue__head">
+                    <h2 id="queue-h">
+                      Now playing queue <span className="count">{queueRestoring && !visibleSeeds.length ? null : visibleSeeds.length}</span>
+                    </h2>
+                    <div className="queue__actions">
+                      <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
+                        <Glyph name="play" size={14} />
+                      </ListPlayButton>
+                      <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
+                      <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
+                      {queueTools}
+                      <button className="iconbtn" type="button" aria-label="Clear now playing queue" disabled={!visibleSeeds.length} title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
+                        <Glyph name="clear" size={14} />
+                      </button>
+                    </div>
+                  </div>
+              </>}
               {/* SKELETON-001 / QUEUE-HYDRATE-001: boot only, never hide usable rows for badge hydration. */}
               {queueRestoring && !result && !visibleSeeds.length ? (
-                <section className="queue__loading" aria-busy="true" aria-labelledby="queue-loading-h">
-                  <h2 className="queue__loading-h" id="queue-loading-h">Now playing queue</h2>
+                <section className="queue__loading" aria-busy="true" aria-labelledby="queue-h">
                   <SkeletonList rows={6} label="Loading now playing queue…" />
                 </section>
               ) : result ? (
@@ -2433,8 +2495,8 @@ export function App() {
                         <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                           <Glyph name="play" size={14} />
                         </ListPlayButton>
-                        <ListDownloadButton tracks={queueTracks} label="now playing queue" />
-                        <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
+                        <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
+                        <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                         {queueTools}
                         <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
                           <Glyph name="clear" size={14} />
@@ -2493,24 +2555,6 @@ export function App() {
                 </div>
               ) : visibleSeeds.length ? (
                 <>
-                  <ListLoadedNote tracks={queueTracks} />
-                  <div className="queue__head">
-                    <h2 id="queue-h">
-                      Now playing queue <span className="count">{visibleSeeds.length}</span>
-                    </h2>
-                    {/* LIST-METER-003: same pairing on the seeds-only header. */}
-                    <div className="queue__actions">
-                      <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
-                        <Glyph name="play" size={14} />
-                      </ListPlayButton>
-                      <ListDownloadButton tracks={queueTracks} label="now playing queue" />
-                      <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" />
-                      {queueTools}
-                      <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
-                        <Glyph name="clear" size={14} />
-                      </button>
-                    </div>
-                  </div>
                   <Results plays={plays}
                     seeds={visibleSeeds}
                     onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
@@ -2644,11 +2688,13 @@ export function App() {
       </main>
 
       <aside className="rail" aria-label="Player">
-        {!radioStation && <QueuePreparation tracks={cacheTracks} parallel={settings?.dl_parallel ?? 0}
+        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
           preload={{ target: settings?.preload_target ?? 'count', count: settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
+          allowPreload={autoPreload}
+          onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
           playing={playing}

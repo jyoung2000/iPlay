@@ -44,7 +44,7 @@ interface Backend {
   /** Native evictable cache usage in bytes; omit to retain manual-only refill. */
   capacity?(): Promise<{ bytes: number; limit: number }>;
   library: Library;
-  configure(gb: number, protectedUrls: string[], wanted: string[], parallel: number): Promise<unknown>;
+  configure(gb: number, protectedUrls: string[], wanted: string[], parallel: number, manualOnly?: boolean): Promise<unknown>;
 }
 interface Entry {
   track: Track; url?: string; phase: 'waiting' | 'preparing' | 'downloading' | 'ready' | 'failed' | 'expired';
@@ -131,6 +131,17 @@ export class QueuePreloader {
   private preload: PreloadSetting = { target: 'count', count: 100 };
   private wantedKeys = new Set<string>();
   private automaticKeys = new Set<string>();
+  private optOut = false;
+  private discoveryStopped = false;
+  private get manualOnly(): boolean { return this.optOut || this.discoveryStopped; }
+
+  /** Stop only speculative work. Keep hand-selected downloads and live decks. */
+  stopDiscovery(stop: boolean): void {
+    if (this.discoveryStopped === stop) return;
+    this.discoveryStopped = stop;
+    this.mergeLists();
+    void this.configure().catch(() => undefined);
+  }
   private background: readonly Track[] = [];
   private lastList: readonly Track[] = [];
   /** Songs given up on after GIVE_UP_AFTER, so the list can quietly stop showing them. */
@@ -303,13 +314,18 @@ export class QueuePreloader {
     this.mergeLists();
   }
 
-  update(tracks: readonly Track[]): void {
+  update(tracks: readonly Track[], options?: { stopAutomatic: boolean }): void {
+    // An ordinary clear or unmount preserves in-flight work. An explicit
+    // opt-out removes automatic requests, including already running ones.
+    const previous = this.manualOnly;
+    if (options || tracks.length) this.optOut = options?.stopAutomatic === true;
     this.lastList = tracks;
     this.mergeLists();
+    if (previous !== this.manualOnly) void this.configure().catch(() => undefined);
   }
 
   private mergeLists(): void {
-    const tracks = this.background.length ? [...this.background, ...this.lastList] : this.lastList;
+    const tracks = this.manualOnly ? [] : this.background.length ? [...this.background, ...this.lastList] : this.lastList;
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
     for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.resolvedUrls.get(track.key) ?? this.backend.known?.(track) ?? undefined, phase: this.expired.has(track.key) ? 'expired' : 'waiting', attempts: 0, after: 0 });
@@ -323,7 +339,7 @@ export class QueuePreloader {
     // dropped here, the next cache-config went out without its URL, and the shell cancelled the running job: the
     // listener watched a ring at 80% snap back to grey. The entry leaves in pump() once it is ready or failed.
     for (const [key, e] of this.entries) {
-      if (!next.has(key) && e.phase === 'downloading') { next.set(key, e); this.finishing.add(key); }
+      if (!this.manualOnly && !next.has(key) && e.phase === 'downloading') { next.set(key, e); this.finishing.add(key); }
     }
     for (const key of this.finishing) if (!next.has(key) || this.automaticKeys.has(key) || this.manualKeys.has(key)) this.finishing.delete(key);
     // Order affects native eviction priority even when a manual edit kept the same songs.
@@ -423,7 +439,7 @@ export class QueuePreloader {
   }
   /** QUEUE-RUNWAY-001: whether a fill may be asked for at all (not stopped, cache not full, count not set below the minimum). */
   mayFill(minimum: number): boolean {
-    return !this.stopped && !this.blocked && !(this.preload.target === 'count' && this.preload.count < minimum);
+    return !this.manualOnly && !this.stopped && !this.blocked && !(this.preload.target === 'count' && this.preload.count < minimum);
   }
   /**
    * Failed songs try again. YT-COOKIES-001: with `signIn` (a YouTube sign-in was saved or removed), songs that YouTube
@@ -456,8 +472,12 @@ export class QueuePreloader {
   private configure(): Promise<unknown> {
     // Read at execution time, not enqueue time: collapses stale snapshots during rapid skips.
     // The shell retains the visible head and evicts from the tail.
-    const work = this.config.catch(() => undefined).then(() => this.backend.configure(this.gb, this.protectedUrls,
-      [...new Set([...this.entries.values()].flatMap(e => e.url ? [e.url] : []))], this.parallel));
+    const work = this.config.catch(() => undefined).then(() => {
+      const urls = [...new Set([...this.entries.values()].flatMap(e => e.url ? [e.url] : []))];
+      return this.manualOnly
+        ? this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel, true)
+        : this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel);
+    });
     this.config = work;
     return work;
   }

@@ -70,9 +70,9 @@ function SnapshotNote({ tracks }: { tracks: Track[] }) {
  * are asked for the same way. The caption moved into the accessible name and the tooltip; no state
  * is conveyed by the icon shape alone.
  */
-export function ListDownloadButton({ tracks, label }: { tracks: Track[]; label?: string }) {
+export function ListDownloadButton({ tracks, label, showEmpty }: { tracks: Track[]; label?: string; showEmpty?: boolean }) {
   const status = useListStatus(tracks);
-  if (!downloadsAvailable() || !tracks.length) return null;
+  if (!downloadsAvailable() || (!showEmpty && !tracks.length)) return null;
   const complete = status.total > 0 && status.ready === status.total;
   // LIST-FOLDER-002 (owner, 2026-11-19): a list that is all on the device has nothing to download; the
   // folder button beside this one opens it.
@@ -86,7 +86,7 @@ export function ListDownloadButton({ tracks, label }: { tracks: Track[]; label?:
       className="iconbtn"
       // Only the songs not on the device yet: a song already downloaded is never asked for again.
       onClick={() => queueAudio.downloadAll(tracks.filter((t) => !queueAudio.readyUrl(t)))}
-      disabled={busy}
+      disabled={busy || !tracks.length}
       aria-label={name}
       title={name}
     >
@@ -102,10 +102,10 @@ export function ListDownloadButton({ tracks, label }: { tracks: Track[]; label?:
  * Discovery" place in the Files app), and opens it. Songs not downloaded yet are left out, and the
  * tooltip says how many are in.
  */
-export function ListFolderButton({ tracks, name, label }: { tracks: Track[]; name: string; label?: string }) {
+export function ListFolderButton({ tracks, name, label, showEmpty }: { tracks: Track[]; name: string; label?: string; showEmpty?: boolean }) {
   const status = useListStatus(tracks);
   const [note, setNote] = useState<string | null>(null);
-  if (!downloadsAvailable() || !tracks.length) return null;
+  if (!downloadsAvailable() || (!showEmpty && !tracks.length)) return null;
   const where = label ?? 'this list';
   const songs = tracks.flatMap((t) => {
     const url = queueAudio.readyUrl(t);

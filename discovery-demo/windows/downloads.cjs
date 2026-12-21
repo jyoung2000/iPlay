@@ -175,6 +175,7 @@ function createDownloads(cfg) {
   /** url -> position in the listening order the page asked for. Rank 0 plays soonest. */
   let wantedRank = new Map();
   let backgroundParallel = PARALLEL_DEFAULT;
+  let manualOnly = false;
   // WIN-MAIN-001: validate the index once at startup. A maintenance beat does no disk scan.
   let totalBytes = [...cached.values()].reduce((n, e) => n + e.bytes, 0);
   const cacheBytes = () => totalBytes;
@@ -509,7 +510,9 @@ function createDownloads(cfg) {
     if (cache && (tool !== 'yt-dlp' || format !== 'original')) throw new Error('The playback cache accepts only original full songs.');
     if (!FORMATS.includes(format)) throw new Error('Unsupported format.');
     if (!urlAllowedFor(tool, url)) throw new Error(tool === 'spotdl' ? 'spotDL takes a Spotify track link (open.spotify.com/track/…).' : 'yt-dlp downloads from YouTube, YouTube Music and SoundCloud links.');
-    const existing = [...jobs.values()].find((x) => x.url === url && (x.state === 'queued' || x.state === 'running'));
+    // A storage lookup may have been in flight when preloading was switched off.
+    if (manualOnly && cache && background && !wantedRank.has(url)) throw new Error('Automatic preloading is off.');
+    const existing = [...jobs.values()].find((x) => !x.cancelled && x.url === url && (x.state === 'queued' || x.state === 'running'));
     if (existing) {
       if (!background) existing.background = false;
       queueMicrotask(pump);
@@ -646,13 +649,14 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         wantedRank = nextWanted;
         try { prune(); } catch (e) { limitBytes = previousLimit; protectedUrls = previousProtected; wantedRank = previousWanted; throw e; }
         backgroundParallel = nextParallel;
+        manualOnly = req.manualOnly === true;
         // Only obsolete BACKGROUND list work is cancelled. A song the listener asked for by hand -
         // a foreground job, or one a Keep is riding on - is never thrown away by a change of list.
         // DL-KEEP-RUNNING-001 (owner, 2026-12-17): nor is a job whose bytes are already arriving; only QUEUED
         // obsolete work is dropped. The finished file is the first the cache evicts when it next needs room.
         for (const j of jobs.values()) {
           if (!j.cache || !j.background || j.keep) continue;
-          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && j.state === 'queued') cancel(j.id);
+          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && (manualOnly || j.state === 'queued')) cancel(j.id);
         }
         // A raised limit must start queued songs now, not when a running download happens to end.
         pump();

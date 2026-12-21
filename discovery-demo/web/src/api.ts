@@ -482,6 +482,7 @@ export interface Settings {
   /** 0 = let the shell pick its own safe default (a phone's ceiling is lower than a desktop's). */
   dl_parallel?: number;
   preload_target?: 'all' | 'count';
+  windows_preload?: boolean;
   preload_count?: number;
   /** Replenish a nearly played-through list after a completed song. */
   discover_while_listening?: boolean;
@@ -692,7 +693,23 @@ export const resetListCacheForTest = (): void => listCache.clear();
 
 const inApp = (): boolean => typeof window !== 'undefined' && (Boolean((window as { AirwaveNative?: unknown }).AirwaveNative) || new URLSearchParams(window.location.search).has('local'));
 
+import { logEvent, logFailure, logJob } from './engine/diagnostics';
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  try {
+    const value = await requestApi<T>(path, init);
+    if (init.method === 'POST' && ['/api/recommend', '/api/recommend/active', '/api/similar', '/api/discover/custom'].includes(path)) {
+      if ((value as { job?: string })?.job) logEvent('discovery', 'started');
+    }
+    if (path.startsWith('/api/jobs/') && !init.method && (value as JobStatus)?.job) logJob(value as JobStatus);
+    return value;
+  } catch (error) {
+    logFailure(path, error, error instanceof ApiError ? error.status : 0);
+    throw error;
+  }
+}
+
+async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
   let status: number;
   let text: string;
   if (inApp()) {

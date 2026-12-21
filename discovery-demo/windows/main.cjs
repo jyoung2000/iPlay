@@ -142,9 +142,25 @@ const dl = () =>
 const trusted = (event) => event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && (() => {
   try { const u = new URL(event.senderFrame.url); return u.protocol === 'https:' && u.host === APP_HOST; } catch { return false; }
 })();
-ipcMain.handle('aw:http', (event, json) => {
+ipcMain.handle('aw:codex', async (event, env, events) => {
+  if (!trusted(event) || !(await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Cancel', 'Send to Codex'], defaultId: 0, cancelId: 0,
+    message: 'Create a Codex Cloud task with the current jPlay diagnostics?',
+    detail: 'Shares the app version and up to 200 events using your signed-in Codex account.',
+  })).response) return { ok: false, cancelled: true };
+  return require('./codex.cjs').submit(env, events, app.getVersion());
+});
+const httpRequests = new Map();
+ipcMain.on('aw:http-cancel', (event, id) => {
+  if (trusted(event)) httpRequests.get(id)?.abort();
+});
+ipcMain.handle('aw:http', async (event, json, id) => {
   if (!trusted(event)) return { error: 'Untrusted frame.' };
-  return request(json);
+  if (!Number.isInteger(id)) return { error: 'Invalid request id.' };
+  const controller = new AbortController();
+  httpRequests.set(id, controller);
+  try { return await request(json, controller.signal); }
+  finally { if (httpRequests.get(id) === controller) httpRequests.delete(id); }
 });
 ipcMain.handle('aw:dl', async (event, json) => {
   if (!trusted(event)) return { error: 'Untrusted frame.' };
