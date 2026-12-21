@@ -195,7 +195,8 @@ export function stepQueue(
    */
   const choosable = o.ready ? playable.filter((x) => o.ready!(x.track)) : playable;
   const ok = o.ready ? playable.filter((x) => x.track.key === fromKey || o.ready!(x.track)) : playable;
-  if (!ok.length) return null;
+  // A restored current song may be outside the page's snapshot. Still check unheard streams.
+  if (!ok.length && !(o.shuffle && dir === 1 && o.readyLater)) return null;
   const rand = o.rand ?? Math.random;
   // MOOD-SHUFFLE-001: with a listening mood, shuffle is weighted by how well each song fits it (every
   // song keeps a chance; the round rule below still plays each song once before any repeats).

@@ -17,6 +17,13 @@ import { dropExpired, expiredKeysOf, readyFilter, resetShuffleNextForTests, step
  */
 const item = (key: string): RecItem => ({ rank: 1, track: { key, title: key, artist: 'A' }, playback: { open: [], preview: `/api/preview/deezer/${key}`, embed: null } }) as unknown as RecItem;
 const list = (...keys: string[]) => keys.map(item);
+it('can continue a partial Android queue with only a stream left', () => {
+  const next = stepQueue(list('heard', 'remaining'), null, 1, new Set(), {
+    shuffle: true, repeat: 'off', heard: new Set(['heard']), ready: () => false, readyLater: () => true,
+  });
+  expect(next?.item.track.key).toBe('remaining');
+  expect(next?.wrapped).toBe(false);
+});
 const ready = (...keys: string[]) => {
   const set = new Set(keys);
   return (t: Track) => set.has(t.key);

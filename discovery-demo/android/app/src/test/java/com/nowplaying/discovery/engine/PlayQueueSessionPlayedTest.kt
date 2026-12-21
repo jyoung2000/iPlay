@@ -90,7 +90,8 @@ class PlayQueueSessionPlayedTest {
       val before = q.current!!
       q.newSession()
       assertEquals("seed $seed: the song now current is the only one played this session", listOf(before), q.control().played)
-      assertEquals("seed $seed: and the only one heard this round", listOf(before), q.control().heard)
+      assertEquals("seed $seed: the shuffle round survives idle", setOf("a", "b", "c"), q.control().heard.toSet())
+      assertNull(q.advance(pressed = true))
       assertEquals("seed $seed: the current song does not change", before, q.current)
     }
   }

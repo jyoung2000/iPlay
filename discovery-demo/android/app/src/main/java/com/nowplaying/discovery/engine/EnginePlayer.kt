@@ -60,10 +60,8 @@ import java.util.concurrent.Executors
  *   learn from it later ([pending], [ack]).
  * Play, pause and seek are always handled here, at once.
  *
- * A song is playable only when its complete audio is on the phone: [resolve] maps it to a local file
- * (`Downloads.localFile` re-checks the file each time). One the listener chose that is not on the
- * phone yet waits as buffering, and starts when the page reports its file; one reached by advancing
- * is skipped, never streamed or previewed.
+ * [resolve] checks for a complete local file. A streamable selection can start from its source while
+ * the download finishes, whether the listener picked it or the queue advanced to it.
  */
 @UnstableApi
 class EnginePlayer(
@@ -328,7 +326,7 @@ class EnginePlayer(
     leaveRadio()
     if (current != null && current.song.id == song.id) {
       // Same song: keep it playing where it is; only pick up a file that arrived for it.
-      if (loadedKey != song.id) replaceCurrent(Entry(song, id))
+      if (loadedKey != song.id) replaceCurrent(Entry(song, mediaId ?: current.mediaId))
       // Reconsider the file not only while waiting: a stream attempt that failed leaves an error with
       // no loaded file, and the completed download (or a replacement link) must revive this song.
       val needFile = song.source != null && (waitingFor == song.id || error != null || loadedKey == null)
@@ -345,7 +343,8 @@ class EnginePlayer(
     // The list itself follows the page's pushes (libraryChanged); the chosen song is placed in it now.
     val items = queue.items
     val at = items.indexOfFirst { it.song.id == song.id }
-    if (at >= 0) queue.set(items.toMutableList().also { it[at] = Entry(song, id) }, at) else queue.set(items + Entry(song, id), items.size)
+    if (at >= 0) queue.set(items.toMutableList().also { it[at] = Entry(song, mediaId ?: items[at].mediaId) }, at)
+    else queue.set(items + Entry(song, id), items.size)
     if (play && !requestFocus()) return
     playWhenReady = play
     holdWake(play)
@@ -369,6 +368,7 @@ class EnginePlayer(
     cueFor = now
     if (preparedNextKey != null && preparedNextKey != cue?.id) { engine.setNext(null, null); preparedNextKey = null }
     prepareNext()
+    if (queue.shuffle) invalidateState()
   }
 
   fun pagePlay(play: Boolean) = changePlayWhenReady(play)
@@ -409,10 +409,12 @@ class EnginePlayer(
     if (radioLive) return
     if (pageLive && list.isNotEmpty()) {
       val current = queue.current
-      val entries = list.map { s -> if (current != null && s.id == current.song.id) Entry(s, current.mediaId) else Entry(s) }
+      val mediaIds = queue.items.associate { it.song.id to it.mediaId }
+      val entries = list.map { s -> Entry(s, mediaIds[s.id] ?: s.id) }
       val at = if (current == null) -1 else entries.indexOfFirst { it.song.id == current.song.id }
       when {
-        current == null -> queue.set(entries, 0)
+        // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
+        current == null || queue.staged -> queue.stage(entries)
         at >= 0 -> queue.set(entries, at)
         else -> queue.set(entries + current, entries.size)
       }
@@ -480,7 +482,7 @@ class EnginePlayer(
   /** The full state for a page that just woke up: where things are, and what it missed. */
   fun snapshotForPage(): JSONObject = stateJson(null).put("pending", pending())
     // AA-SHUFFLE-NO-REPEAT-001: a page that wakes learns every song the engine played meanwhile, so it never replays one.
-    .put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT)))
+    .put("played", JSONArray(queue.playedForPage().takeLast(NativeStateCodec.MAX_QUEUE)))
 
   /** NATIVE-COLD-STATE-001: the queue, its shuffle round and the native millisecond position, to save. */
   internal fun queueSnapshot() = NativeStateCodec.NativeQueue(
@@ -546,7 +548,7 @@ class EnginePlayer(
       // in the round's own order, so everything the controller can reach is unplayed this round. The
       // played songs stay in the queue itself (SHUFFLE-STAY-001) — they are simply not offered to a
       // controller that will shuffle them.
-      val round = queue.roundTimeline(::canFetch, keepNext = answerable())
+      val round = queue.roundTimeline(::canFetch, keepNext = answerable(), cued = currentCue()?.id)
       val at = round.indexOf(queue.index)
       if (at <= 0) round else round.drop(at)
     }
@@ -701,8 +703,8 @@ class EnginePlayer(
     if (pageLive && owedNextFrom == null) return 0
     // AA-TOPUP-FETCH-001: known to the hub, so the files the service downloads for them reach this queue.
     MediaHub.rememberQueueFound(songs)
-    val have = queue.items.map { it.mediaId }.toSet()
-    val add = songs.filter { it.id !in have }.map { Entry(MediaHub.sourced(it)) }
+    val have = queue.items.mapTo(HashSet()) { it.song.id }
+    val add = songs.filter { have.add(it.id) }.map { Entry(MediaHub.sourced(it)) }
     if (add.isEmpty()) return 0
     // WP7-APPEND-001: the queue spaces them away from the same artist instead of piling them on the end.
     queue.insertSpaced(add)
@@ -978,7 +980,7 @@ class EnginePlayer(
   private fun queueSkip(forward: Boolean) {
     val from = queue.current?.song?.id
     val heard = heardNow()
-    val cued = cue?.takeIf { forward && cueFor == from && !queue.alreadyPlayed(it.id) }
+    val cued = if (forward) currentCue() else null
     var moved = when {
       cued != null -> moveTo(cued)
       forward -> queue.advance(pressed = true) != null
@@ -1065,7 +1067,7 @@ class EnginePlayer(
 
   /** Make [song] current: in the queue if it is there, appended otherwise (a cue from outside the list). */
   private fun moveTo(song: MediaHub.Song): Boolean {
-    if (queue.select(song.id)) return true
+    if (queue.selectIdentity(song.id)) return true
     queue.set(queue.items + Entry(song), queue.items.size)
     return true
   }
@@ -1110,6 +1112,7 @@ class EnginePlayer(
    * picked this song, so if its file is not here yet it waits; otherwise it is skipped.
    */
   private fun loadCurrent(startMs: Long, chosen: Boolean) {
+    if (queue.staged) queue.select(queue.index)
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
@@ -1167,9 +1170,8 @@ class EnginePlayer(
         if (gen != loadGeneration) { source?.close(); return@post }
         openingGeneration = -1
         if (source == null) {
-          // PLAY-IN-ORDER-001: in order, a song reached by advancing streams while its file downloads, like a chosen one.
-          if (chosen || (!queue.shuffle && Streams.streamable(song.source))) {
-            // The listener picked it: wait for the file rather than skip away from their choice.
+          // Shuffle can select a stream once local files run out. Open that selection before advancing again.
+          if (chosen || Streams.streamable(song.source)) {
             waitingFor = song.id
             Log.i(TAG, "waiting for the file of ${song.id.take(60)} (link=${song.source != null})")
             watchForFile()
@@ -1283,11 +1285,14 @@ class EnginePlayer(
       }
   }
 
+  private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !queue.alreadyPlayed(it.id) }
+
   /** What comes after the current song: the page's cue when it gave one, else the queue's choice. */
   private fun upcoming(): MediaHub.Song? {
     val now = queue.current?.song?.id ?: return null
     if (queue.repeatsSong) return null
-    if (cueFor == now) return cue?.takeUnless { queue.alreadyPlayed(it.id) }
+    if (cueFor == now && pageLive) return currentCue()
+    currentCue()?.let { return it }
     if (pageLive) return null // the page has not decided yet; never guess ahead of it
     return queue.peekAfterEnd()?.let { queue.items[it].song }?.takeIf { it.id != now }
   }
@@ -1356,7 +1361,7 @@ class EnginePlayer(
     // The engine has ended the old source and begun this one; never reload or restart its fade.
     if (queue.current?.song?.id != outgoing.key) return
     val promoted = cue?.takeIf { it.id == key } ?: lookup(key)
-    if (!queue.select(key)) promoted?.let { queue.set(queue.items + Entry(it), queue.items.size) }
+    if (!queue.selectIdentity(key)) promoted?.let { queue.set(queue.items + Entry(it), queue.items.size) }
     if (queue.current?.song?.id != key) return
     streamingKey = null
     waitingFor = null
@@ -1553,7 +1558,7 @@ class EnginePlayer(
       .put("pageLive", pageLive)
       // AA-TOPUP-60-002: every song that has been in the player this session, however briefly, so the service page can
       // top the queue up at 60% of it (a 0-second skip leaves no listen on record).
-      .apply { if (event != null) { put("event", event); put("played", JSONArray(queue.control().played.takeLast(MAX_PLAYED_SENT))) } }
+      .apply { if (event != null) { put("event", event); put("played", JSONArray(queue.playedForPage().takeLast(NativeStateCodec.MAX_QUEUE))) } }
   }
 
   private val starts = com.nowplaying.discovery.AudibleStarts()
@@ -1688,8 +1693,6 @@ class EnginePlayer(
     private const val FILE_WATCH_MS = 5000L
     private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
-    /** AA-TOPUP-60-002: the newest songs in the player sent with an event; a Discover queue holds at most 500. */
-    private const val MAX_PLAYED_SENT = 500
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
     /** SHUFFLE-WINDOW-001: where the shuffle ledger is kept, so it outlives the process. */

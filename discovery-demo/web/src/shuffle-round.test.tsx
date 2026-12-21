@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { resetEngineForTests } from './engine/native-engine';
 import type { Track, RecItem, RecResult } from './api';
 import { api } from './api';
 import { App } from './App';
@@ -64,9 +65,29 @@ beforeEach(() => {
   vi.mocked(api.playlists).mockResolvedValue({ lists } as never);
   vi.mocked(api.saved).mockResolvedValue({ items: tracks.map(track => ({ track })) } as never);
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); resetEngineForTests(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
+  it('updates Up Next after the car reports plays even when the phone shows the same song', async () => {
+    vi.stubGlobal('AirwaveNative', { engine: vi.fn() });
+    await savedStart();
+    const report = (window as unknown as { __awEngine: (json: string) => void }).__awEngine;
+    act(() => report(JSON.stringify({ rev: 1, id: 'a', played: ['a', 'b', 'c'] })));
+    expect(screen.getByTestId('upnext').textContent).toBe('d');
+    click('Fixture Next');
+    expect(current()).toBe('d');
+  });
+  it('keeps Android Next from restarting a finished saved shuffle', async () => {
+    vi.stubGlobal('AirwaveNative', { engine: vi.fn() });
+    await savedStart();
+    const played = [current()];
+    for (let i = 0; i < 3; i++) { click('Fixture Next'); played.push(current()); }
+    expect(new Set(played).size).toBe(4);
+    const next = screen.getByRole('button', { name: 'Fixture Next' }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    fireEvent.click(next);
+    expect(current()).toBe(played[3]);
+  });
   it('a second shuffle press changes the next song even with the same random draw', async () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Queue a' });

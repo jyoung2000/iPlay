@@ -234,6 +234,33 @@ class NativeEngineTest {
     override fun close() {}
   }
 
+  @Test fun shuffledAdvanceOpensTheUnfinishedSongAndKeepsItsCarId() {
+    val a = MediaHub.Song("local", "Local", "A", null, null, 2000, ready = true, source = "x:local")
+    val b = MediaHub.Song("remote", "Remote", "B", null, null, 2000, ready = false,
+      source = "https://archive.org/download/shuffle-test/remote.mp3")
+    val local = wav("shuffle-local.wav", 440.0, 2.0)
+    val requested = java.util.concurrent.CountDownLatch(1)
+    val player = AtomicReference<EnginePlayer>()
+    instr.runOnMainSync {
+      val p = EnginePlayer(ctx, Looper.getMainLooper(), resolve = { if (it.id == a.id) local else null },
+        lookup = { id -> if (id == "list|local") a else b }, output = PacedOutput(), manageFocus = false,
+        stream = { song -> if (song.id == b.id) requested.countDown(); null })
+      player.set(p)
+      p.setMediaItems(listOf("list|local", "list|remote").map { MediaItem.Builder().setMediaId(it).build() }, 0, 0)
+      p.shuffleModeEnabled = true
+      p.prepare()
+      p.play()
+    }
+    try {
+      assertTrue("automatic shuffle requested the stream", requested.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      instr.runOnMainSync {
+        val p = player.get()
+        assertEquals("list|remote", p.currentMediaItem?.mediaId)
+        assertEquals(listOf("list|local", "list|remote"), p.queueEntries().map { it.first })
+      }
+    } finally { instr.runOnMainSync { player.get().release() } }
+  }
+
   @Test fun theServicePlayerPlaysAQueueToTheEndWithoutTheApp() {
     val songs = listOf(
       MediaHub.Song("s1", "One", "A", null, null, 2000, ready = true, source = "x:s1"),

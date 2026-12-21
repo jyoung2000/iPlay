@@ -314,6 +314,7 @@ export function App() {
   });
   /** Songs played this round (the shuffle never repeats one before every other has played) and the order they came in. */
   const heardRef = useRef<Set<string>>(new Set());
+  const [nativeRoundRevision, setNativeRoundRevision] = useState(0);
   // SHUFFLE-ONCE-001 (owner, 2026-11-24: "shuffle should only play a song once before finding a new song"): songs
   // finished or skipped before, on record from earlier sessions and from the car. The queue's shuffle never comes back
   // to them; a saved list keeps its own rounds.
@@ -1041,15 +1042,16 @@ export function App() {
     if (radioSession.get().station) { void radioSession.stop().then(go); } else { go(); }
   };
   /** ONE-QUEUE-001: ordinary song picks join Discover; album playback keeps its own order. */
-  const playFromSearch = (t: Track, list: Track[], o?: { album?: boolean }) => {
+  const playFromSearch = (t: Track, list: Track[], o?: { album?: boolean; carList?: boolean }) => {
+    const keepList = o?.album || o?.carList;
     playingListRef.current = null;
     setAlbumPlaying(Boolean(o?.album));
-    setSearchList(o?.album ? (list.length ? list : [t]) : []);
+    setSearchList(keepList ? (list.length ? list : [t]) : []);
     // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
     if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     prioritisePress(t);
-    if (!o?.album) addPlayedSong(t);
-    enterPlayingContext(o?.album ? SEARCH_CONTEXT : null);
+    if (!keepList) addPlayedSong(t);
+    enterPlayingContext(keepList ? SEARCH_CONTEXT : null);
     heardRef.current.add(t.key);
     pushHistory(t.key);
     previewTrack(t);
@@ -1273,6 +1275,8 @@ export function App() {
     const fetched = moves(nextFetchable(peek));
     // Exhausting the HELD files is not exhausting the queue: unheard fetchable songs precede any replay.
     if (fetched && !fetched.wrapped) return fetched;
+    // The service and phone share one round. Only Discover may ask for a top-up at its end.
+    if (engineAvailable() && shuffle && !discoverShuffle) return null;
     return moves(held) ?? fetched ?? held;
   };
   const nextPress = pressStep(nextPressReady, true);
@@ -1485,7 +1489,7 @@ export function App() {
       .filter(x => playable(x) && tier(x) < 2)
       .slice(0, 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady, laterReady]);
+  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady, laterReady, nativeRoundRevision]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   // Match Results: a seed already represented by a queue row stays at that
   // position. Neither the current track nor the shuffle deal moves the window.
@@ -1578,7 +1582,7 @@ export function App() {
   const playFromService = (id: string, seq: number) => {
     api.carContext(id).then((ctx) => {
       const hit = pickCarContext(ctx, id);
-      if (hit && seq === carContextSeq.current) playFromSearch(hit.track, hit.tracks, { album: Boolean(decodeCarAlbumId(id)) });
+      if (hit && seq === carContextSeq.current) playFromSearch(hit.track, hit.tracks, { album: Boolean(decodeCarAlbumId(id)), carList: true });
     }, () => undefined);
   };
   const playById = (id: string) => {
@@ -1597,7 +1601,7 @@ export function App() {
           const held = [...activeItems.map((x) => x.track), ...lists.flatMap((l) => savedTracks(saved, lists, l.id))]
             .filter((t) => t && !seen.has(t.key) && seen.add(t.key) && nativeReady(t));
           const track = held.find((t) => t.key === scoped.key);
-          if (track) playFromSearch(track, held); else playFromService(id, seq);
+          if (track) playFromSearch(track, held, { carList: true }); else playFromService(id, seq);
           return;
         }
         if (scoped) {
@@ -1755,7 +1759,7 @@ export function App() {
     // AA-NEXT-DRY-001: `nextPress` is what the controls can answer, so the car and lock screen must be republished
     // when IT changes. Watching `nextStep` (automatic advance only) left the car showing a dead Next at a round whose
     // held songs had all played, while the app's own button worked.
-  }, [playing, activeItems, playingKey, Boolean(nextPress), Boolean(nextStep), Boolean(prevStep), shuffle, repeat, readySignature, playingLiked, playingDisliked, discoverShuffle, heardOnRecord]);
+  }, [playing, activeItems, playingKey, Boolean(nextPress), Boolean(nextStep), Boolean(prevStep), shuffle, repeat, readySignature, playingLiked, playingDisliked, discoverShuffle, heardOnRecord, nativeRoundRevision]);
   // BROWSER-MEDIA-001: Windows and other browsers get the track on the OS media controls (inert on Android).
   useEffect(() => {
     if (!browserMediaAvailable()) return;
@@ -1838,7 +1842,19 @@ export function App() {
    * the engine lists what it did (`pending`): each song it finished or skipped teaches taste by the
    * same rules a watched song does, and the page then follows the song the engine is on now.
    */
-  const restoreRef = useRef<{ id: string; mediaId: string } | null>(null);
+  const mergeNativeRound = (keys?: string[]) => {
+    if (!Array.isArray(keys)) return;
+    const round = heardRef.current;
+    const before = round.size;
+    for (const key of keys) {
+      if (typeof key !== 'string' || !key) continue;
+      round.add(key);
+      playedRef.current.add(key);
+    }
+    // The current song can stay the same through a car handoff. Recompute Up Next even then.
+    if (round.size !== before) setNativeRoundRevision(n => n + 1);
+  };
+  const restoreRef = useRef<{ id: string; mediaId: string; played?: string[] } | null>(null);
   /** COLD-RESTORE-001: show the song the engine restored, paused, in the list it was playing from. Never plays it. */
   const adoptRestored = () => {
     const r = restoreRef.current;
@@ -1852,6 +1868,7 @@ export function App() {
     if (!row) return;
     restoreRef.current = null;
     if (list && fromList) { playingListRef.current = list.id; enterPlayingContext(list.id); }
+    mergeNativeRound(r.played);
     setPlaying({ track: row.track, playback: row.playback });
     setFocusKey(row.track.key);
   };
@@ -1861,7 +1878,6 @@ export function App() {
       // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's
       // Next it did not answer in time). A 0-second skip is no listen, so the page never learned those songs played and
       // its shuffle chose them again once it woke. Every song the engine has had counts as played this round here too.
-      if (Array.isArray(st.played)) for (const k of st.played) if (typeof k === 'string' && k) { heardRef.current.add(k); playedRef.current.add(k); }
       for (const ev of st.pending ?? []) {
         if (!markEngineEvent(ev.seq)) continue;
         const listen = listenFromEvent(ev);
@@ -1878,9 +1894,11 @@ export function App() {
       }
       if (st.pending && st.id && st.id !== playingKey) {
         // COLD-RESTORE-001: a queue the service put back paused is SHOWN, never played: no load, no count.
-        if (!st.playWhenReady && !playing) { restoreRef.current = { id: st.id, mediaId: st.mediaId ?? st.id }; adoptRestored(); }
+        if (!st.playWhenReady && !playing) { restoreRef.current = { id: st.id, mediaId: st.mediaId ?? st.id, played: st.played }; adoptRestored(); }
         else { adoptEngineSong(st.id, st.rev); playById(st.mediaId ?? st.id); }
       }
+      // Entering a saved playlist resets the old context. Merge only after that transition.
+      mergeNativeRound(st.played);
     };
   });
   // COLD-RESTORE-001: the engine usually answers `hello` before this page's queue has loaded, so the restored song
