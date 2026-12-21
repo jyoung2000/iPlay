@@ -1,3 +1,12 @@
+# jPlay 0.20.111 for Android and Windows
+
+- **Queue controls** appear together when you open Now playing, including History, Play and Folder.
+- **Discovery** keeps searching through song changes and blocks competing searches and queue replacements. Press Stop beside Find to cancel in-flight requests and pause automatic queue filling. Start a new search to resume.
+- **Windows preloading** is off by default. Enable **Preload music in the background** in Settings to prepare upcoming tracks automatically. Playback and manual downloads remain available.
+- **Live logs** in Settings show the last 200 session events. Export them as JSON or copy a report and open ChatGPT Codex. On Windows, you can also submit a task directly after signing in with the npm Codex CLI and entering your Codex Cloud environment ID.
+
+Android version code 174. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. On Windows x64, choose setup to install jPlay or portable to run without installing. The Windows builds use the project's self-signed certificate, so Windows may display a SmartScreen prompt.
+
 # jPlay 0.20.110 for Android and Windows
 
 - **Queue controls** — The seven-day History clock button sits beside Play, Download and Folder in the now playing queue. The shuffle-off control is now an icon without visible text. Both controls remain labeled for accessibility.
