@@ -673,6 +673,11 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/full-song') return await this.fullSong(body ?? {});
       if (m === 'POST' && path === '/api/embed-local') return await this.embedLocal(body ?? {});
       if (m === 'GET' && path === '/api/saved') return ok(this.saved());
+      if (m === 'POST' && path === '/api/history/track') {
+        const key = String(body?.['key'] ?? '');
+        const track = key && this.knownTracks().get(key);
+        return ok({ track: track && track['key'] === key ? track : null });
+      }
       if (m === 'POST' && path === '/api/genres') return ok(await this.genresFor(((body ?? {})['tracks'] as Dict[] | undefined) ?? []));
       // PLAYLIST-DELTA-001: a caller that names the versions it holds is sent only the lists that changed.
       if (m === 'GET' && path === '/api/playlists') return ok(this.playlists(parseHeld(q.get('have'))));
@@ -2019,9 +2024,9 @@ export class LocalApi {
    * nearly run out is the other, and both add at most `queue_size` songs the list does not hold.
    */
   private recommend(body: Dict = {}, handoff = true): LocalResponse {
-    if (this.finding) return ok({ job: null, reason: 'Discovery is already running.' });
+    if (this.finding) return ok({ job: null, active_job: this.currentJob, reason: 'Discovery is already running.' });
     if (this.stopped && ['open', 'listening', 'queue'].includes(String(body['trigger']))) {
-      return ok({ job: null, reason: 'Press Find new music to resume discovery.' });
+      return ok({ job: null, skip: 'stopped', reason: 'Press Find new music to resume discovery.' });
     }
     let seeds = this.store.seeds() as Dict[];
     const settings = this.settings();
@@ -2030,14 +2035,14 @@ export class LocalApi {
     // the listening top-up's small ceiling, so a metered allowance is respected batch by batch.
     if (body['trigger'] === 'open') {
       const need = this.openFillNeed();
-      if (need <= 0) return ok({ job: null, reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
+      if (need <= 0) return ok({ job: null, skip: 'queue-full', reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
       // LAST-PLAYS-SEED-001: last session's plays lead, run-only; the listener's own starting songs follow.
       const lead = lastSessionSeeds(this.store.feedback() as never);
       const leadKeys = new Set(lead.map((t) => String(t['key'])));
       const openSeeds = [...lead, ...seeds.filter((s) => !leadKeys.has(String(s['key'])))];
       const bootstrap = !openSeeds.length && !this.coldStarters().length;
       const allowance = this.budget.state();
-      if (allowance.paused) return ok({ job: null, reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
+      if (allowance.paused) return ok({ job: null, skip: 'data-paused', reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
       const job = new Job(newId());
       this.beginDiscovery(job, true);
       if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
@@ -2137,6 +2142,7 @@ export class LocalApi {
     const lastAtStart = this.store.get<Dict>('last_result');
     try {
       job.phase = 'gathering'; job.progress = 'Starting';
+      job.found = { added: 0, target: crit.count, pass: 1, passes: 1, eta_s: null };
       const taste = this.taste();
       const known = new Set<string>();
       for (const s of this.store.seeds() as Dict[]) for (const a of (s['artists'] as string[] | undefined) ?? []) known.add(fold(a));
@@ -2185,7 +2191,7 @@ export class LocalApi {
           unofficial.set(key, rows);
           return rows;
         } } : {}),
-        progress: (s) => { job.progress = s; },
+        progress: (s, matches) => { job.progress = s; job.found!.added = matches; },
         check: () => job.token.check(),
         openArtist: async (a) => {
           const v = await p.call<Awaited<ReturnType<Artists['open']>> | null>(job, `custom-artist-page:${a.name ?? a.id ?? ''}`,
@@ -2270,6 +2276,7 @@ export class LocalApi {
       const next = this.withKnownGenres({ ...current, phase: 'final', items: [...before, ...items], count: before.length + items.length, saved_at: unixNow() });
       job.token.check();
       if (items.length && !(await this.putFor(job, 'last_result', next))) job.token.check();
+      job.found.added = items.length;
       job.result = {
         added: items.length, asked: crit.count, candidates: res.candidates, missed: res.missed,
         reason: customOutcome(items.length, crit.count, job.sources as Record<string, { state: string }>, res.missed, { genres: crit.genres.length, artists: crit.artists.map((a) => a.name), queued: res.queued }),
@@ -2712,7 +2719,7 @@ export class LocalApi {
   private jobStatus(id: string): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
-    if (j.token.cancelled) return ok({ job: id, phase: 'cancelled', done: true, error: 'cancelled', progress: 'Stopped', result: null, elapsed_ms: 0, sources: {} });
+    if (j.token.cancelled) return ok({ job: id, phase: 'cancelled', done: true, error: 'cancelled', progress: 'Stopped', result: null, elapsed_ms: 0, sources: j.sources, found: j.found });
     const found = j.found && { ...j.found };
     const timing = j.pressTiming;
     if (found && timing && !j.done) {
@@ -2742,7 +2749,7 @@ export class LocalApi {
 
   private async resumePendingJobs(): Promise<LocalResponse> {
     const pending = this.store.get<string[]>('pending_discovery_jobs') ?? [];
-    if (!pending.length) return ok({ job: null });
+    if (!pending.length) return ok({ job: null, done: true });
     const resumedJobs = this.store.get<Record<string, string>>('pending_discovery_resumed') ?? {};
     const id = pending.find((candidate) => !resumedJobs[candidate]) ?? pending[pending.length - 1]!;
     if (this.jobs.has(id)) return this.jobStatus(id);
@@ -2779,7 +2786,7 @@ export class LocalApi {
     if (!id) return ok({ job: null, done: true });
     if (this.jobs.has(id)) return this.jobStatus(id);
     const resumed = this.store.get<Record<string, string>>('pending_discovery_resumed')?.[id];
-    if (!resumed) return ok({ job: null, done: false });
+    if (!resumed) return ok({ job: null, done: false, pending_id: id });
     return this.jobs.has(resumed) ? this.jobStatus(resumed) : ok({ job: resumed, done: true, error: null, result: this.store.get('last_result') ?? null });
   }
 
@@ -2877,6 +2884,7 @@ export class LocalApi {
     try {
       job.phase = 'gathering';
       job.progress = 'Finding songs to get you started';
+      job.found = { added: START_QUEUE_TARGET - this.openFillNeed(), target: START_QUEUE_TARGET, pass: 1, passes: 1, eta_s: null };
       job.meter = this.budget.meter('background', this.budget.topUpCap(Math.trunc(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6)));
       const c: Ctx = { token: job.token, meter: job.meter };
       const addChart = async (genreId: number, limit: number): Promise<void> => {
@@ -2910,6 +2918,7 @@ export class LocalApi {
         if (!(await this.putFor(job, 'last_result', { ...job.result, saved_at: unixNow() }))) job.token.check();
       };
       await addChart(0, START_QUEUE_TARGET);
+      job.found.added = START_QUEUE_TARGET - this.openFillNeed();
       // One chart can contain two versions of the same recording. The queue de-duplicates them, so a nominal
       // 100-song response can leave 99 playable rows. Ask a few other public genres only when actually short.
       if (this.openFillNeed() > 0 && !this.budget.state().paused) {
@@ -2918,6 +2927,7 @@ export class LocalApi {
           if (this.openFillNeed() <= 0 || this.budget.state().paused || job.token.cancelled) break;
           job.progress = `${START_QUEUE_TARGET - this.openFillNeed()} songs ready; finding more to get you started`;
           await addChart(id, Math.max(20, Math.min(START_QUEUE_TARGET, this.openFillNeed() + 10)));
+          job.found.added = START_QUEUE_TARGET - this.openFillNeed();
         }
       }
       if (this.openFillNeed() > 0) job.progress = `${START_QUEUE_TARGET - this.openFillNeed()} playable songs found; the rest need a connection or more catalog results.`;
@@ -3054,16 +3064,19 @@ export class LocalApi {
    */
   private async runOpenFill(job: Job, seeds: Dict[], settings: Dict, lane: Lane = 'background', moodStarts = false): Promise<void> {
     try {
-      for (let batch = 0; batch < openFillBatches(Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)); batch++) {
+      const passes = openFillBatches(Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
+      for (let batch = 0; batch < passes; batch++) {
         if (job.token.cancelled || this.currentJob !== job.id) return;
         if (this.budget.state().paused) {
           job.progress = 'Finding more songs is paused to save mobile data.';
           return;
         }
         const before = this.openFillNeed();
+        job.found = { added: START_QUEUE_TARGET - before, target: START_QUEUE_TARGET, pass: batch + 1, passes, eta_s: null };
         await this.runJob(job, seeds, settings, 'open', lane, moodStarts, false);
         if (job.error) return;
         const after = this.openFillNeed();
+        job.found.added = START_QUEUE_TARGET - after;
         if (after <= 0 || after >= before) return;
         job.progress = `${START_QUEUE_TARGET - after} songs ready; finding more towards ${START_QUEUE_TARGET}`;
       }

@@ -440,6 +440,8 @@ export interface Profile {
   generated: number;
 }
 
+type PendingDiscovery = JobStatus | { job: null; done: boolean; pending_id?: string; reason?: string };
+
 export interface JobStatus {
   job: string;
   phase: string;
@@ -698,8 +700,17 @@ import { logEvent, logFailure, logJob } from './engine/diagnostics';
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     const value = await requestApi<T>(path, init);
+    if (path === '/api/queue/clear' && init.method === 'POST') {
+      logEvent('queue', 'cleared');
+      if ((value as { refill?: { job?: string } })?.refill?.job) logEvent('discovery', 'started');
+    }
     if (init.method === 'POST' && ['/api/recommend', '/api/recommend/active', '/api/similar', '/api/discover/custom'].includes(path)) {
-      if ((value as { job?: string })?.job) logEvent('discovery', 'started');
+      const response = value as { job?: string; active_job?: string; skip?: string };
+      if (response?.job) logEvent('discovery', 'started');
+      else if (response?.active_job) logEvent('discovery', 'busy');
+      else if (response?.skip === 'queue-full' || response?.skip === 'data-paused' || response?.skip === 'stopped') {
+        logEvent('discovery', response.skip);
+      }
     }
     if (path.startsWith('/api/jobs/') && !init.method && (value as JobStatus)?.job) logJob(value as JobStatus);
     return value;
@@ -835,9 +846,9 @@ export const api = {
   settings: () => call<Settings>('/api/settings'),
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
-    call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
+    call<{ job: string | null; active_job?: string; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
   /** START-QUEUE-100-001: fills the Discover queue to its opening target; answers {job:null} when already full. */
-  openFill: () => call<{ job: string | null; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open' }) }),
+  openFill: () => call<{ job: string | null; active_job?: string; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open' }) }),
   /** QUEUE-CLEAR-REFILL-001: after Clear, fill the queue to 100 again from the sliders, the listening and the mood. */
   refill: () => call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json({ trigger: 'refill' }) }),
   /** AA-TOPUP-60-002: tops the Discover queue up once 60% of it has been in the player, however briefly. */
@@ -846,8 +857,8 @@ export const api = {
   /** Keep a button-started Discover job alive for the Android playback service if its page closes. */
   handoffDiscovery: (job: string) => call<{ job: string }>('/api/jobs/pending', { method: 'POST', body: json({ job }) }),
   pendingDiscoveries: () => call<{ jobs: string[] }>('/api/jobs/pending'),
-  resumePendingDiscoveries: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/resume', { method: 'POST', body: json({}) }),
-  pendingDiscovery: () => call<JobStatus & { job: string | null }>('/api/jobs/pending/current'),
+  resumePendingDiscoveries: () => call<PendingDiscovery>('/api/jobs/pending/resume', { method: 'POST', body: json({}) }),
+  pendingDiscovery: () => call<PendingDiscovery>('/api/jobs/pending/current'),
   finishDiscoveryHandoff: (job?: string) => call<{ ok: boolean }>('/api/jobs/pending/current', { method: 'DELETE', body: json({ job }) }),
   activeRecommend: (currentKey: string, signal?: AbortSignal) => call<{ job: string | null }>('/api/recommend/active', { method: 'POST', body: json({ current_key: currentKey }), signal }),
   similar: (track: Track) => call<{ job: string }>('/api/similar', { method: 'POST', body: json({ track }) }),
@@ -885,6 +896,9 @@ export const api = {
    */
   previewUrl: (route: string) => call<{ url: string }>(route.replace('/api/preview/', '/api/preview-url/')),
   saved: () => call<{ items: SavedItem[] }>('/api/saved'),
+  historyTrack: (key: string) => inApp()
+    ? call<{ track: Track | null }>('/api/history/track', { method: 'POST', body: json({ key }) })
+    : Promise.resolve({ track: null }),
   /** TAGS-ALWAYS-001: genres for songs outside the engine's lists (search results); null where nothing is known. */
   genres: (tracks: Track[]) => call<{ items: Record<string, Characteristics | null>; pending?: string[] }>('/api/genres', { method: 'POST', body: json({ tracks }) }),
   // PLAYLIST-DELTA-001: the app's own engine is told which lists this page already holds and sends only the rest.

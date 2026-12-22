@@ -27,6 +27,35 @@ object AppAssets {
     }
   }
 
+  fun localAudio(ctx: Context, request: android.net.Uri): WebResourceResponse {
+    if (request.scheme != "https" || request.host != HOST || request.path != "/local-audio") return notFound()
+    val sourceUrl = request.getQueryParameter("u") ?: return notFound()
+    val (uri, size, type) = Downloads.localFile(ctx, sourceUrl) ?: return notFound()
+    // WebView's own loader handles Range for an intercepted stream: it reads the Range header from
+    // the request, skips that far into the stream it is given and sizes the answer from the
+    // stream's available(). So the whole file is handed over from byte 0 with an honest
+    // available(), and nothing is skipped or sized here — doing it twice served garbage.
+    val stream = runCatching { ctx.contentResolver.openInputStream(uri) }.getOrNull() ?: return notFound()
+    val headers = mapOf("Accept-Ranges" to "bytes", "Cache-Control" to "no-cache")
+    return WebResourceResponse(type, null, 200, "OK", headers, SizedInputStream(stream, size))
+  }
+
+  /** The file's stream with an available() that tells the truth about its size, which WebView's loader relies on. */
+  private class SizedInputStream(private val inner: java.io.InputStream, private var remaining: Long) : java.io.InputStream() {
+    override fun available(): Int = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
+    override fun read(): Int { val b = inner.read(); if (b >= 0) remaining-- ; return b }
+    override fun read(b: ByteArray, off: Int, len: Int): Int { val n = inner.read(b, off, len); if (n > 0) remaining -= n; return n }
+    override fun skip(n: Long): Long {
+      // skip() on a MediaStore stream may claim progress it did not make; read instead.
+      var done = 0L
+      val buf = ByteArray(64 * 1024)
+      while (done < n) { val r = inner.read(buf, 0, minOf(buf.size.toLong(), n - done).toInt()); if (r <= 0) break; done += r }
+      remaining -= done
+      return done
+    }
+    override fun close() = inner.close()
+  }
+
   fun notFound(): WebResourceResponse = WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
   fun mimeOf(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {

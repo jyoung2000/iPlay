@@ -68,6 +68,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); resetEngineForTests(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
+  it('plays a History row by tapping its title and uses one play icon for an older recording', async () => {
+    const lookup = vi.spyOn(api, 'historyTrack').mockResolvedValue({ track: { ...tracks[0]!, key: 'old', title: 'Earlier' } });
+    localStorage.setItem('jplay.play-log.v1', JSON.stringify([
+      { id: 'b', title: 'Second song', artist: 'Test', at: Date.now() },
+      { id: 'old', title: 'Earlier', artist: 'Test', at: Date.now() - 1000 },
+    ]));
+    render(<App />);
+    await screen.findByRole('button', { name: 'Queue a' });
+    click('History · 7 days');
+    fireEvent.click(await screen.findByText('Second song'));
+    expect(current()).toBe('b');
+    expect(lookup).not.toHaveBeenCalled();
+    const button = screen.getByRole('button', { name: 'Play Earlier' });
+    expect(button.querySelector('svg')).not.toBeNull();
+    expect(button.textContent).toBe('');
+    fireEvent.click(button);
+    await waitFor(() => expect(current()).toBe('old'));
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(api.queueAdd).toHaveBeenCalledTimes(1);
+  });
   it('updates Up Next after the car reports plays even when the phone shows the same song', async () => {
     vi.stubGlobal('AirwaveNative', { engine: vi.fn() });
     await savedStart();

@@ -1,7 +1,7 @@
 import { MusicLoader } from './MusicLoader';
 import { useAppBack } from './navigation';
 import type { SearchMemory } from './Search';
-import { listeningHistory } from './engine/listening-history';
+import { listeningHistory, type HistoryRow } from './engine/listening-history';
 import { markPlay } from './engine/perf-marks';
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
@@ -31,7 +31,7 @@ import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-target
 import type { ArtistTarget } from './api';
 import { SoundCard } from './SoundCard';
 import { listMixNote } from './list-mix-note';
-import { logEvent, monitorRuntime } from './engine/diagnostics';
+import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { ListPlayButton } from './RowPlay';
@@ -562,9 +562,14 @@ export function App() {
   const visibleSeeds = useMemo(() => seeds.filter(t => !expired.has(t.key)), [seeds, expiredSignature]);
   const items = useMemo(() => dropExpired((result?.items ?? []).filter((x) => !hidden.has(x.track.key)), expired), [result, hidden, expiredSignature]);
 
-  const applyResult = useCallback((r: RecResult) => {
+  const applyResult = useCallback((r: RecResult, provisional = false) => {
     setResult((prev) => {
       const prevKeys = (prev?.items ?? []).map((x) => x.track.key);
+      // A partial response can lag behind a queue update. Never drop existing songs for a preview.
+      if (provisional && prev && !prev.sample) {
+        const incoming = new Set(r.items.map(x => x.track.key));
+        if (prevKeys.some(key => !incoming.has(key))) return prev;
+      }
       setFocusKey((f) => keepFocus(prevKeys, f, r.items.map((x) => x.track.key)));
       return prev && !prev.sample && !r.sample ? { ...r, items: restoreOrder(r.items, prevKeys) } : r;
     });
@@ -586,22 +591,36 @@ export function App() {
 
   /** Watch one discovery batch, showing each phase's list as it arrives. */
   const follow = useCallback(
-    async (id: string, generation: number) => {
-      if (stopped(generation, id) || jobRef.current === id) return;
+    async (id: string, generation: number, snapshot?: JobStatus) => {
+      if (stopped(generation, id) || jobRef.current) return;
       jobRef.current = id;
       setJob({ job: id, phase: 'starting', progress: 'Starting…', done: false, error: null, result: null, elapsed_ms: 0, sources: {} });
       let lastPhase = '';
+      let lastSize = -1;
       while (jobRef.current === id) {
-        const s = await pollDiscovery(id, generation).catch(error => {
-          if (jobRef.current === id) jobRef.current = null;
-          throw error;
+        // A completed handoff can outlive the in-memory job on Android.
+        const restored = snapshot !== undefined;
+        const s = snapshot ?? await pollDiscovery(id, generation).catch(error => {
+          if (jobRef.current !== id || stopped(generation)) return null;
+          jobRef.current = null;
+          setJob(null);
+          const message = (error as { status?: number }).status === 404
+            ? 'The previous search is no longer available. Press Find new music to try again.'
+            : (error as Error).message;
+          setRunErr(message);
+          return null;
         });
+        snapshot = undefined;
         if (!s || jobRef.current !== id || stopped(generation)) break;
         setJob(s);
-        if (s.result && s.result.phase !== lastPhase) {
-          lastPhase = s.result.phase;
-          applyResult(s.result);
-        } else if (s.result && s.done) applyResult(s.result);
+        // A refill can deliver several batches in one phase. A resumed custom job wraps its queue.
+        const result = s.result?.items ? s.result : (s.result as { queue?: RecResult } | null)?.queue;
+        if (result?.items && (s.done || result.phase !== lastPhase || result.items.length !== lastSize)) {
+          lastPhase = result.phase;
+          lastSize = result.items.length;
+          // The saved queue may already include newer additions than a finished handoff.
+          applyResult(result, restored || !s.done);
+        }
         if (s.done) {
           jobRef.current = null;
           if (isNative()) void api.finishDiscoveryHandoff(id).catch(() => undefined);
@@ -630,19 +649,48 @@ export function App() {
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         await settingWrites.current;
         if (isNative()) {
-          const pending = await api.pendingDiscovery().catch(() => null);
-          if (stopped(generation)) return;
-          if (pending?.job && !finding()) {
-            await follow(pending.job, generation);
+          let pending = await api.pendingDiscovery().catch(() => null);
+          if (stopped(generation) || finding()) return;
+          // A service restart can leave a saved request without a live job.
+          // Resume it even when the queue needs no automatic top-up.
+          if (pending?.job === null && pending.done === false) {
+            logEvent('discovery', 'resuming');
+            extraJob.current = pending.pending_id ?? null;
+            discoveryStarting.current = true;
+            setStartingDiscovery(true);
+            try {
+              while (!stopped(generation)) {
+                pending = await api.resumePendingDiscoveries();
+                if (stopped(generation, pending.job)) return;
+                if (pending.job || pending.done !== false) break;
+                // The service is finishing another search. Keep our saved request queued.
+                await phoneWait(1200);
+              }
+              if (stopped(generation)) return;
+            } catch (error) {
+              if (!stopped(generation)) setRunErr((error as Error).message);
+              return;
+            } finally {
+              if (!stopped(generation)) {
+                extraJob.current = null;
+                discoveryStarting.current = false;
+                setStartingDiscovery(false);
+              }
+            }
+          }
+          if (pending?.job) {
+            await follow(pending.job, generation, pending.done ? pending : undefined);
             return;
           }
         }
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         if (stopped(generation)) return;
-        const { job: id, reason } = await api.openFill();
+        const { job: id, active_job, reason } = await api.openFill();
         if (id) {
           if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
           await follow(id, generation);
+        } else if (active_job && !stopped(generation) && !finding()) {
+          await follow(active_job, generation);
         } else if (reason) console.info(`[open-fill] ${reason}`);
       } catch {
         /* the open fill never bothers the listener; the next listening top-up tries again */
@@ -664,7 +712,7 @@ export function App() {
     try {
       await settingWrites.current;
       if (stopped(generation)) return;
-      const { job: id, reason } = await api.recommend();
+      const { job: id, active_job, reason } = await api.recommend();
       if (stopped(generation, id)) return;
       discoveryStarting.current = false;
       setStartingDiscovery(false);
@@ -672,7 +720,8 @@ export function App() {
         if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
         await follow(id, generation);
       }
-      else { setJob(null); if (reason) setRunErr(reason); }
+      else if (active_job) await follow(active_job, generation);
+      else if (!jobRef.current && reason) setRunErr(reason);
     } catch (e) {
       if (stopped(generation)) return;
       discoveryStarting.current = false;
@@ -714,7 +763,8 @@ export function App() {
             : out?.reason || 'No matching songs found. Try fewer genre restrictions or more artist sources.' });
           break;
         }
-        setCustomStatus({ running: true, text: `${status.progress || 'Finding songs'}\u2026` });
+        const count = status.found ? `${status.found.added} of ${status.found.target} songs · ` : '';
+        setCustomStatus({ running: true, text: `${count}${status.progress || 'Finding songs'}\u2026` });
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
     } catch (e) {
@@ -1528,7 +1578,7 @@ export function App() {
     return () => { ticker.dispose(); activeDiscoveryTicker.current = null; };
   }, []);
   useEffect(() => {
-    if (playingKey) logEvent('playback', songPlaying ? 'playing' : 'paused');
+    if (playingKey && !engineAvailable()) logEvent('playback', songPlaying ? 'playing' : 'paused');
     activeDiscoveryTicker.current?.update({ playing: songPlaying, pageLive: false, mediaId: playingKey ?? '' });
   }, [songPlaying, playingKey]);
   // SESSION-RESET-001: play counts per listening session, and the stop marker that starts the next one.
@@ -1573,6 +1623,27 @@ export function App() {
     ?? lists.flatMap((l) => savedTracks(saved, lists, l.id)).find((t) => t.key === id)
     ?? (saved ?? []).map((s) => s.track).find((x) => x.key === id)
     ?? carCatalog.find(id);
+  const playHistory = async (row: HistoryRow, item?: RecItem) => {
+    if (item) { play(item); return; }
+    const token = ++startTokenRef.current;
+    try {
+      const key = row.id;
+      let track = key ? trackById(key) ?? (await api.historyTrack(key)).track : null;
+      if (token !== startTokenRef.current) return;
+      if (!track && !key?.startsWith('imported:')) {
+        const { results } = await api.search([row.artist, row.title].filter(Boolean).join(' '));
+        if (token !== startTokenRef.current) return;
+        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const matches = results.filter(t => key ? t.key === key
+          : row.artist && same(t.title, row.title) && same(artistOf(t), row.artist));
+        if (matches.length === 1) track = matches[0]!;
+      }
+      if (track && (!key || track.key === key)) playFromSearch(track, [track]);
+      else flash('This recording is no longer available.');
+    } catch {
+      if (token === startTokenRef.current) flash('Could not load this recording. Try again.');
+    }
+  };
   /**
    * SERVICE-API-001: a car row the service engine found (the phone page was closed or hidden) is not
    * known here. Ask the service for its exact list and play it as a search list, whole; a newer
@@ -1875,6 +1946,7 @@ export function App() {
   const engineSync = useRef<(st: Parameters<Parameters<typeof subscribeEngineState>[0]>[0]) => void>(() => undefined);
   useEffect(() => {
     engineSync.current = (st) => {
+      logNativePlayback(st);
       // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's
       // Next it did not answer in time). A 0-second skip is no listen, so the page never learned those songs played and
       // its shuffle chose them again once it woke. Every song the engine has had counts as played this round here too.
@@ -2108,7 +2180,11 @@ export function App() {
   // AGE-SLIDER-001: new custom discoveries inherit the global era lean; saved custom choices keep their own.
   const customDefaults = { count: queueSize, adventurous, era: (newness - 0.5) * 2 };
   const customSet = hasCustomChoices(readCustom(customDefaults));
-  const findNext = () => { if (!seeds.length && customSet) void runCustom(readCustom(customDefaults)); else void run(); };
+  const findNext = () => {
+    logEvent('discovery', 'request');
+    if (!seeds.length && customSet) void runCustom(readCustom(customDefaults));
+    else void run();
+  };
 
   const transferNote = result && !sample ? Object.values(result.transfer ?? {}).reduce((a, b) => a + (b || 0), 0) : 0;
   const srcEntries = Object.entries(job?.sources ?? result?.sources ?? {});
@@ -2400,6 +2476,11 @@ export function App() {
                   {/* NEXT-FAV-COLD-001: when a run had no starting song, the line under the button says what it read. */}
                   {customStatus.text && (customStatus.running || !customOpen) ? customStatus.text : running ? (job?.found ? '' : job?.progress) : result?.started_from ?? ''}
                 </span>
+                {runErr && (
+                  <p className="state state--bad" role="alert">
+                    <Glyph name="warning" size={14} /> {runErr}
+                  </p>
+                )}
                 {customOpen && <Suspense fallback={viewLoading}><CustomDiscovery
                   open={customOpen}
                   onClose={() => setCustomOpen(false)}
@@ -2434,7 +2515,7 @@ export function App() {
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
-              {showHistory ? <QueueHistory items={queueBase} play={play} actions={standaloneTools} /> : <>
+              {showHistory ? <QueueHistory items={queueBase} play={playHistory} actions={standaloneTools} /> : <>
               {queueList && (
                 <div className="banner banner--list" role="note">
                   <span>
@@ -2454,11 +2535,6 @@ export function App() {
                 </p>
               )}
               {similarStatus && <p className="state" role="status" aria-live="polite">{similarBusy && <span className="sdot sdot--busy" aria-hidden="true" />} {similarStatus}</p>}
-              {runErr && (
-                <p className="state state--bad" role="alert">
-                  <Glyph name="warning" size={14} /> {runErr}
-                </p>
-              )}
               {/* ALLOWANCE-SEEN-001 + ALLOWANCE-ARCH-001 (owner, 2026-11-20): only background work waits for the
                   mobile data allowance, which refills by itself and does not apply on Wi-Fi. Say so where the new
                   music would have been, and offer to carry on at once. */}

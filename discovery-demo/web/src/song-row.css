@@ -76,7 +76,7 @@ ul.tracks--saved .track__actions .iconbtn:not(.playbtn) {
   grid-template-columns: var(--row-cover) minmax(0, 1fr) auto;
   grid-template-areas: 'art text replay';
 }
-.history-row .push { grid-area: replay; }
+.history-row .playbtn { grid-area: replay; }
 .history-row time.note { margin: 0; font-size: 12px; }
 .discovery-tips { grid-column: 1 / -1; font-size: 13px; }
 .discovery-tips summary { cursor: pointer; color: var(--accent); padding: 6px 0; }

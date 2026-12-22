@@ -2,12 +2,48 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Diagnostics } from './Diagnostics';
-import { liveLog, logEvent, logFailure, logJob, report } from './engine/diagnostics';
+import { api } from './api';
+import { liveLog, logEvent, logFailure, logJob, logNativePlayback, report } from './engine/diagnostics';
 import { saveJsonFile } from './engine/save-json';
 
 vi.mock('./engine/save-json', () => ({ saveJsonFile: vi.fn(async () => true) }));
 beforeEach(() => { liveLog.clear(); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('records why a discovery did not start without logging request or provider details', async () => {
+  const responses = [
+    { job: null, skip: 'queue-full' }, { job: null, skip: 'data-paused' },
+    { job: null, skip: 'stopped' }, { job: null, active_job: 'PRIVATE' },
+    { job: null, skip: 'PRIVATE', reason: 'PRIVATE' },
+  ];
+  for (const response of responses) {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(response)));
+    await api.openFill();
+  }
+  expect(report().events.map(e => e.slice(25))).toEqual([
+    'discovery queue-full', 'discovery data-paused', 'discovery stopped', 'discovery busy',
+  ]);
+});
+
+it('distinguishes Android audio waits from pauses and never includes the song or error text', () => {
+  const snapshot = { rev: 2, id: 'private', playWhenReady: true, playing: false };
+  for (const update of [{ waiting: true }, { waiting: true }, { buffering: true }, { playing: true, streaming: true },
+    { playWhenReady: false }, { error: 'private' }]) logNativePlayback({ ...snapshot, ...update } as never);
+  expect(report().events.map(e => e.slice(25))).toEqual([
+    'playback waiting', 'playback buffering', 'playback streaming', 'playback paused', 'playback failed',
+  ]);
+});
+
+it('counts returned matches independently of queue size and identifies audio lookup failures privately', () => {
+  const result = { added: 16, asked: 50, queue: { items: Array(295).fill({}) } };
+  logJob({ job: 'hidden', done: true, result, sources: { a: { state: 'failed' }, b: { state: 'failed' } } } as never);
+  logJob({ job: 'similar', done: true, result: { added: 100, queue: { items: Array(100) } } } as never);
+  logFailure('/api/embed-local', new Error('hidden'), 404);
+  logFailure('/api/preview-url/deezer/123456', new Error('hidden'), 404);
+  expect(report().events.map(s => s.slice(25))).toEqual([
+    'discovery done 16 50 0 2', 'discovery done 100 0 0 0', 'audio-cache failed 404', 'preview failed 404',
+  ]);
+});
 
 it('bounds the live log and omits provider messages, search terms and identifiers', () => {
   for (let n = 0; n < 240; n++) logEvent('downloads', 'active', n);

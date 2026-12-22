@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { RecItem } from './api';
 import { Art } from './Art';
+import { PlayDisc, playOnRowClick } from './RowPlay';
 import { ROW_COVER } from './row-cover';
 import { historyChanged, listeningHistory, recentPlays, type HistoryRow } from './engine/listening-history';
 
 const when = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-export function QueueHistory({ items, play, actions }: { items: RecItem[]; play: (item: RecItem) => void; actions: ReactNode }) {
+export function QueueHistory({ items, play, actions }: { items: RecItem[]; play: (row: HistoryRow, item?: RecItem) => void; actions: ReactNode }) {
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [limit, setLimit] = useState(40);
   const [failed, setFailed] = useState(false);
@@ -43,14 +44,15 @@ export function QueueHistory({ items, play, actions }: { items: RecItem[]; play:
     {!!rows?.length && <ol className="recs" aria-label="Listening history">
       {rows.slice(0, limit).map((row, i) => {
         const item = row.id ? byId.get(row.id) : undefined;
-        return <li className="rec history-row" key={row.at + '-' + i}>
+        const replay = () => play(row, item);
+        return <li className="rec history-row" key={row.at + '-' + i} onClick={playOnRowClick(replay)}>
           <span className="rec__art"><Art src={item?.track.artwork} size={ROW_COVER} /></span>
           <div className="rec__text">
             <strong className="rec__title">{row.title}</strong>
             <span className="rec__artist">{row.artist || 'Unknown artist'}</span>
             <time className="note" dateTime={new Date(row.at).toISOString()}>{when.format(row.at)}</time>
           </div>
-          {item && <button className="push push--small" type="button" aria-label={'Replay ' + row.title} onClick={() => play(item)}>Replay</button>}
+          <PlayDisc label={'Play ' + row.title} title="Play" onPlay={replay} />
         </li>;
       })}
     </ol>}

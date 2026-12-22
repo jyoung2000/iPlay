@@ -14,6 +14,7 @@ vi.mock('./Player',()=>({Player:()=>null}));
 import { api } from './api';
 import { App } from './App';
 import { CUSTOM_KEY } from './CustomDiscovery';
+import * as nativeHttp from './engine/native-http';
 const settings={fresh:false,adventurous:.4,audio:false,daily_mb:135,request_mb:21,queue_size:11,sample_mode:false,cache_gb:1,rank_v2:true};
 const empty={items:[],count:0,asked:11,phase:'final',sources:{},audio:{},timings:{},transfer:{}};
 const realFetch=globalThis.fetch;
@@ -25,12 +26,75 @@ beforeEach(()=>{
  vi.mocked(api.putSettings).mockImplementation(async patch=>({...settings,...patch}) as never);
  vi.mocked(api.openFill).mockResolvedValue({job:null});
  vi.mocked(api.recommend).mockResolvedValue({job:null,reason:'Choose an artist first.'});
- vi.mocked(api.job).mockResolvedValue({done:true,error:'cancelled'} as never);
+ vi.mocked(api.job).mockReset().mockResolvedValue({done:true,error:'cancelled'} as never);
 });
-afterEach(()=>{cleanup();globalThis.fetch=realFetch;});
+afterEach(()=>{cleanup();vi.restoreAllMocks();globalThis.fetch=realFetch;});
 async function mount(){render(<App/>);await waitFor(()=>expect(api.feedbackState).toHaveBeenCalled());await waitFor(()=>expect((screen.getByRole('slider',{name:'Familiar to adventurous'}) as HTMLInputElement).value).toBe('0.4'));}
 
 describe('the startup queue fill (START-QUEUE-100-001)', () => {
+ it('shows progress and Stop when Find encounters an existing service search', async () => {
+  vi.mocked(api.recommend).mockResolvedValueOnce({ job: null, active_job: 'live', reason: 'Discovery is already running.' });
+  vi.mocked(api.job).mockImplementationOnce(() => new Promise(() => {}));
+  await mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Find new music' }));
+  await waitFor(() => expect(api.job).toHaveBeenCalledWith('live'));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(api.cancelJob).toHaveBeenCalledWith('live');
+  expect(api.recommend).toHaveBeenCalledTimes(1);
+ });
+ it('keeps Stop in effect when a resumed Android job arrives late', async () => {
+  vi.spyOn(nativeHttp, 'isNative').mockReturnValue(true);
+  vi.spyOn(api, 'pendingDiscovery').mockResolvedValue({ job: null, done: false, pending_id: 'saved' });
+  let resolve!: (value: Awaited<ReturnType<typeof api.resumePendingDiscoveries>>) => void;
+  vi.spyOn(api, 'resumePendingDiscoveries').mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  await mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+  await act(async () => resolve({ job: 'late', done: false } as never));
+  expect(api.cancelJob).toHaveBeenCalledWith('saved');
+  expect(api.cancelJob).toHaveBeenCalledWith('late');
+  expect(api.job).not.toHaveBeenCalled();
+  expect(api.openFill).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Find new music' })).toBeTruthy();
+ });
+ it('unlocks Find when the startup job is gone and lets the listener start again', async () => {
+  vi.mocked(api.openFill).mockResolvedValueOnce({ job: 'gone' });
+  vi.mocked(api.job).mockRejectedValueOnce(Object.assign(new Error('unknown job'), { status: 404 }));
+  await mount();
+  await waitFor(() => expect(api.job).toHaveBeenCalledWith('gone'));
+  expect(await screen.findByText(/previous search is no longer available/)).toBeTruthy();
+  const find = await screen.findByRole('button', { name: 'Find new music' });
+  fireEvent.click(find);
+  await waitFor(() => expect(api.recommend).toHaveBeenCalledTimes(1));
+  expect(api.cancelJob).not.toHaveBeenCalled();
+ });
+ it('accepts a completed Android handoff even when its original job is no longer in memory', async () => {
+  vi.spyOn(nativeHttp, 'isNative').mockReturnValue(true);
+  const items = [{ track: { key: 'newer', title: 'Newer addition', artist: 'Artist', provider: 'deezer', platform_id: '42' },
+    playback: { open: [], preview: '/fixture', embed: null }, reasons: [], sources: [], rank: 1, score: 1 }];
+  vi.mocked(api.last).mockResolvedValueOnce({ ...empty, items, count: items.length } as never);
+  vi.spyOn(api, 'pendingDiscovery').mockResolvedValue({ job: 'completed', done: true, result: empty } as never);
+  const finish = vi.spyOn(api, 'finishDiscoveryHandoff').mockResolvedValue({ ok: true });
+  await mount();
+  await waitFor(() => expect(finish).toHaveBeenCalledWith('completed'));
+  expect(await screen.findByText('Newer addition')).toBeTruthy();
+  expect(api.job).not.toHaveBeenCalled();
+  expect(api.openFill).not.toHaveBeenCalled();
+ });
+ it('resumes a pending request after the service restarts before checking the queue size', async () => {
+  vi.spyOn(nativeHttp, 'isNative').mockReturnValue(true);
+  vi.spyOn(api, 'pendingDiscovery').mockResolvedValue({ job: null, done: false });
+  const resume = vi.spyOn(api, 'resumePendingDiscoveries')
+    .mockResolvedValueOnce({ job: null, done: false, reason: 'Another discovery is finishing.' })
+    .mockResolvedValue({ job: 'resumed', done: false } as never);
+  vi.spyOn(api, 'finishDiscoveryHandoff').mockResolvedValue({ ok: true });
+  vi.mocked(api.job).mockResolvedValueOnce({ job: 'resumed', done: true, result: empty } as never);
+  await mount();
+  await waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(api.job).toHaveBeenCalledWith('resumed'), { timeout: 3500 });
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(api.openFill).not.toHaveBeenCalled();
+  expect(api.recommend).not.toHaveBeenCalled();
+ });
  it('starts only after the saved queue settles, once even under StrictMode',async()=>{
   let finish!:(value:Awaited<ReturnType<typeof api.last>>)=>void;
   vi.mocked(api.last).mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
@@ -152,6 +216,28 @@ it('Stop releases the controls before a late discovery id arrives and cancels on
  expect(api.cancelJob).toHaveBeenCalledWith('old');
  expect(api.job).not.toHaveBeenCalledWith('old');
  expect(screen.getByText('Choose an artist first.')).toBeTruthy();
+});
+
+it('keeps the existing queue during a smaller preview and accepts later batches in the same phase', async () => {
+  const row = (key: string) => ({
+    track: { key, title: key, artist: 'Artist', provider: 'deezer', platform_id: key },
+    playback: { open: [], preview: '/fixture', embed: null }, reasons: [], sources: [], rank: 1, score: 1,
+  });
+  const items = [row('First song'), row('Second song')];
+  vi.mocked(api.last).mockResolvedValueOnce({ ...empty, items, count: 2 } as never);
+  await mount();
+  await screen.findByText('First song');
+  vi.mocked(api.recommend).mockResolvedValueOnce({ job: 'refill' });
+  const status = (batch: typeof items) => ({ job: 'refill', phase: 'gathering', done: false,
+    result: { ...empty, phase: 'gathering', items: batch, count: batch.length }, sources: {}, elapsed_ms: 100 });
+  vi.mocked(api.job).mockResolvedValueOnce(status([row('Partial only')]) as never)
+    .mockResolvedValueOnce(status([...items, row('Newly found')]) as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Find new music' }));
+  await waitFor(() => expect(api.job).toHaveBeenCalledWith('refill'));
+  expect(screen.queryByText('Partial only')).toBeNull();
+  expect(screen.getByText('Second song')).toBeTruthy();
+  await screen.findByText('Newly found', {}, { timeout: 3000 });
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
 });
 
 it('keeps Stop usable during a poll and ignores a late successful result',async()=>{

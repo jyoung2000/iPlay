@@ -386,7 +386,7 @@ export interface CustomPorts {
   related?(name: string): Promise<{ name: string; id?: string }[]>;
   /** Fill in genres for songs that have none yet, in place. */
   enrichGenres(tracks: CandidateTrack[]): Promise<void>;
-  progress?(text: string): void;
+  progress?(text: string, matches: number): void;
   check?(): void;
 }
 
@@ -404,7 +404,10 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
   const pool: CustomCandidate[] = [];
   const missed: string[] = [];
   const queued: string[] = [];
-  const say = (s: string) => ports.progress?.(s);
+  const say = (s: string) => {
+    ports.check?.();
+    ports.progress?.(s, pickCustom(pool, crit, o).length);
+  };
   // A song the run may still add: not queued, not hidden, a real recording.
   const open = (t: CandidateTrack) => Boolean(t?.key) && !o.exclude.has(t.key) && allowedRecording(t, o) && !o.excludeSongs?.has(songId(t));
   const uploads = new Map<string, CandidateTrack[]>();
@@ -502,21 +505,40 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
   // Widening: a subgenre lists only a few reference artists, so each of the first few is followed out to the artists
   // Deezer relates to it. They count as found for that genre, and a genre tag that says otherwise still rules them out.
   if (keys.length && !crit.artists.length && ports.related) {
+    const seen = new Set<string>();
     for (const ask of genreAsks(keys, GENRE_ASKS_MAX, o.turn ?? 0).filter((a) => a.kind === 'artist').slice(0, WIDEN_ASKS)) {
       ports.check?.();
       say(`Artists like ${ask.term}`);
       let near: { name: string; id?: string }[] = [];
       try { near = (await ports.related(ask.term)).slice(0, WIDEN_ARTISTS); } catch { continue; }
-      for (const n of near) {
-        await unofficial(n.name);
-        try {
-          for (const t of (await ports.artistTop(n.name, n.id)).slice(0, WIDEN_SONGS)) pool.push({ track: t, source: crit.genres.length ? 'genre' : 'taste', from: ask.genre, genre: ask.genre });
-        } catch { missed.push(n.name); }
+      // Related lists overlap. Look up each artist once per genre, without
+      // starting more than two lookups at once or changing the scoring order.
+      const names = near.filter(n => {
+        const key = JSON.stringify([ask.genre, n.id || fold(n.name)]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      for (let i = 0; i < names.length; i += 2) {
+        ports.check?.();
+        const batch = names.slice(i, i + 2);
+        for (const n of batch) await unofficial(n.name);
+        const songs = await Promise.all(batch.map(async n => {
+          ports.check?.();
+          try { return (await ports.artistTop(n.name, n.id)).slice(0, WIDEN_SONGS); }
+          catch { return null; }
+        }));
+        ports.check?.();
+        songs.forEach((tracks, j) => {
+          if (!tracks) { missed.push(batch[j]!.name); return; }
+          for (const track of tracks) pool.push({ track, source: crit.genres.length ? 'genre' : 'taste', from: ask.genre, genre: ask.genre });
+        });
       }
     }
   }
   // Songs whose genre is not known yet cannot be shown to meet the chosen genres: look them up first.
   if (crit.genres.length) {
+    ports.check?.();
     const unknown = pool.filter((c) => !c.genre && !(c.track.tags ?? []).length).map((c) => c.track);
     if (unknown.length) { say('Checking genres'); await ports.enrichGenres(unknown.slice(0, 60)); }
   }

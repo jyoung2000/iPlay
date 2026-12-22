@@ -398,6 +398,23 @@ describe('only real songs (seen on Windows: "Travis Scott Dark Trap Type Beat", 
 });
 
 describe('genres reach past their reference artists', () => {
+  it('reports eligible songs and looks up overlapping related artists only once per genre', async () => {
+    const counts: number[] = [];
+    const requests: string[] = [];
+    const ports: CustomPorts = {
+      openArtist: async () => { throw Error('unused'); },
+      search: async (name, kind) => kind === 'artist' ? [tr(name + ' hit', name, { tags: ['trap'] })] : [],
+      related: async () => [{ name: 'Same' }, { name: 'Other' }],
+      artistTop: async name => { requests.push(name); return [tr(name + ' hit', name, { tags: ['trap'] })]; },
+      progress: (_, count) => counts.push(count),
+      enrichGenres: async () => {},
+    };
+    await runCustomDiscovery(normaliseCriteria({ genres: ['sub:trap'], count: 10 }), ports,
+      { exclude: new Set(), known: new Set(), taste: null, year: 2026 });
+    expect(counts[0]).toBe(0);
+    expect(Math.max(...counts)).toBeGreaterThan(0);
+    expect(requests).toEqual(['Same', 'Other']);
+  });
   it("asks for each reference artist's related artists too, so Adventurous has new names to choose", async () => {
     const ports: CustomPorts = {
       openArtist: async () => { throw new Error('unused'); },

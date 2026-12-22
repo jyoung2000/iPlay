@@ -153,6 +153,21 @@ class CarShuffleSkipTest {
    * CAR-SKIP-002. The song playing is the last row of the queue and shuffle has three unplayed songs
    * earlier in the list. A Next press must reach one of them.
    */
+  @Test fun catalogueCanAnalyseTheSameCachedSongThePlayerOpens() {
+    val request = android.net.Uri.parse("https://${AppAssets.HOST}/local-audio")
+      .buildUpon().appendQueryParameter("u", links.first()).build()
+    val response = AppAssets.localAudio(ctx, request)
+    assertEquals(200, response.statusCode)
+    response.data.use { stream ->
+      assertEquals(44 + 24000 * 60 * 2, stream.available())
+      val header = ByteArray(4)
+      assertEquals(4, stream.read(header))
+      assertEquals("RIFF", String(header, Charsets.US_ASCII))
+    }
+    assertEquals(404, AppAssets.localAudio(ctx, request.buildUpon().authority("example.com").build()).statusCode)
+    assertEquals(404, AppAssets.localAudio(ctx, request.buildUpon().clearQuery().appendQueryParameter("u", "file:///invalid").build()).statusCode)
+  }
+
   @Test fun repeatedCarShuffleChangesThePublishedNextAndKeepsPlaying() {
     carTaps("q4")
     assertEquals("q4", settled())

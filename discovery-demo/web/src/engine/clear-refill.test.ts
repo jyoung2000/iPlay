@@ -47,6 +47,27 @@ const done = async (api: LocalApi, id: string) => {
 const queueLength = (store: Store) => ((store.get('last_result') as { items?: unknown[] } | null)?.items ?? []).length;
 
 describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-001)', () => {
+  it('skips an opening fill at 217 playable songs but still accepts Find and exposes the active job', async () => {
+    const { api, store } = await listener();
+    const items = Array.from({ length: 217 }, (_, i) => item(i));
+    await store.put('last_result', { items });
+    Object.assign(api, { runJob: () => new Promise(() => {}) });
+    expect((await api.handle('POST', '/api/recommend', { trigger: 'open' })).body)
+      .toMatchObject({ job: null, skip: 'queue-full' });
+    const { job } = (await api.handle('POST', '/api/recommend', {})).body as { job: string };
+    expect(job).toBeTruthy();
+    expect((await api.handle('POST', '/api/recommend', {})).body)
+      .toMatchObject({ job: null, active_job: job });
+    await api.handle('DELETE', '/api/jobs/' + job);
+    expect(store.get('last_result')).toEqual({ items });
+  });
+  it('can resolve a history key from feedback after a clear without restoring the old queue', async () => {
+    const { api, store } = await listener();
+    await api.handle('POST', '/api/queue/clear', {});
+    expect((await api.handle('POST', '/api/history/track', { key: 'dz:77' })).body).toMatchObject({ track: { key: 'dz:77' } });
+    expect((await api.handle('POST', '/api/history/track', { key: 'unknown' })).body).toEqual({ track: null });
+    expect(queueLength(store)).toBe(0);
+  });
   it('finds 100 new songs after a clear, in chained batches, as the listener\u2019s own act', async () => {
     const { api, store } = await listener();
     const runs = recordBatches(api, store);
@@ -56,6 +77,7 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     expect(r.job).toBeTruthy();
     const st = await done(api, r.job!);
     expect(st.error).toBeFalsy();
+    expect(st).toMatchObject({ found: { added: 100, target: 100, pass: 20 } });
     expect(queueLength(store)).toBeGreaterThanOrEqual(START_QUEUE_TARGET);
     expect(START_QUEUE_TARGET).toBe(100);
     // The listener pressed the button, so it is interactive work, chained on one job the page follows.

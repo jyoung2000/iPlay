@@ -39,7 +39,6 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.nowplaying.discovery.engine.EngineHub
 import com.nowplaying.discovery.engine.EnginePlayer
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -451,7 +450,7 @@ class MainActivity : Activity() {
             // A downloaded full song at the app's own origin, so the page may route it through Web
             // Audio (a cross-origin element without CORS is silent there). Range requests, because an
             // <audio> element seeks with them and reports no duration without them.
-            if (u.path == "/local-audio") return localAudio(u.getQueryParameter("u") ?: "", request.requestHeaders["Range"])
+            if (u.path == "/local-audio") return AppAssets.localAudio(this@MainActivity, u)
             return asset(u.path ?: "/")
           }
           return null
@@ -473,34 +472,6 @@ class MainActivity : Activity() {
     }
     web = view
     root.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-  }
-
-  private fun localAudio(sourceUrl: String, rangeHeader: String?): WebResourceResponse {
-    val notFound = WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-    val (uri, size, type) = Downloads.localFile(this, sourceUrl) ?: return notFound
-    // WebView's own loader handles Range for an intercepted stream: it reads the Range header from
-    // the request, skips that far into the stream it is given and sizes the answer from the
-    // stream's available(). So the whole file is handed over from byte 0 with an honest
-    // available(), and nothing is skipped or sized here — doing it twice served garbage.
-    val stream = contentResolver.openInputStream(uri) ?: return notFound
-    val headers = mapOf("Accept-Ranges" to "bytes", "Cache-Control" to "no-cache")
-    return WebResourceResponse(type, null, 200, "OK", headers, SizedInputStream(stream, size))
-  }
-
-  /** The file's stream with an available() that tells the truth about its size, which WebView's loader relies on. */
-  private class SizedInputStream(private val inner: java.io.InputStream, private var remaining: Long) : java.io.InputStream() {
-    override fun available(): Int = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
-    override fun read(): Int { val b = inner.read(); if (b >= 0) remaining-- ; return b }
-    override fun read(b: ByteArray, off: Int, len: Int): Int { val n = inner.read(b, off, len); if (n > 0) remaining -= n; return n }
-    override fun skip(n: Long): Long {
-      // skip() on a MediaStore stream may claim progress it did not make; read instead.
-      var done = 0L
-      val buf = ByteArray(64 * 1024)
-      while (done < n) { val r = inner.read(buf, 0, minOf(buf.size.toLong(), n - done).toInt()); if (r <= 0) break; done += r }
-      remaining -= done
-      return done
-    }
-    override fun close() = inner.close()
   }
 
   /** Serve /path from the APK's assets with the right MIME type (wasm and ES modules need them). */

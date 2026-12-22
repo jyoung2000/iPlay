@@ -115,6 +115,7 @@ class CatalogEngine(private val context: Context) {
         // Only the app's own files; everything else goes through the guarded bridge or nowhere.
         if (u.scheme == "https" && u.host == AppAssets.HOST) {
           if (u.path == "/radio-native") return RadioNative.serve(context, u)
+          if (u.path == "/local-audio") return AppAssets.localAudio(context, u)
           return AppAssets.serve(context, u.path ?: "/", null)
         }
         return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
