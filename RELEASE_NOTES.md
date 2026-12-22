@@ -1,3 +1,12 @@
+# jPlay 0.20.112 for Android and Windows
+
+- **History** now shows a Play icon in place of the Replay text. Tap the icon or the song listing to play a recent song, even if it has left the queue.
+- **Discovery** reconnects to running searches and checks for unfinished Android searches before filling the queue. If a search has expired, you can start another one. Stop stays available during recovery.
+- **Queue and shuffle** keep newer queue entries during discovery previews and keep Android and Android Auto in sync as you move through a shuffled queue.
+- **Playback and diagnostics** improve access to cached Android audio and show more detail about discovery progress, skipped searches and playback waits in the live log.
+
+Android version code 175. Choose ARM64 for a modern ARM64 phone or universal for ARM64 and x86_64. On Windows x64, choose setup to install jPlay or portable to run without installing. The Windows builds use the project's self-signed certificate, so Windows may display a SmartScreen prompt.
+
 # jPlay 0.20.111 for Android and Windows
 
 - **Queue controls** appear together when you open Now playing, including History, Play and Folder.

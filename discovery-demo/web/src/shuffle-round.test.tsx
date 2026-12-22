@@ -77,7 +77,11 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Queue a' });
     click('History · 7 days');
-    fireEvent.click(await screen.findByText('Second song'));
+    const queued = await screen.findByRole('button', { name: 'Play Second song' });
+    expect(queued.querySelector('svg.playbtn__tri')).not.toBeNull();
+    expect(queued.textContent).toBe('');
+    expect(screen.queryByText('Replay')).toBeNull();
+    fireEvent.click(screen.getByText('Second song'));
     expect(current()).toBe('b');
     expect(lookup).not.toHaveBeenCalled();
     const button = screen.getByRole('button', { name: 'Play Earlier' });
