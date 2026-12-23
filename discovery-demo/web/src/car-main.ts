@@ -20,6 +20,7 @@ import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { runCarMood } from './engine/car-mood';
 import { carFeedback, carPlaylistAdd, type CarSaveDeps } from './engine/car-saves';
 import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
@@ -135,7 +136,9 @@ async function startService(n: FullBridge): Promise<void> {
       // QUEUE-RUNWAY-001: heard songs are not candidates and go to the back of the hidden download window.
       () => local.heardQueueKeys());
     local.unavailableForPreload = key => queue.unavailable(key);
+    let carRefill: Set<string> | null = null;
     local.onDiscoveryChange = (running, cancelled) => {
+      if (!running) carRefill = null;
       if (running || cancelled) queue.stopDiscovery(!!cancelled);
       fill.discovery(running, cancelled);
     };
@@ -161,7 +164,7 @@ async function startService(n: FullBridge): Promise<void> {
       if (libraryTick !== null) return;
       libraryTick = setTimeout(() => { libraryTick = null; void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); }, 250);
     });
-    const contexts = new ChainedContexts([catalog, savedContexts]);
+    const contexts = new ChainedContexts([local.carHistory, catalog, savedContexts]);
     const cars = new CarSources({ contexts, queue, emit: pushSourceUpdates });
     if (limits) cars.setGb(limits.cache_gb ?? 2);
     const actor = new ServiceActor({ local, queue, cars, reply: (id, json) => n.apiReply(id, json) });
@@ -181,7 +184,13 @@ async function startService(n: FullBridge): Promise<void> {
     local.onQueueCommit = tracks => {
       committed = true;
       fill.commit(tracks);
-      if (tracks.length) queueGrew(tracks);
+      savedLists.replaceQueue(tracks);
+      cars.refresh();
+      if (carRefill) {
+        const fresh = tracks.filter(t => !carRefill!.has(t.key));
+        for (const t of fresh) carRefill.add(t.key);
+        for (let i = 0; i < fresh.length; i += 60) pushQueueTopUp(fresh.slice(i, i + 60).map(carSong));
+      }
     };
     void api.last().then((r) => {
       if (!committed && r?.items?.length) local.onQueueCommit?.(r.items.map(x => x.track));
@@ -190,7 +199,7 @@ async function startService(n: FullBridge): Promise<void> {
     // topped up here, as the phone page does when it is open.
     const listening = new ServiceListening({
       findTrack: async (key) => (await api.last().catch(() => null))?.items.find((it) => it.track.key === key)?.track ?? null,
-      feedback: (kind, t, extra) => api.feedback(kind, t, extra),
+      feedback: (kind, t, extra) => api.feedback(kind, t, { ...extra, session: listeningId() }),
       recommend: (o) => api.recommend(o),
       queueRecommend: (o) => api.queueRecommend(o),
       job: (id) => api.job(id),
@@ -259,6 +268,10 @@ async function startService(n: FullBridge): Promise<void> {
         return saved;
       },
       // CAR-SETTINGS-001: with the phone closed, the car's EQ / discovery / mood choice is saved by this engine.
+      panelActions: { clear: async (idle) => {
+        const result = await api.clearQueue(idle);
+        if (result.refill?.job) carRefill = new Set();
+      } },
       carSettings: (change) => { void applyCarSettings(change, { save: api.putSettings, send: engineSend }).catch(() => { /* resent on the next hello */ }); },
       // MOOD-DEFAULT-CAR-001: with the phone closed, the car's "Discover for my mood" runs here, on the same engine.
       discoverMood: async () => {

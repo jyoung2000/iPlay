@@ -706,8 +706,10 @@ class EnginePlayer(
     val have = queue.items.mapTo(HashSet()) { it.song.id }
     val add = songs.filter { have.add(it.id) }.map { Entry(MediaHub.sourced(it)) }
     if (add.isEmpty()) return 0
-    // WP7-APPEND-001: the queue spaces them away from the same artist instead of piling them on the end.
-    queue.insertSpaced(add)
+    // A refill after an idle clear is still unplayed. Keep the first song eligible
+    // as later batches arrive, just as the phone's first library push does.
+    if (queue.items.isEmpty() || queue.staged) queue.stage(queue.items + add)
+    else queue.insertSpaced(add)
     nativeChange()
     // AA-NEXT-DRY-001: a Next press (or a song's end) that found nothing is answered by the first new song.
     if (answerOwed()) return add.size

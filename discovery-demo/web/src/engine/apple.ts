@@ -6,6 +6,7 @@
  */
 import type { CancelToken, Http, Meter } from './net';
 import { makeTrack, release, type Track } from './track';
+import { genreTags } from './genres';
 import { cached } from './deezer';
 import type { Store } from './store';
 
@@ -36,6 +37,7 @@ export function parseItunes(resp: Json): Track[] {
         rel: release(typeof r['releaseDate'] === 'string' ? r['releaseDate'].slice(0, 10) : null, 'release', 'apple'),
         preview: typeof r['previewUrl'] === 'string' && r['previewUrl'] ? String(r['previewUrl']) : null,
         explicit: r['trackExplicitness'] === 'explicit' ? true : r['trackExplicitness'] === 'notExplicit' ? false : null,
+        tags: genreTags(r['primaryGenreName'], 'Apple Music genre', 'track', 0.7),
         extra: { genre: r['primaryGenreName'] ?? null },
       }),
     );

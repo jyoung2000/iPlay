@@ -73,3 +73,10 @@ export function insertAfter(items: RecItem[], row: RecItem, afterKey: string | n
   const out = [...rest.slice(0, i + 1), row, ...rest.slice(i + 1)];
   return out.map((x, n) => ({ ...x, rank: n + 1 }));
 }
+
+/** A picked song can also be a seed. Keep just one row and leave the other seeds in order. */
+export function pickedCount(items: RecItem[]): number {
+  let count = 0;
+  while (items[count]?.pickedFirst) count++;
+  return count;
+}

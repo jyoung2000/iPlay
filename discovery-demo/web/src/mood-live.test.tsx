@@ -10,6 +10,8 @@ vi.mock('./api', async (orig) => {
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn().mockResolvedValue({ state: {}, taste: null }), feedback: vi.fn().mockResolvedValue({ recorded: true }),
     last: vi.fn(), playlists: vi.fn().mockResolvedValue({ lists: [] }), impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    openFill: vi.fn().mockResolvedValue({ job: null }), saved: vi.fn().mockResolvedValue({ items: [] }),
+    moodManual: vi.fn().mockResolvedValue({ mode: 'auto', following: true, genres: [], leading: [], confidence: 0 }),
     rerank: vi.fn(), mood: vi.fn(), health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   }};
 });
@@ -29,6 +31,18 @@ beforeEach(() => {
 });
 
 describe('the listening mood leaves the now playing queue in place', () => {
+  it('checks Discover on entry and return, and updates the mood panel without waiting for a tap', async () => {
+    render(<App />);
+    await screen.findByText('Jazz song');
+    await waitFor(() => expect(api.openFill).toHaveBeenCalledTimes(1));
+    await screen.findByText(/Your mood is guiding Discover/, {}, { timeout: 3000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    await screen.findByRole('searchbox', { name: /Search playlists/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
+    await waitFor(() => expect(api.openFill).toHaveBeenCalledTimes(2));
+    expect(titles()).toEqual(['Rap song', 'Jazz song', 'Electronic song']);
+  });
+
   it('starring a song updates mood without moving existing rows', async () => {
     render(<App />);
     await screen.findByText('Jazz song');

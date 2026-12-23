@@ -155,10 +155,10 @@ object NativeStateCodec {
   }
 
   /** SESSION-PLAYED-001: audio stopped longer than this ends the session (the page's SESSION-RESET-001 window). */
-  const val IDLE_LIMIT_MS = 4 * 60_000L
+  const val IDLE_LIMIT_MS = 60 * 60_000L
 
-  /** True when audio stopped more than [IDLE_LIMIT_MS] before [nowMs]. Exactly the limit is still the same session; unknown stop time is not. */
-  fun isNewSession(savedAtMs: Long, nowMs: Long): Boolean = savedAtMs > 0 && nowMs - savedAtMs > IDLE_LIMIT_MS
+  /** The hour boundary belongs to the next session. Unknown timestamps cannot expire a queue. */
+  fun isNewSession(savedAtMs: Long, nowMs: Long): Boolean = savedAtMs > 0 && nowMs - savedAtMs >= IDLE_LIMIT_MS
 
   /**
    * The stop time a save records: when audio stopped if it is stopped, else now (a save while playing is

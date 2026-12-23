@@ -9,9 +9,10 @@
  * A play qualifies when it actually completed or replayed, or a v2 `partial` row says at least half was heard.
  * A like or save alone does not prove the song was played. A song whose last word that session was a skip
  * is left out — a skip is the listener steering AWAY. Sessions are the rows' own `session` ids when the app
- * recorded them (v2), else plays clustered by SESSION-RESET-001's four-minute gap.
+ * recorded them (v2), else plays clustered by the listening session timeout.
  */
 import type { Dict } from './shape';
+import { IDLE_LIMIT_MS } from './session';
 
 export interface PlayRow {
   key: string;
@@ -22,8 +23,8 @@ export interface PlayRow {
   session?: string | null;
 }
 
-/** SESSION-RESET-001's window: plays more than this far apart belong to different sittings. */
-const SESSION_GAP_S = 4 * 60;
+/** A gap of at least this long separates plays with no recorded session id. */
+const SESSION_GAP_S = IDLE_LIMIT_MS / 1000;
 /** How many of last session's plays lead the next open fill. */
 export const LAST_SESSION_SEEDS_MAX = 5;
 
@@ -40,14 +41,14 @@ const PLAYLIKE = new Set([...QUALIFYING, 'partial', 'skip']);
 export function lastSessionSeeds(rows: readonly PlayRow[], max = LAST_SESSION_SEEDS_MAX): Dict[] {
   const plays = rows.filter((r) => PLAYLIKE.has(r.kind) && r.key).sort((a, b) => b.ts - a.ts);
   if (!plays.length) return [];
-  // The newest play anchors the session: same recorded id when there is one, else the four-minute chain.
+  // The newest play anchors the session: same recorded id when there is one, else the one-hour window.
   const anchor = plays[0]!;
   const session: PlayRow[] = [anchor];
   for (let i = 1; i < plays.length; i++) {
     const r = plays[i]!;
     const prev = session[session.length - 1]!;
     const sameById = anchor.session != null && r.session != null ? r.session === anchor.session : null;
-    const sameByGap = prev.ts - r.ts <= SESSION_GAP_S;
+    const sameByGap = prev.ts - r.ts < SESSION_GAP_S;
     if (sameById === true || (sameById === null && sameByGap)) session.push(r);
     else if (sameById === false) continue; // another session's row between this one's (ids interleave safely)
     else break; // gap too wide: everything older is an earlier sitting

@@ -490,6 +490,8 @@ class MainActivity : Activity() {
     @JavascriptInterface fun updateInfo(): String = JSONObject().put("version", BuildConfig.VERSION_NAME)
       .put("code", BuildConfig.VERSION_CODE).put("kind", if (AppUpdate.arm) "arm64" else "universal").toString()
     @JavascriptInterface fun updateState(): String = AppUpdate.state
+    @JavascriptInterface fun musicPaused(): Boolean = MusicPause.shared.updating
+    @JavascriptInterface fun sessionDue(): Boolean = ListeningIdle.pending()
     @JavascriptInterface fun downloadUpdate(data: String): Boolean =
       web === view && AppUpdate.start(applicationContext, data)
     @JavascriptInterface fun installUpdate() {
@@ -914,8 +916,14 @@ class MainActivity : Activity() {
     if (!pageNeeded()) web?.onPause()
     super.onPause()
   }
+  override fun onUserInteraction() {
+    super.onUserInteraction()
+    ListeningIdle.interaction()
+  }
+
   override fun onResume() {
     super.onResume()
+    ListeningIdle.resumed()
     activityPaused = false
     MusicWork.resume(this)
     EngineHub.visibilityChanged()

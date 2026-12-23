@@ -19,7 +19,7 @@ class StartPausedTest {
 
   @Test fun aListeningSessionAlreadyUnderWayCarriesOn() {
     assertFalse("audio stopped a moment ago: the resumed play carries the session on", StartPaused.holdPlay(true, now - 10_000, now))
-    assertFalse("exactly the session window is still the same session (SESSION-RESET-001)", StartPaused.holdPlay(true, now - window, now))
+    assertFalse("just before an hour keeps the session", StartPaused.holdPlay(true, now - window + 1, now))
   }
 
   @Test fun justBeyondTheWindowIsAColdStart() {

@@ -264,8 +264,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             <span>Discover while listening</span>
           </label>
           <p className="note" id="discovery-listening-help">
-            Look for more songs once you finish one from your now playing queue and 3 or fewer unplayed ones are
-            left. Pausing, seeking, skipping or replaying never starts a search on its own.
+            Check for new songs when you open Discover and every five minutes during playback. A full queue gets
+            up to 10 songs on opening. When you skip or finish one from your now playing queue with 5 or fewer
+            unplayed songs left, jPlay also looks for more. Press Stop to pause automatic searches until you start another one.
           </p>
           {/* UNOFFICIAL-SONGS-001 (owner): off by default. On adds publicly available YouTube uploads of
               unreleased songs, remixes and mashups related to the songs the listener likes; each is kept as

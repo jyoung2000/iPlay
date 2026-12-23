@@ -8,9 +8,9 @@ const row = (key: string, kind: string, ts: number, over: Partial<PlayRow> = {})
   ({ key, kind, ts, track: { key, title: key, artists: [key] }, ...over });
 
 describe('last session’s plays steer the next open (LAST-PLAYS-SEED-001)', () => {
-  it('returns the latest sitting’s finished songs, newest first, and stops at the four-minute gap', () => {
+  it('returns the latest sitting’s finished songs, newest first, and stops at the one-hour gap', () => {
     const rows = [
-      row('old|1', 'complete', T - 3600), // an earlier sitting, beyond the gap
+      row('old|1', 'complete', T - 4000), // an earlier sitting, beyond the gap
       row('a|1', 'complete', T - 400),
       row('b|2', 'complete', T - 200),
       row('c|3', 'complete', T),

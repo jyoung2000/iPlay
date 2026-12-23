@@ -179,6 +179,8 @@ class CatalogEngine(private val context: Context) {
     }
 
     @JavascriptInterface fun jobEvents(): Boolean = true
+    @JavascriptInterface fun musicPaused(): Boolean = MusicPause.shared.updating
+    @JavascriptInterface fun sessionDue(): Boolean = ListeningIdle.pending()
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
 
     @JavascriptInterface

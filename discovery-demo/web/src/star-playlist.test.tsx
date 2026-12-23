@@ -25,7 +25,8 @@ for (const surface of ['search', 'queue', 'player'] as const) {
     // HEART-ICON-001 (owner, 2026-11-22): "change the star icon to a heart icon everywhere in the app".
     it('uses a heart, never thumbs-up; liked alone is not saved to a playlist', () => {
       render(view([], true));
-      expect(paths(button())).toContain(GLYPH_PATHS.heart);
+      expect(paths(button())).toContain(GLYPH_PATHS['heart-filled']);
+      expect(button().getAttribute('aria-pressed')).toBe('true');
       expect(paths(button())).not.toContain(GLYPH_PATHS['thumb-up']);
       expect(paths(button())).not.toContain(GLYPH_PATHS.check);
     });

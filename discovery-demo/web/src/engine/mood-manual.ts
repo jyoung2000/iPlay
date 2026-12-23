@@ -197,7 +197,8 @@ export function applyMoodPatch(prev: MoodManual | null, patch: MoodPatch, live: 
       else next = { ...next, locked: true };
     } else if (next) {
       // Unlocking a frozen or blank mood hands it back to listening; chosen genres stay as a starting point from now.
-      next = next.genres.length ? { ...next, locked: false, since: now, frozen: null } : null;
+      // An explicit clear and unlock starts a fresh listening window, even from a frozen mood.
+      next = next.genres.length || patch.blank === true ? { ...next, locked: false, since: now, frozen: null } : null;
     }
   }
   // A blank mood that is not locked is only a fresh start: kept so listening from before it does not count.

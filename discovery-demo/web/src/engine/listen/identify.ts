@@ -4,7 +4,7 @@
  * recording. A named song with no playable match is dropped and counted, never shown as a row that cannot be added.
  */
 import type { Ctx as ProviderCtx } from '../deezer';
-import { matchRecordings } from '../identity';
+import { artistKey, isrcKey, matchRecordings, parseTitle, splitArtists } from '../identity';
 import type { Dict } from '../shape';
 import { cleanTrack } from '../shape';
 import type { AudioHit, LyricHit } from './providers';
@@ -36,15 +36,25 @@ async function playable(hit: { title: string; artist: string; isrc?: string | nu
     ORDER.map((name) => (searchers[name] ? searchers[name]!.search(q, 6, c).catch(() => [] as Dict[]) : Promise.resolve([] as Dict[]))),
   );
   const want = { title: hit.title, artists: [hit.artist], isrc: hit.isrc ?? null };
-  let uncertain: Dict | null = null;
-  for (const list of lists) {
-    for (const t of list) {
-      const v = matchRecordings(want as never, t as never).verdict;
-      if (v === 'same') return t;
-      if (v === 'uncertain' && !uncertain) uncertain = t;
-    }
+  const title = parseTitle(hit.title).core;
+  const lead = splitArtists(hit.artist)[0];
+  let best: Dict | null = null;
+  let bestScore = -1;
+  for (const t of lists.flat()) {
+    if (!t.key || !t.title) continue;
+    const v = matchRecordings(want, t).verdict;
+    if (v === 'different') continue;
+    const exact = title === parseTitle(t.title, t.version).core;
+    const primary = t.artists?.[0] ?? t.artist ?? '';
+    const artist = artistKey(primary) === artistKey(hit.artist) || (lead && splitArtists(primary)[0] === lead);
+    if (v === 'same' && !exact && !artist) continue;
+    // A catalogue row listed under a guest alone is not the recording we heard.
+    if (v !== 'same' && !artist && !splitArtists(t.artists ?? primary).includes(lead ?? '')) continue;
+    const score = (v === 'same' ? 16 : 0) + (exact ? 8 : 0) + (artist ? 4 : 0)
+      + (hit.isrc && t.isrc && isrcKey(hit.isrc) !== isrcKey(t.isrc) ? 0 : 2) + (t.preview ? 1 : 0);
+    if (score > bestScore) { best = t; bestScore = score; }
   }
-  return uncertain;
+  return best;
 }
 
 export async function resolveHits(

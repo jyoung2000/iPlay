@@ -27,6 +27,7 @@ function port(asked: string[]) {
       if (u.host !== 'api.deezer.com') return { status: 404, headers: {}, body: encode({}) };
       asked.push(u.pathname + u.search);
       const json = (body: unknown) => ({ status: 200, headers: {}, body: encode(body) });
+      if (u.pathname === '/track/9000') return json({ ...deezerTrack(9000, artists[1]!), title: 'Restored 0' });
       if (u.pathname === '/search/artist') {
         const artist = artists.find((x) => x.name.toLowerCase() === (u.searchParams.get('q') ?? '').toLowerCase());
         return json({ data: artist ? [{ id: artist.id, name: artist.name, nb_fan: artist.fans }] : [] });
@@ -61,6 +62,36 @@ async function finish(api: LocalApi, id: string) {
 }
 
 describe('active-listening discovery (ACTIVE-DISCOVERY-001)', () => {
+  it('automatically discovers on a restored 217-song queue before playback, appending only new matches', async () => {
+    const store = await Store.open(new MemoryBackend());
+    const asked: string[] = [];
+    const api = makeApi(store, asked);
+    const items = Array.from({ length: 217 }, (_, i) => ({
+      track: { id: 'deezer:' + (9000 + i), key: 'restored-' + i, title: 'Restored ' + i, artists: [i ? 'Artist ' + i : 'OsamaSon'],
+        artist: i ? 'Artist ' + i : 'OsamaSon', provider: 'deezer', platform_id: String(9000 + i), duration: 170, tags: [] },
+      playback: { open: [], preview: 'https://cdn.example/' + i + '.mp3', embed: null },
+    }));
+    await store.put('last_result', { phase: 'final', items, count: items.length, asked: items.length });
+    const open = () => api.handle('POST', '/api/recommend', { trigger: 'open', refresh: true });
+    const { job } = (await open()).body as { job: string };
+    expect(job).toBeTruthy();
+    const done = await finish(api, job);
+    expect(done.error).toBeFalsy();
+    expect(asked.some(path => /^\/artist\/7\/(top|radio)/.test(path)), JSON.stringify(asked)).toBe(true);
+    const queue = store.get<{ items: typeof items }>('last_result')!.items;
+    const keys = queue.map(row => row.track.key);
+    expect(keys.slice(0, items.length)).toEqual(items.map(row => row.track.key));
+    expect(queue[0]?.playback.preview).toBe(items[0]!.playback.preview);
+    expect(keys.length).toBeGreaterThan(217);
+    expect(keys.length).toBeLessThanOrEqual(227);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(store.seeds()).toEqual([]);
+    expect(done).toMatchObject({ found: { added: keys.length - 217, target: 10, pass: 1 } });
+    expect((await open()).body).toMatchObject({ job: null, skip: 'cooldown' });
+    expect((await api.handle('POST', '/api/recommend/active', { current_key: keys[0] })).body)
+      .toMatchObject({ job: null, skip: 'cooldown' });
+  }, 30_000);
+
   it('uses the playing Discover song plus saved artist/taste inputs, and enforces its five-minute cooldown', { timeout: 120_000 }, async () => {
     const store = await Store.open(new MemoryBackend());
     const asked: string[] = [];

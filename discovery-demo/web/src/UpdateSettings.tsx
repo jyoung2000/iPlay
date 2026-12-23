@@ -106,7 +106,7 @@ export function UpdateSettings() {
         <span className="note">Installed {app.version}</span>
       </div>
       <p className="note" role="status">{status.message || message ||
-        (busy ? 'Downloading ' + status.version + ' (' + status.percent + '%)' :
+        (busy ? 'Downloading ' + status.version + ' (' + status.percent + '%). Discovery and music downloads are paused.' :
           ready ? 'Verified ' + status.version + '. Android will ask you to confirm installation.' :
           'Check GitHub for new releases, including prereleases.')}</p>
       {ready ? (

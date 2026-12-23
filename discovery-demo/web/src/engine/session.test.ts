@@ -29,20 +29,20 @@ function memoryStorage(): Storage {
 }
 
 describe('idle limit', () => {
-  it('is exactly four minutes', () => {
-    expect(IDLE_LIMIT_MS).toBe(4 * MIN);
+  it('is exactly one hour', () => {
+    expect(IDLE_LIMIT_MS).toBe(60 * MIN);
   });
 
-  it('a stop just under four minutes keeps the session', () => {
-    expect(isNewSession(0, 4 * MIN - 1)).toBe(false);
+  it('a stop just under one hour keeps the session', () => {
+    expect(isNewSession(0, 60 * MIN - 1)).toBe(false);
   });
 
-  it('exactly four minutes keeps the session', () => {
-    expect(isNewSession(0, 4 * MIN)).toBe(false);
+  it('exactly one hour ends the session', () => {
+    expect(isNewSession(0, 60 * MIN)).toBe(true);
   });
 
-  it('just over four minutes starts a new session', () => {
-    expect(isNewSession(0, 4 * MIN + 1)).toBe(true);
+  it('just over one hour starts a new session', () => {
+    expect(isNewSession(0, 60 * MIN + 1)).toBe(true);
   });
 
   it('with no recorded stop, nothing is a new session (audio was never stopped)', () => {
@@ -81,7 +81,7 @@ describe('stop marker storage', () => {
 
 describe('launch decision', () => {
   it('a stop longer than the limit starts fresh, paused, at zero', () => {
-    expect(sessionOnLaunch(0, 4 * MIN + 1)).toEqual({ fresh: true, paused: true, playheadSec: 0 });
+    expect(sessionOnLaunch(0, 60 * MIN + 1)).toEqual({ fresh: true, paused: true, playheadSec: 0 });
   });
 
   it('a short stop keeps the current session', () => {

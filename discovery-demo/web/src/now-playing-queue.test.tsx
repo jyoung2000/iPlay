@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
+import { addedRow } from './engine/queue-context';
 import { api, type RecResult, type Track } from './api';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,6 +32,34 @@ beforeEach(() => {
 });
 
 describe('Now playing queue shared Windows / Android UI', () => {
+  it('plays a saved quick pick first, before seeds, with one row even after a second tap', async () => {
+    const pick = { ...track, key: 'pick', platform_id: '2', title: 'Road Song' };
+    const other = { ...track, key: 'other', platform_id: '3', title: 'Low Tide' };
+    const previous = { count: 2, asked: 2, phase: 'final', sources: {}, transfer: {}, audio: {}, timings: {},
+      items: [addedRow(other), addedRow(pick)] } as RecResult;
+    vi.mocked(api.last).mockResolvedValue(previous);
+    vi.mocked(api.playlists).mockResolvedValue({ lists: [{ id: 'road', name: 'Road', items: [{ key: pick.key, track: pick }] }] } as never);
+    const add = vi.spyOn(api, 'queueAdd').mockResolvedValue(previous);
+    try {
+      render(<App />);
+      const button = await screen.findByRole('button', { name: /Play Road Song by Test artist first/ });
+      const queue = screen.getByRole('list', { name: 'Now playing queue' });
+      await waitFor(() => expect(queue.textContent).toContain(other.title));
+      for (let i = 1; i <= 2; i++) {
+        fireEvent.click(button);
+        await waitFor(() => expect(add).toHaveBeenCalledTimes(i));
+        expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ pickedFirst: true, track: pick }), null);
+        expect(queue.firstElementChild?.textContent).toContain(pick.title);
+        expect(queue.firstElementChild?.getAttribute('aria-current')).toBe('true');
+        expect(queue.children).toHaveLength(3);
+        expect(queue.children[1]?.textContent).toContain(track.title);
+        expect(queue.lastElementChild?.textContent).toContain(other.title);
+      }
+    } finally {
+      add.mockRestore();
+      vi.mocked(api.playlists).mockResolvedValue({ lists: [] });
+    }
+  });
   it('reuses the skeleton animation with the shared reduced-motion opt-out', () => {
     const css = readFileSync(join(process.cwd(), 'src', 'skeleton.css'), 'utf8');
     expect(css).toMatch(/animation: skel-tune/);

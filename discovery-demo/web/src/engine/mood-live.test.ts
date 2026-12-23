@@ -33,6 +33,26 @@ async function listen(api: LocalApi, t: ReturnType<typeof song>, kind = 'complet
 type Plan = { order: string[]; changed: boolean; fit?: Record<string, number>; confidence: number; leading: string[] };
 
 describe('POST /api/mood answers how well every song fits the mood', () => {
+  it('scores quick picks against the current song without removing its live mood contribution', async () => {
+    const { api } = await open();
+    await api.handle('POST', '/api/mood', { upcoming: [], current: { track: rapNow, heard: 160 } });
+    const request = { scoreOnly: true, upcoming: [], score: [rap1, jazz(1)].map(track => ({ track })) };
+    for (let i = 0; i < 2; i++) {
+      const plan = (await api.handle('POST', '/api/mood', request)).body as Plan;
+      expect(plan.fit?.[rap1.key]).toBeGreaterThan(plan.fit!['jazz-1']!);
+      expect(plan.order).toEqual([]);
+    }
+  });
+  it('uses saved genre evidence when a queue row has empty characteristics and tags', async () => {
+    const { api, store } = await open();
+    await listen(api, rap1); await listen(api, rap2);
+    await store.put('saved_tags', { [rapNow.key]: rapNow.tags });
+    const plan = (await api.handle('POST', '/api/mood', {
+      upcoming: [{ track: { ...rapNow, tags: [] }, characteristics: { genres: [] } }, { track: jazz(1) }],
+    })).body as Plan;
+    expect(plan.fit?.[rapNow.key]).toBeGreaterThan(plan.fit!['jazz-1']!);
+  });
+
   it('scores the movable songs and any others it is asked about, for the shuffle', async () => {
     const { api } = await open();
     await listen(api, rap1); await listen(api, rap2);

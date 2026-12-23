@@ -99,6 +99,13 @@ object MediaHub {
   @Volatile var songs: List<Song> = emptyList(); private set
   @Volatile var playlists: List<Folder> = emptyList(); private set
 
+  /** The car falls back to the last phone snapshot while the new queue is empty. */
+  fun retireIdleQueue() {
+    songs = emptyList()
+    state = State(shuffle = state.shuffle, repeat = state.repeat, once = state.once)
+    notifyListeners()
+  }
+
   /**
    * RESTORE-OFF-MAIN-001 (audit item 10): rises whenever a live push replaces [songs] or [playlists]. A
    * saved library decoded on a worker is committed only while this is unchanged, so a read that finishes
@@ -210,6 +217,12 @@ object MediaHub {
   /** A reply from the service catalogue engine: only search and Identify answers, never playback
    *  state or library, which the phone page and the native engine own. */
   fun applyCatalog(json: JSONObject) {
+    json.optJSONObject("carPanel")?.let { reply ->
+      acceptPanel(reply)
+      if (reply.optBoolean("cleared") || reply.optBoolean("changed")) {
+        command(JSONObject().put("type", "carPanelChanged").put("cleared", reply.optBoolean("cleared")).put("fresh", reply.optBoolean("fresh")))
+      }
+    }
     json.optJSONObject("search")?.let { acceptCatalogReply(it) }
     json.optJSONObject("identify")?.let { acceptIdentifyReply(it) }
     json.optJSONObject("similar")?.let { acceptSimilarReply(it) }
@@ -252,6 +265,7 @@ object MediaHub {
     }
     // NATIVE-COLD-STATE-001: the original Tracks of the library's songs, for the service engine's bootstrap.
     json.optJSONArray("rememberTracks")?.let { runCatching { NativeLibraryState.rememberTracks(it) } }
+    json.optJSONObject("carPanel")?.let(::acceptPanel)
     json.optJSONObject("search")?.let { acceptCatalogReply(it) }
     json.optJSONObject("identify")?.let { acceptIdentifyReply(it) }
     json.optJSONObject("similar")?.let { acceptSimilarReply(it) }
@@ -407,8 +421,12 @@ object MediaHub {
       ?: radioSong?.takeIf { it.id == id }
     )?.let(::sourced)
 
-  fun playlist(id: String): Folder? =
-    if (id == PHONE_LIST) Folder(PHONE_LIST, "On this phone", phoneSongs()) else playlists.firstOrNull { it.id == id }
+  @Volatile private var recentHistory = Folder(CarPanel.LIST, "History", emptyList())
+  fun playlist(id: String): Folder? = when (id) {
+    PHONE_LIST -> Folder(PHONE_LIST, "On this phone", phoneSongs())
+    CarPanel.LIST -> recentHistory
+    else -> playlists.firstOrNull { it.id == id }
+  }
 
   /**
    * CAR-LOCAL-001: every song whose complete recording is held on the phone (the page sends a song's
@@ -711,6 +729,30 @@ object MediaHub {
       synchronized(catalogLock) { pendingMoodDiscover.remove(requestId) }?.setException(IllegalStateException(why ?: "Open jPlay on your phone to discover for your mood"))
     }
     return future
+  }
+
+  private val panelRequests = mutableMapOf<String, SettableFuture<JSONObject>>()
+  fun carPanel(action: String): ListenableFuture<JSONObject> {
+    val id = UUID.randomUUID().toString()
+    val future = SettableFuture.create<JSONObject>()
+    synchronized(catalogLock) { panelRequests[id] = future }
+    fun fail() {
+      synchronized(catalogLock) { reroutable.remove(id); panelRequests.remove(id) }
+        ?.setException(IllegalStateException("Car controls unavailable"))
+    }
+    main.postDelayed({ fail() }, ANSWER_WAIT_MS + 10000L)
+    sendWhenAnswerable(id, JSONObject().put("type", "carPanel").put("requestId", id).put("action", action), ANSWER_WAIT_MS) { fail() }
+    return future
+  }
+
+  private fun acceptPanel(reply: JSONObject) {
+    val id = reply.optString("requestId")
+    val future = synchronized(catalogLock) { reroutable.remove(id); panelRequests.remove(id) } ?: return
+    if (reply.has("error")) { future.setException(IllegalStateException("Car request failed")); return }
+    reply.optJSONArray("songs")?.let {
+      recentHistory = Folder(CarPanel.LIST, "History", parseSongs(it).distinctBy { song -> song.id }.take(500))
+    }
+    future.set(reply)
   }
 
   private fun acceptMoodDiscoverReply(reply: JSONObject) {

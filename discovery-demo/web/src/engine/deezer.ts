@@ -74,7 +74,7 @@ export class Deezer {
     const contributors: string[] = (x.contributors || []).map((c: Json) => c.name).filter(Boolean);
     const artists = (contributors.length ? contributors : [x.artist?.name ?? '']).filter((a: string) => a);
     const rel = release(x.release_date || alb.release_date, 'release', 'Deezer');
-    const tags = ((alb.genres?.data as Json[]) ?? []).map((g) => G.makeTag(g.name ?? '', 'Deezer album genre', 'album', 0.8));
+    const tags = ((alb.genres?.data as Json[]) ?? []).flatMap((g) => G.genreTags(g.name, 'Deezer album genre', 'album', 0.8));
     return makeTrack({
       provider: 'deezer',
       platformId: String(x.id),
@@ -151,7 +151,7 @@ export class Deezer {
   async withGenres(t: Track, c: Ctx = {}): Promise<Track> {
     if (t.tags.length || !t['album_id']) return t;
     const alb = await this.album(String(t['album_id']), c);
-    const tags = ((alb.genres?.data as Json[]) ?? []).map((g) => G.makeTag(g.name ?? '', 'Deezer album genre', 'album', 0.8)).filter((x): x is G.Tag => !!x);
+    const tags = ((alb.genres?.data as Json[]) ?? []).flatMap((g) => G.genreTags(g.name, 'Deezer album genre', 'album', 0.8));
     const out: Track = { ...t, tags };
     if (!out.release) out.release = release(alb.release_date, 'release', 'Deezer');
     return out;

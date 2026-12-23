@@ -1,9 +1,10 @@
+import { playlistSearch } from './engine/playlist-search';
 import { usePageBack } from './navigation';
 import { SongCard } from './card-cache-context';
 import { radioTagBubbles, songTagBubbles } from './engine/display-tags';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { QueueTop } from './QueueTop';
 
@@ -64,17 +65,28 @@ interface Props {
 }
 
 const ALL = 'all';
+const SAVED_NAME_KEY = 'jplay.saved-name.v1';
+const DEFAULT_NAME = 'All saved';
 
 /**
  * PLAYLISTS-001. Saved songs, plus the lists the listener makes out of them.
  *
- * "All saved" is every liked song and cannot be renamed or deleted; the named lists are theirs.
+ * The built-in collection can be renamed without changing which songs it contains.
  * There is deliberately no per-song "Add" button here: a single saved song is not a starting song,
  * and the owner asked for that control to go. A whole list can become the now playing queue instead,
  * and then every song in it is a starting song (PLAYLIST-QUEUE-001).
  */
 export function SavedView({ initialList, saved, lists, onLists, onPreview, onPlayAll, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
+  const [query, setQuery] = useState('');
+  const [managing, setManaging] = useState<'options' | 'delete' | null>(null);
+  const [allRemoved, setAllRemoved] = useState(() => {
+    try { return localStorage.getItem(SAVED_NAME_KEY) === ''; } catch { return false; }
+  });
   const [view, setView] = useState<string>(initialList ?? ALL);
+  const [savedName, setSavedName] = useState(() => {
+    try { return localStorage.getItem(SAVED_NAME_KEY)?.trim().slice(0, PLAYLIST_NAME_MAX) || DEFAULT_NAME; }
+    catch { return DEFAULT_NAME; }
+  });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -84,13 +96,47 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
   const scroller = useRef<HTMLDivElement | null>(null);
   /** A chip pressed at the edge of a sideways row is brought fully into view, so the open list or
    *  album is never half off the card (ALBUM-SAVE-001; the lists row had the same flaw). */
+  const press = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const cancelPress = () => {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
+  };
+  useEffect(() => cancelPress, []);
+  const manage = (id: string) => {
+    cancelPress();
+    if (busy) return;
+    setView(id);
+    setRenaming(false);
+    setCreating(false);
+    setError(null);
+    setManaging('options');
+  };
+  const chipActions = (id: string) => ({
+    title: 'Hold or right-click for playlist options',
+    onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); manage(id); },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); manage(id); }
+    },
+    onPointerDown: (e: React.PointerEvent) => {
+      cancelPress();
+      if (e.button !== 0) return;
+      press.current = { x: e.clientX, y: e.clientY, timer: window.setTimeout(() => manage(id), 500) };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const p = press.current;
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) cancelPress();
+    },
+    onPointerLeave: cancelPress, onPointerCancel: cancelPress, onPointerUp: cancelPress,
+  });
   const open = (id: string, chip: HTMLElement) => {
+    if (view !== id) setManaging(null);
     setView(id);
     const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     chip.scrollIntoView?.({ inline: 'nearest', block: 'nearest', behavior: still ? 'auto' : 'smooth' });
   };
   usePageBack(() => {
-    if (menuFor) setMenuFor(null);
+    if (managing) setManaging(null);
+    else if (menuFor) setMenuFor(null);
     else if (renaming) setRenaming(false);
     else if (creating) setCreating(false);
     else if (view !== ALL) setView(ALL);
@@ -102,8 +148,11 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
 
   const current = lists.find((l) => l.id === view) ?? null;
   // ALBUM-SAVE-001: saved albums have their own row; the listener's own lists keep theirs.
-  const ownLists = lists.filter((l) => !l.album);
-  const albums = lists.filter((l) => l.album);
+  const search = useMemo(() => playlistSearch(lists, saved ?? [], savedName), [lists, saved, savedName]);
+  const matches = search(query);
+  const showAll = !allRemoved && matches(ALL);
+  const ownLists = lists.filter((l) => !l.album && matches(l.id));
+  const albums = lists.filter((l) => l.album && matches(l.id));
   const albumOf = current?.album ?? null;
   const pendingOf = (l: PlaylistSummary) => Number((l as PlaylistSummary & { genre_pending?: number }).genre_pending ?? 0);
   const looking = current ? pendingOf(current) : 0;
@@ -122,10 +171,11 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
     };
   }, [anyPending, onLists]);
   useEffect(() => { onVisibleList?.(view); }, [view, onVisibleList]);
+  useEffect(() => { setRenaming(false); setCreating(false); setName(''); }, [view]);
 
   // A list deleted elsewhere must not leave the page showing an empty mystery.
   useEffect(() => {
-    if (view !== ALL && !lists.some((l) => l.id === view)) setView(ALL);
+    if (view !== ALL && !lists.some((l) => l.id === view)) { setManaging(null); setView(ALL); }
   }, [lists, view]);
 
   const run = async (fn: () => Promise<{ lists: PlaylistSummary[] }>) => {
@@ -161,16 +211,42 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
 
   const rename = async () => {
     const clean = name.trim();
-    if (!current || !clean) return;
+    if (!clean || busy) return;
+    setQuery('');
+    if (view === ALL) {
+      try { localStorage.setItem(SAVED_NAME_KEY, clean); }
+      catch { setError('Could not save the playlist name on this device.'); return; }
+      setSavedName(clean);
+      setName('');
+      setRenaming(false);
+      setError(null);
+      return;
+    }
+    if (!current) return;
     if (await run(() => api.playlistEdit('rename', { id: current.id, name: clean }))) {
       setName('');
       setRenaming(false);
     }
   };
 
+  const setCollectionVisible = (visible: boolean) => {
+    try {
+      if (visible) localStorage.removeItem(SAVED_NAME_KEY);
+      else localStorage.setItem(SAVED_NAME_KEY, '');
+    } catch { setError('Could not update this playlist.'); return; }
+    setAllRemoved(!visible);
+    setSavedName(DEFAULT_NAME);
+    setManaging(null);
+    setView(visible ? ALL : lists.find(l => !l.album)?.id ?? ALL);
+    setQuery('');
+  };
   const remove = async () => {
+    if (!albumOf && managing !== 'delete') { setManaging('delete'); return; }
+    if (view === ALL) { setCollectionVisible(false); return; }
     if (!current) return;
-    if (await run(() => api.playlistEdit('delete', { id: current.id }))) setView(ALL);
+    if (await run(() => api.playlistEdit('delete', { id: current.id }))) {
+      setManaging(null); setQuery(''); setView(ALL);
+    }
   };
 
   // What the chosen view shows. A list holds keys, so its songs come from the saved rows where
@@ -199,22 +275,28 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         <h2 id="saved-h">Saved</h2>
       </div>
 
+      <input className="field lists__search" type="search" value={query}
+        aria-label="Search playlists by name, genre or subgenre" placeholder="Playlist name, genre or subgenre"
+        onChange={e => { setQuery(e.target.value); setManaging(null); setRenaming(false); setCreating(false); }} />
+      {query.trim() && !showAll && !ownLists.length && !albums.length && <p role="status" className="note">No matching playlists.</p>}
       <div className="lists" role="group" aria-label="Your saved lists">
         {/* One row on a phone, swiped sideways for the lists that do not fit. The create field is
             deliberately outside the scroller: a text input inside it would be unusable. */}
         <div className="lists__scroll" ref={scroller}>
-          <button
+          {showAll && <button
+            {...chipActions(ALL)}
             className={classNames('lists__tab', view === ALL && 'is-on')}
             type="button"
             aria-pressed={view === ALL}
-            onClick={() => setView(ALL)}
+            onClick={e => open(ALL, e.currentTarget)}
           >
-            <Glyph name="heart" size={13} /> All saved
+            <Glyph name={view === ALL ? 'heart-filled' : 'heart'} size={13} /> {savedName}
             <span className="lists__count">{saved?.length ?? 0}</span>
-          </button>
+          </button>}
           {ownLists.map((l) => (
             <button
               key={l.id}
+              {...chipActions(l.id)}
               className={classNames('lists__tab', view === l.id && 'is-on')}
               type="button"
               aria-pressed={view === l.id}
@@ -226,14 +308,28 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
               <ListStripBar tracks={l.items.map((i) => i.track)} />
             </button>
           ))}
-          {!creating && (
-            <button className="lists__add" type="button" onClick={() => { setCreating(true); setName(''); setError(null); }}>
+          {!creating && !query.trim() && !managing && (
+            <button className="lists__add" type="button" onClick={() => { setRenaming(false); setCreating(true); setName(''); setError(null); }}>
               <Glyph name="add" size={13} /> New list
             </button>
           )}
         </div>
       </div>
 
+      {allRemoved && !query && <button type="button" className="linkbtn" onClick={() => setCollectionVisible(true)}>Restore All saved</button>}
+      {managing && !albumOf && (
+        <div className="lists__bar" role="group" aria-label="Playlist options" onKeyDown={e => { if (e.key === 'Escape') setManaging(null); }}>
+          {managing === 'delete' ? <>
+            <span>Delete “{current?.name ?? savedName}”? {current ? 'Your songs and other playlists will stay.' : 'This removes the playlist from Saved. Your likes stay and you can restore All saved.'}</span>
+            <button type="button" className="linkbtn linkbtn--bad" disabled={busy} onClick={() => void remove()}>Confirm delete</button>
+          </> : <>
+            <strong>{current?.name ?? savedName}</strong>
+            <button type="button" className="linkbtn" onClick={() => { setManaging(null); setName(current?.name ?? savedName); setRenaming(true); }}>Rename</button>
+            <button type="button" className="linkbtn linkbtn--bad" onClick={() => setManaging('delete')}>Delete playlist</button>
+          </>}
+          <button type="button" className="linkbtn" autoFocus disabled={busy} onClick={() => setManaging(null)}>Cancel</button>
+        </div>
+      )}
       {albums.length > 0 && (
         <div className="lists lists--albums" role="group" aria-label="Your saved albums">
           <h3 className="lists__h">Albums</h3>
@@ -260,17 +356,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
-      {playable.length > 0 && (
-        <div className="queue__actions">
-          <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
-            label={albumOf ? 'Play album' : current ? 'Play ' + current.name : 'Play all saved songs'}
-            onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
-            <Glyph name="play" size={14} />
-          </ListPlayButton>
-          <ListDownloadButton tracks={playable} label={current?.name ?? 'all saved songs'} />
-        </div>
-      )}
-
+      {error && <p className="banner banner--bad" role="alert">{error}</p>}
       {creating && (
         <div className="lists__create">
           <label className="vh" htmlFor={newId}>
@@ -306,10 +392,16 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
-      {error && (
-        <p className="banner banner--bad" role="alert">
-          {error}
-        </p>
+      {matches(view) && (view !== ALL || !allRemoved) && <>
+      {playable.length > 0 && (
+        <div className="queue__actions">
+          <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+            label={albumOf ? 'Play album' : current ? 'Play ' + current.name : savedName === DEFAULT_NAME ? 'Play all saved songs' : 'Play ' + savedName}
+            onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
+            <Glyph name="play" size={14} />
+          </ListPlayButton>
+          <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />
+        </div>
       )}
 
       {current && albumOf && (
@@ -338,12 +430,17 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
-      {current && !albumOf && (
+      {view === ALL && !renaming && !creating && !managing && (
+        <div className="lists__manage">
+          <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(savedName); setError(null); }}>Rename</button>
+        </div>
+      )}
+      {!managing && !albumOf && (current || (view === ALL && renaming)) && (
         <div className={classNames('lists__bar', !renaming && isPhone() && 'lists__bar--head')}>
-          {renaming ? (
+          {renaming || !current ? (
             <>
               <label className="vh" htmlFor={renameId}>
-                Rename {current.name}
+                Rename {current?.name ?? savedName}
               </label>
               <input
                 id={renameId}
@@ -415,7 +512,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         <ListStripBar tracks={current.items.map((i) => i.track)} header pending={looking} />
       )}
 
-      {current && !albumOf && !renaming && isPhone() && (
+      {!managing && current && !albumOf && !renaming && isPhone() && (
         <div className="lists__manage">
           <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
             Rename
@@ -477,7 +574,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                   title="Save to lists"
                   onClick={() => setMenuFor(menuFor === track.key ? null : track.key)}
                 >
-                  <SongStar saved={inPlaylist(track.key, lists)} />
+                  <SongStar on={menuFor === track.key} saved={inPlaylist(track.key, lists)} />
                 </button>
                 {/* A saved album keeps the album's songs (ALBUM-SAVE-001); it is removed whole. */}
                 {!albumOf && <button
@@ -511,6 +608,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </ul>
         </>
       )}
+      </>}
     </section>
   );
 }

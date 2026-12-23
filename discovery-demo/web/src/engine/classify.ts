@@ -78,7 +78,7 @@ export function familyOfGenre(name: string): string | null {
   return null;
 }
 
-function evidence(t: Tag): number {
+export function genreEvidence(t: Tag): number {
   const scope = t.scope === 'artist' ? 0.55 : t.scope === 'album' ? 0.8 : 1;
   return (t.inferred ? 0.1 : 1) * scope * (Number.isFinite(t.confidence) ? t.confidence : 0);
 }
@@ -87,7 +87,7 @@ function evidence(t: Tag): number {
  * Establish the family from the strongest evidence, then refine it only within that family.
  */
 export function classify(tags: Tag[] | null | undefined, bpm: number | null | undefined): Classification | null {
-  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => evidence(b) - evidence(a));
+  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => genreEvidence(b) - genreEvidence(a));
   const b = typeof bpm === 'number' && bpm > 30 && bpm < 300 ? bpm : null;
   let familySlug: string | null = null;
   let sub: SubDef | undefined;
@@ -134,7 +134,7 @@ export function classify(tags: Tag[] | null | undefined, bpm: number | null | un
  * from tempo, and a family already named by one of its own subgenres is not repeated.
  */
 export function classifyAll(tags: Tag[] | null | undefined, bpm: number | null | undefined): Classification[] {
-  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => evidence(b) - evidence(a));
+  const tg = (Array.isArray(tags) ? tags : []).filter((t) => t && typeof t.name === 'string').sort((a,b) => genreEvidence(b) - genreEvidence(a));
   const out: Classification[] = [];
   const seen = new Set<string>();
   const familiesWithSub = new Set<string>();

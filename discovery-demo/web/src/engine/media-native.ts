@@ -115,6 +115,8 @@ export interface MediaHandlers {
   /** VOLUME-BOOST-001: the car's Volume button set the engine to `value` (0..2); the slider follows. */
   volume?: (value: number) => void;
   /** CAR-SETTINGS-001: the car's EQ preset / discovery level / mood choice, to save as the phone's own settings. */
+  panelActions?: import('./car-panel').PanelActions;
+  panelChanged?: (cleared: boolean, fresh: boolean) => void;
   carSettings?: (change: CarSettingsChange) => void;
   /** CAR-ACTIONS-001: Star or Dislike pressed in the car (or queued while the app was closed). */
   /** CAR-RADIO-CONTROLS-001: `track` is the radio song's own Track when the car starred a song on air. */
@@ -266,6 +268,7 @@ export function pushServicePlaylists(playlists: NativeFolder[]): void {
 }
 
 function send(payload: { state: NativeState; library?: { songs: NativeSong[]; playlists?: NativeFolder[] }; search?: { requestId: string; query: string; songs: NativeSong[]; albums?: NativeAlbum[]; play?: string; error?: string }; identify?: { requestId: string; songs: NativeSong[]; error?: string };
+  carPanel?: { requestId: string; error?: string; songs?: NativeSong[] };
   similar?: { requestId: string; id: string; added: number; minimum?: number; reason?: string; songs: NativeSong[]; error?: string };
   /** MOOD-DEFAULT-CAR-001: the answer to the car's "Discover for my mood". */
   moodDiscover?: { requestId: string; added: number; leading: string[]; reason?: string; songs: NativeSong[]; error?: string };
@@ -394,7 +397,7 @@ export function samplesFromPcm16(b64: string): Float32Array {
 export function installMediaCommands(): void {
   if (typeof window === 'undefined') return;
   (window as unknown as { __awMediaCmd?: (json: string) => void }).__awMediaCmd = (json: string) => {
-    let cmd: { type?: string; press?: unknown; requestId?: string; positionMs?: number; index?: number; id?: string; query?: string; on?: boolean; mode?: number | string; album?: boolean; kind?: string; pcm?: string; list?: string; track?: unknown; current?: unknown; upcoming?: unknown; signal?: unknown; value?: unknown; artist?: unknown };
+    let cmd: { type?: string; action?: string; press?: unknown; requestId?: string; positionMs?: number; index?: number; id?: string; query?: string; on?: boolean; mode?: number | string; album?: boolean; kind?: string; pcm?: string; list?: string; track?: unknown; current?: unknown; upcoming?: unknown; signal?: unknown; value?: unknown; artist?: unknown };
     try {
       cmd = JSON.parse(json);
     } catch {
@@ -495,6 +498,17 @@ export function installMediaCommands(): void {
       case 'reshuffle': handlers.shuffle?.(true, true); break;
       case 'repeat': handlers.repeat?.(Number(cmd.mode) || 0); break;
       case 'volume': { const v = Number(cmd.value); if (Number.isFinite(v) && v >= 0 && v <= 2) handlers.volume?.(v); break; }
+      case 'carPanelChanged':
+        handlers.panelChanged?.((cmd as { cleared?: boolean }).cleared === true, (cmd as { fresh?: boolean }).fresh === true);
+        break;
+      case 'carPanel': {
+        const requestId = String(cmd.requestId ?? '');
+        if (!requestId || requestId.length > 100) break;
+        void import('./car-panel').then(m => m.carPanel(String(cmd.action), handlers.panelActions))
+          .then(reply => send({ state: lastState, carPanel: { requestId, ...reply } }))
+          .catch(() => send({ state: lastState, carPanel: { requestId, error: 'Could not complete this request.' } }));
+        break;
+      }
       case 'carSettings': { const c = carSettingsFrom(cmd as Record<string, unknown>); if (c) handlers.carSettings?.(c); break; }
       case 'feedback':
         if (cmd.id && typeof cmd.kind === 'string' && CAR_FEEDBACK.includes(cmd.kind)) {

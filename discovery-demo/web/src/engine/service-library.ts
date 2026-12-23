@@ -17,11 +17,20 @@ export class ServiceLibrary {
 
   snapshot(): LibrarySnapshot { return this.current; }
 
+  /** A subsequent playlist refresh must not bring back the pre-clear queue. */
+  replaceQueue(tracks: readonly Track[]): void {
+    const held = new Set(this.current.playlists.flatMap(p => p.songs.map(s => s.id)));
+    const byKey = new Map(this.current.tracks.filter(t => held.has(t.key)).map(t => [t.key, t]));
+    for (const t of tracks) byKey.set(t.key, t);
+    this.current = { ...this.current, tracks: [...byKey.values()], songs: tracks.map(t => ({ id: t.key })) };
+    this.d.contexts.replace(this.current);
+  }
+
   /** Serialize reads so a delayed earlier snapshot can never overwrite a later one. */
   refresh(): Promise<void> {
     const run = this.pending.catch(() => undefined).then(async () => {
       const lists = await this.d.read();
-      const tracks = new Map(this.d.initial.tracks.map(t => [t.key, t]));
+      const tracks = new Map(this.current.tracks.map(t => [t.key, t]));
       const folders: NativeFolder[] = lists.map(list => ({
         id: list.id, title: list.name,
         songs: list.items.flatMap(item => {
@@ -34,7 +43,7 @@ export class ServiceLibrary {
         ...(list.album ? { album: true, artist: list.album.artist, artwork: list.album.artwork } : {}),
       }));
       this.current = {
-        songs: this.d.initial.songs,
+        songs: this.current.songs,
         playlists: folders.map(f => ({ id: f.id, songs: f.songs.map(s => ({ id: s.id })) })),
         tracks: [...tracks.values()],
       };

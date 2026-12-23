@@ -10,10 +10,28 @@ vi.mock('./engine/save-json', () => ({ saveJsonFile: vi.fn(async () => true) }))
 beforeEach(() => { liveLog.clear(); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('requests an automatic refresh on open and reports only new songs from a restored queue', async () => {
+  const request = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/recommend') {
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(String(init.body))).toMatchObject({ trigger: 'open', refresh: true });
+      return new Response(JSON.stringify({ job: 'refresh' }));
+    }
+    return new Response(JSON.stringify({ job: 'refresh', done: true, found: { added: 3, target: 10, pass: 1 },
+      result: { items: Array(220).fill({}) }, sources: { provider: { state: 'failed' } } }));
+  });
+  vi.stubGlobal('fetch', request);
+  const { job } = await api.openFill();
+  expect(job).toBe('refresh');
+  await api.job(job!);
+  expect(report().events.map(e => e.slice(25))).toEqual(['discovery started', 'discovery done 3 10 1 1']);
+});
+
 it('records why a discovery did not start without logging request or provider details', async () => {
   const responses = [
     { job: null, skip: 'queue-full' }, { job: null, skip: 'data-paused' },
     { job: null, skip: 'stopped' }, { job: null, active_job: 'PRIVATE' },
+    { job: null, skip: 'cooldown' }, { job: null, skip: 'auto-off' }, { job: null, skip: 'no-seeds' },
     { job: null, skip: 'PRIVATE', reason: 'PRIVATE' },
   ];
   for (const response of responses) {
@@ -22,6 +40,7 @@ it('records why a discovery did not start without logging request or provider de
   }
   expect(report().events.map(e => e.slice(25))).toEqual([
     'discovery queue-full', 'discovery data-paused', 'discovery stopped', 'discovery busy',
+    'discovery cooldown', 'discovery auto-off', 'discovery no-seeds',
   ]);
 });
 

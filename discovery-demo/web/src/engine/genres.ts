@@ -170,6 +170,20 @@ export function makeTag(name: string, source: string, scope: string, confidence:
   return { name: canon, label: name, source, scope, confidence: Math.round(confidence * 100) / 100, inferred: false };
 }
 
+/** Keep known compound labels intact (Hip-Hop/Rap, R&B/Soul). Split only
+ * unknown compound labels, accepting each component through the same catalogue. */
+export function genreTags(raw: unknown, source: string, scope: string, confidence: number): Tag[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const whole = makeTag(raw.trim(), source, scope, confidence);
+  if (whole) return [whole];
+  const tags = new Map<string, Tag>();
+  for (const part of raw.split(/[/,;|·]+/).slice(0, 12)) {
+    const tag = makeTag(part.trim(), source, scope, confidence);
+    if (tag && !tags.has(tag.name)) tags.set(tag.name, tag);
+  }
+  return [...tags.values()];
+}
+
 export function ancestors(g: string): string[] {
   const out: string[] = [];
   while (Object.prototype.hasOwnProperty.call(PARENT, g)) {

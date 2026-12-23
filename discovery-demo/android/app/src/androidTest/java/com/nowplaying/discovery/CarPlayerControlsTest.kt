@@ -164,6 +164,24 @@ class CarPlayerControlsTest {
     else s.position + ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
   }
 
+  @Test fun phonePlaybackAppearsInTheCarSessionAndCanBePausedThere() {
+    MediaHub.setCommandSink(sink)
+    main { seed() }
+    val c = connect()
+    val car = connectCar()
+    val tabs = children(car, main { car.root }).map { it.description.title.toString() }
+    assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), tabs)
+    main {
+      EngineHub.fromPage(JSONObject().put("op", "load").put("song", song(2)).put("play", true).toString())
+    }
+    until("phone selection reported as playing to car") {
+      title(c) == "Control test tone 2" && main { c.playbackState?.state } == PlaybackState.STATE_PLAYING
+    }
+    main { c.transportControls.pause() }
+    until("car paused phone selection") { main { c.playbackState?.state } == PlaybackState.STATE_PAUSED }
+    assertEquals("Control test tone 2", title(c))
+  }
+
   /** The minimised card and the full player both draw from these: length, place, and the three transport keys. */
   @Test fun carShowsTheSongLengthItsPlaceAndPlayPauseWithBothSkips() {
     MediaHub.setCommandSink(sink)

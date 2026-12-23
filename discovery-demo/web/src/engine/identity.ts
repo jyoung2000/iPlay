@@ -8,7 +8,7 @@
 const VERSION_PATTERNS: [string, RegExp][] = [
   ['live', /\blive\b|\bunplugged\b|\bin concert\b/],
   ['acoustic', /\bacoustic\b/],
-  ['remix', /\bremix\b|\brmx\b|\bmix\)|\bedit\b(?! version)|\bflip\b|\bbootleg\b|\brework\b|\bvip\b/],
+  ['remix', /\bremix\b|\brmx\b|\b(?:club|dance|dub|extended|radio|vocal) mix\b|\bedit\b(?! version)|\bflip\b|\bbootleg\b|\brework\b|\bvip\b/],
   ['sped-up', /\bsped[\s-]?up\b|\bspeed[\s-]?up\b|\bnightcore\b/],
   ['slowed', /\bslowed\b|\breverb\b/],
   ['cover', /\bcover\b|\btribute\b/],
@@ -22,7 +22,7 @@ const VERSION_PATTERNS: [string, RegExp][] = [
 // Edition words: shown to the user, but a remaster is the same performance, so they do not block a match.
 const EDITION_PATTERN = /\bremaster(ed)?\b|\b(19|20)\d\d (remaster|version|mix)\b|\bdeluxe\b|\bmono\b|\bstereo\b|\bexplicit\b|\bclean\b/;
 
-const FEAT_PATTERN = /[([]?\s*\b(feat\.?|ft\.?|featuring|with)\s+([^)\]]+)[)\]]?/gi;
+const FEAT_PATTERN = /(?:[([]\s*(with)|[([]?\s*\b(?:feat\.?|ft\.?|featuring))\s+([^)\]]+)[)\]]?/gi;
 const BRACKETS = /[([]([^)\]]*)[)\]]/g;
 const DASH_SUFFIX = /\s[-–—]\s(.+)$/;
 const ARTIST_SPLIT = /\s*(?:,|&|\band\b|\bx\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bvs\.?|\/|;)\s*/i;
@@ -82,6 +82,33 @@ export interface ParsedTitle {
   displayVersion: string | null;
 }
 
+/** Normalize credit typography without collapsing word boundaries or dropping artist names. */
+export function artistKey(name: string): string {
+  return fold(String(name ?? '').replace(/[’'`]/g, '').replace(/\s*-\s*Topic\s*$/i, ''));
+}
+
+/** Named guests from explicit credits, preserving display spelling and group names. */
+export function featuredArtists(title: string): string[] {
+  return matchAll(FEAT_PATTERN, title).flatMap(m => (m[2] ?? '').split(/\s*(?:,|;|\s+[x&]\s+)\s*/i))
+    .map(name => name.trim()).filter(Boolean);
+}
+
+export function isrcKey(value?: string | null): string {
+  return String(value ?? '').replace(/[\s-]/g, '').toUpperCase();
+}
+
+// Keep group names intact. Credits like "A feat. B" can also arrive as a single field.
+const creditLead = (name: string) => artistKey(name.split(/\s+(?:feat\.?|ft\.?|featuring|x|vs\.?)\s+/i)[0] ?? '');
+
+function namedRemix(title: string, version?: string | null): string {
+  const parts = [...matchAll(BRACKETS, title).map(m => m[1]), DASH_SUFFIX.exec(title)?.[1], version];
+  for (const part of parts) {
+    const who = part?.trim().match(/^(.+?)\s+(?:remix|rmx)$/i)?.[1];
+    if (who && !/^(?:official|club|dance|extended|radio|vocal|original|dub|new)$/i.test(who)) return artistKey(who);
+  }
+  return '';
+}
+
 const matchAll = (re: RegExp, s: string): RegExpMatchArray[] => [...s.matchAll(new RegExp(re.source, re.flags))];
 
 export function parseTitle(title: string, extraVersion = ''): ParsedTitle {
@@ -89,7 +116,7 @@ export function parseTitle(title: string, extraVersion = ''): ParsedTitle {
   const featured: string[] = [];
   for (const m of matchAll(FEAT_PATTERN, raw)) featured.push(...splitArtists(m[2] ?? ''));
   const bracketHits = matchAll(BRACKETS, raw).map((m) => m[1] ?? '');
-  let decorations = bracketHits.join(' ');
+  let decorations = [...bracketHits, extraVersion].join(' ');
   const dash = DASH_SUFFIX.exec(title || '');
   if (dash) decorations += ' ' + (dash[1] ?? '');
   const decFold = fold(decorations);
@@ -118,8 +145,9 @@ export function parseTitle(title: string, extraVersion = ''): ParsedTitle {
 /** Stable key for dedupe: primary artist + title core + sorted version tokens. */
 export function recordingKey(title: string, artists: string[], extraVersion = ''): string {
   const p = parseTitle(title, extraVersion);
-  const names = splitArtists(artists);
-  const primary = names[0] ?? '';
+  // These keys are persisted with likes and playlists. Keep the existing primary
+  // key format and let matchRecordings resolve ambiguous group names on merge.
+  const primary = splitArtists(artists)[0] ?? '';
   return `${primary}|${p.core}|${[...p.versions].sort().join(',')}`;
 }
 
@@ -132,6 +160,7 @@ export interface MatchResult {
 export interface TrackLike {
   title?: string;
   artists?: string[];
+  artist?: string;
   duration?: number | null;
   isrc?: string | null;
   version?: string | null;
@@ -143,10 +172,15 @@ const setEq = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].ev
 export function matchRecordings(a: TrackLike, b: TrackLike): MatchResult {
   const pa = parseTitle(a.title ?? '', a.version ?? '');
   const pb = parseTitle(b.title ?? '', b.version ?? '');
+  if (pa.versions.has('remix') && pb.versions.has('remix')) {
+    const ma = namedRemix(a.title ?? '', a.version);
+    const mb = namedRemix(b.title ?? '', b.version);
+    if (ma && mb && ma !== mb) return { verdict: 'different', reason: 'different remix credits' };
+  }
   // A shared ISRC is strong evidence, but providers do misfile them onto re-releases and live cuts.
   // Hard contradictions (a version tag or a duration that cannot be the same recording) win, so the
   // shortcut can never certify a different recording as the requested full song (SOURCE-ISRC-001).
-  if (a.isrc && b.isrc && a.isrc.toUpperCase() === b.isrc.toUpperCase()) {
+  if (isrcKey(a.isrc) && isrcKey(a.isrc) === isrcKey(b.isrc)) {
     if (!setEq(pa.versions, pb.versions)) {
       const diff = [...pa.versions].filter((x) => !pb.versions.has(x)).concat([...pb.versions].filter((x) => !pa.versions.has(x))).sort();
       return { verdict: 'different', reason: `same ISRC but different version (${diff.join(', ')})` };
@@ -159,9 +193,16 @@ export function matchRecordings(a: TrackLike, b: TrackLike): MatchResult {
     }
     return { verdict: 'same', reason: 'same ISRC' };
   }
-  const artsA = new Set([...splitArtists(a.artists ?? []), ...pa.featured]);
-  const artsB = new Set([...splitArtists(b.artists ?? []), ...pb.featured]);
-  if (![...artsA].some((x) => artsB.has(x))) return { verdict: 'different', reason: 'no shared artist' };
+  const credits = (t: TrackLike) => {
+    const names = t.artists?.length ? t.artists : [t.artist ?? ''];
+    const lead = creditLead(names[0] ?? '');
+    const all = new Set([...names.map(artistKey), ...splitArtists(names), ...featuredArtists(t.title ?? '').map(artistKey), lead]);
+    return { lead, all };
+  };
+  const aa = credits(a), bb = credits(b);
+  // A shared guest alone is not evidence that the two primary artists recorded the same song.
+  if (!aa.lead || !bb.lead || (!bb.all.has(aa.lead) && !aa.all.has(bb.lead))) return { verdict: 'different', reason: 'no shared artist' };
+  if (!pa.core || !pb.core) return { verdict: 'different', reason: 'missing title' };
   let titleExact = true;
   if (pa.core !== pb.core) {
     const ta = new Set(pa.core.split(' ').filter(Boolean));

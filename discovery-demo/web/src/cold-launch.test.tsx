@@ -13,9 +13,10 @@ vi.mock('./api', async (orig) => {
   return { ...actual, api: { ...actual.api,
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn(), feedback: vi.fn().mockResolvedValue({ recorded: true }),
-    last: vi.fn(), playlists: vi.fn().mockResolvedValue({ lists: [] }), saved: vi.fn().mockResolvedValue({ items: [] }),
+    clearQueue: vi.fn().mockResolvedValue({ ok: true }), refill: vi.fn().mockResolvedValue({ job: null }),
+    openFill: vi.fn().mockResolvedValue({ job: null }), last: vi.fn(), playlists: vi.fn().mockResolvedValue({ lists: [] }), saved: vi.fn().mockResolvedValue({ items: [] }),
     impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
-    rerank: vi.fn(), mood: vi.fn(), health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
+    rerank: vi.fn(), mood: vi.fn().mockResolvedValue({ off: true }), health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   }};
 });
 
@@ -44,7 +45,7 @@ async function coldLaunch(seed: Record<string, string>, lastRejects = false) {
     stop();
     throw e;
   }
-  return { errors, cleanup: stop };
+  return { errors, cleanup: stop, waitFor };
 }
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
@@ -75,19 +76,24 @@ describe('cold launch', () => {
     cleanup();
   });
 
-  it('stopped more than four minutes ago: counts reset and the marker is consumed', async () => {
-    const stopped = NOW - IDLE_LIMIT_MS - 1000;
-    const { errors, cleanup } = await coldLaunch({ [SESSION_STOPPED_KEY]: String(stopped), [SESSION_PLAYS_KEY]: '{"x":2}' });
+  it('one hour idle clears and refills once before normal discovery', async () => {
+    const stopped = NOW - IDLE_LIMIT_MS;
+    const { errors, cleanup, waitFor } = await coldLaunch({ [SESSION_STOPPED_KEY]: String(stopped), [SESSION_PLAYS_KEY]: '{"x":2}' });
     expect(errors).toEqual([]);
     expect(localStorage.getItem(SESSION_PLAYS_KEY)).toBe('{}');
-    expect(localStorage.getItem(SESSION_STOPPED_KEY)).toBe(String(NOW));
+    const { api } = await import('./api');
+    await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+    expect(api.clearQueue).toHaveBeenCalledTimes(1);
+    expect(api.openFill).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SESSION_STOPPED_KEY)).toBeNull();
     cleanup();
   });
 
-  it('exactly four minutes: same session, counts survive', async () => {
-    const stopped = NOW - IDLE_LIMIT_MS;
+  it('one millisecond before the hour keeps the queue and counts', async () => {
+    const stopped = NOW - IDLE_LIMIT_MS + 1;
     const { errors, cleanup } = await coldLaunch({ [SESSION_STOPPED_KEY]: String(stopped), [SESSION_PLAYS_KEY]: '{"x":2}' });
     expect(errors).toEqual([]);
+    expect((await import('./api')).api.clearQueue).not.toHaveBeenCalled();
     expect(localStorage.getItem(SESSION_PLAYS_KEY)).toBe('{"x":2}');
     cleanup();
   });
@@ -111,6 +117,26 @@ describe('cold launch', () => {
     expect(errors).toEqual([]);
     expect(localStorage.getItem(SESSION_PLAYS_KEY)).toBe('{"x":2}');
     cleanup();
+  });
+
+  it('expires in a running app after an hour from the last interaction, once per idle period', async () => {
+    const { cleanup, waitFor } = await coldLaunch({});
+    try {
+      const { api } = await import('./api');
+      await waitFor(() => expect(api.openFill).toHaveBeenCalled());
+      vi.setSystemTime(NOW + 45 * 60_000);
+      window.dispatchEvent(new Event('pointerdown'));
+      vi.setSystemTime(NOW + IDLE_LIMIT_MS);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(api.clearQueue).not.toHaveBeenCalled();
+      await new Promise(resolve => setTimeout(resolve, 0)); // finish the prior visibility check
+      vi.setSystemTime(NOW + 45 * 60_000 + IDLE_LIMIT_MS);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+      vi.setSystemTime(NOW + 4 * IDLE_LIMIT_MS);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(api.clearQueue).toHaveBeenCalledExactlyOnceWith(true);
+    } finally { cleanup(); }
   });
 
   it('a corrupt plays value is read as empty and does not throw', async () => {

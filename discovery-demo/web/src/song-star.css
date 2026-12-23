@@ -8,3 +8,7 @@
   line-height: 1;
 }
 .song-star > svg { flex-shrink: 0; }
+button:is([aria-pressed='true'], .is-on) .song-star > svg {
+  color: #fff;
+  fill: currentColor;
+}

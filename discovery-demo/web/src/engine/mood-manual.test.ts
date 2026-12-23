@@ -86,6 +86,8 @@ describe('set, lock, unlock, blank', () => {
     expect(applyMoodPatch(applyMoodPatch(null, { locked: true }, live(), now), { locked: false }, live(), now + 1)).toBeNull();
     expect(applyMoodPatch(applyMoodPatch(null, { blank: true, locked: true }, live(), now), { locked: false }, live(), now + 1)).toBeNull();
     expect(applyMoodPatch(locked, { auto: true }, live(), now)).toBeNull();
+    expect(applyMoodPatch(locked, { genres: [], blank: true, locked: false }, live(), now + 1))
+      .toEqual({ genres: [], locked: false, blank: true, since: now + 1, frozen: null });
   });
 
   it('new genres keep the lock that was on', () => {

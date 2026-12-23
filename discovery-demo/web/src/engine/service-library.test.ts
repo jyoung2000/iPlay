@@ -10,6 +10,17 @@ const initial = () => ({ songs: [{ id: 'queue' }], playlists: [], tracks: [track
 const row = (id: string, name: string, keys: string[]) => ({ id, name, items: keys.map(key => ({ key, track: track(key) })) }) as PlaylistSummary;
 
 describe('phone and Android Auto use the same saved playlists', () => {
+  it('keeps a cleared and refilled queue across playlist refreshes', async () => {
+    const before = { songs: [{ id: 'old' }], playlists: [], tracks: [track('old')] };
+    const contexts = new LibraryContexts(before);
+    const library = new ServiceLibrary({ initial: before, contexts, read: async () => [], publish: () => {} });
+    library.replaceQueue([]);
+    await library.refresh();
+    expect(contexts.contextOf('old')).toBeNull();
+    library.replaceQueue([track('new')]);
+    await library.refresh();
+    expect(contexts.contextOf('new')?.ids).toEqual(['new']);
+  });
   it('does not acknowledge or publish a playlist before its backend commit', async () => {
     let release!: () => void;
     let reached!: () => void;

@@ -121,6 +121,33 @@ function stubBridge(withClock = true) {
 }
 
 describe('NATIVE-CLOCK-001 Android adapter', () => {
+  it('retries an interrupted request after an update, outside its original deadline', async () => {
+    const b = stubBridge();
+    const port = nativeHttpPort();
+    const response = port.request({ url: 'https://api.deezer.com/a', method: 'GET', timeoutMs: 1000 });
+    b.bridge.musicPaused = () => true;
+    b.reply(b.requests[0]!.id, { updatePaused: true });
+    expect(b.cancelled).toContain(b.scheduled[0]!.id);
+    expect(b.requests).toHaveLength(1);
+    b.bridge.musicPaused = () => false;
+    b.fire(b.scheduled.at(-1)!.id);
+    await flush();
+    expect(b.requests).toHaveLength(2);
+    expect(b.requests[1]!.json).toBe(b.requests[0]!.json);
+    b.reply(b.requests[1]!.id, { status: 200, headers: {}, body: '' });
+    expect((await response).status).toBe(200);
+  });
+
+  it('honours Stop while waiting for an update', async () => {
+    const b = stubBridge();
+    b.bridge.musicPaused = () => true;
+    const stop = new AbortController();
+    const response = nativeHttpPort().request({ url: 'https://api.deezer.com/a', method: 'GET' }, stop.signal);
+    stop.abort();
+    await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+    expect(b.requests).toHaveLength(0);
+    expect(b.cancelled).toContain(b.scheduled[0]!.id);
+  });
   it('resolves a wait from the native callback only', async () => {
     const b = stubBridge();
     const port = nativeHttpPort();

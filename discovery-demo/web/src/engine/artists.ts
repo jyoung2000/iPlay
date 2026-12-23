@@ -18,7 +18,7 @@
  */
 import { BudgetExceeded, Cancelled, FetchError, type CancelToken, type Http, type Meter } from './net';
 import { cached, DZ, ProviderError, type Deezer } from './deezer';
-import { fold, parseTitle } from './identity';
+import { artistKey, featuredArtists, fold, parseTitle } from './identity';
 import { mergeSimilar, type SimilarArtist } from './artist-circle';
 import { albumKind, mergeAlbums, parseDeezerAlbums, type Albums, type AlbumSummary } from './albums';
 import { parseDuration, YT_ALBUM, type YouTubeMusic, type YtItem } from './ytmusic';
@@ -30,7 +30,7 @@ type Json = Record<string, any>;
 
 /** ARTIST-ARTICLE-001: a name folded with its English article set aside ("The X", "X, The" -> "x"). */
 export function sansArticle(name: string): string {
-  const f = fold(String(name ?? '').replace(/^\s*(.+?)\s*,\s*the\s*$/i, '$1'));
+  const f = artistKey(String(name ?? '').replace(/^\s*(.+?)\s*,\s*the\s*$/i, '$1'));
   const bare = f.replace(/^the\s+/, '');
   return bare || f;
 }
@@ -117,7 +117,7 @@ export function ytFeatureSearches(name: string): string[] {
 
 /** One key for a song two services both have: its title without "(feat. ...)" and its lead artist. */
 function featureKey(t: Pick<Track, 'title' | 'artists'>): string {
-  return `${parseTitle(t.title).core}|${fold(t.artists[0] ?? '')}`;
+  return `${parseTitle(t.title).core}|${artistKey(t.artists[0] ?? '')}`;
 }
 
 /**
@@ -465,12 +465,13 @@ const newestFirst = (list: AlbumSummary[]) =>
  * artists are its contributors. A row that names neither spelling of them cannot be shown to be a
  * feature, so it stays among the most played rather than being claimed as one.
  */
-export function partitionFeatures<T extends Pick<Track, 'artists' | 'artist'>>(tracks: readonly T[], who: string): { songs: T[]; features: T[] } {
-  const me = fold(who);
+export function partitionFeatures<T extends Pick<Track, 'artists' | 'artist'> & { title?: string }>(tracks: readonly T[], who: string): { songs: T[]; features: T[] } {
+  const me = artistKey(who);
   const songs: T[] = [];
   const features: T[] = [];
   for (const t of tracks) {
-    const names = (t.artists?.length ? t.artists : t.artist ? [String(t.artist)] : []).map((n) => fold(String(n)));
+    const credits = t.artists?.length ? t.artists : t.artist ? [String(t.artist)] : [];
+    const names = [...credits, ...featuredArtists(t.title ?? '')].map(artistKey);
     const guest = names.length > 1 && names[0] !== me && names.slice(1).includes(me);
     (guest ? features : songs).push(t);
   }
@@ -524,7 +525,8 @@ export class Artists {
   private mergeArtistHits(q: string, limit: number, dz: ArtistSummary[], yt: ArtistSummary[]): ArtistSummary[] {
     const byName = new Map<string, ArtistSummary>();
     for (const a of [...dz, ...yt]) {
-      const k = fold(a.name);
+      const k = artistKey(a.name);
+      if (!k) continue;
       const had = byName.get(k);
       if (!had) byName.set(k, { ...a });
       // Two Deezer artists can share a name: the row is the one people listen to (ARTIST-NAME-PICK-001).
@@ -537,8 +539,8 @@ export class Artists {
         had.picture ??= a.picture;
       }
     }
-    const fq = fold(q);
-    const rank = (a: ArtistSummary) => (fold(a.name) === fq ? 0 : fq.includes(fold(a.name)) ? 1 : 2);
+    const fq = artistKey(q);
+    const rank = (a: ArtistSummary) => (artistKey(a.name) === fq ? 0 : fq.includes(artistKey(a.name)) ? 1 : 2);
     return [...byName.values()].map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a).slice(0, limit);
   }
 
@@ -608,7 +610,7 @@ export class Artists {
     // ARTIST-ARTICLE-001: Deezer files "The Jackson 5" as "Jackson 5". An exact name still wins; only
     // when none matches may a leading "The" (or a trailing ", The") be set aside on both sides.
     const exact = (list: ArtistSummary[], who: string) =>
-      most(list.filter((a) => fold(a.name) === fold(who))) ?? most(list.filter((a) => sansArticle(a.name) === sansArticle(who)));
+      most(list.filter((a) => fold(a.name) === fold(who))) ?? most(list.filter(a => artistKey(a.name) === artistKey(who))) ?? most(list.filter((a) => sansArticle(a.name) === sansArticle(who)));
     const lookDz = async (who: string) => {
         try {
           const aid = dzId ?? (who ? exact(await this.searchDz(who, c), who)?.id.slice(3) ?? null : null);

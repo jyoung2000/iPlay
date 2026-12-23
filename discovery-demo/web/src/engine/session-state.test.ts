@@ -31,20 +31,20 @@ function store(): Storage {
 }
 
 describe('fresh session on open', () => {
-  it('a pause of more than four minutes clears the play counts and the stop marker', () => {
+  it('a pause of one hour clears the play counts and the stop marker', () => {
     const s = store();
     writePlays(s, { a: 2 });
     writeStoppedAt(s, 0);
-    expect(beginFreshSession(s, 4 * MIN + 1)).toBe(true);
+    expect(beginFreshSession(s, 60 * MIN)).toBe(true);
     expect(readPlays(s)).toEqual({});
     expect(s.getItem(SESSION_STOPPED_KEY)).toBeNull();
   });
 
-  it('exactly four minutes is still the same session', () => {
+  it('one millisecond short of an hour is still the same session', () => {
     const s = store();
     writePlays(s, { a: 2 });
     writeStoppedAt(s, 0);
-    expect(beginFreshSession(s, 4 * MIN)).toBe(false);
+    expect(beginFreshSession(s, 60 * MIN - 1)).toBe(false);
     expect(readPlays(s)).toEqual({ a: 2 });
     expect(s.getItem(SESSION_STOPPED_KEY)).toBe('0');
   });

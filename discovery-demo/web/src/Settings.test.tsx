@@ -124,8 +124,10 @@ describe('Settings discovery controls', () => {
     expect(onSettings).toHaveBeenLastCalledWith({ discover_while_listening: true });
     const help = document.getElementById(listening().getAttribute('aria-describedby')!)!;
     expect(help.textContent).toMatch(/finish one from your now playing queue/);
-    expect(help.textContent).toMatch(/3 or fewer unplayed/);
-    expect(help.textContent).toMatch(/never starts a search on its own/);
+    expect(help.textContent).toMatch(/skip or finish/);
+    expect(help.textContent).toMatch(/5 or fewer\s+unplayed/);
+    expect(help.textContent).toMatch(/open Discover and every five minutes/);
+    expect(help.textContent).toMatch(/Stop to pause automatic searches/);
   });
 
   it('calls the allowance a discovery batch and keeps Profile terminology aligned', () => {

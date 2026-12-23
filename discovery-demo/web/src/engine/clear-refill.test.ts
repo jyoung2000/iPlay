@@ -46,6 +46,46 @@ const done = async (api: LocalApi, id: string) => {
 };
 const queueLength = (store: Store) => ((store.get('last_result') as { items?: unknown[] } | null)?.items ?? []).length;
 
+describe('Discover on return', () => {
+  it('starts one small refresh even with 217 songs and keeps the queue intact on Stop', async () => {
+    const { api, store } = await listener({ queue_size: 50 });
+    const items = Array.from({ length: 217 }, (_, i) => item(i));
+    await store.put('last_result', { items });
+    const runs: Dict[] = [];
+    Object.assign(api, { runJob: (_: unknown, __: unknown, settings: Dict) => {
+      runs.push(settings);
+      return new Promise(() => {});
+    } });
+    const open = () => api.handle('POST', '/api/recommend', { trigger: 'open', refresh: true });
+    const { job } = (await open()).body as { job: string };
+    expect(job).toBeTruthy();
+    expect((await open()).body).toMatchObject({ job: null, active_job: job });
+    await api.handle('DELETE', '/api/jobs/' + job);
+    expect((await open()).body).toMatchObject({ job: null, skip: 'stopped' });
+    expect(runs.map(s => s.queue_size)).toEqual([10]);
+    expect(store.get('last_result')).toEqual({ items });
+  });
+
+  it('refreshes again after the interval and recovers from a device clock correction', async () => {
+    for (const age of [301, -3600]) {
+      const { api, store } = await listener();
+      await store.put('last_result', { items: Array.from({ length: 217 }, (_, i) => item(i)) });
+      await store.put('active_discovery_at', Math.floor(Date.now() / 1000) - age);
+      Object.assign(api, { runJob: () => new Promise(() => {}) });
+      const { job } = (await api.handle('POST', '/api/recommend', { trigger: 'open', refresh: true })).body as { job: string };
+      expect(job).toBeTruthy();
+      await api.handle('DELETE', '/api/jobs/' + job);
+    }
+  });
+
+  it('respects the disabled automatic discovery setting with a full queue', async () => {
+    const { api, store } = await listener({ discover_while_listening: false });
+    await store.put('last_result', { items: Array.from({ length: 217 }, (_, i) => item(i)) });
+    expect((await api.handle('POST', '/api/recommend', { trigger: 'open', refresh: true })).body)
+      .toMatchObject({ job: null, skip: 'auto-off' });
+  });
+});
+
 describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-001)', () => {
   it('skips an opening fill at 217 playable songs but still accepts Find and exposes the active job', async () => {
     const { api, store } = await listener();
@@ -174,6 +214,10 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     await store.put(RESERVE_KEY, { level: 0, at: Date.now() / 1000, capacity: 100_000_000, metered: true });
     let requests = 0;
     const api = new LocalApi({ store, port: { request: async () => { requests++; throw Error('unexpected'); }, metered: async () => true } as unknown as HttpPort, encoder: null });
+    await store.put('last_result', { items: [item(30)] });
+    const idle = await api.handle('POST', '/api/queue/clear', { idle: true, refill: true });
+    expect(idle.status).toBe(409);
+    expect(queueLength(store)).toBe(1);
     await api.handle('POST', '/api/queue/clear', {});
     const r = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null; reason?: string };
     expect(r.job).toBeNull();

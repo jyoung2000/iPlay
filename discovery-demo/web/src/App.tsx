@@ -8,7 +8,8 @@ import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
-import { pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
+import { pickedCount } from './engine/queue-context';
+import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
@@ -24,7 +25,7 @@ import type { CustomStatus } from './CustomDiscovery';
 import type { MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { Player, type ListenTelemetry, type Playing } from './Player';
-import { Results, rowId, type FeedbackFlags } from './Results';
+import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
 import { Search } from './Search';
 import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-targets';
@@ -66,7 +67,7 @@ import { PLAY_THROUGH_DEFAULT } from './engine/crossfade';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { searchPlayNeedsDownload } from './search-download';
 import { clearResume, readResume } from './engine/resume';
-import { clearStoppedAt, countPlay, writeStoppedAt } from './engine/session';
+import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, readStoppedAt, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
 import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
@@ -85,6 +86,7 @@ const AlbumView = lazy(() => import('./Albums').then(m => ({ default: m.AlbumVie
 const ArtistView = lazy(() => import('./Artists').then(m => ({ default: m.ArtistView })));
 const CustomDiscovery = lazy(() => import('./CustomDiscovery').then(m => ({ default: m.CustomDiscovery })));
 const MoodPanel = lazy(() => import('./MoodPanel').then(m => ({ default: m.MoodPanel })));
+const QuickPicks = lazy(() => import('./QuickPicks').then(m => ({ default: m.QuickPicks })));
 const viewLoading = <MusicLoader />;
 
 
@@ -153,7 +155,8 @@ type DetailPage = { kind: 'album'; target: AlbumTarget } | { kind: 'artist'; tar
 const MAX_PAGES = 12;
 
 // SESSION-RESET-001: the launch check runs once per page load, before any restore.
-const launchFresh = beginFreshSession(localStorage, Date.now());
+const nativeClock = !!window.AirwaveNative?.sessionDue;
+const launchFresh = window.AirwaveNative?.sessionDue?.() ?? beginFreshSession(localStorage, Date.now());
 
 /**
  * PRESS-PROGRESS-001: an estimate in the words a person uses for it. Under a minute it is rounded to five seconds, so it
@@ -412,18 +415,19 @@ export function App() {
   const [moodSet, setMoodSet] = useState<MoodManualState | null>(null);
   useEffect(() => {
     let live = true;
-    void api.moodManual?.()?.then((s) => { if (live && s) setMoodSet(s); }, () => undefined);
+    void api.moodManual?.()?.then((s) => { if (live && s) setMoodSet(prev => prev ?? s); }, () => undefined);
     return () => { live = false; };
   }, []);
   const patchMood = async (body: MoodPatchBody) => {
+    ++moodSeq.current;
     const s = await api.setMoodManual(body);
     setMoodSet(s);
-    // The logo and the queue follow at once: the tint from this answer, the order from the next mood answer.
+    // Update the tint immediately and request fresh scores for future picks.
     setMoodLead({ leading: s.leading ?? [], confidence: s.confidence ?? 0 });
     nudgeMood();
   };
-  // One id per app session: groups this sitting's events for the session taste horizon.
-  const sessionRef = useRef(`s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  const refreshDue = useRef(!nativeClock && launchFresh);
+  const refreshingIdle = useRef(false);
   // START-QUEUE-100-001: StrictMode reruns the boot effect; both mounts await the same saved-queue read.
   const lastOnLaunch = useRef<ReturnType<typeof api.last> | null>(null);
   const [taste, setTaste] = useState<TasteSummary | null>(null);
@@ -457,14 +461,13 @@ export function App() {
         sessionReady.current = true;
         // A launch counts as a stop as of now until audio starts, so a process killed while idle
         // leaves this marker, not an older one, and a quick relaunch does not reset the session.
-        writeStoppedAt(localStorage, Date.now());
+        if (!nativeClock) writeStoppedAt(localStorage, Date.now());
         // Where the listener was when the app last stopped (RESUME-001). Restored only in the
         // installed shells, where the song is a local file: the place is useless without the audio.
-        // SESSION-RESET-001 / RESUME-PAUSED-001: the app opens on the last song, PAUSED — at its place within the same
-        // session, at 0:00 in a new one — and it starts only on Play.
+        // Restore a paused song only within the same session. A new one fills silently.
         const point = downloadsAvailable() ? readResume() : null;
         if (launchFresh) clearResume();
-        if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: launchFresh ? undefined : point.t, restored: true });
+        if (point && !launchFresh) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: true });
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
         (lastOnLaunch.current ??= api.last()).then(
           (r) => {
@@ -476,9 +479,8 @@ export function App() {
             }
             setResult((prev) => prev ?? r);
             setQueueRestoring(false);
-            openFill();
           },
-          () => { setQueueRestoring(false); openFill(); },
+          () => setQueueRestoring(false),
         );
       })
       .catch(() => {
@@ -560,6 +562,8 @@ export function App() {
   // another progress event, which would otherwise form a render/update loop.
   const expiredSignature = useSyncExternalStore(subscribeQueue, () => [...expiredKeysOf(queueAudio)].sort().join('\0'));
   const visibleSeeds = useMemo(() => seeds.filter(t => !expired.has(t.key)), [seeds, expiredSignature]);
+  const pickBlocked = useMemo(() => new Set([...expired, ...hidden,
+    ...Object.keys(flags).filter(k => flags[k]?.hide || flags[k]?.dislike)]), [flags, hidden, expiredSignature]);
   const items = useMemo(() => dropExpired((result?.items ?? []).filter((x) => !hidden.has(x.track.key)), expired), [result, hidden, expiredSignature]);
 
   const applyResult = useCallback((r: RecResult, provisional = false) => {
@@ -635,14 +639,16 @@ export function App() {
 
   /**
    * START-QUEUE-100-001 (owner, 2026-12-06): "there should be a queue of 100 ready to play songs in discover
-   * queue so the user can open the app and immediately pick from 100 songs to instantly play". Once per launch,
+   * queue so the user can open the app and immediately pick from 100 songs to instantly play". On entering Discover,
    * strictly after the restored queue is on screen (START-FAST-002), the engine tops the queue up towards the
    * target in background batches; the ordinary progress chip follows it, and anything the listener starts wins.
    */
-  const openFillDone = useRef(false);
+  const checkingDiscovery = useRef(false);
   const openFill = () => {
-    if (openFillDone.current) return;
-    openFillDone.current = true;
+    if (window.AirwaveNative?.sessionDue?.() || refreshDue.current || refreshingIdle.current ||
+        (!nativeClock && isNewSession(readStoppedAt(localStorage), Date.now()))) return;
+    if (checkingDiscovery.current || finding() || result?.sample || queueList) return;
+    checkingDiscovery.current = true;
     const generation = stopGeneration.current;
     void (async () => {
       try {
@@ -693,10 +699,28 @@ export function App() {
           await follow(active_job, generation);
         } else if (reason) console.info(`[open-fill] ${reason}`);
       } catch {
-        /* the open fill never bothers the listener; the next listening top-up tries again */
+        /* Recheck on reconnect or the next visit to Discover. */
+      } finally {
+        checkingDiscovery.current = false;
       }
     })();
   };
+
+  useEffect(() => {
+    if (tab !== 'discover' || queueRestoring) return;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      openFill();
+      nudgeMood();
+    };
+    refresh();
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [tab, queueRestoring, queueList?.id, Boolean(result?.sample)]);
 
   const run = async (force = false) => {
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): with no starting song the engine starts from the listener's stars,
@@ -844,10 +868,10 @@ export function App() {
    * find and load 100 more songs for the user based on their current 3 slider settings, listening algorithm, and
    * listening mood". Only once the old queue is really gone, a new one is asked for and followed like any run.
    */
-  const clearList = () => {
-    if (blockReplacement()) return;
+  const clearList = (idle = false) => {
+    if (blockReplacement()) return Promise.resolve(false);
     const generation = stopGeneration.current;
-    api.clearQueue().then(
+    return api.clearQueue(idle).then(
       (cleared) => {
         setSeeds([]);
         setQueueList(null);
@@ -871,8 +895,9 @@ export function App() {
             setRunErr(`Could not find new songs: ${(e as Error).message}`);
           }
         })();
+        return true;
       },
-      (e: Error) => flash(`Could not clear the now playing queue: ${e.message}`),
+      (e: Error) => { if (!idle) flash(`Could not clear the now playing queue: ${e.message}`); return false; },
     );
   };
 
@@ -1022,13 +1047,15 @@ export function App() {
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
   const queueWriteRef = useRef<Promise<void>>(Promise.resolve());
   /** ONE-QUEUE-001: Play keeps existing positions and appends new songs; successive + presses follow the current song in tap order. */
-  const addToDiscoverQueue = (t: Track, placement: 'play' | 'next' = 'next') => {
-    const row = result?.items.find((x) => x.track.key === t.key) ?? addedRow(t);
+  const addToDiscoverQueue = (t: Track, placement: 'play' | 'next' | 'first' = 'next') => {
+    const existing = result?.items.find((x) => x.track.key === t.key) ?? addedRow(t);
+    const row = placement === 'first' ? { ...existing, added: true, pickedFirst: true } : existing;
     const current = playing?.track.key ?? null;
     const tail = queueAddTailRef.current;
-    const after = placement === 'play' ? null : tail?.current === current ? tail.last : current;
+    const after = placement !== 'next' ? null : tail?.current === current ? tail.last : current;
     queueAddTailRef.current = placement === 'next' ? { current, last: t.key } : null;
     setResult((prev) => {
+      if (!prev && placement === 'first') return { items: [row], count: 1, asked: 1, phase: 'final', sources: {}, audio: {}, timings: {}, transfer: {} };
       if (!prev) return prev;
       if (placement === 'play' && prev.items.some(x => x.track.key === t.key)) return prev;
       const next = insertAfter(prev.items, row, placement === 'play' ? prev.items.at(-1)?.track.key ?? null : after);
@@ -1155,13 +1182,23 @@ export function App() {
     return (list?.length ?? 0) > 1;
   };
   const playAllSaved = (list: Track[], listId: string) => startList(list, (t) => playFromSaved(t, listId));
+  const playPick = (t: Track) => {
+    if (radioSession.get().station) { void radioSession.stop().then(() => playPick(t)); return; }
+    const row = items.find(x => x.track.key === t.key) ?? items.find(x => sameRecording(x.track, t)) ?? addedRow(t);
+    void addToDiscoverQueue(row.track, 'first');
+    setSearchList([]);
+    play(row);
+    setShowHistory(false);
+  };
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
   const queueRows = useMemo(() => {
     const rows = items;
     if (!queueList) return rows;
     const own = new Set(visibleSeeds.map((t) => t.key));
-    return [...playbackRows(visibleSeeds), ...rows.filter((x) => !own.has(x.track.key))];
+    const head = rows.slice(0, pickedCount(rows));
+    const remainingSeeds = visibleSeeds.filter(t => !head.some(x => x.track.key === t.key || sameRecording(x.track, t)));
+    return [...head, ...playbackRows(remainingSeeds), ...rows.slice(head.length).filter(x => !own.has(x.track.key))];
   }, [queueList, items, visibleSeeds]);
   // QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear
   // button". What that Play starts: the queue's rows, or the starting songs before any are found (shuffle: a downloaded one).
@@ -1170,7 +1207,8 @@ export function App() {
   const queueBase = useMemo(() => {
     const same = (x: Track, y: Track) => x.key === y.key || matchRecordings(x as never, y as never).verdict === 'same';
     const seedsOnTop = visibleSeeds.filter((s) => !queueRows.some((it) => same(it.track, s)));
-    return [...playbackRows(seedsOnTop), ...queueRows];
+    const head = pickedCount(queueRows);
+    return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];
   }, [queueRows, visibleSeeds]);
   const queuePlayRows = useMemo(() => shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, [queueBase, shuffle, playOrder]);
   const playQueue = () => {
@@ -1184,7 +1222,9 @@ export function App() {
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
   const activeItems = useMemo(() => contextRows(playingContext, { queueRows: queuePlayRows, search: searchList, saved, lists }), [queuePlayRows, playingContext, searchList, saved, lists]);
   // JPLAY-BRAND-001: the logo takes the listening mood's colour (else the song playing's).
-  const ownPlayingChars = activeItems.find((x) => x.track.key === playing?.track.key)?.characteristics ?? playing?.track.characteristics ?? null;
+  const knownChars = activeItems.find((x) => x.track.key === playing?.track.key)?.characteristics ?? playing?.track.characteristics ?? null;
+  const ownPlayingChars = knownChars?.family || knownChars?.genres?.length || knownChars?.subgenre ||
+    knownChars?.families?.length || knownChars?.styles?.length ? knownChars : null;
   // A song played from search results carries no genres: ask the engine (as the rows' bubbles do).
   const [askedChars, setAskedChars] = useState<{ key: string; c: Characteristics } | null>(null);
   useEffect(() => {
@@ -1198,7 +1238,7 @@ export function App() {
         if (!live) return;
         const c = r.items?.[t.key] ?? null;
         if (c) setAskedChars({ key: t.key, c });
-        else if (r.pending?.includes(t.key) && ++tries < 6) timer = setTimeout(ask, 3000);
+        if (r.pending?.includes(t.key) && ++tries < 6) timer = setTimeout(ask, 3000);
       }, () => undefined);
     };
     ask();
@@ -1219,6 +1259,11 @@ export function App() {
   // keep mood current without reranking on every playback tick.
   const moodHeard = useRef({ key: playingKey, seconds: 0 });
   useEffect(() => { moodHeard.current = { key: playingKey, seconds: 0 }; }, [playingKey]);
+  // A late genre lookup should refresh the scores. Changing display order alone should not.
+  const moodInputs = useMemo(() => activeItems.map(row => {
+    const c = row.characteristics;
+    return [row.track.key, c?.family, c?.subgenre, c?.genres?.join(','), c?.styles?.join(',')].join('|');
+  }).sort().join('\n'), [activeItems]);
   const moodListen = (key: string, seconds: number) => {
     const current = moodHeard.current;
     if (key !== current.key || current.seconds >= 45) return;
@@ -1238,7 +1283,7 @@ export function App() {
     const shownNow = moodOrderRef.current.filter((k) => keys.includes(k));
     const timer = window.setTimeout(() => {
       const heard = Math.floor(moodHeard.current.seconds);
-      const cur = playing && heard > 0 ? { track: playing.track, characteristics: rows.find((x) => x.track.key === playingKey)?.characteristics ?? null, heard } : undefined;
+      const cur = playing && heard > 0 ? { track: playing.track, characteristics: playingChars, heard } : undefined;
       // Every song the shuffle may pick from is scored too (hand-added ones, a list's songs), never moved.
       const score = !planQueue ? [] : activeItems.filter((x) => !keys.includes(x.track.key) && x.track.key !== playingKey && !hidden.has(x.track.key)).slice(0, 400)
         .map((x) => ({ track: x.track, characteristics: x.characteristics ?? null }));
@@ -1247,7 +1292,10 @@ export function App() {
         .then((plan) => {
           if (seq !== moodSeq.current || plan.off) return;
           setMoodLead({ leading: plan.leading ?? [], confidence: plan.confidence ?? 0 });
-          if (plan.manual) setMoodSet((prev) => ({ ...plan.manual!, following: prev?.following ?? true }));
+          setMoodSet(prev => {
+            const state = plan.manual ?? prev;
+            return state ? { ...state, following: true, leading: plan.leading ?? [], confidence: plan.confidence ?? 0 } : null;
+          });
           if (!planQueue) return;
           moodPreferRef.current = new Map(plan.order.map((k, i) => [k, i] as const));
           if (plan.fit) setMoodFitState({ fit: new Map(Object.entries(plan.fit)), confidence: plan.confidence ?? 0 });
@@ -1257,7 +1305,7 @@ export function App() {
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moodTrigger, playingKey, moodOn, moodQueueScope, moodListScope, settings?.adventurous]);
+  }, [moodTrigger, playingKey, moodOn, moodQueueScope, moodListScope, settings?.adventurous, settings?.mood_lead, settings?.genre_run_limit, moodInputs, playingChars, hidden, shuffle]);
   // The moved rows slide from their old places (FLIP); with reduced motion they are only marked.
   const playingLiked = Boolean(playingKey && flags[playingKey]?.like);
   const playingDisliked = Boolean(playingKey && flags[playingKey]?.dislike);
@@ -1567,7 +1615,8 @@ export function App() {
   const [songPlaying, setSongPlaying] = useState(false);
   const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
   useEffect(() => {
-    if (!downloadsAvailable() || mediaNativeAvailable()) return;
+    // The Android service runs its timer only while the phone page is gone.
+    if (!downloadsAvailable() && !mediaNativeAvailable()) return;
     const ticker = new ActiveDiscoveryTicker(async (currentKey, isCurrent) => {
       if (!isCurrent() || finding()) return;
       const generation = stopGeneration.current;
@@ -1579,24 +1628,79 @@ export function App() {
   }, []);
   useEffect(() => {
     if (playingKey && !engineAvailable()) logEvent('playback', songPlaying ? 'playing' : 'paused');
-    activeDiscoveryTicker.current?.update({ playing: songPlaying, pageLive: false, mediaId: playingKey ?? '' });
-  }, [songPlaying, playingKey]);
+    const discoverPlaying = songPlaying && playingContext === null && !queueList && !result?.sample;
+    activeDiscoveryTicker.current?.update({ playing: discoverPlaying, pageLive: false, mediaId: playingKey ?? '' });
+  }, [songPlaying, playingKey, playingContext, queueList, result?.sample]);
   // SESSION-RESET-001: play counts per listening session, and the stop marker that starts the next one.
   const [plays, setPlays] = useState<Record<string, number>>(() => readPlays(localStorage));
   const sessionReady = useRef(false);
   useEffect(() => { writePlays(localStorage, plays); }, [plays]);
   const countSong = (key: string) => { unclearKey(localStorage, key); setPlays((p) => countPlay(p, key)); };
-  // Stop marker: written when audio stops, cleared when it starts. Skipped until the launch check has run,
-  // so a reopen cannot overwrite the old marker.
+  const resetListening = () => {
+    startTokenRef.current++;
+    clearResume();
+    setPlaying(null);
+    setPlays({});
+    clearQueueForSession(localStorage, queueKeysRef.current);
+    shownRef.current.clear();
+    logEvent('queue', 'cleared');
+  };
+
+  // Android owns this timer in PlaybackService so the car can run it with the page asleep.
   useEffect(() => {
-    if (!sessionReady.current) return;
-    if (songPlaying) clearStoppedAt(localStorage); else writeStoppedAt(localStorage, Date.now());
-  }, [songPlaying]);
-  useEffect(() => {
-    const onHide = () => { if (sessionReady.current && !songPlaying) writeStoppedAt(localStorage, Date.now()); };
-    window.addEventListener('pagehide', onHide);
-    return () => window.removeEventListener('pagehide', onHide);
-  }, [songPlaying]);
+    if (nativeClock || !sessionReady.current || queueRestoring || !loaded) return;
+    if (songPlaying || radioStation) {
+      refreshDue.current = false;
+      clearStoppedAt(localStorage);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    const check = () => {
+      clearTimeout(timer);
+      if (disposed || refreshingIdle.current) return;
+      const now = Date.now();
+      const since = readStoppedAt(localStorage);
+      if (!refreshDue.current && !isNewSession(since, now)) {
+        if (since !== null) timer = setTimeout(check, Math.min(IDLE_LIMIT_MS, since + IDLE_LIMIT_MS - now));
+        return;
+      }
+      refreshDue.current = true;
+      if (finding() || checkingDiscovery.current || navigator.onLine === false) {
+        timer = setTimeout(check, 15_000);
+        return;
+      }
+      refreshingIdle.current = true;
+      void clearList(true).then(ok => {
+        refreshingIdle.current = false;
+        if (!ok) { if (!disposed) timer = setTimeout(check, 15_000); return; }
+        refreshDue.current = false;
+        clearStoppedAt(localStorage);
+        listeningId(true);
+        resetListening();
+      });
+    };
+    const touch = () => {
+      if (!refreshDue.current && !isNewSession(readStoppedAt(localStorage), Date.now())) writeStoppedAt(localStorage, Date.now());
+      check();
+    };
+    if (readStoppedAt(localStorage) === null) writeStoppedAt(localStorage, Date.now());
+    check();
+    window.addEventListener('pointerdown', touch);
+    window.addEventListener('keydown', touch);
+    window.addEventListener('wheel', touch);
+    window.addEventListener('online', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', touch);
+      window.removeEventListener('keydown', touch);
+      window.removeEventListener('wheel', touch);
+      window.removeEventListener('online', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [loaded, queueRestoring, songPlaying, radioStation]);
   // ROW-DL-KEPT-001: asked again each time one of the listener's own downloads finishes.
   const keptKeys = useKeptKeys(cacheTracks, dls.jobs.filter((j) => j.state === 'done').length);
   const queueCache = useCardCache(cacheTracks, keptKeys);
@@ -1887,7 +1991,7 @@ export function App() {
         duration: meta.duration ?? undefined,
         medium: meta.medium,
         coverage: Math.round(meta.coverage * 10) / 10,
-        session: sessionRef.current,
+        session: listeningId(),
         origin: 'queue',
       })
       .then(() => {
@@ -1991,6 +2095,30 @@ export function App() {
   useEffect(() => {
     if (!mediaNativeAvailable()) return;
     setMediaHandlers({
+      panelChanged: (cleared, fresh) => {
+        // The service saved this while the phone was hidden. Re-read the committed
+        // values without sending another edit or overwriting a newer slider drag.
+        if (cleared) {
+          if (fresh) resetListening();
+          setSeeds([]); setQueueList(null); setCanRestore(false);
+          setResult(null); setFocusKey(null); setHidden(new Set());
+          void api.last().then(r => setResult(prev => prev ?? r), () => undefined);
+        } else {
+          const writes = settingWrites.current;
+          void writes.then(() => api.settings()).then(s => {
+            if (writes === settingWrites.current) setSettings(s);
+          }, () => undefined);
+          const seq = ++moodSeq.current;
+          void api.moodManual().then(m => {
+            if (seq === moodSeq.current) { setMoodSet(m); nudgeMood(); }
+          }, () => undefined);
+        }
+      },
+      panelActions: { save: patchSettings, mood: patchMood, clear: async (idle) => {
+        if (idle && (queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
+        if (!await clearList(idle)) throw new Error('Queue busy');
+        if (idle) resetListening();
+      } },
       carSettings: (change) => {
         void applyCarSettings(change, { save: patchSettings, send: engineSend }).catch(() => undefined);
       },
@@ -2044,7 +2172,7 @@ export function App() {
     feedbackPending.current.add(k);
     try {
       // Persist before presenting a successful judgement; a failed write must not poison the UI.
-      if (!result?.sample) await api.feedback(kind, track, { event_id: newEventId(kind, k), session: sessionRef.current, origin: 'explicit' });
+      if (!result?.sample) await api.feedback(kind, track, { event_id: newEventId(kind, k), session: listeningId(), origin: 'explicit' });
       setFlags((f) => {
         const cur = { ...(f[k] ?? {}) };
         if (kind === 'like') Object.assign(cur, { like: true, dislike: false });
@@ -2125,11 +2253,6 @@ export function App() {
           if (before.every(key => after.has(key))) applyResult(r);
         }).catch(() => undefined);
       }
-      // SESSION-RESET-001: back after more than four minutes stopped is a new session.
-      if (beginFreshSession(localStorage, Date.now())) {
-        setPlays({});
-        clearQueueForSession(localStorage, queueKeysRef.current);
-      }
       api.feedbackState().then((fb) => {
         const f: Record<string, FeedbackFlags> = {};
         for (const [k, v] of Object.entries(fb.state)) f[k] = { like: v.like, dislike: v.dislike, hide: v.hide, save: v.save };
@@ -2170,11 +2293,11 @@ export function App() {
     void api.health(true).catch(() => undefined).then(() => run(true));
   };
   const sample = Boolean(result?.sample);
-  const adventurous = settings?.adventurous ?? 1.0;
+  const adventurous = settings?.adventurous ?? DEFAULT_DIALS.adventurous;
   // AGE-SLIDER-001 / POP-SLIDER-001: the two leans under the Familiar↔Adventurous dial. An engine that has not
   // answered yet (or an old saved body) reads as the neutral middle.
-  const newness = settings?.newness ?? (settings?.fresh ? 1.0 : 0.5);
-  const popularity = settings?.popularity ?? 0.5;
+  const newness = settings?.newness ?? (settings?.fresh ? 1.0 : DEFAULT_DIALS.newness);
+  const popularity = settings?.popularity ?? DEFAULT_DIALS.popularity;
   const queueSize = settings?.queue_size ?? 20;
   // DISCOVER-TIDY-002 (owner): with custom discovery chosen, Find needs no starting song; it runs those choices.
   // AGE-SLIDER-001: new custom discoveries inherit the global era lean; saved custom choices keep their own.
@@ -2261,7 +2384,7 @@ export function App() {
             [
               ['discover', 'Discover', 'discover'],
               ['radio', 'Radio', 'note'],
-              ['saved', 'Saved', 'heart'],
+              ['saved', 'Saved', tab === 'saved' ? 'heart-filled' : 'heart'],
               ['profile', 'Profile', 'eq'],
               ['settings', 'Settings', 'gear'],
             ] as const
@@ -2424,14 +2547,9 @@ export function App() {
                 </label>
                 <div className="go__line">
                   <p className="go__hint go__level" aria-live="polite">{[adventureLabel(adventurous), popularityLabel(popularity), newnessLabel(newness)].filter(Boolean).join(' · ')}</p>
+                  <button className="push push--small" type="button" disabled={!settings} aria-label="Reset discovery sliders"
+                    onClick={() => void patchSettings(DEFAULT_DIALS).catch(() => {})}>Reset</button>
                 </div>
-                <details className="discovery-tips">
-                  <summary>Tune discovery</summary>
-                  <p className="note">Use Familiar to stay close to your starting songs or Adventurous to explore. The middle of the other two sliders leaves popularity and release year open. Changes apply to the next search and automatic refill.</p>
-                  <p className="note">Star songs and artists to hear more like them. Dislike a song to remove it. You can edit the ranking formula in Settings.</p>
-                  <button className="push push--small" type="button" disabled={!settings}
-                    onClick={() => void patchSettings({ adventurous: 0.5, popularity: 0.5, newness: 0.5 }).catch(() => {})}>Center all three</button>
-                </details>
               </div>
               <Suspense fallback={viewLoading}><MoodPanel
                 state={moodSet ? { ...moodSet, following: settings ? settings.mood_queue !== false : moodSet.following } : null}
@@ -2512,6 +2630,8 @@ export function App() {
               />
             )}
 
+            {loaded && !sample && <Suspense fallback={null}><QuickPicks lists={lists} saved={saved} mood={moodSet}
+              follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} onPick={playPick} /></Suspense>}
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
@@ -2562,7 +2682,7 @@ export function App() {
                       <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
                       <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                       {queueTools}
-                      <button className="iconbtn" type="button" aria-label="Clear now playing queue" disabled={!visibleSeeds.length} title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
+                      <button className="iconbtn" type="button" aria-label="Clear now playing queue" disabled={!visibleSeeds.length} title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>
                         <Glyph name="clear" size={14} />
                       </button>
                     </div>
@@ -2592,7 +2712,7 @@ export function App() {
                         <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
                         <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                         {queueTools}
-                        <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={clearList}>
+                        <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>
                           <Glyph name="clear" size={14} />
                         </button>
                       </div>

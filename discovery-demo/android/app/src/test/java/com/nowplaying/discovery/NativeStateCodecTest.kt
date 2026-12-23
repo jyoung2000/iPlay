@@ -213,9 +213,9 @@ class NativeStateCodecTest {
     val back = NativeStateCodec.nativeOf(json, allowed)!!
     assertEquals(1_000_000L, back.savedAtMs)
     assertEquals(listOf("a"), back.control.played)
-    // SESSION-PLAYED-001: exactly the idle limit is still the same session; past it is a new one.
-    assertFalse(NativeStateCodec.isNewSession(1_000_000L, 1_000_000L + NativeStateCodec.IDLE_LIMIT_MS))
-    assertTrue(NativeStateCodec.isNewSession(1_000_000L, 1_000_000L + NativeStateCodec.IDLE_LIMIT_MS + 1))
+    // SESSION-PLAYED-001: one millisecond short of the limit is still the same session.
+    assertFalse(NativeStateCodec.isNewSession(1_000_000L, 1_000_000L + NativeStateCodec.IDLE_LIMIT_MS - 1))
+    assertTrue(NativeStateCodec.isNewSession(1_000_000L, 1_000_000L + NativeStateCodec.IDLE_LIMIT_MS))
     // An unknown stop time (an older save) never starts a new session by itself.
     assertFalse(NativeStateCodec.isNewSession(0L, Long.MAX_VALUE))
   }
@@ -223,16 +223,16 @@ class NativeStateCodecTest {
   @Test fun aSaveWhileStoppedKeepsWhenAudioStoppedAndAPlayingSaveUsesNow() {
     assertEquals(5_000L, NativeStateCodec.stopTimeToSave(5_000L, 900_000L))
     assertEquals(900_000L, NativeStateCodec.stopTimeToSave(0L, 900_000L))
-    // A stopped queue saved again ten minutes later still reads as a long pause.
-    val saved = NativeStateCodec.stopTimeToSave(5_000L, 5_000L + 10 * 60_000L)
-    assertTrue(NativeStateCodec.isNewSession(saved, 5_000L + 10 * 60_000L))
+    // A stopped queue saved again one hour later still reads as a long pause.
+    val saved = NativeStateCodec.stopTimeToSave(5_000L, 5_000L + 60 * 60_000L)
+    assertTrue(NativeStateCodec.isNewSession(saved, 5_000L + 60 * 60_000L))
   }
 
   @Test fun aNewSessionOpensAtTheStartOfTheSongAndTheSameSessionWhereItStopped() {
     val stopped = 1_000_000L
-    val sameSession = stopped + NativeStateCodec.IDLE_LIMIT_MS
-    val newSession = stopped + NativeStateCodec.IDLE_LIMIT_MS + 1
-    // SESSION-RESET-001: back after more than four minutes stopped opens the song at 0:00.
+    val sameSession = stopped + NativeStateCodec.IDLE_LIMIT_MS - 1
+    val newSession = stopped + NativeStateCodec.IDLE_LIMIT_MS
+    // SESSION-RESET-001: back after an hour stopped opens the song at 0:00.
     assertEquals(0L, NativeStateCodec.restorePositionMs(stopped, 61_000L, newSession))
     assertEquals(61_000L, NativeStateCodec.restorePositionMs(stopped, 61_000L, sameSession))
     // An older save with no stop time keeps its place.

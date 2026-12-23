@@ -10,6 +10,8 @@ declare global {
     AirwaveNative?: {
       request(id: number, json: string): void;
       cancelRequest?(id: number): void;
+      musicPaused?(): boolean;
+      sessionDue?(): boolean;
       sendToCodex?(environment: string, events: string[]): Promise<{ ok: boolean; missing?: boolean; cancelled?: boolean }>;
       version(): string;
       /** NATIVE-CLOCK-001 (newer bridges only): call window.__awDelay(id) once, no sooner than ms. */
@@ -22,7 +24,7 @@ declare global {
 }
 
 /** What the shell answers. `wire` and `metered` (ALLOWANCE-ARCH-001) come from newer shells only. */
-interface NativeAnswer { status: number; headers: Record<string, string>; body: string; error?: string; wire?: number; metered?: boolean | null }
+interface NativeAnswer { status: number; headers: Record<string, string>; body: string; error?: string; wire?: number; metered?: boolean | null; updatePaused?: boolean }
 const pending = new Map<number, (r: NativeAnswer) => void>();
 let next = 1;
 
@@ -115,7 +117,16 @@ export function nativeHttpPort(): HttpPort {
     return () => clearTimeout(t);
   };
   const port: HttpPort = {
-    request(req, signal) {
+    async request(req, signal) {
+      // Wait outside the provider deadline. Stop must still abort a paused request.
+      while (window.AirwaveNative?.musicPaused?.()) {
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+          const abort = () => { cancel(); reject(new DOMException('Aborted', 'AbortError')); };
+          const cancel = deadline(750, () => { signal?.removeEventListener('abort', abort); resolve(); });
+          signal?.addEventListener('abort', abort, { once: true });
+        });
+      }
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
         const id = next++;
@@ -132,6 +143,7 @@ export function nativeHttpPort(): HttpPort {
         pending.set(id, (r) => {
           signal?.removeEventListener('abort', onAbort);
           disarm();
+          if (r.updatePaused) return resolve(port.request(req, signal));
           if (r.error) return reject(new Error(r.error));
           resolve({
             status: r.status,

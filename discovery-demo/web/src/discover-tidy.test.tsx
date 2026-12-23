@@ -49,7 +49,7 @@ describe('Discover: one row of discovery buttons, a quiet loaded count', () => {
     expect(btn).toMatch(/disabled=\{running \|\| startingDiscovery \|\| customStatus\.running \|\| similarBusy \|\| !loaded\}/);
     expect(btn).toMatch(/onClick=\{findNext\}/);
     // with no starting songs, Find runs the saved custom discovery choices
-    expect(app).toMatch(/const findNext = \(\) => \{ if \(!seeds\.length && customSet\) void runCustom\(readCustom\(customDefaults\)\); else void run\(\); \};/);
+    expect(app).toMatch(/const findNext = \(\) => \{\s*logEvent\('discovery', 'request'\);\s*if \(!seeds\.length && customSet\) void runCustom\(readCustom\(customDefaults\)\);\s*else void run\(\);\s*\};/);
     expect(app).toMatch(/const customSet = hasCustomChoices\(readCustom\(customDefaults\)\)/);
   });
 

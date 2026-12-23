@@ -7,7 +7,7 @@ import { shellPlatform } from './shell';
 const events = ['app', 'playback', 'downloads', 'discovery', 'queue', 'settings', 'api', 'runtime',
   'audio-cache', 'preview', 'full-song', 'library', 'album', 'history'] as const;
 const states = ['started', 'request', 'stop', 'playing', 'paused', 'active', 'failed', 'cancelled', 'done',
-  'busy', 'queue-full', 'data-paused', 'stopped', 'resuming',
+  'busy', 'queue-full', 'cooldown', 'auto-off', 'no-seeds', 'data-paused', 'stopped', 'resuming',
   'profiling', 'gathering', 'listening', 'enriching', 'progress', 'sources-failed', 'error', 'rejection',
   'timeout', 'network', 'storage', 'blocked', 'empty', 'ready', 'cleared', 'waiting', 'buffering', 'streaming', 'ended'] as const;
 type Area = typeof events[number];

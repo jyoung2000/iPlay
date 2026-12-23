@@ -66,9 +66,11 @@ import { playlistMix } from './playlist-mix';
 import { parseHeld, shapeLists, type Held } from './playlist-delta';
 import { albumGenres, baseAlbumTitle, releaseGroupId, tagsFromReleaseGroup } from './album-genres';
 import { seedWindow } from './seed-window';
+import { DEFAULT_DIALS } from './dial-recovery';
+import { CarHistory } from './car-history';
 import type { Tag } from './genres';
-import { classify, classifyAll } from './classify';
-import { makeTag } from './genres';
+import { classify, classifyAll, genreEvidence } from './classify';
+import { makeTag, genreTags } from './genres';
 import { inferFromArtist, inferFromSeed, inferFromSound, needsSub, recordArtistGenres, withoutNamesake, currentTags } from './infer';
 import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
@@ -144,16 +146,15 @@ export function extraField(t: unknown, key: string): unknown {
 /** What the listing shows about a song: its measured characteristics and how it fits the listening. */
 export function characteristicsOf(c: Dict, taste: TasteProfile | null): Dict {
   // NAMESAKE-001: artist tags that belong to someone else with the same name are not this song's.
-  let tags = currentTags(((c['tags'] as Tag[] | undefined) ?? [])) as unknown as Dict[];
+  let tags = [...currentTags((c['tags'] as Tag[] | undefined) ?? [])];
   // Apple Music names one genre per song (`primaryGenreName`) and sends no tag list: use it as the song's tag.
   const named = extraField(c, 'genre');
   if (!tags.length && typeof named === 'string' && named) {
-    const tag = makeTag(named, 'Apple Music genre', 'track', 0.7);
-    if (tag) tags = [tag as unknown as Dict];
+    tags = genreTags(named, 'Apple Music genre', 'track', 0.7);
   }
   const seen = new Set<string>();
-  const genres = [...tags]
-    .sort((a, b) => Number(b['confidence'] ?? 0) - Number(a['confidence'] ?? 0))
+  tags.sort((a, b) => genreEvidence(b) - genreEvidence(a));
+  const genres = tags
     .map((g) => String(g['label'] ?? g['name']))
     .filter((l) => l && !seen.has(l) && (seen.add(l), true))
     .slice(0, 4);
@@ -163,7 +164,7 @@ export function characteristicsOf(c: Dict, taste: TasteProfile | null): Dict {
   // Every genre the tags name, not only the strongest (TAGS-MULTI-001). `family`/`subgenre` stay
   // as the first of them, so a song's place on the taste map is unchanged.
   const all = classifyAll(tags as never, bpmIn);
-  const lead = [...tags].sort((a, b) => Number(b['confidence'] ?? 0) - Number(a['confidence'] ?? 0))[0];
+  const lead = tags[0];
   return {
     family: cls?.family ?? null,
     subgenre: cls?.subgenre ?? null,
@@ -196,7 +197,7 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { adventurous: 1.0, newness: 0.5, popularity: 0.5, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, windows_preload: false, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { ...DEFAULT_DIALS, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, windows_preload: false, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 100;
@@ -356,6 +357,7 @@ async function readAtMost(res: Response, max: number): Promise<Uint8Array | null
 const START_FAST_ROUTES = new Set(['/api/last', '/api/settings', '/api/saved', '/api/playlists', '/api/seeds', '/api/feedback/state']);
 
 export class LocalApi {
+  readonly carHistory = new CarHistory();
   readonly store: Store;
   readonly http: Http;
   private readonly budget: Budget;
@@ -673,6 +675,11 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/full-song') return await this.fullSong(body ?? {});
       if (m === 'POST' && path === '/api/embed-local') return await this.embedLocal(body ?? {});
       if (m === 'GET' && path === '/api/saved') return ok(this.saved());
+      if (m === 'POST' && path === '/api/history/queue') {
+        const known = this.knownTracks();
+        const tracks = this.carHistory.replace(Array.isArray(body?.keys) ? body.keys : [], key => known.get(key) as QueueTrack | undefined);
+        return ok({ tracks });
+      }
       if (m === 'POST' && path === '/api/history/track') {
         const key = String(body?.['key'] ?? '');
         const track = key && this.knownTracks().get(key);
@@ -695,6 +702,15 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/reset/taste') return this.resetTaste();
       if (m === 'POST' && path === '/api/queue/clear') {
+        // Keep a playable queue until an unattended replacement can actually start.
+        if (body?.['idle'] === true) {
+          await this.settingsWrite;
+          await this.syncNetwork();
+          if (this.budget.state().paused || (typeof navigator !== 'undefined' && navigator.onLine === false))
+            return fail(409, 'Waiting for discovery data before refreshing the queue.');
+          if (typeof window !== 'undefined' && window.AirwaveNative?.sessionDue?.() === false)
+            return fail(409, 'Listening resumed.');
+        }
         const cleared = await this.clearQueue();
         // The Android activity can disappear before it receives the clear acknowledgement.
         // The service must own both halves of a refresh, even if its caller disconnects.
@@ -2035,15 +2051,40 @@ export class LocalApi {
     // the listening top-up's small ceiling, so a metered allowance is respected batch by batch.
     if (body['trigger'] === 'open') {
       const need = this.openFillNeed();
-      if (need <= 0) return ok({ job: null, skip: 'queue-full', reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
+      const now = unixNow();
+      if (need <= 0) {
+        if (body['refresh'] !== true) return ok({ job: null, skip: 'queue-full', reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
+        const pause = this.automaticRefreshPause(settings, now);
+        if (pause) return pause;
+      }
       // LAST-PLAYS-SEED-001: last session's plays lead, run-only; the listener's own starting songs follow.
       const lead = lastSessionSeeds(this.store.feedback() as never);
-      const leadKeys = new Set(lead.map((t) => String(t['key'])));
-      const openSeeds = [...lead, ...seeds.filter((s) => !leadKeys.has(String(s['key'])))];
+      const mood = need <= 0 ? this.moodStartSeeds(settings) : null;
+      const first = new Map<string, Dict>();
+      for (const t of [...(mood?.seeds ?? []), ...lead, ...seeds]) {
+        if (t.key && !first.has(t.key)) first.set(t.key, t);
+      }
+      const openSeeds = [...first.values()];
       const bootstrap = !openSeeds.length && !this.coldStarters().length;
       const allowance = this.budget.state();
       if (allowance.paused) return ok({ job: null, skip: 'data-paused', reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
       const job = new Job(newId());
+      if (need <= 0) {
+        // Keep the full queue and add one small batch, without running a second fill.
+        if (bootstrap) {
+          const rows = this.store.get<Dict>('last_result')?.['items'] as { track: Dict }[] | undefined;
+          const feedback = E.buildFeedback2(this.store.feedback() as never, now);
+          const starter = rows?.find(({ track: t }) => t?.key && t.provider !== 'imported' &&
+            !this.unavailableForPreload?.(t.key) && !feedback.hidden.has(t.key) && !feedback.excluded.has(t.key));
+          if (!starter) return ok({ job: null, skip: 'no-seeds', reason: 'No eligible starting song or artist for a refresh.' });
+          openSeeds.push(starter.track);
+        }
+        this.beginDiscovery(job, true);
+        void this.store.put(ACTIVE_DISCOVERY_AT, now).catch(() => undefined);
+        const size = Math.min(10, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
+        void this.runJob(job, openSeeds, { ...settings, queue_size: size }, 'listening', 'background', Boolean(mood));
+        return ok({ job: job.id });
+      }
       this.beginDiscovery(job, true);
       if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
       // No setup required: when there are no plays, stars or starting songs yet, draw the first queue from
@@ -2805,14 +2846,24 @@ export class LocalApi {
     return ok({ ok: true });
   }
 
-  private async activeRecommend(currentKey: string): Promise<LocalResponse> {
-    if (this.stopped) return ok({ job: null, reason: 'Discovery stopped.' });
-    const settings = this.settings();
-    if (settings['discover_while_listening'] === false) return ok({ job: null, reason: 'Discovery while listening is turned off.' });
-    const now = unixNow();
-    if (now - Number(this.store.get(ACTIVE_DISCOVERY_AT) ?? 0) < ACTIVE_DISCOVERY_EVERY_S) {
-      return ok({ job: null, reason: 'The active-listening discovery interval has not elapsed yet.' });
+  // The foreground tab and playback service share one interval. A clock change
+  // must not suppress future searches until a timestamp in the future is reached.
+  private automaticRefreshPause(settings: Dict, now: number): LocalResponse | null {
+    if (settings['discover_while_listening'] === false) return ok({ job: null, skip: 'auto-off', reason: 'Discovery while listening is turned off.' });
+    const elapsed = now - Number(this.store.get(ACTIVE_DISCOVERY_AT) ?? 0);
+    if (elapsed >= 0 && elapsed < ACTIVE_DISCOVERY_EVERY_S) {
+      return ok({ job: null, skip: 'cooldown', reason: 'The active-listening discovery interval has not elapsed yet.' });
     }
+    return null;
+  }
+
+  private async activeRecommend(currentKey: string): Promise<LocalResponse> {
+    if (this.stopped) return ok({ job: null, skip: 'stopped', reason: 'Discovery stopped.' });
+    const settings = this.settings();
+    const now = unixNow();
+    const pause = this.automaticRefreshPause(settings, now);
+    if (pause) return pause;
+    if (this.budget.state().paused) return ok({ job: null, skip: 'data-paused', reason: 'Finding songs is paused to save mobile data.' });
     if (!currentKey || currentKey.includes('/') || currentKey.startsWith('radio:')) return ok({ job: null, reason: 'The current item is not in the Discover queue.' });
     const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
     const track = items.find((item) => item.track?.['key'] === currentKey)?.track;
@@ -3134,6 +3185,8 @@ export class LocalApi {
     const limit = trigger === 'search'
       ? Math.min(QUEUE_SIZE_MAX, Math.min(pressSize ?? Number.POSITIVE_INFINITY, Math.max(PRESS_MIN_SONGS, configured)))
       : configured;
+    // Single-pass top-ups report only their own matches, never the restored queue.
+    if (trigger === 'listening') job.found = { added: 0, target: limit, pass: 1, passes: 1, eta_s: null };
     const merge = (batch: Dict, refresh?: Dict): Dict => {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.
@@ -3145,6 +3198,7 @@ export class LocalApi {
       const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
       if (job.pressTiming) job.pressTiming.visibleThisPass = Math.max(0, items.length - now.length);
+      if (trigger === 'listening' && job.found) job.found.added = Math.max(0, items.length - now.length);
       const from = coldReason(coldUsed);
       return { ...batch, items, count: items.length, ...(from ? { started_from: from } : {}), discovery: { added: items.length - now.length, limit, trigger } };
     };
@@ -3760,24 +3814,28 @@ export class LocalApi {
     const list = (Array.isArray(body['upcoming']) ? (body['upcoming'] as Dict[]) : []).slice(0, 500)
       .filter((u) => u && typeof u === 'object' && typeof (u['track'] as Dict | undefined)?.['key'] === 'string');
     const keys = list.map((u) => String((u['track'] as Dict)['key']));
-    this.liveMood = null;
+    const scoring = body['scoreOnly'] === true;
+    if (!scoring) this.liveMood = null;
     if (settings['mood_queue'] === false) return ok({ order: keys, changed: false, moved: [], off: true, leading: [], confidence: 0 });
     // CAR-MOOD-001: the car's press, sent with the question while the phone app is closed.
     const sig = body['signal'] as Dict | undefined;
     const sigTrack = sig?.['track'] as Dict | undefined;
-    if (sigTrack && typeof sigTrack['key'] === 'string' && CAR_MOOD_KINDS.has(String(sig!['kind']))) this.noteMood(sigTrack, String(sig!['kind']) as MoodKind);
+    if (!scoring && sigTrack && typeof sigTrack['key'] === 'string' && CAR_MOOD_KINDS.has(String(sig!['kind']))) this.noteMood(sigTrack, String(sig!['kind']) as MoodKind);
     const now = unixNow();
-    const tagsOf = (t: Dict, c?: Dict | null) => moodTags((c && (c['genres'] || c['family'] || c['families']) ? c : characteristicsOf(t, null)) as never);
-    const signals = this.moodSignals(now, tagsOf);
     const tagsFor = this.tagReader();
+    const tagsOf = (t: Dict, c?: Dict | null) => {
+      const info = c?.family || c?.subgenre || c?.families?.length || c?.genres?.length || c?.styles?.length ? c : characteristicsOf(t, null);
+      return moodTags({ ...info, styles: [...(info.styles ?? []), ...tagsFor(t).map(tag => tag.name)] });
+    };
+    const signals = this.moodSignals(now, tagsOf);
+    if (scoring && this.liveMood && now - this.liveMood.ts < MOOD.halfLifeS) signals.push(this.liveMood);
     const cur = body['current'] as Dict | undefined;
     const curTrack = cur?.['track'] as Dict | undefined;
     // WP6 (M2, D2): the page sends the seconds of the song playing heard so far (`current.heard`); v2 ramps on it.
     const heard = Number(cur?.['heard']);
-    if (curTrack?.['key']) {
+    if (!scoring && curTrack?.['key']) {
       const signal: MoodSignal = { key: String(curTrack['key']), kind: 'current', ts: now,
-        tags: moodTags({ ...(cur?.['characteristics'] ?? characteristicsOf(curTrack, null)),
-          styles: tagsFor(curTrack).map(t => t.name) }),
+        tags: tagsOf(curTrack, cur?.['characteristics']),
         vector: this.moodVector(curTrack), listened: Number.isFinite(heard) ? heard : 0 };
       signals.push(signal);
       if (heard > 0 && Number.isFinite(heard)) this.liveMood = signal;
@@ -3800,7 +3858,7 @@ export class LocalApi {
     const runLimit = Number.isFinite(rl) ? rl : 8;
     const plan = moodOrder(cands, mood, Number.isFinite(adventurous) ? adventurous : 1.0, { shown, version, lead, runLimit });
     // WP6 (M1): a finished song the mood moved in a recent plan counts 1 instead of 2.
-    if (plan.changed) this.moodMoved = [...this.moodMoved.filter((k) => !plan.moved.includes(k)), ...plan.moved].slice(-MOOD.movedKeep);
+    if (!scoring && plan.changed) this.moodMoved = [...this.moodMoved.filter((k) => !plan.moved.includes(k)), ...plan.moved].slice(-MOOD.movedKeep);
     // MOOD-SHUFFLE-001: how well each song fits, for the shuffle's weighted pick. `score` adds songs that
     // may not move (hand-added, or a list played in shuffle) but are still picked from.
     const extra = (Array.isArray(body['score']) ? (body['score'] as Dict[]) : []).slice(0, 500)

@@ -37,6 +37,8 @@ import com.nowplaying.discovery.engine.TrackOutput
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
   private lateinit var player: EnginePlayer
+  private val panel = CarPanel()
+  private val panelExecutor = java.util.concurrent.Executor { task -> mainHandler.post(task) }
   private var session: MediaLibrarySession? = null
   private val libraryListener: () -> Unit = { EngineHub.libraryChanged(); refreshCarButtons(); mainHandler.post { refreshCarLists() } }
   /**
@@ -65,6 +67,10 @@ class PlaybackService : MediaLibraryService() {
       if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && ended != null && ended != mediaItem?.mediaId && !player.shuffleOn()) moodNudge(ended, "complete")
     }
     override fun onEvents(player: Player, events: Player.Events) {
+      if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+        idle?.playback(player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING))
+      }
+      if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying) publishToCar()
       if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshCarButtons()
       if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED) && pickFor != null && pickFor != currentSongId()) setPickFor(null)
     }
@@ -267,6 +273,34 @@ class PlaybackService : MediaLibraryService() {
   private var routeWatcher: AudioRoute.Watcher? = null
   /** SPEAKER-QUIET-001: watches Android Auto projection (CarConnection), not a gearhead controller browsing. */
   private var carProjection: CarProjection.Watcher? = null
+  private var projected = false
+  private var idle: ListeningIdle? = null
+
+  /** Projection and phone playback can start in either order. Publish the real player,
+   * even if the car was last showing the empty playlist-picker session. */
+  private fun publishToCar() {
+    val s = session ?: return
+    if (!projected || !player.isPlaying) return
+    if (listPick) setPickFor(null)
+    refreshCarButtons()
+    s.notifyChildrenChanged(FOLDER_SONGS, EngineHub.queueForCar().size.coerceAtLeast(1), null)
+    onUpdateNotification(s, true)
+  }
+
+  private fun refreshAfterIdle(done: (Boolean) -> Unit) {
+    if (player.isPlaying || MusicPause.shared.updating) { done(false); return }
+    val reply = MediaHub.carPanel("idle-refresh")
+    reply.addListener({
+      val cleared = runCatching { reply.get().optBoolean("cleared") }.getOrDefault(false)
+      if (cleared && session != null && !player.isPlaying && ListeningIdle.pending()) {
+        setPickFor(null)
+        MediaHub.retireIdleQueue()
+        player.clearMediaItems()
+        session?.notifyChildrenChanged(FOLDER_SONGS, 1, null)
+      }
+      done(cleared)
+    }, panelExecutor)
+  }
   private val warmForCar = object : Runnable {
     override fun run() {
       if (player.warmRestored()) carWarm.warmed()
@@ -320,7 +354,10 @@ class PlaybackService : MediaLibraryService() {
     routeWatcher = AudioRoute.Watcher.of(this, mainHandler) { speakerOnly -> EngineHub.routeChanged(speakerOnly) }?.also { it.start() }
     // SPEAKER-QUIET-001: the car is the louder surface. Judged by the projection connection itself, so a phone-side
     // gearhead media controller (or a second one) cannot leave the bypass on after the car has gone.
-    carProjection = CarProjection.Watcher.of(this, mainHandler) { projected -> EngineHub.carAttached(projected) }.also { it.start() }
+    carProjection = CarProjection.Watcher.of(this, mainHandler) { connected ->
+      EngineHub.carAttached(connected)
+      if (projected != connected) { projected = connected; publishToCar() }
+    }.also { it.start() }
     MediaHub.addListener(libraryListener)
     val open = PendingIntent.getActivity(
       this,
@@ -336,6 +373,7 @@ class PlaybackService : MediaLibraryService() {
       // CAR-CONTROLS-001: the star on a song row ("custom browse action") opens the playlist picker.
       .setCommandButtonsForMediaItems(listOf(starToPlaylistButton()))
       .build()
+    session?.let { addSession(it) }
     player.addListener(carButtonListener)
     // A counted replay maps to the platform's "repeat off", so no player event announces it.
     player.onRepeatSelectionChanged = { refreshCarButtons() }
@@ -348,6 +386,12 @@ class PlaybackService : MediaLibraryService() {
     // CAR-QUEUE-SYNC-001 (owner, 2026-12-09): the car's queue list follows the engine's queue, so a top-up or a
     // car-chosen single shows up there at once instead of leaving the car a list the app no longer plays.
     EngineHub.onQueueChanged = { mainHandler.post { session?.notifyChildrenChanged(FOLDER_SONGS, EngineHub.queueForCar().size.coerceAtLeast(1), null) } }
+    ListeningHistory.onChanged = {
+      mainHandler.post {
+        session?.notifyChildrenChanged(CarPanel.HISTORY, 1, null)
+        session?.notifyChildrenChanged(CarPanel.ROOT, 8, null)
+      }
+    }
     EngineHub.onCarLabels = { refreshCarButtons(); mainHandler.post { for ((id, n) in listOf(CarSettings.ROOT to 3, CarSettings.EQ to CarSettings.PRESETS.size + 1, CarSettings.DISCOVERY to CarSettings.LEVELS.size, FOLDER_PLAYLISTS to 8)) session?.notifyChildrenChanged(id, n, null) } }
     RadioCatalog.addListener(radioListener)
     RadioCatalog.load(this).addListener({ mainHandler.post { refreshCarButtons() } }, MoreExecutors.directExecutor())
@@ -355,6 +399,7 @@ class PlaybackService : MediaLibraryService() {
     // MediaHub holds requests until catalogReady even if the car asks before the posted start runs.
     catalog = CatalogEngine(this).also { it.prepare() }
     if (catalogStart.schedule()) mainHandler.post(startCatalog)
+    idle = ListeningIdle(this, mainHandler, ::refreshAfterIdle).also { it.start() }
   }
 
   private var catalog: CatalogEngine? = null
@@ -375,6 +420,8 @@ class PlaybackService : MediaLibraryService() {
   }
 
   override fun onDestroy() {
+    idle?.close()
+    idle = null
     catalogStart.destroy()
     routeWatcher?.stop()
     routeWatcher = null
@@ -387,6 +434,7 @@ class PlaybackService : MediaLibraryService() {
     player.removeListener(carButtonListener)
     EngineHub.onCarLabels = null
     EngineHub.onQueueChanged = null
+    ListeningHistory.onChanged = null
     listenExec.shutdownNow()
     restoreExec.shutdownNow()
     catalog?.destroy()
@@ -1118,6 +1166,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** CAR-SCRUB-001: the car's and the steering wheel's Next/Previous keys; a hold scrubs at twice real time. */
     override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
+      ListeningIdle.interaction()
       // CAR-PICK-LIST-001: a key on the wheel ends the playlist choice first, so it acts on the real player (with
       // the empty one in place a Play key would be taken as "resume what was playing" and reload the queue).
       if (listPick) setPickFor(null)
@@ -1143,6 +1192,7 @@ class PlaybackService : MediaLibraryService() {
       customCommand: SessionCommand,
       args: Bundle,
     ): ListenableFuture<SessionResult> {
+      ListeningIdle.interaction()
       if (customCommand.customAction == ACTION_STAR_TO_PLAYLIST) {
         // CAR-CONTROLS-001 / CAR-HEART-EXPLICIT-001: the row's star opens the picker for the song. Only a pick
         // that saves it fills the heart (CAR-HEART-EXPLICIT-001), so this press itself must not star it.
@@ -1274,6 +1324,36 @@ class PlaybackService : MediaLibraryService() {
         }, MoreExecutors.directExecutor())
       }
       radioSearchUntil = 0
+      if (CarPanel.handles(parentId)) {
+        val action = panel.action(parentId)
+        if (action != "read" && action != "history") ListeningIdle.interaction()
+        val result = Futures.transform(MediaHub.carPanel(action), { answer ->
+          val state = requireNotNull(answer)
+          val rows = when {
+            parentId == CarPanel.HISTORY -> {
+              val songs = MediaHub.playlist(CarPanel.LIST)?.songs.orEmpty()
+              if (songs.isEmpty()) listOf(note("No recent songs", "Play music to build seven days of history"))
+              else pagedSongs(songs, { playlistTrackId(CarPanel.LIST, it.id) }, null, page, pageSize)
+            }
+            action == "clear-queue" && state.optBoolean("cleared") -> {
+              player.clearMediaItems()
+              session.notifyChildrenChanged(FOLDER_SONGS, 1, null)
+              listOf(note("Queue cleared", "Your listening history and playlists are saved"))
+            }
+            else -> {
+              if (action != "read") session.notifyChildrenChanged(CarPanel.ROOT, 8, null)
+              page(panel.rows(parentId, state).map {
+                asRow(folderItem(it.id, it.title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, it.subtitle))
+              }, page, pageSize)
+            }
+          }
+          LibraryResult.ofItemList(ImmutableList.copyOf(rows), params)
+        }, panelExecutor)
+        return Futures.catching(result, Exception::class.java, {
+          val text = if (action == "clear-queue") "Stop discovery before clearing the queue" else "Try again when jPlay is ready"
+          LibraryResult.ofItemList(ImmutableList.of(note("Could not complete request", text)), params)
+        }, panelExecutor)
+      }
       // MOOD-DEFAULT-CAR-001: Playlists > Discover for my mood. Opening it starts a run; its answer shows as a note.
       if (parentId == CarMoodDiscover.ID) {
         return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(page(moodDiscoverOpened(), page, pageSize)), params))
@@ -1293,10 +1373,9 @@ class PlaybackService : MediaLibraryService() {
       val items: List<MediaItem> = when {
         parentId == ROOT -> listOfNotNull(
           folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue"),
-          folderItem(FOLDER_PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Your saved playlists"),
-          // Android Auto shows at most four tabs. Albums remain under Playlists and via search.
-          radioFolder(RadioCatalog.ROOT),
-          searchFolder(),
+          folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search"),
+          folderItem(CarPanel.HISTORY, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days"),
+          folderItem(CarPanel.ROOT, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Discovery, queue and listening mood"),
         )
         parentId == FOLDER_SEARCH -> searchTab()
         parentId == IDENTIFY -> return Futures.transform(identifyItems(), { LibraryResult.ofItemList(ImmutableList.copyOf(page(it!!, page, pageSize)), params) }, MoreExecutors.directExecutor())
@@ -1335,6 +1414,8 @@ class PlaybackService : MediaLibraryService() {
         }
         parentId.startsWith(HINT_PREFIX) -> emptyList()
         parentId == FOLDER_PLAYLISTS -> listOfNotNull(
+          searchFolder(),
+          radioFolder(RadioCatalog.ROOT),
           settingsFolder(),
           moodDiscoverRow(),
           phoneFolder(),
@@ -1377,7 +1458,9 @@ class PlaybackService : MediaLibraryService() {
       val item: MediaItem? = when {
         mediaId == ROOT -> folderItem(ROOT, "jPlay", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_SONGS -> folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue")
-        mediaId == FOLDER_PLAYLISTS -> folderItem(FOLDER_PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Your saved playlists")
+        mediaId == FOLDER_PLAYLISTS -> folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search")
+        mediaId == CarPanel.HISTORY -> folderItem(mediaId, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days")
+        CarPanel.handles(mediaId) -> folderItem(mediaId, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_ALBUMS -> folderItem(FOLDER_ALBUMS, "Albums", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS, "Your saved albums")
         mediaId == FOLDER_SEARCH -> searchFolder()
         mediaId == IDENTIFY -> typeTile(IDENTIFY, CarSearchType.IDENTIFY, CarSearchType.IDENTIFY.hint, null)

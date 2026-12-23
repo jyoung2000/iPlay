@@ -99,6 +99,20 @@ class CarTransportPolicyTest {
     loadMiddle()
     assertFullTimeline()
   }
+  @Test fun idleRefillStagesEachBatchWithoutCountingTheFirstSongAsPlayed() {
+    instr.runOnMainSync {
+      val fresh = MediaHub.songsOf(JSONArray(songs))
+      MediaHub.retireIdleQueue()
+      assertTrue(MediaHub.state.queue.isEmpty())
+      assertTrue(MediaHub.songs.isEmpty())
+      assertEquals(1, player.appendFound(fresh.take(1)))
+      assertEquals(2, player.appendFound(fresh))
+      assertEquals(fresh.map { it.id }, player.queueEntries().map { it.first })
+      assertTrue(player.queueSnapshot().control.played.isEmpty())
+      assertFalse(player.playWhenReady)
+    }
+  }
+
   @Test fun clearingAPopulatedCarQueueDoesNotCrashTheSession() {
     EngineHub.attachPage(page)
     EngineHub.attachPlayer(player)

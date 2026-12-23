@@ -11,8 +11,8 @@ export function inPlaylist(songKey: string | undefined, lists: PlaylistSummary[]
  * The same heart in search, the queue and the current-song controls. HEART-NO-TICK-001 (owner, 2026-11-24: "Remove
  * the check box near the heart icon"): no playlist tick; `saved` is kept as a data attribute only.
  */
-export function SongStar({ saved, size = 14 }: { saved: boolean; size?: number }) {
+export function SongStar({ saved, on = false, size = 14 }: { saved: boolean; on?: boolean; size?: number }) {
   return <span className="song-star" aria-hidden="true" data-playlist-saved={saved}>
-    <Glyph name="heart" size={size} />
+    <Glyph name={on ? 'heart-filled' : 'heart'} size={size} />
   </span>;
 }

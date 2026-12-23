@@ -1293,13 +1293,12 @@ a.push {
   color: var(--ink-2);
   font-size: 13px;
 }
-/* FRESH-INLINE-001: the slider's word and "Prefer new releases" share one line. */
+/* Keep Reset beside the slider summary, including when the text wraps. */
 .go__line {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px 16px;
-  flex-wrap: wrap;
   min-width: 0;
 }
 .go__fresh {

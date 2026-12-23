@@ -605,6 +605,7 @@ object Downloads {
   }
 
   private fun run(context: Context, job: Job) {
+    MusicPause.shared.awaitDownload { job.cancelled }
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     val dequeued = android.os.SystemClock.elapsedRealtime()
     val tag = job.id.take(8)
@@ -629,69 +630,81 @@ object Downloads {
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
     val offer = if (signIn == null) Streams.downloading(job.url) else null
     val attempts = YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
-    try { for ((i, clients) in attempts.withIndex()) {
+    try { clientsLoop@ for ((i, clients) in attempts.withIndex()) {
       if (i > 0) {
         // A failed attempt can leave a partial file behind; the next one starts from an empty folder.
         job.dir.listFiles()?.forEach { it.deleteRecursively() }
         job.percent = null
         Log.i(TAG, "$tag ${clients ?: "default clients"} after: $problem")
       }
-      // The library throws on a non-zero exit rather than returning it, so a failed attempt is a catch.
-      val attemptBegan = android.os.SystemClock.elapsedRealtime()
-      var terminalAge = false
-      // MOBILE-SPEED-001: an anonymous YouTube extractor that has returned no NEW audio percentage in 75 seconds
-      // should yield to the next client/queue song on metered data. This is an idle timer, NOT a whole-song cap:
-      // every increase in downloaded bytes resets it. Never watchdog signed-in runs or other providers.
-      val metered = runCatching { context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
-      val lastProgress = AtomicLong(attemptBegan)
-      val stalled = AtomicBoolean(false)
-      var bestPercent = -1f // touched only by yt-dlp's progress callback
-      var watch: Timer? = null
-      val exit = try {
-        ExtractorAccess.run {
-          // Start the idle clock *after* the extractor read lock is acquired. An updater may hold the write lock
-          // for up to 45s; its wait is not stalled network traffic and must not abandon this song.
-          lastProgress.set(android.os.SystemClock.elapsedRealtime())
-          if (metered && signIn == null && attempts.size == 2) watch = Timer("jPlay:yt-dlp-stall", true).apply {
-            scheduleAtFixedRate(object : TimerTask() {
-              override fun run() {
-                if (job.cancelled || !YtdlpClients.stalled(metered, true, lastProgress.get(),
-                    android.os.SystemClock.elapsedRealtime(), complete = job.stage == "converting" || (job.percent ?: 0.0) >= 100.0)) return
-                if (stalled.compareAndSet(false, true)) {
-                  Log.w(TAG, "$tag metered attempt stalled: 75 seconds without new audio progress; trying next client/song")
-                  runCatching { YoutubeDL.getInstance().destroyProcessById(job.id) }
-                }
-              }
-            }, 5_000L, 5_000L)
-          }
-          YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path), signedIn = signIn != null), job.id) { progress, _, line ->
-            if (progress >= 0f) {
-              job.percent = progress.toDouble().coerceIn(0.0, 100.0)
-              if (progress > bestPercent) { bestPercent = progress; lastProgress.set(android.os.SystemClock.elapsedRealtime()) }
-            }
-            val t = line.trim()
-            if (t.startsWith("JPLAY_STREAM:")) {
-              offer?.invoke(t.removePrefix("JPLAY_STREAM:"))
-            } else if (t.isNotEmpty()) {
-              if (BuildConfig.DEBUG && !t.startsWith("[download]  ")) Log.i(TAG, "$tag +${android.os.SystemClock.elapsedRealtime() - began} ms ${t.take(160)}")
-              job.message = t.take(300)
-              if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
-            }
-          }
-        }.let { resp -> terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
-      } catch (e: Exception) {
+      // An update can interrupt yt-dlp. Keep its job, client and partial file for the retry.
+      while (true) {
+        MusicPause.shared.awaitDownload { job.cancelled }
         if (job.cancelled) return
-        terminalAge = isYouTubeAgeFailure(job.url, e.message)
-        if (stalled.get()) "Metered download made no progress for 75 seconds; trying the next source."
-        else lastLine(e.message ?: "") ?: e.javaClass.simpleName
-      } finally {
-        watch?.cancel()
+        val work = MusicPause.shared.begin {
+          if (job.stage == "fetching") YoutubeDL.getInstance().destroyProcessById(job.id)
+        } ?: continue
+        // The library throws on a non-zero exit rather than returning it, so a failed attempt is a catch.
+        val attemptBegan = android.os.SystemClock.elapsedRealtime()
+        var terminalAge = false
+        // MOBILE-SPEED-001: an anonymous YouTube extractor that has returned no NEW audio percentage in 75 seconds
+        // should yield to the next client/queue song on metered data. This is an idle timer, NOT a whole-song cap:
+        // every increase in downloaded bytes resets it. Never watchdog signed-in runs or other providers.
+        val metered = runCatching { context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
+        val lastProgress = AtomicLong(attemptBegan)
+        val stalled = AtomicBoolean(false)
+        var bestPercent = -1f // touched only by yt-dlp's progress callback
+        var watch: Timer? = null
+        val exit = try {
+          ExtractorAccess.run {
+            if (work.paused) throw java.io.InterruptedIOException("App update")
+            // Start the idle clock *after* the extractor read lock is acquired. An updater may hold the write lock
+            // for up to 45s; its wait is not stalled network traffic and must not abandon this song.
+            lastProgress.set(android.os.SystemClock.elapsedRealtime())
+            if (metered && signIn == null && attempts.size == 2) watch = Timer("jPlay:yt-dlp-stall", true).apply {
+              scheduleAtFixedRate(object : TimerTask() {
+                override fun run() {
+                  if (job.cancelled || !YtdlpClients.stalled(metered, true, lastProgress.get(),
+                      android.os.SystemClock.elapsedRealtime(), complete = job.stage == "converting" || (job.percent ?: 0.0) >= 100.0)) return
+                  if (stalled.compareAndSet(false, true)) {
+                    Log.w(TAG, "$tag metered attempt stalled: 75 seconds without new audio progress; trying next client/song")
+                    runCatching { YoutubeDL.getInstance().destroyProcessById(job.id) }
+                  }
+                }
+              }, 5_000L, 5_000L)
+            }
+            YoutubeDL.getInstance().execute(request(context, job, clients, Streams.cookiesFor(clients, signIn?.path), signedIn = signIn != null), job.id) { progress, _, line ->
+              if (progress >= 0f) {
+                job.percent = progress.toDouble().coerceIn(0.0, 100.0)
+                if (progress > bestPercent) { bestPercent = progress; lastProgress.set(android.os.SystemClock.elapsedRealtime()) }
+              }
+              val t = line.trim()
+              if (t.startsWith("JPLAY_STREAM:")) {
+                offer?.invoke(t.removePrefix("JPLAY_STREAM:"))
+              } else if (t.isNotEmpty()) {
+                if (BuildConfig.DEBUG && !t.startsWith("[download]  ")) Log.i(TAG, "$tag +${android.os.SystemClock.elapsedRealtime() - began} ms ${t.take(160)}")
+                job.message = t.take(300)
+                if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
+              }
+            }
+          }.let { resp -> terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
+        } catch (e: Exception) {
+          if (job.cancelled) return
+          terminalAge = isYouTubeAgeFailure(job.url, e.message)
+          if (stalled.get()) "Metered download made no progress for 75 seconds; trying the next source."
+          else lastLine(e.message ?: "") ?: e.javaClass.simpleName
+        } finally {
+          watch?.cancel()
+          MusicPause.shared.end(work)
+        }
+        if (job.cancelled) return
+        if (work.paused && (exit != null || audioFiles(job).isEmpty())) continue
+        if (terminalAge) AgeGated.add(job.url)
+        problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
+        Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
+        if (problem == null || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break@clientsLoop
+        break
       }
-      if (job.cancelled) return
-      if (terminalAge) AgeGated.add(job.url)
-      problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
-      Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
-      if (problem == null || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break
     } } finally { offer?.invoke(null); YtCookies.close(signIn, keep = problem == null) }
     if (problem != null) return fail(job, problem)
     job.stage = "finalizing"

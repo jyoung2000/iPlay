@@ -14,6 +14,7 @@ import type { ArtistTarget, Characteristics, FeedbackKind, PlaylistSummary, RecI
 import type { CacheState, CardCache } from './engine/queue-controls';
 import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { Art } from './Art';
+import { pickedCount } from './engine/queue-context';
 import { matchRecordings } from './engine/identity';
 import { SaveMenu } from './SaveMenu';
 import { SongStar, inPlaylist } from './SongStar';
@@ -209,6 +210,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
   const sameSong = (a: Track, b: Track): boolean => a.key === b.key || sameRecording(a, b);
   const seedOf = (t: Track): Track | null => seeds.find((s) => sameSong(s, t)) ?? null;
   const seedRows = seeds.filter((s) => !items.some((it) => sameSong(it.track, s)));
+  const head = pickedCount(items);
 
   const move = (from: number, dir: 1 | -1) => {
     const next = items[from + dir];
@@ -235,17 +237,19 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
     warmIfNeeded: useRowAction(warmIfNeeded),
     watchWarmRow: useRowAction(watchWarmRow),
   };
+  const slots = items.map((it, i) => (
+    <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={seedOf(it.track)} f={flags[it.track.key]}
+      focused={focusKey === it.track.key} tabStop={focusKey === it.track.key || (focusKey == null && i === 0)}
+      playing={playingKey === it.track.key} saving={saving === it.track.key} plays={plays?.[it.track.key] ?? 0} />
+  ));
   return (
     <>
     <ol className="recs" aria-label="Now playing queue">
+      {slots.slice(0, head)}
       {seedRows.map(s => (
         <StartingRow key={s.key} {...row} s={s} sf={flags[s.key]} playing={playingKey === s.key} saving={saving === s.key} />
       ))}
-      {items.map((it, i) => (
-        <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={seedOf(it.track)} f={flags[it.track.key]}
-          focused={focusKey === it.track.key} tabStop={focusKey === it.track.key || (focusKey == null && i === 0)}
-          playing={playingKey === it.track.key} saving={saving === it.track.key} plays={plays?.[it.track.key] ?? 0} />
-      ))}
+      {slots.slice(head)}
     </ol>
     {confirming && (
       <ConfirmRemove title={confirming.title} onCancel={() => setConfirming(null)} onConfirm={() => { const run = confirming.run; setConfirming(null); run(); }} />
@@ -338,7 +342,7 @@ const StartingRow = memo(function StartingRow({
           aria-label={`${sf.like ? `Liked: choose lists for ${s.title}` : `Like ${s.title} and choose lists`}${inPlaylist(s.key, lists) ? ' — saved to a playlist' : ''}`}
           title={`${sf.like ? 'Liked' : 'Like'}${inPlaylist(s.key, lists) ? ' — saved to a playlist' : ''}`}
         >
-          <SongStar saved={inPlaylist(s.key, lists)} />
+          <SongStar on={Boolean(sf.like)} saved={inPlaylist(s.key, lists)} />
         </button>
         <button className="iconbtn" type="button" aria-label={`Remove ${s.title}`} title="Remove from the queue" onClick={() => onRemoveSeed(s.key)}>
           <Glyph name="close" size={14} />
@@ -559,7 +563,7 @@ const QueueRow = memo(function QueueRow({
           aria-label={`${f.like ? (onLists ? `Liked: choose lists for ${t.title}` : `Remove like from ${t.title}`) : `Like ${t.title} and choose lists`}${inPlaylist(t.key, lists) ? ' — saved to a playlist' : ''}`}
           title={`${f.like ? 'Liked' : 'Like'}${inPlaylist(t.key, lists) ? ' — saved to a playlist' : ''}`}
         >
-          <SongStar saved={inPlaylist(t.key, lists)} />
+          <SongStar on={Boolean(f.like)} saved={inPlaylist(t.key, lists)} />
         </button>
         {/* DISLIKE-REMOVE-001 (owner, 2026-11-19): one button. Disliking teaches the algorithm and
             takes the song out of the queue; the X that only hid it is gone. */}

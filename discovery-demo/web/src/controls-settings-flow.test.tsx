@@ -138,6 +138,25 @@ describe('settings and discovery actions use one current state',()=>{
   expect(screen.queryByText('Recent')).toBeNull();
   expect(api.recommend).not.toHaveBeenCalled();
  });
+ it('resets all three discovery sliders in one saved change without starting a search', async () => {
+  let stored = { ...settings, popularity: 0.17, newness: 0.92 };
+  vi.mocked(api.putSettings).mockImplementation(async patch => {
+   stored = { ...stored, ...patch };
+   return stored as never;
+  });
+  vi.mocked(api.settings).mockResolvedValue(stored as never);
+  await mount();
+  expect(screen.queryByText('Tune discovery')).toBeNull();
+  const values = () => ['Familiar to adventurous', 'Underground to mainstream', 'Older to newer releases']
+   .map(name => (screen.getByRole('slider', { name }) as HTMLInputElement).valueAsNumber);
+  expect(values()).toEqual([0.4, 0.17, 0.92]);
+  fireEvent.click(screen.getByRole('button', { name: 'Reset discovery sliders' }));
+  await waitFor(() => expect(api.putSettings).toHaveBeenCalledTimes(1));
+  expect(api.putSettings).toHaveBeenCalledWith({ adventurous: 1, popularity: 0.5, newness: 0.5 });
+  expect(values()).toEqual([1, 0.5, 0.5]);
+  expect(api.recommend).not.toHaveBeenCalled();
+ });
+
  it('stores both new dials on change and replaces the releases checkbox',async()=>{
   let stored={...settings};
   vi.mocked(api.putSettings).mockImplementation(async patch=>{stored={...stored,...patch};return stored as never;});

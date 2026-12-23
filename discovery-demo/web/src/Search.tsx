@@ -1453,7 +1453,7 @@ export function TrackList({
                 aria-label={`${added ? `Remove like from ${t.title}` : `Like ${t.title} and choose lists`}${inPlaylist(t.key, lists) ? ' — saved to a playlist' : ''}`}
                 title={`${added ? 'Liked — a starting song' : 'Like and choose lists'}${inPlaylist(t.key, lists) ? ' — saved to a playlist' : ''}`}
               >
-                <SongStar saved={inPlaylist(t.key, lists)} />
+                <SongStar on={added} saved={inPlaylist(t.key, lists)} />
               </button>
             </span>
             {saving === t.key && onLists && (

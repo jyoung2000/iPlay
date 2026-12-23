@@ -75,6 +75,7 @@ internal object AppUpdate {
       val dir = File(context.cacheDir, "updates")
       val temp = File(dir, "staging.apk")
       try {
+        MusicPause.shared.startUpdate()
         check(dir.isDirectory || dir.mkdirs())
         fetch(url) { stream ->
           file.copyVerified(stream, temp) { status("downloading", file.version, it) }
@@ -85,6 +86,8 @@ internal object AppUpdate {
       } catch (_: Exception) {
         temp.delete()
         status("error", file.version, message = "Download or verification failed. Check storage and connection, then try again.")
+      } finally {
+        MusicPause.shared.finishUpdate()
       }
     }
     return true

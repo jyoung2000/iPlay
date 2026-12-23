@@ -9,7 +9,7 @@
  *   also like" shelf, taking turns so neither buries the other, one row per artist.
  */
 import type { ArtistSummary } from './artists';
-import { fold, parseTitle } from './identity';
+import { artistKey, featuredArtists, fold, parseTitle } from './identity';
 
 export const COLLAB_MIN_SONGS = 2;
 /** How many of each the page lists. */
@@ -35,17 +35,19 @@ type Credited = { title: string; artists?: readonly string[] | null; artist?: st
 const songKey = (t: Credited) => parseTitle(t.title).core || fold(t.title);
 
 export function collaboratorsOf(who: string, tracks: readonly Credited[], opts: { min?: number; max?: number } = {}): Collaborator[] {
-  const self = fold(who);
+  const self = artistKey(who);
   const min = opts.min ?? COLLAB_MIN_SONGS;
   const by = new Map<string, { name: string; keys: Set<string>; titles: string[]; first: number }>();
   let order = 0;
   for (const t of tracks) {
     const names = (t.artists?.length ? t.artists : [t.artist ?? '']).map((n) => String(n ?? '').trim()).filter(Boolean);
     // Only songs the artist is on: a stray row that does not credit them says nothing about their circle.
-    if (!names.some((n) => fold(n) === self)) continue;
+    if (names.length && !names.some(n => NOT_AN_ARTIST.test(n))) names.push(...featuredArtists(t.title));
+    if (!self || !names.some((n) => artistKey(n) === self)) continue;
     const key = songKey(t);
+    if (!key) continue;
     for (const n of names) {
-      const f = fold(n);
+      const f = artistKey(n);
       if (!f || f === self || NOT_AN_ARTIST.test(n)) continue;
       let e = by.get(f);
       if (!e) by.set(f, (e = { name: n, keys: new Set(), titles: [], first: order++ }));
@@ -65,19 +67,19 @@ export type SimilarArtist = ArtistSummary & { from: ('deezer' | 'ytmusic')[] };
 
 /** Deezer's related artists and YouTube Music's "Fans might also like", in turns, one row per artist. */
 export function mergeSimilar(who: string, deezer: readonly ArtistSummary[], ytmusic: readonly ArtistSummary[], max = CIRCLE_MAX): SimilarArtist[] {
-  const self = fold(who);
+  const self = artistKey(who);
   const out: SimilarArtist[] = [];
   const at = new Map<string, SimilarArtist>();
   const add = (a: ArtistSummary | undefined) => {
     if (!a) return;
-    const f = fold(a.name);
-    if (!f || f === self) return;
+    const f = artistKey(a.name);
+    if (!f || f === self || NOT_AN_ARTIST.test(a.name.trim())) return;
     const had = at.get(f);
     if (had) {
       if (!had.from.includes(a.provider)) had.from.push(a.provider);
       if (!had.picture && a.picture) had.picture = a.picture;
       if (!had.detail && a.detail) had.detail = a.detail;
-      if (!had.alt && a.id !== had.id) had.alt = a.id;
+      if (!had.alt && a.provider !== had.provider && a.id !== had.id) had.alt = a.id;
       return;
     }
     const row: SimilarArtist = { ...a, from: [a.provider] };
@@ -88,5 +90,8 @@ export function mergeSimilar(who: string, deezer: readonly ArtistSummary[], ytmu
     add(deezer[i]);
     add(ytmusic[i]);
   }
-  return out.slice(0, max);
+  // Keep each service's first picks and promote corroborated artists over
+  // single-source suggestions near the cut-off.
+  const rank = new Map(out.map((a, i) => [a, i > 1 && a.from.length > 1 ? i - 1.5 : i]));
+  return out.sort((a, b) => rank.get(a)! - rank.get(b)!).slice(0, max);
 }

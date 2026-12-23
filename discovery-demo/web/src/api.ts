@@ -307,6 +307,8 @@ export interface RecItem {
   characteristics?: Characteristics;
   /** QUEUE-ADD-001: the listener added this song to the queue themselves. */
   added?: boolean;
+  /** A Discover grid selection goes ahead of even the starting-song rows. */
+  pickedFirst?: boolean;
   /** WP1 (A8): found by Find similar or a custom discovery; movable by mood and shuffle, never re-scored. */
   found?: 'similar' | 'custom';
 }
@@ -604,6 +606,7 @@ export interface SavedItem {
 /** One song inside a saved list. `track` is null when the engine never recorded it. */
 export interface PlaylistItem {
   key: string;
+  characteristics?: Characteristics;
   added: number;
   track: Track | null;
   played: boolean;
@@ -708,7 +711,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
       const response = value as { job?: string; active_job?: string; skip?: string };
       if (response?.job) logEvent('discovery', 'started');
       else if (response?.active_job) logEvent('discovery', 'busy');
-      else if (response?.skip === 'queue-full' || response?.skip === 'data-paused' || response?.skip === 'stopped') {
+      else if (response?.skip === 'queue-full' || response?.skip === 'data-paused' || response?.skip === 'stopped'
+        || response?.skip === 'cooldown' || response?.skip === 'auto-off' || response?.skip === 'no-seeds') {
         logEvent('discovery', response.skip);
       }
     }
@@ -847,8 +851,8 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; active_job?: string; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
-  /** START-QUEUE-100-001: fills the Discover queue to its opening target; answers {job:null} when already full. */
-  openFill: () => call<{ job: string | null; active_job?: string; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open' }) }),
+  /** START-QUEUE-100-001: fills the Discover queue to its opening target; requests a rate-limited refresh when already full. */
+  openFill: () => call<{ job: string | null; active_job?: string; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open', refresh: true }) }),
   /** QUEUE-CLEAR-REFILL-001: after Clear, fill the queue to 100 again from the sliders, the listening and the mood. */
   refill: () => call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json({ trigger: 'refill' }) }),
   /** AA-TOPUP-60-002: tops the Discover queue up once 60% of it has been in the player, however briefly. */
@@ -896,6 +900,7 @@ export const api = {
    */
   previewUrl: (route: string) => call<{ url: string }>(route.replace('/api/preview/', '/api/preview-url/')),
   saved: () => call<{ items: SavedItem[] }>('/api/saved'),
+  historyQueue: (keys: string[]) => call<{ tracks: Track[] }>('/api/history/queue', { method: 'POST', body: json({ keys }) }),
   historyTrack: (key: string) => inApp()
     ? call<{ track: Track | null }>('/api/history/track', { method: 'POST', body: json({ key }) })
     : Promise.resolve({ track: null }),
@@ -912,7 +917,7 @@ export const api = {
   status: () => call<Status>('/api/status'),
   reset: (clearCache: boolean) => call<{ ok: boolean }>('/api/reset', { method: 'POST', body: json({ clear_cache: clearCache }) }),
   resetTaste: () => call<{ ok: boolean }>('/api/reset/taste', { method: 'POST', body: json({}) }),
-  clearQueue: () => call<{ ok: boolean; refill?: { job: string | null; reason?: string } }>('/api/queue/clear', { method: 'POST', body: json({ refill: true }) }),
+  clearQueue: (idle = false) => call<{ ok: boolean; refill?: { job: string | null; reason?: string } }>('/api/queue/clear', { method: 'POST', body: json({ refill: true, ...(idle ? { idle: true } : {}) }) }),
   /** QUEUE-ADD-001: put a row in the now playing queue after `after` (the song playing), or at the top. */
   queueAdd: (item: RecItem, after: string | null, placement?: 'append') => call<RecResult>('/api/queue/add', { method: 'POST', body: json({ item, after, placement }) }),
   modelInstall: () => call<{ installed: boolean; downloaded: number }>('/api/model/install', { method: 'POST', body: '{}' }),
@@ -924,7 +929,7 @@ export const api = {
   rerank: (exclude: string[]) => call<RerankResult>('/api/rerank', { method: 'POST', body: json({ exclude }) }),
   /** MOOD-QUEUE-001: the order the movable songs still to come should play in for the listening mood. */
   // WP6: `upcoming[].score` is the engine's score (v2's base term); `current.heard` the seconds of it heard (D2 ramp).
-  mood: (body: { upcoming: { track: Track; characteristics?: Characteristics | null; score?: number | null }[]; score?: { track: Track; characteristics?: Characteristics | null }[]; shown?: string[]; current?: { track: Track; characteristics?: Characteristics | null; heard?: number }; signal?: { track: Track; kind: 'like' | 'dislike' | 'similar' | 'complete' | 'skip' } }) =>
+  mood: (body: { scoreOnly?: boolean; upcoming: { track: Track; characteristics?: Characteristics | null; score?: number | null }[]; score?: { track: Track; characteristics?: Characteristics | null }[]; shown?: string[]; current?: { track: Track; characteristics?: Characteristics | null; heard?: number }; signal?: { track: Track; kind: 'like' | 'dislike' | 'similar' | 'complete' | 'skip' } }) =>
     call<MoodAnswer>('/api/mood', { method: 'POST', body: json(body) }),
   /** MOOD-SET-001: the mood the listener set (or not), and the mood in force. */
   moodManual: () => call<MoodManualState>('/api/mood/manual'),

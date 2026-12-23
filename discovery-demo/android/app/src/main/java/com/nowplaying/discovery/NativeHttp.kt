@@ -134,9 +134,11 @@ object NativeHttp {
 
   fun perform(json: String, request: Request? = null): JSONObject {
     val out = JSONObject()
+    var work: MusicPause.Work? = null
     try {
       val req = JSONObject(json)
       if (req.optString("probe") == "network") return out.put("status", 204).put("headers", JSONObject()).put("body", "").put("wire", 0).putMetered()
+      work = MusicPause.shared.begin { request?.cancel() } ?: return out.put("updatePaused", true)
       val url = URL(req.getString("url"))
       if (url.protocol != "https" || !allowed(url.host)) throw SecurityException("host not allowed: ${url.host}")
       val c = (url.openConnection() as HttpURLConnection).apply {
@@ -160,7 +162,10 @@ object NativeHttp {
       val (bytes, wire) = stream?.use { readBody(it, encoding, cap) } ?: (ByteArray(0) to 0)
       out.put("status", status).put("headers", pageHeaders(c.headerFields, packed)).put("body", Base64.encodeToString(bytes, Base64.NO_WRAP)).put("wire", wire).putMetered()
     } catch (e: Exception) {
+      if (work?.paused == true) return JSONObject().put("updatePaused", true)
       out.put("error", "${e.javaClass.simpleName}: ${e.message}")
+    } finally {
+      work?.let { MusicPause.shared.end(it) }
     }
     return out
   }

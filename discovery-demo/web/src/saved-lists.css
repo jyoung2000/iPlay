@@ -44,10 +44,14 @@
   background: var(--accent-soft);
 }
 }
+.lists__search { width: 100%; min-height: 44px; margin: 4px 0 12px; }
+.lists__tab { user-select: none; -webkit-touch-callout: none; }
+.lists__tab > svg { fill: currentColor; flex-shrink: 0; }
+.lists__bar[aria-label="Playlist options"] { flex-wrap: wrap; overflow-wrap: anywhere; }
 .lists__tab.is-on {
   border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--accent);
+  color: #fff;
 }
 .lists__tab:focus-visible,
 .lists__add:focus-visible {
@@ -61,7 +65,7 @@
   font-variant-numeric: tabular-nums;
 }
 .lists__tab.is-on .lists__count {
-  color: var(--accent);
+  color: inherit;
 }
 .lists__add {
   border-style: dashed;
