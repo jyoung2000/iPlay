@@ -16,6 +16,36 @@ const arm = release('0.20.100', 'jplay-0.20.100-vc163-arm64.apk', '-rc.1');
 const universal = release('0.20.100', 'jplay-0.20.100-vc163-universal.apk', '-rc.1');
 const win = release('0.21.0', 'jPlay-0.21.0-x64-setup.exe');
 
+it('checks latest stable independently if the list is stale or unavailable', async () => {
+  const stable = release('0.20.114', 'jplay-0.20.114-vc177-arm64.apk');
+  const get = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => [] })
+    .mockResolvedValueOnce({ ok: true, json: async () => stable })
+    .mockRejectedValueOnce(new Error('timeout'))
+    .mockResolvedValueOnce({ ok: true, json: async () => stable });
+  vi.stubGlobal('fetch', get);
+  vi.stubGlobal('AirwaveNative', { updateInfo: () => JSON.stringify(phone) });
+  render(<UpdateSettings />);
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    await screen.findByRole('button', { name: 'Download 0.20.114' });
+    expect(get.mock.calls[2 * i + 1]![0]).toContain('/releases/latest?checked=');
+  }
+});
+
+it('distinguishes incompatible assets from already being up to date', async () => {
+  const get = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => [win] })
+    .mockResolvedValueOnce({ ok: true, json: async () => win })
+    .mockResolvedValueOnce({ ok: true, json: async () => [] })
+    .mockResolvedValueOnce({ ok: true, json: async () => release(phone.version, 'jplay-0.20.99-vc162-arm64.apk') });
+  vi.stubGlobal('fetch', get);
+  vi.stubGlobal('AirwaveNative', { updateInfo: () => JSON.stringify(phone) });
+  render(<UpdateSettings />);
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+  await screen.findByText(/no verified arm64 upgrade/);
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+  await screen.findByText(/up to date.*0.20.99/);
+});
+
 it('uses version codes and native ABI even when the newest release is for another device', () => {
   const all = [win, universal, arm];
   expect(findUpdate(all, phone)?.name).toBe(arm.assets[0]!.name);

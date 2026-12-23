@@ -1,3 +1,12 @@
+# jPlay 0.20.114 for Android and Windows
+
+- **Quick Picks** mixes one or two unheard discoveries into your playlist picks when they match your taste and listening mood. Look for the New badge. Songs you hid, disliked, played, or already saved are excluded from the discovery slots.
+- **New from starred artists** checks up to nine artists per refresh. Each artist gets a turn before repeats, even when one artist just released an entire album.
+- **Listening taste** uses feedback from your current session, recent plays, and longer listening history. Quick Picks scores songs without changing the queue or the current mood.
+- **App updates** checks GitHub’s latest stable release separately if the release list fails or shows no upgrade. The app now tells you which version is installed and whether a compatible update is available.
+
+Android version code 177. Choose ARM64 for most Android phones or universal for ARM64 and x86_64. Windows x64 includes setup and portable editions. Windows may display a SmartScreen prompt for the project's self-signed certificate.
+
 # jPlay 0.20.113 for Android and Windows
 
 - **Quick Picks** puts songs from your saved playlists alongside a separate grid of new music from starred artists. Refresh either grid independently. Tap a song to play it at the top of the queue.

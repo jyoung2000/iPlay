@@ -269,6 +269,8 @@ export interface MoodAnswer {
   off?: boolean;
   /** MOOD-SHUFFLE-001: song key -> 0..1 fit to the mood, for the shuffle's weighted pick. */
   fit?: Record<string, number>;
+  /** Read-only Quick Picks scores from listening history, independent of mood. */
+  tasteFit?: Record<string, number>;
   /** MOOD-SET-001: what the listener set by hand, and the mood in force. */
   manual?: MoodManualState;
 }

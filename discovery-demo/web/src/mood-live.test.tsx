@@ -48,8 +48,10 @@ describe('the listening mood leaves the now playing queue in place', () => {
     await screen.findByText('Jazz song');
     expect(titles()).toEqual(['Rap song', 'Jazz song', 'Electronic song']);
     fireEvent.click(screen.getAllByRole('button', { name: /^Like Rap song/ })[0]!);
-    await waitFor(() => expect(api.mood).toHaveBeenCalled(), { timeout: 3000 });
-    const body = vi.mocked(api.mood).mock.calls.at(-1)![0] as { upcoming: { track: Track }[] };
+    // Read-only tile scoring can finish before or after the actual queue plan.
+    const plans = () => vi.mocked(api.mood).mock.calls.filter(([body]) => !body.scoreOnly);
+    await waitFor(() => expect(plans().length).toBeGreaterThan(0), { timeout: 3000 });
+    const body = plans().at(-1)![0];
     expect(body.upcoming.map((u) => u.track.key)).toEqual(['rap', 'jazz', 'elec']);
     expect(titles()).toEqual(['Rap song', 'Jazz song', 'Electronic song']);
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));

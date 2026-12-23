@@ -2631,6 +2631,7 @@ export function App() {
             )}
 
             {loaded && !sample && <Suspense fallback={null}><QuickPicks lists={lists} saved={saved} mood={moodSet}
+              discoveries={items} taste={taste}
               follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} onPick={playPick} /></Suspense>}
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}

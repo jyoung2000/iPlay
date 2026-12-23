@@ -53,6 +53,50 @@ function readStatus(api?: Updater): Status {
   return api?.updateState ? JSON.parse(api.updateState()) : { state: 'idle' };
 }
 
+// A cached release list can lag behind a publication. Check GitHub's separate
+// latest-release record before reporting no match, using the same asset checks.
+async function checkReleases(app: Installed, signal: AbortSignal) {
+  const endpoint = 'https://api.github.com/repos/' + repo + '/releases';
+  const stamp = Date.now();
+  const load = async (suffix: string, timeout: number) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = window.setTimeout(cancel, timeout);
+    try {
+      const result = await fetch(endpoint + suffix + 'checked=' + stamp,
+        { cache: 'no-store', credentials: 'omit', signal: controller.signal });
+      if (!result.ok) throw new Error('Release check failed');
+      return await result.json();
+    } finally {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
+  };
+  let listChecked = false;
+  try {
+    const next = findUpdate(await load('?per_page=100&', 10000), app);
+    if (next) return next;
+    listChecked = true;
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  const latest = await load('/latest?', 6000);
+  const version = /^v(\d+\.\d+\.\d+)$/.exec(latest?.tag_name)?.[1];
+  if (!version || latest.draft || latest.prerelease || !Array.isArray(latest.assets)) {
+    throw new Error('Invalid latest release');
+  }
+  const next = findUpdate([latest], app);
+  if (next) return next;
+  if (compare(version, app.version) > 0) {
+    return 'GitHub lists ' + version + ', but no verified ' + app.kind +
+      ' upgrade is available yet. Try again shortly.';
+  }
+  return listChecked
+    ? 'You’re up to date. Installed ' + app.version + ' · Latest release ' + version + '.'
+    : 'Latest release ' + version + '. Could not check prereleases. Try again later.';
+}
+
 export function UpdateSettings() {
   const [api] = useState(() => (window as unknown as { AirwaveNative?: Updater }).AirwaveNative);
   const [app] = useState<Installed | null>(() => api?.updateInfo ? JSON.parse(api.updateInfo()) : null);
@@ -72,23 +116,20 @@ export function UpdateSettings() {
   const check = async () => {
     const controller = new AbortController();
     request.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 15000);
     setChecking(true);
     setMessage('');
     setUpdate(null);
     setStatus({ state: 'idle' });
     try {
-      const result = await fetch('https://api.github.com/repos/' + repo + '/releases?per_page=100',
-        { cache: 'no-store', credentials: 'omit', signal: controller.signal });
-      if (!result.ok) throw new Error('Release check failed');
-      const next = findUpdate(await result.json(), app);
-      setUpdate(next);
-      setMessage(next ? next.tag + ' available (' + Math.ceil(next.size / 1048576) + ' MB)' :
-        'No newer ' + (isWindows(app) ? 'Windows' : 'Android') + ' build on GitHub.');
+      const result = await checkReleases(app, controller.signal);
+      if (typeof result === 'string') setMessage(result);
+      else {
+        setUpdate(result);
+        setMessage(result.tag + ' available (' + Math.ceil(result.size / 1048576) + ' MB)');
+      }
     } catch {
       setMessage('Could not check GitHub. Check your connection and try again later.');
     } finally {
-      window.clearTimeout(timer);
       setChecking(false);
     }
   };

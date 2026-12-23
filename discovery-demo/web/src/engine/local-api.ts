@@ -42,7 +42,7 @@ import * as E from './engine';
 import { lastSessionSeeds } from './last-session';
 import { buildTaste, tasteSummary, tasteFit, type TasteProfile } from './taste';
 import { type Colour } from './taste-gather';
-import { buildTasteBlend, liveSession, type TasteBlend } from './taste2';
+import { buildTasteBlend, liveSession, tasteFit2, type TasteBlend } from './taste2';
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { bootNow, bootRequest } from './boot-marks';
 import { fold, matchRecordings } from './identity';
@@ -3816,13 +3816,27 @@ export class LocalApi {
     const keys = list.map((u) => String((u['track'] as Dict)['key']));
     const scoring = body['scoreOnly'] === true;
     if (!scoring) this.liveMood = null;
-    if (settings['mood_queue'] === false) return ok({ order: keys, changed: false, moved: [], off: true, leading: [], confidence: 0 });
+    const scoreRows = (Array.isArray(body['score']) ? (body['score'] as Dict[]) : []).slice(0, 500)
+      .filter(u => u && typeof (u['track'] as Dict | undefined)?.['key'] === 'string');
+    const tagsFor = this.tagReader();
+    const tasteScores: Record<string, number> = Object.create(null);
+    if (scoring && scoreRows.length) {
+      const blend = settings['rank_v2'] !== false ? this.taste2() : null;
+      const legacy = blend ? null : this.taste();
+      for (const row of scoreRows) {
+        const track = row['track'] as Dict;
+        const features = { tags: tagsFor(track), bpm: row['characteristics']?.bpm ?? track['bpm'] ?? null };
+        const rating = blend ? tasteFit2(features, blend) : tasteFit(features, legacy);
+        if (rating) tasteScores[track['key']] = rating.value;
+      }
+    }
+    const scores = scoring ? { tasteFit: tasteScores } : {};
+    if (settings['mood_queue'] === false) return ok({ ...scores, order: keys, changed: false, moved: [], off: true, leading: [], confidence: 0 });
     // CAR-MOOD-001: the car's press, sent with the question while the phone app is closed.
     const sig = body['signal'] as Dict | undefined;
     const sigTrack = sig?.['track'] as Dict | undefined;
     if (!scoring && sigTrack && typeof sigTrack['key'] === 'string' && CAR_MOOD_KINDS.has(String(sig!['kind']))) this.noteMood(sigTrack, String(sig!['kind']) as MoodKind);
     const now = unixNow();
-    const tagsFor = this.tagReader();
     const tagsOf = (t: Dict, c?: Dict | null) => {
       const info = c?.family || c?.subgenre || c?.families?.length || c?.genres?.length || c?.styles?.length ? c : characteristicsOf(t, null);
       return moodTags({ ...info, styles: [...(info.styles ?? []), ...tagsFor(t).map(tag => tag.name)] });
@@ -3861,12 +3875,11 @@ export class LocalApi {
     if (!scoring && plan.changed) this.moodMoved = [...this.moodMoved.filter((k) => !plan.moved.includes(k)), ...plan.moved].slice(-MOOD.movedKeep);
     // MOOD-SHUFFLE-001: how well each song fits, for the shuffle's weighted pick. `score` adds songs that
     // may not move (hand-added, or a list played in shuffle) but are still picked from.
-    const extra = (Array.isArray(body['score']) ? (body['score'] as Dict[]) : []).slice(0, 500)
-      .filter((u) => u && typeof u === 'object' && typeof (u['track'] as Dict | undefined)?.['key'] === 'string')
+    const extra = scoreRows
       .filter((u) => !keys.includes(String((u['track'] as Dict)['key'])))
       .map((u) => { const t = u['track'] as Dict; return { key: String(t['key']), tags: tagsOf(t, u['characteristics'] as Dict | undefined), vector: this.moodVector(t) }; });
     const { fit } = moodFit([...cands, ...extra], mood);
-    return ok({ ...plan, fit, leading: mood.leading, confidence: round(mood.confidence, 2), manual: moodState(this.moodManual(now), mood) });
+    return ok({ ...plan, ...scores, fit, leading: mood.leading, confidence: round(mood.confidence, 2), manual: moodState(this.moodManual(now), mood) });
   }
 
   /** Songs the catalogue gave no tempo for get the one measured from their preview, when there is one. */

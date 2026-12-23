@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
-import type { MoodManualState, PlaylistSummary, SavedItem, Track } from './api';
+import type { MoodManualState, PlaylistSummary, RecItem, SavedItem, TasteSummary, Track } from './api';
 import { Art } from './Art';
 import { RadioRefreshGlyph } from './RadioGlyphs';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
-import { artistReleases, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
+import { artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
 import './quick-picks.css';
 
 type Player = { playingKey: string | null; onPick: (t: Track) => void };
 type Props = Player & {
   lists: PlaylistSummary[]; saved: SavedItem[] | null; mood: MoodManualState | null;
+  discoveries?: RecItem[]; taste?: TasteSummary | null;
   follow: boolean; heard: ReadonlySet<string>; blocked: ReadonlySet<string>;
 };
 
-function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, releases }: Player & {
+function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, releases, newSongs }: Player & {
+  newSongs?: ReadonlySet<string>;
   title: string; detail: string; empty: string; rows: Track[]; busy: boolean; refresh: () => void; releases?: boolean;
 }) {
   return <section className="pick-grid" aria-label={title} aria-busy={busy}>
@@ -31,6 +33,7 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, r
           title={t.title + ' · ' + artist} onClick={() => onPick(t)}>
           <span className="pick-song__cover">
             <Art src={t.artwork} size={120} />
+            {newSongs?.has(t.key) && <span className="pick-song__year">New</span>}
             {releases && t.release?.date && <span className="pick-song__year">{t.release.date.slice(0, 4)}</span>}
             <span className="pick-song__play"><Glyph name="play" size={14} /></span>
           </span>
@@ -41,29 +44,35 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, r
   </section>;
 }
 
-function SavedPicks({ lists, saved, mood, follow, blocked, ...player }: Omit<Props, 'heard'>) {
+function SavedPicks({ lists, saved, mood, follow, blocked, heard, discoveries, taste, ...player }: Props) {
   const pool = useMemo(() => playlistPool(lists, saved).filter(t => !blocked.has(t.key)), [lists, saved, blocked]);
+  const fresh = useMemo(() => discoveryPool(discoveries ?? [], saved, heard, blocked),
+    [discoveries, saved, heard, blocked]);
+  const freshKeys = useMemo(() => new Set(fresh.map(t => t.key)), [fresh]);
   const [rows, setRows] = useState<Track[]>([]);
   const [round, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const last = useRef({ round: 0, rows: [] as Track[] });
-  const signature = follow ? JSON.stringify([mood?.mode, mood?.blank, mood?.genres.map(g => g.key), mood?.leading]) : '';
+  const signature = follow ? JSON.stringify([mood?.mode, mood?.blank, mood?.genres.map(g => g.key), mood?.leading, mood?.confidence]) : '';
   useEffect(() => {
     let live = true;
-    setBusy(!!pool.length);
+    setBusy(!!pool.length || !!fresh.length);
     setFailed(false);
     const previous = last.current.round !== round ? last.current.rows : [];
-    void moodPicks(pool, previous, follow, round).then(next => {
+    const score = () => void moodPicks(pool, previous, follow, round, fresh).then(next => {
       if (live) { last.current = { round, rows: next }; setRows(next); }
     }, () => { if (live) { setFailed(true); setRows(pool.slice(0, 9)); } })
       .finally(() => { if (live) setBusy(false); });
-    return () => { live = false; };
-  }, [pool, round, follow, signature]);
+    // Coalesce discovery progress and genre enrichment before scoring the library.
+    const timer = window.setTimeout(score, fresh.length && previous.length === 0 ? 180 : 0);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [pool, fresh, round, follow, signature, taste]);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
-  return <Grid {...player} title="Quick picks" rows={rows} busy={busy} refresh={() => refresh(n => n + 1)}
-    detail={moodLabel ? 'Your playlists · ' + moodLabel : 'From your saved playlists'}
-    empty="Add songs to a saved playlist to get quick picks." />;
+  const source = rows.some(t => freshKeys.has(t.key)) ? (pool.length ? 'Playlists & discoveries' : 'Discoveries') : 'Your playlists';
+  return <Grid {...player} title="Quick picks" rows={rows} newSongs={freshKeys} busy={busy} refresh={() => refresh(n => n + 1)}
+    detail={moodLabel ? source + ' · ' + moodLabel : source}
+    empty="Save a playlist or listen to music to get quick picks." />;
 }
 
 function ArtistPicks({ heard, blocked, ...player }: Player & Pick<Props, 'heard' | 'blocked'>) {
@@ -85,12 +94,12 @@ function ArtistPicks({ heard, blocked, ...player }: Player & Pick<Props, 'heard'
     setBusy(!!stars.length);
     const update = (songs: Track[]) => {
       if (signal.aborted) return;
-      const picks = latestPicks(songs, previous, omit);
+      const picks = latestPicks(songs, previous, omit, stars.length);
       if (picks.length) setRows(picks);
     };
     void artistReleases(stars, round, signal, update).then(songs => {
       if (signal.aborted) return;
-      shown.current = latestPicks(songs, previous, omit);
+      shown.current = latestPicks(songs, previous, omit, stars.length);
       setRows(shown.current);
     }, () => { if (!signal.aborted) setFailed(true); }).finally(() => { if (!signal.aborted) setBusy(false); });
     return () => controller.abort();
@@ -106,7 +115,7 @@ function ArtistPicks({ heard, blocked, ...player }: Player & Pick<Props, 'heard'
 
 export function QuickPicks({ heard, ...props }: Props) {
   return <div className="discover-picks">
-    <SavedPicks {...props} />
+    <SavedPicks {...props} heard={heard} />
     <ArtistPicks heard={heard} blocked={props.blocked} playingKey={props.playingKey} onPick={props.onPick} />
   </div>;
 }

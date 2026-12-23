@@ -33,6 +33,16 @@ async function listen(api: LocalApi, t: ReturnType<typeof song>, kind = 'complet
 type Plan = { order: string[]; changed: boolean; fit?: Record<string, number>; confidence: number; leading: string[] };
 
 describe('POST /api/mood answers how well every song fits the mood', () => {
+  it('maps listening feedback to quick picks even when following the mood is off', async () => {
+    const { api } = await open({ mood_queue: false });
+    await listen(api, rap1, 'like');
+    await listen(api, jazz(1), 'dislike');
+    const request = { scoreOnly: true, upcoming: [], score: [rap2, jazz(2)].map(track => ({ track })) };
+    const plan = (await api.handle('POST', '/api/mood', request)).body as Plan & {tasteFit: Record<string, number>};
+    expect(plan.fit).toBeUndefined();
+    expect(plan.tasteFit[rap2.key]).toBeGreaterThan(.5);
+    expect(plan.tasteFit['jazz-2']).toBeLessThan(.5);
+  });
   it('scores quick picks against the current song without removing its live mood contribution', async () => {
     const { api } = await open();
     await api.handle('POST', '/api/mood', { upcoming: [], current: { track: rapNow, heard: 160 } });

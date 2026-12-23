@@ -1,4 +1,4 @@
-import { api, type FavArtist, type PlaylistSummary, type SavedItem, type Track } from '../api';
+import { api, type FavArtist, type PlaylistSummary, type RecItem, type SavedItem, type Track } from '../api';
 import { artistKey, recordingKey, splitArtists } from './identity';
 
 const SIZE = 9;
@@ -8,19 +8,35 @@ const playable = (t: Track) => !!t.key && !!t.title && !t.radio_station && t.pro
 
 /** Alternate artists within each group of similarly ranked songs. Refresh tries
  * other recordings before reusing any currently on screen. */
-export function selectPicks(pool: Track[], previous: Track[], rank: (t: Track) => number): Track[] {
+export function selectPicks(pool: Track[], previous: Track[], rank: (t: Track) => number, artistLimit?: number): Track[] {
   const old = new Set(previous.map(identity));
   const seen = new Set<string>();
   const keys = new Set<string>();
   const candidates = pool.filter(playable).map(t => {
     const id = identity(t);
-    return { t, id, artist: artistKey(artists(t)[0]!), repeat: Number(old.has(id)), score: rank(t) };
+    return { t, id, artist: artistKey(splitArtists(artists(t))[0] ?? ''), repeat: Number(old.has(id)), score: rank(t) };
   }).sort((a, b) => a.repeat - b.repeat || b.score - a.score)
     .filter(({ t, id }) => {
       if (keys.has(t.key) || seen.has(id)) return false;
       keys.add(t.key); seen.add(id); return true;
     });
   const picked: Track[] = [];
+  if (artistLimit) {
+    // Take one release per artist before taking any artist's second track,
+    // even when a whole album is newer than every other artist's single.
+    const groups = new Map<string, Track[]>();
+    for (const { artist, t } of candidates) {
+      if (!groups.has(artist)) groups.set(artist, []);
+      groups.get(artist)!.push(t);
+    }
+    for (let i = 0; i < artistLimit; i++) {
+      for (const group of groups.values()) {
+        if (group[i]) picked.push(group[i]!);
+        if (picked.length === SIZE) return picked;
+      }
+    }
+    return picked;
+  }
   while (candidates.length && picked.length < SIZE) {
     const best = candidates[0]!;
     const last = picked.at(-1);
@@ -41,22 +57,47 @@ export function playlistPool(lists: PlaylistSummary[], saved: SavedItem[] | null
   return [...tracks.values()];
 }
 
-export async function moodPicks(pool: Track[], previous: Track[], follow: boolean, round: number) {
-  if (!pool.length) return [];
-  // The mood endpoint accepts 500 scores. Rotate the window for large libraries.
-  const start = (round * (pool.length > 500 ? 250 : 1)) % pool.length;
-  const sample = Array.from({ length: Math.min(500, pool.length) }, (_, i) => pool[(start + i) % pool.length]!);
+export function discoveryPool(items: RecItem[], saved: SavedItem[] | null, heard: ReadonlySet<string>, blocked: ReadonlySet<string>) {
+  const known = new Set(saved?.map(s => identity(s.track)));
+  const exclude = (item: RecItem) => item.added || item.pickedFirst || heard.has(item.track.key) || blocked.has(item.track.key);
+  for (const item of items) if (exclude(item)) known.add(identity(item.track));
+  return items.filter(item => !exclude(item) && !known.has(identity(item.track)))
+    .map(({ track, characteristics }) => ({ ...track, characteristics: characteristics ?? track.characteristics }));
+}
+
+export async function moodPicks(pool: Track[], previous: Track[], follow: boolean, round: number, discoveries: Track[] = []) {
+  const library = new Set(pool.map(identity));
+  const eligibleQueue = discoveries.filter(t => playable(t) && !library.has(identity(t)));
+  const fresh = Array.from({ length: Math.min(100, eligibleQueue.length) },
+    (_, i) => eligibleQueue[(round * 50 + i) % eligibleQueue.length]!);
+  if (!pool.length && !fresh.length) return [];
+  // Reserve scoring space for discoveries and rotate the saved-library window.
+  const limit = 500 - fresh.length;
+  const start = pool.length ? (round * (pool.length > limit ? 250 : 1)) % pool.length : 0;
+  const sample = Array.from({ length: Math.min(limit, pool.length) }, (_, i) => pool[(start + i) % pool.length]!);
   const answer = follow ? await api.mood({
-    upcoming: [], scoreOnly: true, score: sample.map(track => ({ track, characteristics: track.characteristics })),
+    upcoming: [], scoreOnly: true, score: [...sample, ...fresh].map(track => ({ track, characteristics: track.characteristics })),
   }) : null;
-  const rank = (t: Track) => Math.round((answer?.fit?.[t.key] ?? 0) * 100);
-  // Keep strong matches ahead of unrelated tracks even when a playlist has few matches.
+  const mood = (t: Track) => follow ? answer?.fit?.[t.key] : undefined;
+  const taste = (t: Track) => answer?.tasteFit?.[t.key] ?? t.characteristics?.taste_fit;
+  const rank = (t: Track) => {
+    const m = mood(t), affinity = taste(t);
+    return Math.round(100 * (m == null ? affinity ?? 0 : .7 * m + .3 * (affinity ?? .5)));
+  };
   const matches = sample.filter(t => rank(t) > 0);
-  if (!matches.length) return selectPicks(sample, previous, rank);
   const best = selectPicks(matches, previous, rank);
-  if (best.length === SIZE) return best;
-  const extras = selectPicks(sample.filter(t => !rank(t)), previous, rank);
-  return selectPicks([...best, ...extras], [], rank);
+  const extras = best.length < SIZE ? selectPicks(sample.filter(t => !rank(t)), previous, rank) : [];
+  const picks = selectPicks([...best, ...extras], [], rank);
+  const activeMood = follow && (answer?.confidence ?? 0) > 0;
+  const eligible = fresh.filter(t => {
+    const m = mood(t), affinity = taste(t);
+    if (affinity != null && affinity < .4) return false;
+    if (activeMood || m != null) return (m ?? 0) >= .4;
+    return affinity != null && affinity > .5;
+  });
+  const finds = selectPicks(eligible, previous, rank, 2).slice(0, 2);
+  for (const [i, track] of finds.entries()) picks.splice(i ? 6 : 2, 0, track);
+  return picks.slice(0, SIZE);
 }
 
 function releaseTime(date: string | null | undefined) {
@@ -77,12 +118,12 @@ function recent(date: string | null | undefined) {
  * Never expand entire discographies or turn a missing date into today's date. */
 export async function artistReleases(stars: readonly FavArtist[], round: number, signal: AbortSignal,
   progress: (songs: Track[]) => void) {
-  const width = Math.min(3, stars.length);
+  const width = Math.min(SIZE, stars.length);
   const selected = Array.from({ length: width }, (_, i) => stars[(round * width + i) % stars.length]!);
   const pool: Track[] = [];
   const token = round ? crypto.randomUUID() : undefined;
   let successes = 0;
-  await Promise.allSettled(selected.map(async star => {
+  async function readArtist(star: FavArtist) {
     const id = star.pageId || (star.deezerId ? 'dz:' + star.deezerId : undefined);
     const { artist } = await api.artist({ name: star.name, id, ...(token && { refresh: true, refreshToken: token }) }, signal);
     if (signal.aborted) return;
@@ -103,7 +144,7 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
     const pages = [...artist.singles, ...artist.albums]
       .filter(a => a.official !== false && a.kind !== 'compilation' && (!a.year || recent(a.year)))
       .sort((a, b) => releaseTime(b.year) - releaseTime(a.year));
-    const limit = width === 1 ? 4 : 2;
+    const limit = width === 1 ? 4 : width <= 3 ? 2 : 1;
     const latest = pages.slice(0, limit);
     const album = pages.find(a => a.kind !== 'single');
     if (album && !latest.includes(album) && album.year === latest[0]?.year) latest[limit - 1] = album;
@@ -114,12 +155,20 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
         if (!signal.aborted) add(album.tracks, album.year ?? page.year, album.artwork ?? page.artwork);
       } catch { /* Other releases can still supply playable songs. */ }
     }
+  }
+  // Keep at most three artist requests in flight. One failed source shouldn't
+  // hide later stars, and refresh can cancel outstanding work.
+  await Promise.all(Array.from({ length: Math.min(width, 3) }, async () => {
+    while (selected.length && !signal.aborted) {
+      await readArtist(selected.shift()!).catch(() => {});
+    }
   }));
   if (!successes && width && !signal.aborted) throw new Error('Could not check artist releases.');
   return pool;
 }
 
-export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>) {
+export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>, starCount = 1) {
   const played = new Set(pool.filter(t => heard.has(t.key)).map(identity));
-  return selectPicks(pool.filter(t => !played.has(identity(t))), previous, t => releaseTime(t.release?.date));
+  const limit = Math.ceil(SIZE / Math.min(3, Math.max(1, starCount)));
+  return selectPicks(pool.filter(t => !played.has(identity(t))), previous, t => releaseTime(t.release?.date), limit);
 }
