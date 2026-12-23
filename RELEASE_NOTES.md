@@ -1,3 +1,14 @@
+# jPlay 0.20.113 for Android and Windows
+
+- **Quick Picks** puts songs from your saved playlists alongside a separate grid of new music from starred artists. Refresh either grid independently. Tap a song to play it at the top of the queue.
+- **Discovery** improves song and artist matching, genre recognition, and listening moods. It can find music even with a full restored queue. Reset all three discovery sliders with one button.
+- **Listening sessions** refresh the queue after an hour of inactivity. Active playback keeps the session going.
+- **Saved playlists** support search by name, genre, or subgenre. Long press a playlist to rename or delete it.
+- **Android Auto** adds seven-day History and Controls for listening mood, discovery sliders, and the queue. Phone playback shares the car media session.
+- **Android updates** pause discovery and music downloads while the update downloads.
+
+Android version code 176. Choose ARM64 for most Android phones or universal for ARM64 and x86_64. On Windows x64, choose setup to install jPlay or portable to run without installing. Windows may display a SmartScreen prompt because the builds use the project's self-signed certificate.
+
 # jPlay 0.20.112 for Android and Windows
 
 - **History** now shows a Play icon in place of the Replay text. Tap the icon or the song listing to play a recent song, even if it has left the queue.
