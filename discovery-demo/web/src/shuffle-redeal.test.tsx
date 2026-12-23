@@ -32,18 +32,23 @@ vi.mock('./api', async orig => {
     playlists: vi.fn().mockResolvedValue({ lists: [] }), saved: vi.fn().mockResolvedValue({ items: [] }),
     impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
-    mood: vi.fn(), feedback: vi.fn().mockResolvedValue({}),
+    mood: vi.fn(), feedback: vi.fn().mockResolvedValue({}), queueAdd: vi.fn().mockResolvedValue({}),
     // A hand-made queue has no discovery pool to re-rank; both callers handle that and the shown order stands.
     rerank: vi.fn().mockRejectedValue(new Error('no pool')),
   } };
 });
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: (manual?: boolean) => void; onPrev: () => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; upNext: { key: string }[]; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; onPausedChange: (p: boolean) => void; canNext: boolean; onListen: (k: 'complete', t: Track, s: number, m: ListenTelemetry) => void }) => <div>
+  <button onClick={p.onShuffle}>Fixture Shuffle</button>
+  <button onClick={() => p.onPausedChange(false)}>Fixture Playing</button>
+  <button onClick={() => p.onPausedChange(true)}>Fixture Pause</button>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
   <button onClick={() => p.onPrev()}>Fixture Previous</button>
   <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={() => p.playing && p.onListen('complete', p.playing.track, 180, { instance: 1, medium: 'preview', coverage: 1, duration: 180 } as unknown as ListenTelemetry)}>Fixture Finished</button>
 </div> }));
+vi.mock('./QuickPicks', () => ({ QuickPicks: ({ onPick }: { onPick: (t: Track) => void }) =>
+  <>{['jazz','pop','folk'].map(key => <button key={key} onClick={() => onPick({ ...rows[0]!.track, key, title: key, platform_id: key })}>Pick {key}</button>)}</> }));
 vi.mock('./SavedView', () => ({ SavedView: () => null }));
 vi.mock('./Search', async orig => ({ ...await orig<typeof import('./Search')>(), Search: () => null }));
 vi.mock('./Results', async orig => ({ ...await orig<typeof import('./Results')>(), Results: (p: { onPlay: (r: RecItem) => void; onFeedback: (r: RecItem, kind: FeedbackKind) => Promise<void>; items?: RecItem[] }) => {
@@ -97,7 +102,51 @@ const start = async (key: string) => {
   await nextAnswer(even());
 };
 
-describe('the visible queue stays in place during shuffle', () => {
+it('each Shuffle press immediately shows a different unplayed tail and the actual next song', async () => {
+  await start('h');
+  click('Fixture Next');
+  const current = screen.getByTestId('current').textContent!;
+  const ahead = () => screen.getByTestId('upnext').textContent!.split(',')[0];
+  for (let press = 0; press < 3; press++) {
+    const before = ahead();
+    click('Fixture Shuffle');
+    expect(shown().slice(0, 2)).toEqual(['h', current]);
+    expect(shown()[2]).toBe(ahead());
+    expect(ahead()).not.toBe(before);
+    expect([...shown()].sort()).toEqual([...letters].sort());
+  }
+});
+
+it('keeps the first idle selection when a second pick arrives before playback reports', async () => {
+  await start('h');
+  click('Pick jazz');
+  click('Pick pop');
+  expect(screen.getByTestId('current').textContent).toBe('jazz');
+  expect(shown().slice(0, 2)).toEqual(['jazz', 'pop']);
+  click('Fixture Shuffle');
+  expect(screen.getByTestId('upnext').textContent!.split(',')[0]).toBe('pop');
+});
+
+it('queues grid taps in order through reshuffle and starts a paused pick at the top', async () => {
+  await start('h');
+  click('Fixture Playing');
+  click('Pick jazz');
+  click('Pick pop');
+  click('Fixture Shuffle');
+  expect(shown().slice(0, 3)).toEqual(['h', 'jazz', 'pop']);
+  expect(screen.getByTestId('current').textContent).toBe('h');
+  click('Fixture Next');
+  expect(screen.getByTestId('current').textContent).toBe('jazz');
+  click('Fixture Next');
+  expect(screen.getByTestId('current').textContent).toBe('pop');
+  click('Fixture Pause');
+  click('Pick folk');
+  expect(screen.getByTestId('current').textContent).toBe('folk');
+  expect(shown()[0]).toBe('folk');
+  await waitFor(() => expect(api.queueAdd).toHaveBeenLastCalledWith(expect.objectContaining({ pickedFirst: true }), null));
+});
+
+describe('without a new press the visible queue stays in place during shuffle', () => {
   it('follows Up next and remembers the previous song without moving rows', async () => {
     await start('h');
     const next = screen.getByTestId('upnext').textContent!.split(',')[0];

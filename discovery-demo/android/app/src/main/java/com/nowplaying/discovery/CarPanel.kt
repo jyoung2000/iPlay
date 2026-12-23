@@ -7,6 +7,14 @@ import java.util.UUID
 internal class CarPanel {
   data class Row(val id: String, val title: String, val subtitle: String = "")
   private val actions = linkedMapOf<String, String>()
+  private val refreshes = linkedMapOf<String, String>()
+  fun refreshRow(grid: String): Row {
+    val id = "$grid/refresh/${UUID.randomUUID()}"
+    refreshes[id] = grid
+    while (refreshes.size > 48) refreshes.remove(refreshes.keys.first())
+    return Row(id, "Refresh " + grids.getValue(grid))
+  }
+  fun consumeRefresh(id: String) = refreshes.remove(id) != null
   private val dials = linkedMapOf(
     "adventurous" to ("Familiar" to "Adventurous"),
     "popularity" to ("Underground" to "Mainstream"),
@@ -51,6 +59,11 @@ internal class CarPanel {
     Math.round(s.optDouble(key, if (key == "adventurous") 1.0 else 0.5).coerceIn(0.0, 1.0) * 100).toInt()
 
   companion object {
+    const val QUICK = "car/picks/quick"
+    const val STARRED = "car/picks/starred"
+    val grids = linkedMapOf(QUICK to "Quick Picks", STARRED to "New from starred artists")
+    fun gridOf(id: String) = grids.keys.firstOrNull { id == it || id.startsWith("$it/refresh/") }
+    const val PICK = "jpick/"
     const val HISTORY = "car/history"
     const val LIST = "jplay-history-7d"
     const val ROOT = "car/controls"

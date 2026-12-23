@@ -369,6 +369,28 @@ it('an engine that loops the song itself (Android) is not counted a second time 
   expect(ops('play'), 'the engine is already playing it again').toHaveLength(0);
 });
 
+it('recovers a selected catalogue pick after one service 503 without another tap', async () => {
+  vi.mocked(api.fullSong).mockRejectedValueOnce({ status: 503 })
+    .mockResolvedValueOnce({ id: 'recovered01', source: 'match' });
+  render(createElement(Player, { ...props, playing: song('quick') }));
+  await settle();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 760)); });
+  await settle();
+  expect(api.fullSong).toHaveBeenCalledTimes(2);
+  // The source reached JS before the engine's first waiting report.
+  await report({ id: 'quick', playing: false, waiting: true, buffering: true });
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'quick', source: expect.stringContaining('recovered01') } });
+});
+
+it('does not resurrect a pick abandoned during a 503 retry', async () => {
+  vi.mocked(api.fullSong).mockRejectedValueOnce({ status: 503 });
+  const view = render(createElement(Player, { ...props, playing: song('starred') }));
+  await settle();
+  view.unmount();
+  await new Promise(resolve => setTimeout(resolve, 760));
+  expect(api.fullSong).toHaveBeenCalledTimes(1);
+});
+
 it('a song chosen before its file is here waits in the engine and gets its file when it lands', async () => {
   // Its own link: the local library is shared by the whole file, and other tests made theirs ready.
   const SRC_LATE = 'https://music.youtube.com/watch?v=ccccccccccc';

@@ -38,6 +38,9 @@ import com.nowplaying.discovery.engine.TrackOutput
 class PlaybackService : MediaLibraryService() {
   private lateinit var player: EnginePlayer
   private val panel = CarPanel()
+  private val loadingPicks = mutableSetOf<String>()
+  private val loadedPicks = mutableMapOf<String, Long>()
+  private val failedPicks = mutableSetOf<String>()
   private val panelExecutor = java.util.concurrent.Executor { task -> mainHandler.post(task) }
   private var session: MediaLibrarySession? = null
   private val libraryListener: () -> Unit = { EngineHub.libraryChanged(); refreshCarButtons(); mainHandler.post { refreshCarLists() } }
@@ -1026,7 +1029,7 @@ class PlaybackService : MediaLibraryService() {
     Futures.transform(MediaHub.searchCatalog(words, mode = type, debounceMs = debounceMs), { songs ->
       val albums = if (type == CarSearchType.ALL || type == CarSearchType.ALBUMS) MediaHub.albumsFor(words, mode = type).map { styled(albumItem(it), group(CarSearchType.ALBUMS)) } else emptyList()
       val rows = songs.orEmpty().filter { CarSearch.matches(type, MediaHub.kindsOf(it, words)) }
-        .map { styled(songItem(it), if (type == CarSearchType.ALL) "Songs" else group(type)) }
+        .map { styled(singlePick(it), if (type == CarSearchType.ALL) "Songs" else group(type)) }
       albums + rows
     }, MoreExecutors.directExecutor())
 
@@ -1324,6 +1327,35 @@ class PlaybackService : MediaLibraryService() {
         }, MoreExecutors.directExecutor())
       }
       radioSearchUntil = 0
+      CarPanel.gridOf(parentId)?.let { grid ->
+        val refresh = panel.consumeRefresh(parentId)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if ((refresh || now - (loadedPicks[grid] ?: -300000L) >= 300000L) && loadingPicks.add(grid)) {
+          failedPicks.remove(grid)
+          val action = grid.substringAfterLast('/') + if (refresh) "-refresh" else ""
+          val request = MediaHub.carPanel(action)
+          request.addListener({
+            loadingPicks.remove(grid)
+            loadedPicks[grid] = android.os.SystemClock.elapsedRealtime()
+            if (runCatching { request.get() }.isFailure) failedPicks.add(grid)
+            val size = MediaHub.gridSongs(grid).size + 1
+            session.notifyChildrenChanged(grid, size, null)
+            if (parentId != grid) session.notifyChildrenChanged(parentId, size, null)
+          }, panelExecutor)
+        }
+        val rows = mutableListOf<MediaItem>()
+        val songs = MediaHub.gridSongs(grid)
+        if (grid in loadingPicks) rows += note("Finding songs…", "Your queue keeps playing")
+        else {
+          val refreshRow = panel.refreshRow(grid)
+          rows += asRow(folderItem(refreshRow.id, refreshRow.title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED))
+          if (grid in failedPicks) rows += note("Could not refresh", "Try again when connected")
+          else if (songs.isEmpty()) rows += note("No picks yet",
+            if (grid == CarPanel.QUICK) "Save a playlist or listen to more music" else "Star artists to see their new music")
+        }
+        rows += songs.map { singlePick(it) }
+        return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(page(rows, page, pageSize)), params))
+      }
       if (CarPanel.handles(parentId)) {
         val action = panel.action(parentId)
         if (action != "read" && action != "history") ListeningIdle.interaction()
@@ -1414,6 +1446,8 @@ class PlaybackService : MediaLibraryService() {
         }
         parentId.startsWith(HINT_PREFIX) -> emptyList()
         parentId == FOLDER_PLAYLISTS -> listOfNotNull(
+          folderItem(CarPanel.QUICK, CarPanel.grids.getValue(CarPanel.QUICK), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Playlists and discoveries"),
+          folderItem(CarPanel.STARRED, CarPanel.grids.getValue(CarPanel.STARRED), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Unheard releases"),
           searchFolder(),
           radioFolder(RadioCatalog.ROOT),
           settingsFolder(),
@@ -1459,6 +1493,8 @@ class PlaybackService : MediaLibraryService() {
         mediaId == ROOT -> folderItem(ROOT, "jPlay", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_SONGS -> folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue")
         mediaId == FOLDER_PLAYLISTS -> folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search")
+        CarPanel.gridOf(mediaId) != null -> folderItem(mediaId, CarPanel.grids.getValue(CarPanel.gridOf(mediaId)!!), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+        mediaId.startsWith(CarPanel.PICK) -> MediaHub.findSong(mediaId.removePrefix(CarPanel.PICK))?.let { singlePick(it) }
         mediaId == CarPanel.HISTORY -> folderItem(mediaId, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days")
         CarPanel.handles(mediaId) -> folderItem(mediaId, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_ALBUMS -> folderItem(FOLDER_ALBUMS, "Albums", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS, "Your saved albums")
@@ -1659,7 +1695,7 @@ class PlaybackService : MediaLibraryService() {
           (scopedSong(id) ?: MediaHub.findSong(id))?.let { return@transform songItem(it, id) }
         }
         val song = hits?.firstOrNull { it.ready } ?: hits?.firstOrNull() ?: throw IllegalArgumentException("No songs found")
-        songItem(song)
+        singlePick(song)
       }, MoreExecutors.directExecutor())
     }
     private fun resolveAsync(item: MediaItem): ListenableFuture<MediaItem> {
@@ -1678,6 +1714,11 @@ class PlaybackService : MediaLibraryService() {
       RadioCatalog.stationId(item.mediaId)?.let { id -> return Futures.transform(RadioCatalog.async {
         RadioCatalog.resolve(this@PlaybackService, id) ?: throw IllegalArgumentException("Unknown station")
       }, { RadioCatalog.item(this@PlaybackService, it!!) }, MoreExecutors.directExecutor()) }
+      if (item.mediaId.startsWith(CarPanel.PICK)) {
+        val song = MediaHub.findSong(item.mediaId.removePrefix(CarPanel.PICK))
+          ?: return Futures.immediateFailedFuture(IllegalArgumentException("Unknown selection"))
+        return Futures.immediateFuture(singlePick(song))
+      }
       val scoped = scopedSong(item.mediaId)
       if (scoped != null) return Futures.immediateFuture(songItem(scoped, item.mediaId))
       val song = MediaHub.findSong(item.mediaId)
@@ -1739,6 +1780,8 @@ class PlaybackService : MediaLibraryService() {
     if (mediaId != playlistTrackId(listId, songId)) return null
     return MediaHub.playlist(listId)?.songs?.firstOrNull { it.id == songId }?.let(MediaHub::sourced)
   }
+
+  private fun singlePick(song: MediaHub.Song) = songItem(song, CarPanel.PICK + song.id)
 
   private fun songItem(song: MediaHub.Song, id: String = song.id): MediaItem =
     MediaItem.Builder()

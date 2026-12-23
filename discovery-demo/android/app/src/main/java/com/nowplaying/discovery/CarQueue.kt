@@ -8,6 +8,28 @@ package com.nowplaying.discovery
  * replaces the whole queue with the collection. Pure Kotlin so the rules run under JVM tests.
  */
 object CarQueue {
+  /** Explicit requests have priority over the next random or preloaded song.
+   * Keep only the unplayed suffix when the current song advances. */
+  class Requests {
+    private val sequence = mutableListOf<String>()
+    fun clear() = sequence.clear()
+    fun next(current: String?, ids: Set<String>): String? {
+      val at = sequence.indexOf(current)
+      if (at < 0) { clear(); return null }
+      repeat(at) { sequence.removeAt(0) }
+      sequence.removeAll { it !in ids }
+      return sequence.getOrNull(1)
+    }
+    fun after(current: String?, selected: String, ids: Set<String>): String? {
+      if (current == null) { clear(); sequence.add(selected); return null }
+      next(current, ids)
+      if (sequence.isEmpty()) sequence.add(current)
+      if (selected in sequence) return selected
+      val tail = sequence.last()
+      sequence.add(selected)
+      return tail
+    }
+  }
   /** A plan for the timeline: the list to play and the index of the chosen song in it. */
   class Plan<T>(val items: List<T>, val index: Int)
 

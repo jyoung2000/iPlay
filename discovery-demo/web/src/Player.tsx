@@ -324,6 +324,10 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const scEmbed = playing?.playback.embed?.provider === 'soundcloud' ? playing.playback.embed : null;
   // A selection token, not merely a key: A → B → A must invalidate the first A's lookup.
   const selectedRequest = useRef({ key, generation: 0 });
+  // Catalogue picks can start without a source. The lookup and the first native
+  // waiting report can arrive in either order, even after the file wait expires.
+  const missingLink = useRef<typeof selectedRequest.current | null>(null);
+  const [linkRequested, setLinkRequested] = useState<typeof selectedRequest.current | null>(null);
   if (selectedRequest.current.key !== key) selectedRequest.current = { key, generation: selectedRequest.current.generation + 1 };
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -620,11 +624,19 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   useEffect(() => {
     if (!playing || !needsLookup) return;
     let live = true;
-    api
-      .fullSong(playing.track, canLocal)
+    let retryTimer: number | undefined;
+    const lookup = () => api.fullSong(playing.track, canLocal);
+    lookup().catch(async error => {
+      if (!live || error?.status !== 503) throw error;
+      // A busy service or expired request can recover. Never retry an old selection.
+      await new Promise(resolve => { retryTimer = window.setTimeout(resolve, 700); });
+      if (!live) throw error;
+      return lookup();
+    })
       .then((r) => live && setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview }))
       .catch(() => live && setFound({ key: playing.track.key, id: null }));
     return () => {
+      window.clearTimeout(retryTimer);
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -730,6 +742,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       // handles it — hand it that link instead of the age-gated source that started this, or the
       // phone would sit silent while the page believed it was playing.
       const song = engineSong(playing.track, Boolean(src), mode === 'preview' && previewPick ? previewPick : localSource);
+      missingLink.current = song.source ? null : selectedRequest.current;
       const st = engineState();
       const mirror = (s: EngineState) => {
         // The engine already plays this song: it advanced or blended into it itself, or the app
@@ -1421,14 +1434,15 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     if (st && st.id !== key) return;
     // A failed streaming lookup stops waiting, but its independent full-file download can still
     // finish. That file must revive this selection, preserving the listener's Play/Pause intent.
-    if (!st?.waiting && !(heldNow && st?.error) && replacement?.key !== key) return;
+    if (!st?.waiting && !((heldNow || missingLink.current === selectedRequest.current) && st?.error) && replacement?.key !== key) return;
+    missingLink.current = null;
     engineSend({ op: 'load', song: engineSong(playing.track, heldNow, mode === 'preview' && previewPick ? previewPick : localSource), positionMs: st?.positionMs ?? 0, play: recoveryPlay.current ?? st?.playWhenReady ?? true, rev: engineRev() });
     recoveryPlay.current = null;
     // PREVIEW-FALLBACK-001: `previewPick` is a dependency so the arrival of a preview clip re-sends
     // the load with that link — without it the engine keeps the dead YouTube source it was given
     // before the recovery pass answered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, key, localSource, heldNow, previewPick, recoveryResolved]);
+  }, [native, key, localSource, heldNow, previewPick, recoveryResolved, linkRequested]);
   // PREVIEW-FALLBACK-001: when a track turns out to exist only as a public preview clip, hand the
   // engine that clip. Without this the phone keeps the age-gated YouTube source it was given before
   // the recovery pass answered, and the listener hears nothing at all.
@@ -1503,6 +1517,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
    */
   useEffect(() => {
     onEngineRef.current = (st) => {
+      if (st.id === key && (st.waiting || st.error) && missingLink.current === selectedRequest.current) {
+        setLinkRequested(selectedRequest.current);
+      }
       const failure = st.sourceFailure;
       // PREVIEW-FALLBACK-003: the engine knows which link it was actually playing, and that link is
       // not always the one this page holds — after a refusal the page may still be pointing at the

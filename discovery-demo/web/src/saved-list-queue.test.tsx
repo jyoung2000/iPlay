@@ -96,7 +96,7 @@ it('gives the banner’s Bring back button a 44px target', () => {
 
 const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36';
 
-it('PLAYLIST-HEAD-001: on Android the open list has no grey box: Play and Download are inline icons, Rename and Delete sit below', { timeout: 20000 }, async () => {
+it('PLAYLIST-HEAD-001: Android puts the rename pencil beside Play and keeps Delete below', { timeout: 20000 }, async () => {
   const ua = navigator.userAgent;
   Object.defineProperty(navigator, 'userAgent', { value: ANDROID_UA, configurable: true });
   try {
@@ -107,7 +107,10 @@ it('PLAYLIST-HEAD-001: on Android the open list has no grey box: Play and Downlo
     expect(bar!.querySelector('.lists__play')).toBeTruthy();
     expect(bar!.querySelector('.linkbtn')).toBeNull();
     const manage = document.querySelector('.lists__manage');
-    expect(manage?.textContent).toContain('Rename');
+    expect(manage?.textContent).not.toContain('Rename');
+    const pencil = document.querySelector('.queue__actions .queue__play + button[aria-label="Rename"]');
+    expect(pencil?.querySelector('svg')).toBeTruthy();
+    expect(pencil!.textContent).not.toContain('Rename');
     expect(manage?.textContent).toContain('Delete list');
   } finally {
     Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
@@ -120,6 +123,7 @@ it('PLAYLIST-HEAD-001: off Android the open list keeps its boxed header and the 
   const bar = document.querySelector('.lists__bar');
   expect(bar?.classList.contains('lists__bar--head')).toBe(false);
   expect(document.querySelector('.lists__manage')).toBeNull();
-  expect(bar!.textContent).toContain('Rename');
+  expect(bar!.textContent).not.toContain('Rename');
+  expect(document.querySelector('.queue__actions .queue__play + button[aria-label="Rename"] svg')).toBeTruthy();
   expect(bar!.textContent).toContain('Play as my queue');
 });

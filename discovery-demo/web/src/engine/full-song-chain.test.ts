@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { explicitness, findFullSong, searchVariants, type ChainSources } from './full-song-chain';
 import type { Track } from '../api';
 
@@ -25,6 +25,26 @@ const cand = (o: Partial<Track> = {}): Track => ({
   key: 'c', provider: 'ytmusic', platform_id: 'abcdefghijk', title: 'Wallpaper', artists: ['Kevin MacLeod'],
   duration: 180, ...o,
 } as Track);
+
+it('continues to an exact recording when the first catalogue hangs during discovery', async () => {
+  vi.useFakeTimers();
+  try {
+    const match = findFullSong(track(), { ytm: { search: () => new Promise(() => {}) },
+      sc: null, videos: { search: async () => [cand()] } });
+    await vi.advanceTimersByTimeAsync(4501);
+    expect(await match).toMatchObject({ id: 'abcdefghijk', source: 'video' });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('marks a deadline miss as transient instead of a cacheable no-match', async () => {
+  vi.useFakeTimers();
+  try {
+    const lookup = findFullSong(track(), { ytm: { search: () => new Promise(() => {}) }, sc: null });
+    await vi.advanceTimersByTimeAsync(4501);
+    expect(await lookup).toEqual({ id: null, source: 'none', timedOut: true });
+  } finally { vi.useRealTimers(); }
+});
 
 /** A source set whose YTM leg answers per-query, so widening is observable. */
 function sources(o: {

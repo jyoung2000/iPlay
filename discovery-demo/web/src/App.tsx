@@ -8,7 +8,7 @@ import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
-import { pickedCount } from './engine/queue-context';
+import { pickedCount, requestedRun, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -295,6 +295,8 @@ export function App() {
   const [runErr, setRunErr] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
+  const [songPlaying, setSongPlaying] = useState(false);
+  const playingKey = playing?.track.key ?? null;
   const radioStation = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().station);
   // CAR-RADIO-ADOPT-001: a station the car starts while this page is open in the background is adopted too.
   useEffect(() => {
@@ -388,6 +390,7 @@ export function App() {
   const shuffleEpochDone = useRef(-1);
   // Shuffle affects transport only. The queue remains in the listener's order.
   const [playOrder, setPlayOrder] = useState<readonly string[]>([]);
+  const [showShuffleOrder, setShowShuffleOrder] = useState(false);
   const discoverShuffleRef = useRef(false);
   // SHUFFLE-ONCE-001: what the queue's shuffle counts as heard: this session's songs and those on record. A saved list
   // or a search list counts only its own round. Cached on both sets so a render does not rebuild it.
@@ -873,6 +876,9 @@ export function App() {
     const generation = stopGeneration.current;
     return api.clearQueue(idle).then(
       (cleared) => {
+        queueAddTailRef.current = null;
+        pendingPick.current = null;
+        consumedPicks.current.clear();
         setSeeds([]);
         setQueueList(null);
         setCanRestore(false);
@@ -1015,13 +1021,13 @@ export function App() {
     // A queue that cannot fill a cache (a test double, or a platform with no downloader) just has nothing to order.
     queueAudio.downloadAll?.([t]);
   };
-  const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number }) => {
+  const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number; pick?: boolean }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
     // A transport press should not wait for React to render every visible row.
     // Send a held file or a validated stream source before repainting the queue.
     const sent = startSelection(it.track);
-    if (!sent) prioritisePress(it.track);
+    if (!sent || o?.pick) prioritisePress(it.track);
     resumeChosenNative(it.track.key);
     startTokenRef.current++;
     cancelFiniteFor(it.track.key);
@@ -1046,16 +1052,40 @@ export function App() {
   };
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
   const queueWriteRef = useRef<Promise<void>>(Promise.resolve());
-  /** ONE-QUEUE-001: Play keeps existing positions and appends new songs; successive + presses follow the current song in tap order. */
+  const pendingPick = useRef<{ key: string; until: number } | null>(null);
+  const consumedPicks = useRef(new Set<string>());
+  const requested = useMemo(() => requestedRun(items, playingContext === null ? playingKey : null, consumedPicks.current),
+    [items, playingContext, playingKey]);
+  useLayoutEffect(() => {
+    if (playingKey && playingContext === null) consumedPicks.current.add(playingKey);
+    if (pendingPick.current?.key !== playingKey || songPlaying) pendingPick.current = null;
+    if (queueAddTailRef.current?.current !== playingKey) queueAddTailRef.current = null;
+  }, [playingKey, playingContext, songPlaying]);
+  const activeQueueKey = () => {
+    if (radioSession.get().station) return null;
+    // Successive taps can reach the bridge before the first play report or React commit.
+    const pending = pendingPick.current;
+    const state = engineAvailable() ? engineState() : null;
+    if (pending && pending.until > Date.now() && state?.id !== pending.key) return pending.key;
+    if (!playingKey || playingContext !== null) return null;
+    const active = state?.id === playingKey ? state.playWhenReady && !state.ended && !state.error : songPlaying;
+    return active && (items.some(x => x.track.key === playingKey) || visibleSeeds.some(t => t.key === playingKey)) ? playingKey : null;
+  };
+  /** Keep the UI and persisted queue in tap order, even before the previous write returns. */
   const addToDiscoverQueue = (t: Track, placement: 'play' | 'next' | 'first' = 'next') => {
     const existing = result?.items.find((x) => x.track.key === t.key) ?? addedRow(t);
-    const row = placement === 'first' ? { ...existing, added: true, pickedFirst: true } : existing;
-    const current = playing?.track.key ?? null;
+    const current = activeQueueKey();
+    if (placement === 'next' && (current === t.key || (current && requested.some(x => x.track.key === t.key)))) return Promise.resolve(true);
     const tail = queueAddTailRef.current;
-    const after = placement !== 'next' ? null : tail?.current === current ? tail.last : current;
+    if (placement === 'next' && tail?.current === current && tail.last === t.key) return Promise.resolve(true);
+    const after = placement !== 'next' ? null : tail?.current === current ? tail.last :
+      current ? requested.at(-1)?.track.key ?? current : null;
+    if (placement === 'next') consumedPicks.current.delete(t.key);
+    const row = placement === 'play' ? existing : { ...existing, added: true,
+      pickedFirst: !current || placement === 'first', queuedAfter: current && after ? after : undefined };
     queueAddTailRef.current = placement === 'next' ? { current, last: t.key } : null;
     setResult((prev) => {
-      if (!prev && placement === 'first') return { items: [row], count: 1, asked: 1, phase: 'final', sources: {}, audio: {}, timings: {}, transfer: {} };
+      if (!prev && placement !== 'play') return { items: [row], count: 1, asked: 1, phase: 'final', sources: {}, audio: {}, timings: {}, transfer: {} };
       if (!prev) return prev;
       if (placement === 'play' && prev.items.some(x => x.track.key === t.key)) return prev;
       const next = insertAfter(prev.items, row, placement === 'play' ? prev.items.at(-1)?.track.key ?? null : after);
@@ -1185,9 +1215,20 @@ export function App() {
   const playPick = (t: Track) => {
     if (radioSession.get().station) { void radioSession.stop().then(() => playPick(t)); return; }
     const row = items.find(x => x.track.key === t.key) ?? items.find(x => sameRecording(x.track, t)) ?? addedRow(t);
+    const active = activeQueueKey();
+    if (active) {
+      if (row.track.key === active) return;
+      prioritisePress(row.track);
+      void addToDiscoverQueue(row.track).then(ok => { if (ok) flash(`Queued “${row.track.title}” to play next.`); });
+      return;
+    }
+    // A grid selection may never have had a queue preloader entry. Request
+    // its source even when an immediate native load has already been sent.
     void addToDiscoverQueue(row.track, 'first');
+    pendingPick.current = { key: row.track.key, until: Date.now() + 2000 };
+    setShowShuffleOrder(false);
     setSearchList([]);
-    play(row);
+    play(row, { pick: true });
     setShowHistory(false);
   };
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
@@ -1210,7 +1251,8 @@ export function App() {
     const head = pickedCount(queueRows);
     return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];
   }, [queueRows, visibleSeeds]);
-  const queuePlayRows = useMemo(() => shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, [queueBase, shuffle, playOrder]);
+  const queuePlayRows = useMemo(() => withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
+    [queueBase, shuffle, playOrder, playingKey, requested]);
   const playQueue = () => {
     const found = new Set(queueRows.map((x) => x.track.key));
     startList(queuePlayRows.map((x) => x.track), (t) => {
@@ -1247,7 +1289,6 @@ export function App() {
   }, [playing?.track.key, Boolean(ownPlayingChars)]);
   const playingChars = ownPlayingChars ?? (askedChars?.key === playing?.track.key ? askedChars?.c : null) ?? null;
   const logoTint = moodTint(moodLead, playingChars);
-  const playingKey = playing?.track.key ?? null;
   /**
    * MOOD-QUEUE-001 (owner, 2026-11-19): mood influences discovery and shuffle without moving rows. It never
    * applies to an album or saved list played in order (only with shuffle on), nor to search results.
@@ -1354,7 +1395,8 @@ export function App() {
     return { step: { item: there.item, wrapped: false }, at: there.at };
   };
   const forwardStep = forwardTrail()?.step ?? null;
-  const nextStep = forwardStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
+  const requestedStep = requested[0] && inQueue ? { item: requested[0], wrapped: false } : null;
+  const nextStep = requestedStep ?? forwardStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
   // An explicit Next can open a new round when the automatic one stops (owner 2026-11-28). Computed only when the
   // automatic step is empty, so the shuffle's committed pick is not rewritten on ordinary renders.
   // `peek`: availability only, so rendering never commits a shuffle pick; goNext makes the real choice.
@@ -1389,6 +1431,7 @@ export function App() {
   // `manual` is true only for an explicit Next. Automatic advance at a song's end calls this with no argument, so it
   // stops at the end of an exhausted round.
   const goNext = (manual?: boolean) => {
+    if (requestedStep) { play(requestedStep.item); return; }
     // FORWARD-HISTORY-001: the song the listener walked back from comes again — by press or by the song playing out —
     // so Up Next, the cue and the player never disagree about what is next. Asked again here, not only at render:
     // the file can be evicted between the two. A step no longer playable falls through to the round as before.
@@ -1440,6 +1483,7 @@ export function App() {
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
   }, [activeItems, playingKey, readySignature]);
   const changeShuffle = (on: boolean, fromCar = false) => {
+    setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
     forgetShuffleNext();
     shuffleKeptRead.current = true;
@@ -1464,8 +1508,8 @@ export function App() {
   // it (SHUFFLE-NEXT-001). Shuffled, that is the committed pick; the rest are the songs still to come.
   const nextKey = nextStep && !nextStep.wrapped ? nextStep.item.track.key : null;
 
-  // Keep the shuffle deal private to playback.
-  useEffect(() => {
+  // Commit a press before paint. It needs neither a new mood answer nor a download.
+  useLayoutEffect(() => {
     if (result?.sample || !queueBase.length) return;
     // Preserve the current deal while browsing another list.
     if (!shuffle) {
@@ -1490,7 +1534,9 @@ export function App() {
     if (reshuffle || shuffleSeedRef.current === null) shuffleSeedRef.current = newShuffleSeed();
     const seed = shuffleSeedRef.current;
     const fit = moodOn && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
-    const r = arrangeShuffle(queueBase, { playingKey, heard: heardNow(), order: shuffleOrderRef.current, reshuffle, rand: seededRand(seed), mood: fit, hidden, recentArtists: artistRunRef.current,
+    const reserved = new Set(requested.map(x => x.track.key));
+    const pool = reserved.size ? queueBase.filter(x => !reserved.has(x.track.key)) : queueBase;
+    const r = arrangeShuffle(pool, { playingKey, heard: heardNow(), order: shuffleOrderRef.current, reshuffle, rand: seededRand(seed), mood: fit, hidden, recentArtists: artistRunRef.current,
       ready: (x) => canPlayHere(x.playback) && (!stepReady || stepReady(x.track)), dealtFit: shuffleDealtFitRef.current, activeSignal: activeNow(fit) });
     shuffleOrderRef.current = r.order;
     shuffleDealtFitRef.current = r.dealtFit;
@@ -1501,7 +1547,7 @@ export function App() {
     const keys = r.items.map(x => x.track.key);
     setPlayOrder(prev => prev.length === keys.length && prev.every((key, i) => key === keys[i]) ? prev : keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shuffle, discoverShuffle, queueBase, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState]);
+  }, [shuffle, discoverShuffle, queueBase, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState, requested]);
   /**
    * QUEUE-ADD-001: the search row's add button puts a song into what the listener is listening to: the
    * saved list being played from, the saved list in the queue (whose songs are starting songs, so the
@@ -1581,13 +1627,14 @@ export function App() {
      * cued only once no held song is left unplayed, instead of the queue showing nothing to come.
      */
     const tier = (x: RecItem) => (!follow || follow(x.track) ? 0 : laterReady?.(x.track) ? 1 : 2);
-    const pinned = nextKey ? ordered.filter((x) => x.track.key === nextKey) : [];
-    const others = ordered.filter((x) => x.track.key !== nextKey);
+    const pinned = requested.length ? requested : nextKey ? ordered.filter((x) => x.track.key === nextKey) : [];
+    const priority = new Set(pinned.map(x => x.track.key));
+    const others = ordered.filter((x) => !priority.has(x.track.key));
     return [...pinned, ...others.filter((x) => tier(x) === 0), ...others.filter((x) => tier(x) === 1)]
-      .filter(x => playable(x) && tier(x) < 2)
+      .filter(x => playable(x) && (priority.has(x.track.key) || tier(x) < 2))
       .slice(0, 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, readySignature, heardOnRecord, orderReady, laterReady, nativeRoundRevision]);
+  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, requested, readySignature, heardOnRecord, orderReady, laterReady, nativeRoundRevision]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   // Match Results: a seed already represented by a queue row stays at that
   // position. Neither the current track nor the shuffle deal moves the window.
@@ -1595,13 +1642,10 @@ export function App() {
   // song playing, then the unheard rows as the player will step through them, then the heard rows), not the result's
   // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
   // downloaded while the app was open, and the listener waited on a download when the queue reached them.
-  const queueTracks = useMemo(() => preloadOrder([
-    ...visibleSeeds.filter(seed => !items.some(row => row.track.key === seed.key ||
-      matchRecordings(row.track as never, seed as never).verdict === 'same')),
-    ...queueRows.map(row => row.track),
-  ], (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
+  const queueTracks = useMemo(() => preloadOrder(queuePlayRows.map(row => row.track),
+    (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
-  [visibleSeeds, items, queueRows, playingKey, playingContext, heardOnRecord]);
+  [queuePlayRows, playingKey, playingContext, heardOnRecord]);
   const listedTracks = useMemo(() => preparationTracks(null, [],
     queueTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
@@ -1612,7 +1656,6 @@ export function App() {
     ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
-  const [songPlaying, setSongPlaying] = useState(false);
   const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
   useEffect(() => {
     // The Android service runs its timer only while the phone page is gone.
@@ -1754,6 +1797,11 @@ export function App() {
    * choice made meanwhile wins, and an unknown or mismatched answer plays nothing.
    */
   const carContextSeq = useRef(0);
+  const resolveCarPick = async (id: string) => trackById(id) ??
+    pickCarContext(await api.carContext(id), id)?.track ?? null;
+  const pickHandler = useRef(playPick);
+  pickHandler.current = playPick;
+  const pickChain = useRef(Promise.resolve());
   const playFromService = (id: string, seq: number) => {
     api.carContext(id).then((ctx) => {
       const hit = pickCarContext(ctx, id);
@@ -1802,6 +1850,13 @@ export function App() {
       prev: goPrev,
       playIndex: (i) => { const it = activeItems[i]; if (it) play(it, { keepList: true }); },
       playId: playById,
+      pickSong: (id, track) => {
+        pickChain.current = pickChain.current.then(async () => {
+          const t = track ?? await resolveCarPick(id);
+          if (t) pickHandler.current(t);
+          else flash('This song is no longer available.');
+        }).catch(() => flash('Could not load this selection.'));
+      },
       catalogSearch: (query, opts) => carCatalog.searchAll(query, opts),
       identifyAudio: (samples) => carCatalog.identifyClip(samples),
       search: (q) => {
@@ -1810,7 +1865,7 @@ export function App() {
         const pool = [...activeItems.map((x) => x.track), ...lists.flatMap((l) => savedTracks(saved, lists, l.id))];
         const hit = pool.find((t) => `${t.title} ${artistOf(t)}`.toLowerCase().includes(ql));
         if (!hit) return;
-        playFromSearch(hit, [hit]);
+        playPick(hit);
       },
       shuffle: (on, again) => { if (again || on !== shuffle) changeShuffle(on, true); },
       // CAR-ACTIONS-001: the car's Star and Dislike buttons teach the same taste as the app's own.
@@ -2114,7 +2169,7 @@ export function App() {
           }, () => undefined);
         }
       },
-      panelActions: { save: patchSettings, mood: patchMood, clear: async (idle) => {
+      panelActions: { save: patchSettings, mood: patchMood, resolvePick: resolveCarPick, preparePick: prioritisePress, clear: async (idle) => {
         if (idle && (queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
         if (!await clearList(idle)) throw new Error('Queue busy');
         if (idle) resetListening();
@@ -2473,7 +2528,7 @@ export function App() {
                 memory={searchMemory}
                 seeds={seeds}
                 onAdd={onAdd}
-                onPreview={playFromSearch}
+                onPreview={playPick}
                 onOpenSettings={() => setTab('settings')}
                 onQueueAdd={addToListening}
                 addLabel={addLabel}
@@ -2632,7 +2687,7 @@ export function App() {
 
             {loaded && !sample && <Suspense fallback={null}><QuickPicks lists={lists} saved={saved} mood={moodSet}
               discoveries={items} taste={taste}
-              follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} onPick={playPick} /></Suspense>}
+              follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense>}
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
@@ -2736,7 +2791,7 @@ export function App() {
                       seeds={visibleSeeds}
                       onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
                       onEmphasis={(k, e) => saveSeeds(seeds.map((s) => (s.key === k ? { ...s, emphasis: e } : s)))}
-                      items={items}
+                      items={discoverShuffle && showShuffleOrder ? queuePlayRows : items}
                       focusKey={focusKey}
                       playingKey={playingKey}
                       flags={flags}
@@ -2774,7 +2829,7 @@ export function App() {
                     seeds={visibleSeeds}
                     onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
                     onEmphasis={(k, e) => saveSeeds(seeds.map((s) => (s.key === k ? { ...s, emphasis: e } : s)))}
-                    items={[]}
+                    items={discoverShuffle && showShuffleOrder ? queuePlayRows : []}
                     focusKey={focusKey}
                     playingKey={playingKey}
                     flags={flags}

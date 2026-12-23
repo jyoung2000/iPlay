@@ -53,6 +53,8 @@ export interface FullSongResult {
   url?: string;
   /** Optional source diagnostic; never authorizes uncertain playback. */
   note?: string;
+  /** A source deadline is a transient miss. Do not negative-cache it. */
+  timedOut?: boolean;
   /**
    * PREVIEW-FALLBACK-001. Only ever set alongside `source: 'none'`: no platform holds the full
    * recording, so this public, unencrypted clip (Apple iTunes / Deezer, no account) is the best that
@@ -147,19 +149,36 @@ const resultFor = (t: Track, source: 'match' | 'video' | 'soundcloud' | 'bandcam
   return { id: url ? null : (t.platform_id ?? null), source, ...(url ? { url } : {}) };
 };
 
+// The Android service has a 60s reply deadline. Bound a whole provider's
+// variants together so a stalled provider leaves time for the other sources.
+class SourceTimeout extends Error {}
+async function boundedSearch(src: SearchSource, q: string, limit: number, ctx: unknown, ms: number) {
+  if (ms <= 0) throw new SourceTimeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([src.search(q, limit, ctx), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new SourceTimeout()), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Ask one provider every phrasing until something confident turns up. A provider that throws
  * ends its own leg only — the next source still gets its turn.
  */
-async function ask(
+async function askSource(
   src: SearchSource, t: Track, variants: string[], limit: number, ctx: unknown,
-  dead: (c: Track) => boolean, preferExplicit = false,
+  dead: (c: Track) => boolean, preferExplicit = false, onTimeout?: () => void,
 ): Promise<Track | null> {
+  const deadline = Date.now() + 4500;
   for (const q of variants) {
     let results: Track[];
     try {
-      results = await src.search(q, limit, ctx);
-    } catch {
+      results = await boundedSearch(src, q, limit, ctx, deadline - Date.now());
+    } catch (error) {
+      if (error instanceof SourceTimeout) onTimeout?.();
       return null; // this provider is not answering; the chain moves on
     }
     const same: Track[] = [];
@@ -186,8 +205,8 @@ function askExplicit(s: ChainSources, t: Track, variants: string[], limit: numbe
   if (avoidYouTube || !variants[0]) return Promise.resolve(null);
   const q = [`${variants[0]} explicit`];
   const notExplicit = (c: Track) => dead(c) || explicitness(c) !== true;
-  const song = ask(s.ytm, t, q, limit, ctx, notExplicit, true);
-  const video = s.videos ? ask(s.videos, t, q, limit, ctx, notExplicit, true) : Promise.resolve(null);
+  const song = askSource(s.ytm, t, q, limit, ctx, notExplicit, true);
+  const video = s.videos ? askSource(s.videos, t, q, limit, ctx, notExplicit, true) : Promise.resolve(null);
   return Promise.all([song, video]).then(([sg, vd]) => (sg ? resultFor(sg, 'match') : vd ? resultFor(vd, 'video') : null), () => null);
 }
 
@@ -197,6 +216,8 @@ function askExplicit(s: ChainSources, t: Track, variants: string[], limit: numbe
  * uploads appear over time.
  */
 export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = {}): Promise<FullSongResult> {
+  let timedOut = false;
+  const onTimeout = () => { timedOut = true; };
   const limit = o.limit ?? DEFAULT_LIMIT;
   const variants = searchVariants(t).slice(0, Math.max(1, o.maxQueries ?? DEFAULT_MAX_QUERIES));
   // Compare on the link the downloader would actually be given, which is what failed.
@@ -206,6 +227,9 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     const r = resultFor(c, 'match');
     return (!!r.url && excluded.has(r.url)) || (!!r.id && [...excluded].some(x => x.includes(r.id!)));
   };
+
+  const ask = (src: SearchSource, preferExplicit = false, queries = variants, count = limit) =>
+    askSource(src, t, queries, count, o.ctx, dead, preferExplicit, onTimeout);
 
   // SOURCE-VERIFIED-001: an exact recording the owner has confirmed by hand overrides search and
   // identity for that one song (e.g. a track that only exists under a re-uploader's name). The URL
@@ -223,7 +247,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     catch { return false; }
   });
   if (scFirst && s.sc) {
-    const onSc = await ask(s.sc, t, variants, limit, o.ctx, dead);
+    const onSc = await ask(s.sc);
     if (onSc) return resultFor(onSc, 'soundcloud');
   }
   // A terminal age refusal is a provider-level circuit breaker for this recovery pass, not just
@@ -237,7 +261,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   // The explicit question starts with the plain one, so waiting on it never adds a round trip.
   const probe = prefer ? askExplicit(s, t, variants, limit, o.ctx, dead, avoidYouTube) : null;
   if (prefer && o.explicitOnly) {
-    const firstQ = avoidYouTube ? Promise.resolve(null) : ask(s.ytm, t, variants.slice(0, 1), limit, o.ctx, dead, true);
+    const firstQ = avoidYouTube ? Promise.resolve(null) : ask(s.ytm, true, variants.slice(0, 1));
     const [first, extra] = await Promise.all([firstQ, probe]);
     if (first && explicitness(first) === true) return resultFor(first, 'match');
     return extra ?? { id: null, source: 'none' };
@@ -246,40 +270,40 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     if (!prefer || explicitness(found) === true) return resultFor(found, source);
     return (await probe) ?? resultFor(found, source);
   };
-  const exact = avoidYouTube ? null : await ask(s.ytm, t, variants, limit, o.ctx, dead, prefer);
+  const exact = avoidYouTube ? null : await ask(s.ytm, prefer);
   if (exact) return settle(exact, 'match');
 
   // A user upload is held to the strict bar: confident matches only, never a near miss. The
   // matcher's own version tokens (slowed, reverb, remix, cover) reject the re-uploads that make up
   // most of what a video search returns.
   if (s.videos && !avoidYouTube) {
-    const onVideo = await ask(s.videos, t, variants, limit, o.ctx, dead, prefer);
+    const onVideo = await ask(s.videos, prefer);
     if (onVideo) return settle(onVideo, 'video');
   }
 
   if (s.sc && !scFirst) {
-    const onSc = await ask(s.sc, t, variants, limit, o.ctx, dead);
+    const onSc = await ask(s.sc);
     if (onSc) return resultFor(onSc, 'soundcloud');
   }
 
   // Community uploads are not offered as uncertain near misses: same recording or no match.
   if (s.bandcamp) {
-    const onBandcamp = await ask(s.bandcamp, t, variants, limit, o.ctx, dead);
+    const onBandcamp = await ask(s.bandcamp);
     if (onBandcamp) return resultFor(onBandcamp, 'bandcamp');
   }
   if (s.audius) {
-    const onAudius = await ask(s.audius, t, variants, limit, o.ctx, dead);
+    const onAudius = await ask(s.audius);
     if (onAudius) return resultFor(onAudius, 'audius');
   }
   if (s.hearthis) {
-    const onHearThis = await ask(s.hearthis, t, variants, limit, o.ctx, dead);
+    const onHearThis = await ask(s.hearthis);
     if (onHearThis) return resultFor(onHearThis, 'hearthis');
   }
   if (s.archive) {
     // Last resort: at most two distinct queries, so unavailable songs do not keep the spinner
     // alive through a long sequence of licensed Archive item-detail requests.
     const archiveQueries = [...new Set([variants[0], t.title].filter((v): v is string => !!v))].slice(0, 2);
-    const onArchive = await ask(s.archive, t, archiveQueries, Math.min(4, limit), o.ctx, dead);
+    const onArchive = await ask(s.archive, false, archiveQueries, Math.min(4, limit));
     if (onArchive) return resultFor(onArchive, 'archive');
   }
 
@@ -287,9 +311,8 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   // preview clip the catalogue search offers for this very recording (Apple iTunes, then Deezer) —
   // no account, no token — so the listener hears something rather than nothing. One query each: a
   // preview is a courtesy, not worth spending the download budget on.
-  const preview = await findPreview(s, t, variants[0], limit, o.ctx);
-  if (preview) return { id: null, source: 'none', preview };
-  return { id: null, source: 'none' };
+  const preview = await findPreview(s, t, variants[0], limit, o.ctx, onTimeout);
+  return { id: null, source: 'none', ...(preview ? { preview } : {}), ...(timedOut ? { timedOut: true } : {}) };
 }
 
 /**
@@ -297,7 +320,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
  * applies exactly as for a full download: a near miss never becomes a preview either.
  */
 async function findPreview(
-  s: ChainSources, t: Track, q: string | undefined, limit: number, ctx: unknown,
+  s: ChainSources, t: Track, q: string | undefined, limit: number, ctx: unknown, onTimeout: () => void,
 ): Promise<{ url: string; provider: 'apple' | 'deezer' } | null> {
   if (!q) return null;
   const legs: [SearchSource | null | undefined, 'apple' | 'deezer'][] = [[s.apple, 'apple'], [s.deezer, 'deezer']];
@@ -305,8 +328,9 @@ async function findPreview(
     if (!src) continue;
     let results: Track[];
     try {
-      results = await src.search(q, limit, ctx);
-    } catch {
+      results = await boundedSearch(src, q, limit, ctx, 2500);
+    } catch (error) {
+      if (error instanceof SourceTimeout) onTimeout();
       continue; // this catalogue is not answering; the next one still gets its turn
     }
     const hit = results.find(r => r.preview && matchRecordings(t as never, r as never).verdict === 'same');

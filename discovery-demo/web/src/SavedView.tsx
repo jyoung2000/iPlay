@@ -6,6 +6,7 @@ import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
+import { PencilGlyph } from './icons';
 import { QueueTop } from './QueueTop';
 
 import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistSummary, type SavedItem, type Track } from './api';
@@ -324,7 +325,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
             <button type="button" className="linkbtn linkbtn--bad" disabled={busy} onClick={() => void remove()}>Confirm delete</button>
           </> : <>
             <strong>{current?.name ?? savedName}</strong>
-            <button type="button" className="linkbtn" onClick={() => { setManaging(null); setName(current?.name ?? savedName); setRenaming(true); }}>Rename</button>
+            <button type="button" className="iconbtn" title="Rename" aria-label="Rename" onClick={() => { setManaging(null); setName(current?.name ?? savedName); setRenaming(true); }}><PencilGlyph /></button>
             <button type="button" className="linkbtn linkbtn--bad" onClick={() => setManaging('delete')}>Delete playlist</button>
           </>}
           <button type="button" className="linkbtn" autoFocus disabled={busy} onClick={() => setManaging(null)}>Cancel</button>
@@ -393,14 +394,20 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       )}
 
       {matches(view) && (view !== ALL || !allRemoved) && <>
-      {playable.length > 0 && (
+      {(playable.length > 0 || !albumOf) && (
         <div className="queue__actions">
-          <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+          {playable.length > 0 && <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
             label={albumOf ? 'Play album' : current ? 'Play ' + current.name : savedName === DEFAULT_NAME ? 'Play all saved songs' : 'Play ' + savedName}
             onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
             <Glyph name="play" size={14} />
-          </ListPlayButton>
-          <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />
+          </ListPlayButton>}
+          {!albumOf && !renaming && !creating && !managing && (
+            <button className="iconbtn" type="button" aria-label="Rename" title="Rename"
+              onClick={() => { setRenaming(true); setName(current?.name ?? savedName); setError(null); }}>
+              <PencilGlyph />
+            </button>
+          )}
+          {playable.length > 0 && <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />}
         </div>
       )}
 
@@ -430,11 +437,6 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
-      {view === ALL && !renaming && !creating && !managing && (
-        <div className="lists__manage">
-          <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(savedName); setError(null); }}>Rename</button>
-        </div>
-      )}
       {!managing && !albumOf && (current || (view === ALL && renaming)) && (
         <div className={classNames('lists__bar', !renaming && isPhone() && 'lists__bar--head')}>
           {renaming || !current ? (
@@ -495,9 +497,6 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
               {current.count > 0 && <ListSaveButton icon={isPhone()} tracks={rows.map((r) => r.track)} kind="list" name={current.name} label={`“${current.name}”`} />}
               {!isPhone() && (
                 <>
-                  <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
-                    Rename
-                  </button>
                   <button className="linkbtn linkbtn--bad" type="button" disabled={busy} onClick={() => void remove()}>
                     Delete list
                   </button>
@@ -514,9 +513,6 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
 
       {!managing && current && !albumOf && !renaming && isPhone() && (
         <div className="lists__manage">
-          <button className="linkbtn" type="button" onClick={() => { setRenaming(true); setName(current.name); setError(null); }}>
-            Rename
-          </button>
           <button className="linkbtn linkbtn--bad" type="button" disabled={busy} onClick={() => void remove()}>
             Delete list
           </button>

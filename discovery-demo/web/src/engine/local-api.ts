@@ -4893,7 +4893,7 @@ export class LocalApi {
     }
     const got = out.id || out.url;
     // A miss expires quickly: uploads appear over time, and the owner wants the list to fill in.
-    if (!avoidYouTube) await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
+    if (!avoidYouTube && !out.timedOut) await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
     return ok(out);
   }
 

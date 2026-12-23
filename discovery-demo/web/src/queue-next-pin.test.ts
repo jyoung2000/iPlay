@@ -40,7 +40,7 @@ describe('pinNext', () => {
 describe('stable Now playing rows', () => {
   const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
   it('prioritizes the next track for preparation without moving its row', () => {
-    expect(app).toContain('const pinned = nextKey ? ordered.filter');
+    expect(app).toContain('const pinned = requested.length ? requested : nextKey ? ordered.filter');
     expect(app).not.toContain('pinNext(');
   });
   it('retains the visible order when mood and feedback change', () => {

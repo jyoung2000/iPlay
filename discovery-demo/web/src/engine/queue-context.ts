@@ -77,6 +77,31 @@ export function insertAfter(items: RecItem[], row: RecItem, afterKey: string | n
 /** A picked song can also be a seed. Keep just one row and leave the other seeds in order. */
 export function pickedCount(items: RecItem[]): number {
   let count = 0;
-  while (items[count]?.pickedFirst) count++;
+  while (items[count] && (items[count]!.pickedFirst ||
+    (count > 0 && items[count]!.queuedAfter === items[count - 1]!.track.key))) count++;
   return count;
+}
+
+/** A tap sequence can span a track transition, including one while a write is pending. */
+export function requestedRun(items: RecItem[], anchor: string | null, consumed?: ReadonlySet<string>): RecItem[] {
+  if (!anchor) return [];
+  const byParent = new Map(items.filter(x => x.queuedAfter).map(x => [x.queuedAfter!, x]));
+  const seen = new Set([anchor]);
+  const run: RecItem[] = [];
+  let next = byParent.get(anchor);
+  while (next && !seen.has(next.track.key) && !consumed?.has(next.track.key)) {
+    run.push(next);
+    seen.add(next.track.key);
+    next = byParent.get(next.track.key);
+  }
+  return run;
+}
+
+export function withRequestedNext(rows: RecItem[], anchor: string | null, run: RecItem[]): RecItem[] {
+  if (!run.length || !rows.some(r => r.track.key === anchor)) return rows;
+  const keys = new Set(run.map(r => r.track.key));
+  const rest = rows.filter(r => !keys.has(r.track.key));
+  const at = rest.findIndex(r => r.track.key === anchor);
+  return [...rest.slice(0, at + 1), ...run, ...rest.slice(at + 1)]
+    .map((row, i) => row.rank === i + 1 ? row : { ...row, rank: i + 1 });
 }

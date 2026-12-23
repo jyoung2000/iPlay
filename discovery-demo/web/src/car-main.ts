@@ -268,7 +268,7 @@ async function startService(n: FullBridge): Promise<void> {
         return saved;
       },
       // CAR-SETTINGS-001: with the phone closed, the car's EQ / discovery / mood choice is saved by this engine.
-      panelActions: { clear: async (idle) => {
+      panelActions: { resolvePick: carTrackFor, preparePick: t => { queueGrew([t]); queue.downloadAll([t]); }, clear: async (idle) => {
         const result = await api.clearQueue(idle);
         if (result.refill?.job) carRefill = new Set();
       } },

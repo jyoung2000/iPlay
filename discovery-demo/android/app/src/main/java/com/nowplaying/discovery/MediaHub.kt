@@ -407,6 +407,11 @@ object MediaHub {
     main.post { snapshot.forEach { runCatching { it() } } }
   }
 
+  private val picks = mutableMapOf<String, List<Pair<Song, JSONObject>>>()
+  fun gridSongs(grid: String): List<Song> = synchronized(picks) { picks[grid].orEmpty().map { it.first } }
+  fun pickTrack(key: String): JSONObject? = synchronized(picks) {
+    picks.values.flatten().firstOrNull { it.first.id == key }?.second
+  }
   fun findSong(id: String): Song? = (
     state.queue.firstOrNull { it.id == id }
       ?: songs.firstOrNull { it.id == id }
@@ -418,6 +423,7 @@ object MediaHub {
           ?: similarFound.firstOrNull { it.id == id }
           ?: queueFound.firstOrNull { it.id == id }
       }
+      ?: synchronized(picks) { picks.values.flatten().firstOrNull { it.first.id == id }?.first }
       ?: radioSong?.takeIf { it.id == id }
     )?.let(::sourced)
 
@@ -732,7 +738,7 @@ object MediaHub {
   }
 
   private val panelRequests = mutableMapOf<String, SettableFuture<JSONObject>>()
-  fun carPanel(action: String): ListenableFuture<JSONObject> {
+  fun carPanel(action: String, key: String? = null, after: String? = null, track: JSONObject? = null): ListenableFuture<JSONObject> {
     val id = UUID.randomUUID().toString()
     val future = SettableFuture.create<JSONObject>()
     synchronized(catalogLock) { panelRequests[id] = future }
@@ -741,7 +747,8 @@ object MediaHub {
         ?.setException(IllegalStateException("Car controls unavailable"))
     }
     main.postDelayed({ fail() }, ANSWER_WAIT_MS + 10000L)
-    sendWhenAnswerable(id, JSONObject().put("type", "carPanel").put("requestId", id).put("action", action), ANSWER_WAIT_MS) { fail() }
+    sendWhenAnswerable(id, JSONObject().put("type", "carPanel").put("requestId", id).put("action", action)
+      .put("id", key).put("current", after).put("track", track), ANSWER_WAIT_MS) { fail() }
     return future
   }
 
@@ -749,8 +756,15 @@ object MediaHub {
     val id = reply.optString("requestId")
     val future = synchronized(catalogLock) { reroutable.remove(id); panelRequests.remove(id) } ?: return
     if (reply.has("error")) { future.setException(IllegalStateException("Car request failed")); return }
-    reply.optJSONArray("songs")?.let {
-      recentHistory = Folder(CarPanel.LIST, "History", parseSongs(it).distinctBy { song -> song.id }.take(500))
+    reply.optJSONArray("songs")?.let { rows ->
+      val grid = "car/picks/" + reply.optString("grid")
+      if (grid in CarPanel.grids) {
+        val tracks = (0 until minOf(rows.length(), 9)).mapNotNull { rows.optJSONObject(it)?.optJSONObject("track") }.associateBy { it.optString("key") }
+        val entries = parseSongs(rows).distinctBy { it.id }.take(9).mapNotNull { song -> tracks[song.id]?.let { song to it } }
+        synchronized(picks) { picks[grid] = entries }
+      } else if (!reply.has("grid")) {
+        recentHistory = Folder(CarPanel.LIST, "History", parseSongs(rows).distinctBy { song -> song.id }.take(500))
+      }
     }
     future.set(reply)
   }

@@ -311,6 +311,8 @@ export interface RecItem {
   added?: boolean;
   /** A Discover grid selection goes ahead of even the starting-song rows. */
   pickedFirst?: boolean;
+  /** Explicit Play Next request. Keep the order of taps through shuffle and queue updates. */
+  queuedAfter?: string;
   /** WP1 (A8): found by Find similar or a custom discovery; movable by mood and shuffle, never re-scored. */
   found?: 'similar' | 'custom';
 }

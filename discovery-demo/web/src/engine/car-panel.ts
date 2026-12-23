@@ -1,4 +1,4 @@
-import { api, type Settings } from '../api';
+import { api, type Settings, type Track } from '../api';
 import { dl } from './downloads';
 import { recentPlays } from './listening-history';
 import { decodeCarAlbumId, decodePlaylistMediaId, songFromTrack } from './media-native';
@@ -8,12 +8,21 @@ import { writePlays } from './session-state';
 import { clearResume } from './resume';
 
 export interface PanelActions {
+  resolvePick?: (key: string) => Promise<Track | null>;
+  preparePick?: (t: Track) => void;
   save?: (patch: Partial<Settings>) => Promise<unknown>;
   mood?: (patch: Parameters<typeof api.setMoodManual>[0]) => Promise<unknown>;
   clear?: (idle?: boolean) => Promise<unknown>;
 }
 
-export async function carPanel(action: string, actions: PanelActions = {}) {
+export async function carPanel(action: string, actions: PanelActions = {}, pick?: { key: string; after: string | null; track?: Track }) {
+  if (action === 'queue-pick' && pick) {
+    const { saveCarPick } = await import('./car-picks');
+    await saveCarPick(pick.key, pick.after, pick.track, actions.resolvePick, actions.preparePick);
+    return { queued: true };
+  }
+  const grid = /^(quick|starred)(-refresh)?$/.exec(action);
+  if (grid) return (await import('./car-picks')).carPicks(grid[1] as 'quick' | 'starred', !!grid[2]);
   if (action === 'history') {
     const plays = recentPlays((await dl.listeningHistory(false)).plays);
     const keys = plays.flatMap(p => p.id ? [decodePlaylistMediaId(p.id)?.key ?? decodeCarAlbumId(p.id)?.key ?? p.id] : []);

@@ -127,9 +127,14 @@ export function arrangeShuffle(items: RecItem[], o: ArrangeShuffleOpts): { items
   }
   // A fresh random draw can repeat the previous first pick, especially with two left.
   if (o.reshuffle && order.length > 1 && order[0] === o.order[0]) {
-    const alternative = order.findIndex((k, i) => i > 0 && (!o.ready || o.ready(byKey.get(k)!))
+    const heldFirst = o.ready?.(byKey.get(order[0]!)!);
+    const alternative = order.findIndex((k, i) => i > 0 && (!heldFirst || o.ready!(byKey.get(k)!))
       && (!run || rowArtist(byKey.get(k)!.track) !== run));
     if (alternative > 0) order.unshift(...order.splice(alternative, 1));
+    else if (order.length > 2 && order.every((k, i) => k === o.order[i])) {
+      // Only one song is playable right now. Still change the remaining tail.
+      order.push(...order.splice(1, 1));
+    }
   }
   const out = [...history, ...(current ? [current] : []), ...order.map((k) => byKey.get(k)!), ...hiddenRows];
   const same = out.length === items.length && out.every((x, i) => x === items[i]) && out.every((x, i) => x.rank === i + 1);

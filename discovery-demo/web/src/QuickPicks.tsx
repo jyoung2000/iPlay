@@ -8,14 +8,14 @@ import { favArtistsStore } from './fav-artists-store';
 import { artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
 import './quick-picks.css';
 
-type Player = { playingKey: string | null; onPick: (t: Track) => void };
+type Player = { playingKey: string | null; onPick: (t: Track) => void; enqueue?: boolean };
 type Props = Player & {
   lists: PlaylistSummary[]; saved: SavedItem[] | null; mood: MoodManualState | null;
   discoveries?: RecItem[]; taste?: TasteSummary | null;
   follow: boolean; heard: ReadonlySet<string>; blocked: ReadonlySet<string>;
 };
 
-function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, releases, newSongs }: Player & {
+function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, enqueue, releases, newSongs }: Player & {
   newSongs?: ReadonlySet<string>;
   title: string; detail: string; empty: string; rows: Track[]; busy: boolean; refresh: () => void; releases?: boolean;
 }) {
@@ -29,7 +29,7 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, r
       {rows.map(t => {
         const artist = artistOf(t), playing = t.key === playingKey;
         return <button type="button" key={t.key} className="pick-song" aria-current={playing || undefined}
-          aria-label={'Play ' + t.title + ' by ' + artist + ' first in Now playing'}
+          aria-label={enqueue ? `Queue ${t.title} by ${artist} next` : `Play ${t.title} by ${artist} first in Now playing`}
           title={t.title + ' · ' + artist} onClick={() => onPick(t)}>
           <span className="pick-song__cover">
             <Art src={t.artwork} size={120} />
@@ -116,6 +116,6 @@ function ArtistPicks({ heard, blocked, ...player }: Player & Pick<Props, 'heard'
 export function QuickPicks({ heard, ...props }: Props) {
   return <div className="discover-picks">
     <SavedPicks {...props} heard={heard} />
-    <ArtistPicks heard={heard} blocked={props.blocked} playingKey={props.playingKey} onPick={props.onPick} />
+    <ArtistPicks heard={heard} blocked={props.blocked} playingKey={props.playingKey} onPick={props.onPick} enqueue={props.enqueue} />
   </div>;
 }

@@ -1,11 +1,22 @@
 import { expect, it, vi } from 'vitest';
-import { savedTracks, playbackRows, preparationTracks } from './queue-context';
+import { savedTracks, playbackRows, preparationTracks, requestedRun, withRequestedNext } from './queue-context';
 import { stepQueue } from '../util';
 import type { Track, SavedItem, PlaylistSummary } from '../api';
 vi.mock('./downloads', () => ({ downloadsAvailable: () => true }));
 const a = { key: 'a', title: 'A', artist: 'X', provider: 'deezer', platform_id: '1' } as Track;
 const b = { ...a, key: 'b', title: 'B' };
 const c = { ...a, key: 'c', title: 'C' };
+it('keeps consecutive picks next across shuffle, an advance and a discovery append', () => {
+  const [one, two, three, extra] = playbackRows([a, b, c, { ...c, key: 'd' }]);
+  const rows = [one!, { ...two!, queuedAfter: 'a' }, { ...three!, queuedAfter: 'b' }, extra!];
+  const run = requestedRun(rows, 'a');
+  expect(withRequestedNext([extra!, three!, one!, two!], 'a', run).map(r => r.track.key)).toEqual(['d','a','b','c']);
+  expect(requestedRun(rows, 'b').map(r => r.track.key)).toEqual(['c']);
+  expect(requestedRun(rows, null)).toEqual([]);
+  expect(requestedRun(rows, 'c')).toEqual([]);
+  expect(requestedRun(rows, 'a', new Set(['b']))).toEqual([]);
+  expect(withRequestedNext([extra!, three!, one!, two!], 'a', run).map(r => r.rank)).toEqual([1,2,3,4]);
+});
 const saved = [{ track: a }, { track: b }] as SavedItem[];
 const lists = [{ id: 'p', items: [{ key: 'c', track: c }, { key: 'a', track: a }] }] as PlaylistSummary[];
 it('keeps automatic preload top to bottom even when playing in the middle', () => {

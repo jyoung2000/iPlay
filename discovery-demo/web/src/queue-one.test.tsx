@@ -75,20 +75,22 @@ describe('a found song joins the existing Discover queue', () => {
     await waitFor(() => expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText(chosen.title)).toBeTruthy());
   });
 
-  it('Play from search appends the chosen song even when another queue song is playing', async () => {
+  it('Play from search queues the chosen song next without interrupting an active song', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
     render(<App />);
     const queue = await screen.findByRole('list', { name: 'Now playing queue' });
     fireEvent.click(within(queue).getAllByRole('button', { name: 'Play Song queued-a' }).at(-1)!);
+    fireEvent.play(document.querySelector('audio')!);
     const box = await screen.findByRole('searchbox');
     fireEvent.change(box, { target: { value: 'chosen' } });
     fireEvent.submit(box.closest('form')!);
     fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
     await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(api.queueAdd).mock.calls[0]!.slice(1)).toEqual([null, 'append']);
+    expect(api.queueAdd).toHaveBeenCalledWith(expect.objectContaining({ queuedAfter: 'queued-a' }), 'queued-a');
+    expect(within(screen.getByRole('region', { name: 'Now playing' })).getByText('Song queued-a')).toBeTruthy();
     expect([...queue.querySelectorAll('li.rec')].map((li) => li.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Song found')]));
     const titles = [...queue.querySelectorAll('li.rec .rec__title')].map((el) => el.textContent);
-    expect(titles.slice(0, 3)).toEqual(['Song queued-a', 'Song queued-b', 'Song found']);
+    expect(titles.slice(0, 3)).toEqual(['Song queued-a', 'Song found', 'Song queued-b']);
   });
 
   it('two quick Add presses preserve tap order and serialize their persisted writes', async () => {
@@ -128,7 +130,7 @@ describe('a found song joins the existing Discover queue', () => {
     expect(api.putSeeds).not.toHaveBeenCalled();
   });
 
-  it('Play from search keeps a playlist-backed queue and appends new songs', async () => {
+  it('an idle search pick goes above a playlist-backed queue without editing the playlist', async () => {
     const listSeed = song('list-seed');
     vi.mocked(api.seeds).mockResolvedValue({ seeds: [listSeed], playlist: { id: 'L1', name: 'Late night' }, can_restore: true } as never);
     vi.mocked(api.last).mockResolvedValue(result(base));
@@ -138,7 +140,7 @@ describe('a found song joins the existing Discover queue', () => {
     expect(api.restoreQueue).not.toHaveBeenCalled();
     const queue = screen.getByRole('list', { name: 'Now playing queue', hidden: true });
     await waitFor(() => expect([...queue.querySelectorAll('li.rec .rec__title')].map((x) => x.textContent)).toEqual([
-      listSeed.title, 'Song queued-a', 'Song queued-b', 'Song found',
+      'Song found', listSeed.title, 'Song queued-a', 'Song queued-b',
     ]));
     expect(api.playlistEdit).not.toHaveBeenCalled();
   });

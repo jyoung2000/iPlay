@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.nowplaying.discovery.Downloads
 import com.nowplaying.discovery.CarQueue
+import com.nowplaying.discovery.CarPanel
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
@@ -420,6 +421,8 @@ class EnginePlayer(
       }
       queue.shuffle = shuffle
       queue.playsOnce = once
+      // Use the phone's actual deal, including any explicit play-next requests.
+      if (shuffle && once) queue.arrangeRound(entries.map { it.mediaId })
       val chosen = repeatSync.fromPage(repeat)
       if (chosen != null) { if (chosen != repeatMode()) applyRepeat(chosen, fromPage = true) }
       else resendRepeatToPage() // it still shows a value the service has since changed: say so again
@@ -548,7 +551,7 @@ class EnginePlayer(
       // in the round's own order, so everything the controller can reach is unplayed this round. The
       // played songs stay in the queue itself (SHUFFLE-STAY-001) — they are simply not offered to a
       // controller that will shuffle them.
-      val round = queue.roundTimeline(::canFetch, keepNext = answerable(), cued = currentCue()?.id)
+      val round = queue.roundTimeline(::canFetch, keepNext = answerable(), cued = (requestedSong() ?: currentCue())?.id)
       val at = round.indexOf(queue.index)
       if (at <= 0) round else round.drop(at)
     }
@@ -643,6 +646,40 @@ class EnginePlayer(
   fun offerResumed(entries: List<Pair<String, MediaHub.Song>>) { resumed.clear(); for ((m, s) in entries) resumed[m] = s }
   private fun find(id: String): MediaHub.Song? = lookup(id) ?: resumed[id]
 
+  private val requests = CarQueue.Requests()
+  private fun requestedSong(): MediaHub.Song? {
+    if (pageLive) return null
+    val key = requests.next(queue.current?.song?.id, queue.items.mapTo(hashSetOf()) { it.song.id }) ?: return null
+    return queue.items.firstOrNull { it.song.id == key }?.song
+  }
+
+  private fun pickSingle(key: String) {
+    val song = find(key) ?: return
+    val track = MediaHub.pickTrack(key)
+    if (pageLive) {
+      page?.command(JSONObject().put("type", "pickSong").put("id", key).put("track", track))
+      return
+    }
+    val current = queue.current?.takeIf {
+      playWhenReady && !ended && !queue.staged && !CarQueue.collectionScoped(it.mediaId)
+    }
+    val after = requests.after(current?.song?.id, key, queue.items.mapTo(hashSetOf()) { it.song.id })
+    if (after == key) return
+    val rows = queue.items.filterNot { it.song.id == key || it.mediaId.startsWith("radio/") }.toMutableList()
+    val index = if (after == null) 0 else rows.indexOfFirst { it.song.id == after } + 1
+    rows.add(index, Entry(song))
+    queue.set(rows, if (current == null) 0 else rows.indexOf(current))
+    MediaHub.rememberQueueFound(listOf(song))
+    MediaHub.carPanel("queue-pick", key, after, track)
+    nativeChange()
+    if (current == null) loadCurrent(0, chosen = true)
+    else {
+      prepareNext()
+      invalidateState()
+      emitSoon()
+    }
+  }
+
   override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
     val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
     val chosen = mediaItems.getOrNull(start)?.mediaId
@@ -657,6 +694,11 @@ class EnginePlayer(
     // before, the native path loaded the song under a still-live radio session, so the car stayed on the station.
     // A playlist pick (KEEP_PLAYING) changes nothing that plays, the radio included.
     if (chosen != null && mediaItems[start].requestMetadata.extras?.getBoolean(KEEP_PLAYING) != true) leaveRadio()
+    if (chosen != null && chosen.startsWith(CarPanel.PICK)) {
+      pickSingle(chosen.removePrefix(CarPanel.PICK))
+      return Futures.immediateVoidFuture()
+    }
+    requests.clear()
     if (pageLive && chosen != null) {
       // The page knows the playlist context, the shuffle round and how to fetch a song it lacks.
       page?.command(JSONObject().put("type", "playId").put("id", chosen))
@@ -982,7 +1024,8 @@ class EnginePlayer(
   private fun queueSkip(forward: Boolean) {
     val from = queue.current?.song?.id
     val heard = heardNow()
-    val cued = if (forward) currentCue() else null
+    val requested = if (forward) requestedSong() else null
+    val cued = if (forward) requested ?: currentCue() else null
     var moved = when {
       cued != null -> moveTo(cued)
       forward -> queue.advance(pressed = true) != null
@@ -1005,7 +1048,7 @@ class EnginePlayer(
     Log.i(TAG, "${if (forward) "next" else "prev"}: ${from?.take(60)} -> ${queue.current?.song?.id?.take(60)} at ${queue.index} (shuffle=${queue.shuffle}, mediaIndex=$lastSeekIndex)")
     nativeChange()
     log(if (forward) "next" else "prev", heard)
-    loadCurrent(0, chosen = fetching)
+    loadCurrent(0, chosen = fetching || requested != null)
   }
 
   /**
@@ -1293,6 +1336,7 @@ class EnginePlayer(
   private fun upcoming(): MediaHub.Song? {
     val now = queue.current?.song?.id ?: return null
     if (queue.repeatsSong) return null
+    requestedSong()?.let { return it }
     if (cueFor == now && pageLive) return currentCue()
     currentCue()?.let { return it }
     if (pageLive) return null // the page has not decided yet; never guess ahead of it
@@ -1337,6 +1381,7 @@ class EnginePlayer(
   private fun songEnded(key: String, heard: AudioEngine.Heard) {
     if (queue.current?.song?.id != key) return
     val next = upcoming()
+    val requested = next != null && next.id == requestedSong()?.id
     var moved = when {
       next != null -> moveTo(next)
       pageLive -> false // the page decides what follows (it may still be fetching it)
@@ -1356,7 +1401,7 @@ class EnginePlayer(
     }
     nativeChange()
     log("end", heard)
-    loadCurrent(0, chosen = fetching)
+    loadCurrent(0, chosen = fetching || requested)
   }
 
   private fun blendPromoted(key: String, outgoing: AudioEngine.Heard) {

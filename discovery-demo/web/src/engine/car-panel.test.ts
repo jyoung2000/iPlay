@@ -9,6 +9,41 @@ import { MemoryBackend, Store } from './store';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('refreshes the two car lists independently and passes the exact recording through', async () => {
+  const track = { key: 'dz:7', title: 'Beacon', artists: ['Blue'], provider: 'deezer', platform_id: '7' } as Track;
+  const release = { ...track, key: 'dz:9', title: 'Storm', platform_id: '9', release: { date: new Date().toISOString().slice(0, 10) } };
+  vi.spyOn(api, 'feedbackState').mockResolvedValue({ state: {} } as never);
+  vi.spyOn(api, 'settings').mockResolvedValue({ mood_queue: false } as never);
+  vi.spyOn(api, 'saved').mockResolvedValue({ items: [] } as never);
+  vi.spyOn(api, 'last').mockResolvedValue({ items: [] } as never);
+  const lists = vi.spyOn(api, 'playlists').mockResolvedValue({ lists: [{ items: [{ key: track.key, track }] }] } as never);
+  vi.spyOn(api, 'favArtists').mockResolvedValue({ artists: [{ name: 'Blue' }] } as never);
+  const artist = vi.spyOn(api, 'artist').mockResolvedValue({ artist: { songs: [release], singles: [], albums: [] } } as never);
+  expect(await carPanel('quick-refresh')).toMatchObject({ grid: 'quick', songs: [{ id: track.key, track }] });
+  expect(artist).not.toHaveBeenCalled();
+  expect(await carPanel('starred-refresh')).toMatchObject({ grid: 'starred', songs: [{ id: release.key, track: release }] });
+  expect(lists).toHaveBeenCalledTimes(1);
+  expect(artist).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }), expect.anything());
+});
+
+it('keeps background car picks in tap order even during a slow lookup', async () => {
+  const one = { key: 's1', title: 'First', artists: ['A'] } as Track;
+  const two = { ...one, key: 's2', title: 'Second' };
+  const write = vi.spyOn(api, 'queueAdd').mockResolvedValue({} as never);
+  const preparePick = vi.fn();
+  let answer!: (track: Track) => void;
+  const pending = new Promise<Track>(resolve => { answer = resolve; });
+  const first = carPanel('queue-pick', { preparePick, resolvePick: () => pending }, { key: one.key, after: null });
+  const next = carPanel('queue-pick', { preparePick }, { key: two.key, after: one.key, track: two });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(write).not.toHaveBeenCalled();
+  answer(one);
+  await Promise.all([first, next]);
+  expect(preparePick.mock.calls).toEqual([[one], [two]]);
+  expect(write).toHaveBeenNthCalledWith(1, expect.objectContaining({ pickedFirst: true, track: one }), null);
+  expect(write).toHaveBeenNthCalledWith(2, expect.objectContaining({ queuedAfter: one.key, track: two }), one.key);
+});
+
 it('rechecks playback and update state before an idle refill and rotates feedback only after success', async () => {
   const storage = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) });

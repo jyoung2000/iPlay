@@ -15,6 +15,16 @@ const seq = (...v: number[]) => { let i = 0; return () => v[i++ % v.length]!; };
 const base = () => ['a', 'b', 'c', 'd', 'e', 'f'].map((k) => row(k));
 
 describe('arrangeShuffle', () => {
+  it('changes the upcoming order even before downloads finish and keeps the only held song first', () => {
+    const options = { playingKey: 'a', heard: new Set(['a']), order: ['b','c','d','e','f'], reshuffle: true, rand: seq(0) };
+    const cold = arrangeShuffle(base(), { ...options, ready: () => false });
+    expect(cold.order[0]).not.toBe('b');
+    expect([...cold.order].sort()).toEqual(options.order);
+    const one = arrangeShuffle(base(), { ...options, ready: x => x.track.key === 'b' });
+    expect(one.order[0]).toBe('b');
+    expect(one.order).not.toEqual(options.order);
+    expect([...one.order].sort()).toEqual(options.order);
+  });
   it('a new shuffle: songs heard above, the song playing, then every other song once in a shuffled order', () => {
     const r = arrangeShuffle(base(), { playingKey: 'c', heard: new Set(['a', 'c']), order: [], reshuffle: true, rand: seq(0.9, 0.1, 0.5, 0.3) });
     expect(keys(r.items).slice(0, 2)).toEqual(['a', 'c']);
@@ -112,11 +122,11 @@ describe('an earlier random pick never overrides the order shown', () => {
 
 describe('the Discover queue uses it', () => {
   const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
-  it('builds a separate shuffle order and sends original rows to Results', () => {
-    expect(app).toContain('const r = arrangeShuffle(queueBase, {');
+  it('keeps a separate shuffle order and shows it immediately on an explicit press', () => {
+    expect(app).toContain('const r = arrangeShuffle(pool, {');
     expect(app).toContain('const keys = r.items.map(x => x.track.key)');
     expect(app).toContain('setPlayOrder(prev =>');
-    expect(app).toMatch(/<Results plays=\{plays\}[\s\S]*?items=\{items\}/);
+    expect(app).toContain('items={discoverShuffle && showShuffleOrder ? queuePlayRows : items}');
   });
   it('turning shuffle off restores playback order, playing elsewhere preserves the deal', () => {
     expect(app).toMatch(/if \(!shuffle\) \{[^]*?forgetOrder\(\);\s*setPlayOrder\(\[\]\);/);

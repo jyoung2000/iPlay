@@ -1,3 +1,13 @@
+# jPlay 0.20.115 for Android
+
+- Shuffle immediately redraws the unplayed queue while the current song keeps playing. Songs you chose to play next keep their order.
+- Tap a search result, Quick Pick or starred release to queue it next. When the queue is idle, the selected song starts at the top.
+- Android Auto now has Quick Picks and New from starred artists under Library. Refresh each list independently.
+- Playback tries another source when a lookup stalls and retries a temporary service error once. Android can now pick up a song link that arrives before the player reports it is waiting.
+- The pencil beside Play lets you rename a saved playlist.
+
+Android version code 178. Choose ARM64 for most phones or universal for ARM64 and x86_64. The latest [Windows build is 0.20.114](https://github.com/jyoung2000/iPlay/releases/tag/v0.20.114).
+
 # jPlay 0.20.114 for Android and Windows
 
 - **Quick Picks** mixes one or two unheard discoveries into your playlist picks when they match your taste and listening mood. Look for the New badge. Songs you hid, disliked, played, or already saved are excluded from the discovery slots.

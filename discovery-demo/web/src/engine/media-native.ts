@@ -100,6 +100,7 @@ export interface MediaHandlers {
   seek?: (positionMs: number) => void;
   /** Play a specific library song by its track key (an Android Auto tap, or a resolved voice query). */
   playId?: (id: string) => void;
+  pickSong?: (id: string, track?: Track) => void;
   /** CAR-X-001: the car's X took this song (the one the car plays) out; drop it and play the next one. */
   leave?: (id: string) => void;
   /** Play the queue item at this index. */
@@ -410,6 +411,7 @@ export function installMediaCommands(): void {
       case 'prev': answeringEnginePress(cmd.press); handlers.prev?.(); break;
       case 'seek': handlers.seek?.(Math.max(0, Number(cmd.positionMs) || 0)); break;
       case 'playId': if (cmd.id) handlers.playId?.(String(cmd.id)); break;
+      case 'pickSong': if (cmd.id) handlers.pickSong?.(cmd.id, carTrack(cmd.track, cmd.id)); break;
       case 'leave': if (typeof cmd.id === 'string' && cmd.id && cmd.id.length <= 500) handlers.leave?.(cmd.id); break;
       case 'playIndex': handlers.playIndex?.(Math.max(0, Number(cmd.index) || 0)); break;
       case 'search': handlers.search?.(String(cmd.query ?? '')); break;
@@ -504,7 +506,8 @@ export function installMediaCommands(): void {
       case 'carPanel': {
         const requestId = String(cmd.requestId ?? '');
         if (!requestId || requestId.length > 100) break;
-        void import('./car-panel').then(m => m.carPanel(String(cmd.action), handlers.panelActions))
+        const pick = cmd.id ? { key: cmd.id, after: typeof cmd.current === 'string' ? cmd.current : null, track: carTrack(cmd.track, cmd.id) } : undefined;
+        void import('./car-panel').then(m => m.carPanel(String(cmd.action), handlers.panelActions, pick))
           .then(reply => send({ state: lastState, carPanel: { requestId, ...reply } }))
           .catch(() => send({ state: lastState, carPanel: { requestId, error: 'Could not complete this request.' } }));
         break;

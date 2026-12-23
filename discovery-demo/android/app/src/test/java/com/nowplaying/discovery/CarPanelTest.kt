@@ -8,6 +8,30 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class CarPanelTest {
+  @Test fun eachGridHasItsOwnSingleUseRefresh() {
+    val panel = CarPanel()
+    val quick = panel.refreshRow(CarPanel.QUICK)
+    val releases = panel.refreshRow(CarPanel.STARRED)
+    assertEquals(CarPanel.QUICK, CarPanel.gridOf(quick.id))
+    assertEquals(CarPanel.STARRED, CarPanel.gridOf(releases.id))
+    assertTrue(panel.consumeRefresh(quick.id))
+    assertFalse(panel.consumeRefresh(quick.id))
+    assertTrue(panel.consumeRefresh(releases.id))
+    assertNull(CarPanel.gridOf(CarPanel.HISTORY))
+  }
+
+  @Test fun searchAndGridChoicesKeepTheirOrderAsPlaybackAdvances() {
+    val requests = CarQueue.Requests()
+    val ids = setOf("current", "one", "two", "three", "later")
+    assertEquals("current", requests.after("current", "one", ids))
+    assertEquals("one", requests.after("current", "two", ids))
+    assertEquals("one", requests.next("current", ids))
+    assertEquals("two", requests.after("one", "three", ids))
+    assertEquals("two", requests.next("one", ids))
+    assertEquals("three", requests.next("two", ids))
+    assertNull(requests.after(null, "later", ids))
+    assertNull(requests.next("later", ids))
+  }
   @Test fun showsTheMoodAndAdjustsEachLevel() {
     val panel = CarPanel()
     val state = JSONObject("""{"adventurous":0.8,"popularity":0.1,"newness":0.4,"locked":true,"leading":["Soul","Jazz"]}""")
