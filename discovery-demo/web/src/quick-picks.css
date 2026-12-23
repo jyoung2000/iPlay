@@ -25,7 +25,6 @@
 .pick-grid p { font-size: 12px; line-height: 1.4; margin: 3px 0 0; opacity: .75; }
 .pick-grid header p, .pick-song strong, .pick-song__artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-grid .pick-grid__refresh { width: 40px; height: 40px; flex: none; color: var(--accent); border-radius: 50%; }
-.pick-grid__refresh:hover { background: var(--accent-soft); }
 .pick-grid .pick-grid__empty { padding: 14px 10px; background: var(--pearl); border-radius: 8px; text-align: center; }
 .pick-grid__songs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
 .pick-song {
@@ -48,8 +47,13 @@
 .pick-song__play svg { fill: currentColor; }
 .pick-song strong { font-size: 13px; line-height: 1.3; }
 .pick-song__artist { font-size: 12px; line-height: 1.3; opacity: .72; }
-.pick-song:is(:hover, :focus-visible, [aria-current]) .pick-song__play { background: var(--accent); }
-.pick-song:is(:hover, :focus-visible, [aria-current]) strong { color: var(--accent); }
+.pick-song:is(:focus-visible, [aria-current]) .pick-song__play { background: var(--accent); }
+.pick-song:is(:focus-visible, [aria-current]) strong { color: var(--accent); }
+@media (hover: hover) {
+  .pick-grid__refresh:hover { background: var(--accent-soft); }
+  .pick-song:hover .pick-song__play { background: var(--accent); }
+  .pick-song:hover strong { color: var(--accent); }
+}
 .pick-song[aria-current] .pick-song__cover { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .pick-grid__refresh:disabled svg { animation: pick-refresh 1s linear infinite; }

@@ -78,8 +78,9 @@ describe('the now playing queue has a Play button beside Download and Clear', ()
       expect(g.indexOf('<ListDownloadButton')).toBeLessThan(g.indexOf('Clear now playing queue'));
     }
   });
-  it('starts the list from its top row as shown (starting songs not yet found come first)', () => {
+  it('plays grid picks first, then unmatched starting songs and the rest of the queue', () => {
     expect(app).toMatch(/const seedsOnTop = visibleSeeds\.filter\(\(s\) => !queueRows\.some\(\(it\) => same\(it\.track, s\)\)\);/);
-    expect(app).toMatch(/return \[\.\.\.playbackRows\(seedsOnTop\), \.\.\.queueRows\];/);
+    expect(app).toContain('const head = pickedCount(queueRows);');
+    expect(app).toContain('return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];');
   });
 });
