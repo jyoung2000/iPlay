@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>jplay</Name>
-  <Repository>jplay:0.20.142</Repository>
+  <Repository>jplay:0.20.143</Repository>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Overview>jPlay music library with personal accounts, Android sync and server controls.</Overview>

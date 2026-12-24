@@ -4,7 +4,7 @@ import { fold, matchRecordings, type TrackLike } from './identity';
 import { publicTracks, type PublicYouTubeVideo } from './public-youtube';
 import { recordingLinks } from './recording-links';
 
-type Lookup = { music: string; youtube: string; matched: boolean };
+type Lookup = { music: string; youtube: string; matched: boolean; preferYouTube?: true };
 const recent = new Map<string, { until: number; result: Promise<Lookup> }>();
 const windowMs = 15 * 60_000;
 const mode = () => typeof window !== 'undefined' && window.AirwaveNative?.docker && window.AirwaveNative.hubMode;
@@ -52,11 +52,25 @@ export async function lookupRecording(track: Track): Promise<Lookup> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<Lookup>(resolve => { timer = setTimeout(() => resolve(fallback), 8000); });
-  const musicSearch = api.search(query, controller.signal, ['ytmusic']).then(r => find(track, r.results));
+  // A refused Music search is reported in sources even when the search API
+  // itself returned 200. Keep the public result in the navigation UI only.
+  let denied = false;
+  const musicSearch = api.search(query, controller.signal, ['ytmusic']).then(r => {
+    denied = /\bHTTP 403\b/.test(r.sources?.ytmusic?.detail ?? '');
+    if (denied) throw Error('Music refused the search');
+    return find(track, r.results);
+  }, error => {
+    denied = /\bHTTP 403\b/.test(String(error));
+    throw error;
+  });
   const publicSearch = hubRequest<{ items: PublicYouTubeVideo[] }>('youtube-public', {query,limit:8})
-    .then(r => find(track, publicTracks(r.items)));
+    .then((r): Lookup => ({ ...find(track, publicTracks(r.items)), preferYouTube:true }));
   const result = Promise.race([Promise.any([musicSearch, publicSearch]), timeout])
-    .then(found => mode() === scope ? found : fallback, () => fallback)
+    .catch(() => fallback)
+    .then((found): Lookup => {
+      if (mode() !== scope) return fallback;
+      return denied ? { ...found, preferYouTube:true } : found;
+    })
     .finally(() => { clearTimeout(timer); controller.abort(); });
   recent.set(key, { until: now + windowMs, result });
   return result;

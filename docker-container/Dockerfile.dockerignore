@@ -1,5 +1,7 @@
 **
 !docker-container/guard/sitecustomize.py
+!docker-container/apple-check.html
+!docker-container/apple-check.css
 !docker-container/*.js
 !docker-container/*.cjs
 !docker-container/.geo/city.mmdb

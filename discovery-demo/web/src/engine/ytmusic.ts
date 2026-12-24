@@ -411,12 +411,15 @@ export function parsePlaylist(resp: Json): { title: string; trackCount: number |
 
 const H = 3600;
 const DAY = 86400;
+// Search and the uncached health probe use different adapters over the
+// same transport. Keep the denial within that session or discovery worker.
+const searchRefusedUntil = new WeakMap<Http, number>();
 
 export class YouTubeMusic {
   readonly name = 'ytmusic';
   readonly label = 'YouTube Music';
 
-  constructor(private readonly http: Http, private readonly store?: Store) {}
+  constructor(private readonly http: Http, private readonly store?: Store, private readonly docker = false) {}
 
   /**
    * OPEN-FLOW-001. Measured 2026-11-16: asked a number of things in a row, YouTube Music answers one
@@ -425,11 +428,21 @@ export class YouTubeMusic {
    * answer no longer costs an artist page its YouTube Music half or ends a search part-way.
    */
   private async post(endpoint: string, body: Json, c: Ctx, maxBytes = MAX_BYTES, query = '', waits: readonly number[] = SLOW_DOWN_WAITS): Promise<Json> {
+    const sharedSearch = this.docker && endpoint === 'search';
+    if (sharedSearch && (searchRefusedUntil.get(this.http) ?? 0) > Date.now()) {
+      c.token?.check();
+      throw new ProviderError('YouTube Music denied search (HTTP 403). Try again in a minute.');
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.postOnce(endpoint, body, c, maxBytes, query);
       } catch (e) {
-        const wait = /HTTP 403\b/.test(String((e as Error)?.message ?? '')) ? waits[attempt] : undefined;
+        if (!/HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
+        if (sharedSearch) {
+          searchRefusedUntil.set(this.http, Date.now() + 60_000);
+          throw new ProviderError('YouTube Music denied search (HTTP 403). Searches paused for one minute.');
+        }
+        const wait = waits[attempt];
         if (wait === undefined) throw e;
         c.token?.check();
         await this.http.wait(wait);

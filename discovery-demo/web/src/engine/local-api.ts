@@ -505,7 +505,8 @@ export class LocalApi {
     this.http.onMetered = (m) => this.budget.network(m);
     void this.http.metered();
     this.dz = new Deezer(this.http, this.store);
-    this.ytm = new YouTubeMusic(this.http, this.store);
+    const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+    this.ytm = new YouTubeMusic(this.http, this.store, deps.catalogVariantsOnly || docker);
     this.sc = new SoundCloud(this.http, this.store);
     this.bandcamp = new Bandcamp(this.http, this.store);
     this.audius = new Audius(this.http, this.store);
@@ -519,7 +520,6 @@ export class LocalApi {
     this.genius = new Genius(this.http);
     this.shazam = new Shazam(this.http);
     this.spotifySearch = deps.spotifySearch ? deps.spotifySearch(this.http, this.store) : null;
-    const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
     const publicSearch: PublicYouTubeSearch | undefined = deps.publicYouTube ?? (docker ? async (query, limit) => {
       const result = await hubRequest<{items: PublicYouTubeVideo[]}>('youtube-public', {query,limit});
       return result.items;
@@ -807,7 +807,7 @@ export class LocalApi {
     const meter = repair ? this.backgroundMeter() : this.searchMeter();
     const token = new CancelToken();
     const c: Ctx = { meter, token };
-    const ytClient = new YouTubeMusic(this.http);
+    const ytClient = new YouTubeMusic(this.http, undefined, this.pipeline.catalogVariantsOnly);
     const live = (fn: () => Promise<unknown[]>) => this.probe(fn, rows =>
       [rows.length > 0, rows.length ? 'Live search answered' : 'No results returned']);
     const previous = this.health;

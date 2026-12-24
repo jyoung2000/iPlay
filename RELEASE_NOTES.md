@@ -1,3 +1,10 @@
+# jPlay 0.20.143 for Android, Windows and Docker
+
+- On iPhone and iPad, Docker can send up to 24 consecutive ready songs through one native Safari playlist. The player uses each song's encoded duration to track position. If the playlist cannot open, jPlay retries the individual local file.
+- Open /apple-check on the Docker site to test locked-screen playback with three silent sections. The check runs only when you tap Run.
+- If YouTube Music refuses a search, Docker backs off and the player prioritizes the matching public YouTube link. A catalog result alone does not mark a song as loaded.
+- The Android and Windows builds include the updated player and catalog code. Native playback remains on each platform's existing engine.
+
 # jPlay 0.20.142 for Android, Windows and Docker
 
 - On a phone or tablet, tapping a ready song starts the player directly. A previous failed lookup no longer hides a newly available file. The player checks that playback actually advances and retries a stalled start.

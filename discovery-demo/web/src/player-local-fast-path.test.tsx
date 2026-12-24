@@ -13,6 +13,7 @@ import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
 import { localLibrary } from './engine/local-audio';
+import * as bridge from './engine/downloads';
 import { mediaAction } from './engine/mobile-browser';
 
 const { lookedUp, held, readyUrls, sourceHints, answers, recordingProbe, recordingUrl } = vi.hoisted(() => ({
@@ -155,6 +156,52 @@ it('checks the exact authorized recording before using a stale hint or asking th
   expect(document.querySelector('audio')?.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(url));
   expect(lookedUp).toEqual([]);
   expect(ensure).not.toHaveBeenCalled();
+});
+
+function appleGuest(){
+  vi.stubGlobal('navigator',{userAgent:'iPad',maxTouchPoints:5});
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  vi.spyOn(HTMLMediaElement.prototype,'canPlayType').mockReturnValue('probably');
+  const list=['a1','a2','a3'].map(k=>{
+    const url='https://soundcloud.com/fixture/'+k;
+    held.add(url); readyUrls.set(k,url); localLibrary.markReady(url);
+    return song(k);
+  });
+  return list;
+}
+it('advances across a suspended iPad page on one native source, preserving the relative clock', async()=>{
+  const list=appleGuest();
+  const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:3});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
+  const adopted=vi.fn();
+  function Queue(){
+    const [index,select]=useState(0);
+    const upNext=list.slice(index+1).map(({track})=>({key:track.key,title:track.title,artist:'test',track}));
+    return createElement(Player,{...props,playing:list[index]!,upNext,onPickUpNext:(k:string)=>{
+      adopted(k); select(list.findIndex(x=>x.track.key===k));
+    }});
+  }
+  render(createElement(Queue));await settle();
+  const a=document.querySelector('audio')!;
+  const original=a.src;
+  expect(original).toContain('/hub/apple-queue/');
+  expect(request).toHaveBeenCalledWith('apple-queue',expect.objectContaining({urls:list.map(x=>readyUrls.get(x.track.key))}));
+  const play=vi.spyOn(a,'play');
+  act(()=>{a.currentTime=27;a.dispatchEvent(new Event('timeupdate'));});
+  await settle();
+  expect(adopted).toHaveBeenCalledWith('a3');
+  expect(a.src).toBe(original);expect(a.currentTime).toBe(27);
+  expect(play).not.toHaveBeenCalled();
+  expect(a.paused).toBe(false);
+});
+it('falls back to the held range file on refused iOS playlist registration',async()=>{
+  const list=appleGuest();
+  vi.spyOn(bridge,'hubRequest').mockRejectedValue(Error('busy'));
+  const track=list[1]!.track;
+  render(createElement(Player,{...props,playing:list[0]!,upNext:[{key:track.key,track,title:'next',artist:'test'}]}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.src).toContain('/local-audio?');expect(a.paused).toBe(false);
 });
 
 it('starts a blue iPad row before rendering its selection and adopts the one play request', async () => {

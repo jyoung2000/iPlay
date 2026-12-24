@@ -37,15 +37,64 @@ it('checks both catalogs even for a known ID and rejects a different upload', as
     youtube:'https://www.youtube.com/watch?v=dH7sgGK9gdM' });
   hub.mockResolvedValue({items:[{ ...video, id:'dH7sgGK9gdM', title:target.title, channelTitle:'prettifun' }]});
   shell.hubMode = 'web';
-  expect(await lookup(target)).toEqual({ ...result, matched:true });
+  expect(await lookup(target)).toEqual({ ...result, matched:true, preferYouTube:true });
 });
 
 it('uses verified public metadata when Music times out, and never returns a supplied URL', async () => {
   search.mockReturnValue(new Promise(() => {}));
   hub.mockResolvedValue({items:[{ ...video, url:'https://invalid.example/file' }]});
-  expect(await lookup(song)).toEqual({ matched:true, music:'https://music.youtube.com/watch?v=abcdefghijk',
+  expect(await lookup(song)).toEqual({ matched:true, preferYouTube:true, music:'https://music.youtube.com/watch?v=abcdefghijk',
     youtube:'https://www.youtube.com/watch?v=abcdefghijk' });
   expect(search.mock.calls[0]![1].aborted).toBe(true);
+});
+
+it('prefers the public YouTube result on a Music refusal and never treats a blocked lookup as a match', async () => {
+  search.mockResolvedValue({results:[],sources:{ytmusic:{state:'failed',detail:'Error: HTTP 403 from music.youtube.com'}}});
+  hub.mockResolvedValueOnce({items:[{ ...video, id:'dH7sgGK9gdM', title:target.title, channelTitle:'prettifun' }]});
+  expect(await lookup(target)).toEqual({ matched:true, preferYouTube:true, music:'https://music.youtube.com/watch?v=dH7sgGK9gdM',
+    youtube:'https://www.youtube.com/watch?v=dH7sgGK9gdM' });
+  expect(await lookup(song)).toMatchObject({ matched:false, preferYouTube:true });
+  search.mockRejectedValueOnce(Error('HTTP 403'));
+  expect(await lookup({ ...song, title:'Alternate' })).toMatchObject({ matched:false, preferYouTube:true });
+});
+
+it('backs off Docker Music searches for one minute after a denial without retrying or forwarding a playable source', async () => {
+  const { YouTubeMusic } = await import('./ytmusic');
+  const { Http } = await import('./net');
+  const request = vi.fn().mockResolvedValueOnce({status:403,headers:{},body:new Uint8Array()})
+    .mockResolvedValue({status:200,headers:{},body:new TextEncoder().encode('{}')});
+  const http = new Http({request, delay:async () => {}});
+  const client = new YouTubeMusic(http, undefined, true);
+  const probe = new YouTubeMusic(http, undefined, true);
+  await expect(client.search('denied')).rejects.toThrow(/HTTP 403/);
+  expect(request).toHaveBeenCalledOnce();
+  await expect(probe.search('another')).rejects.toThrow(/HTTP 403/);
+  await vi.advanceTimersByTimeAsync(59_999);
+  await expect(client.searchVideos('third')).rejects.toThrow(/HTTP 403/);
+  expect(request).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await client.search('recovered')).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an exact public match out of the playable search list on both Docker hosts', async () => {
+  const { LocalApi } = await import('./local-api');
+  const { Store, MemoryBackend } = await import('./store');
+  for (const worker of [false, true]) {
+    shell.docker = !worker;
+    const request = vi.fn().mockResolvedValue({status:403,headers:{},body:new Uint8Array()});
+    const publicYouTube = vi.fn().mockResolvedValue([video]);
+    const local = new LocalApi({ store:await Store.open(new MemoryBackend()), encoder:null,
+      port:{request,delay:async () => {}}, catalogVariantsOnly:worker, publicYouTube });
+    for (const word of ['Downstream', 'Elsewhere']) {
+      const response = await local.handle('GET','/api/search?sources=ytmusic&q=River%20'+word);
+      expect(response).toMatchObject({ status:200, body:{results:[],sources:{
+        ytmusic:{state:'failed',detail:expect.stringContaining('HTTP 403')},
+      }} });
+    }
+    expect(publicYouTube).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+  }
 });
 
 it('keeps searching Music when public access fails, ignores different versions, durations and artists', async () => {

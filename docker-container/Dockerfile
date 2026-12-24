@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && ln -s /usr/bin/ffmpeg /tools/ffmpeg.exe && ln -s /usr/bin/ffprobe /tools/ffprobe.exe && chown node:node /data
 FROM tools AS app
 WORKDIR /app
+RUN dd if=/dev/zero bs=16000 count=12 2>/dev/null | ffmpeg -v error -nostdin -f s16le -ar 8000 -ac 1 -i pipe:0 -f wav /app/silent-check.wav
+COPY docker-container/apple-check.html docker-container/apple-check.css ./
 COPY discovery-demo/windows/radio.cjs discovery-demo/windows/zip-archive.cjs discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
 COPY docker-container/guard/sitecustomize.py ./guard/sitecustomize.py
 COPY docker-container/*.cjs docker-container/*.js ./

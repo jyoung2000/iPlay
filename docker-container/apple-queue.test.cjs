@@ -1,0 +1,163 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {Writable}=require('node:stream');
+const {appleQueue}=require('./apple-queue.cjs');
+const id='a'.repeat(32), owner='fixture';
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+function fixture(t,encoder){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-hls-'));
+  const work=path.join(root,'work'),files=new Map(),jobs=[];
+  for(const name of ['one','two','three','four']){
+    const file=path.join(root,name+'.wav');
+    fs.writeFileSync(file,'fixture');
+    files.set(name,file);
+  }
+  let now=0;
+  function encode(command,args,options){
+    const arg=k=>args[args.indexOf(k)+1], input=arg('-i'), index=args.at(-1);
+    assert.equal(command,'/usr/bin/ffmpeg');
+    assert.equal(arg('-protocol_whitelist'),'file');
+    assert.equal(arg('-threads'),'1');
+    assert.equal(arg('-f'),'wav');
+    assert.equal(arg('-hls_segment_type'),'mpegts');
+    assert.equal(arg('-c:a'),'aac');
+    assert.ok(options.timeout<=75000);
+    let done,fail;
+    const promise=new Promise((resolve,reject)=>{done=resolve;fail=reject});
+    const job={input,finish(){
+      const pattern=arg('-hls_segment_filename');
+      const out=['#EXTM3U'];
+      for(const [i,length] of [4.01,1.03].entries()){
+        const name=pattern.replace('%d',String(i));
+        fs.writeFileSync(name,'test segment '+i);
+        out.push('#EXTINF:'+length+',',path.basename(name));
+      }
+      fs.writeFileSync(index,[...out,'#EXT-X-ENDLIST'].join('\n'));
+      done();
+    },kill(){job.killed=true;fail(Error('stopped'))},fail};
+    jobs.push(job);
+    promise.child=job;
+    return promise;
+  }
+  const service=appleQueue(work,{encode:encoder||encode,now:()=>now});
+  t.after(()=>{service.shutdown();fs.rmSync(root,{recursive:true,force:true})});
+  const locate=url=>files.get(url);
+  const register=(urls=['one','two','three'],who=owner,key=id)=>service.register(who,key,urls,locate);
+  async function get(file='queue.m3u8',{who=owner,key=id,range,method='GET'}={}){
+    const bytes=[],headers={};
+    const res=new Writable({write(chunk,_encoding,next){bytes.push(chunk);next()}});
+    res.writeHead=(code,h)=>{res.statusCode=code;Object.assign(headers,h)};
+    res.setHeader=(k,v)=>{headers[k]=v};
+    await service.serve(who,key,file,locate,{method,headers:{range}},res);
+    return {code:res.statusCode,headers,text:Buffer.concat(bytes).toString()};
+  }
+  return {register,get,jobs,files,work,service,advance:ms=>{now+=ms}};
+}
+
+test('a manifest requested on tap waits for the grant, appends one song per new segment group, and reports actual durations',async t=>{
+  const {get,register,jobs,files}=fixture(t);
+  const before=get();
+  assert.deepEqual(await register(),{prepared:0,count:3});
+  assert.equal(jobs.length,1);
+  jobs[0].finish();
+  const initial=await before;
+  assert.equal(initial.headers['Content-Type'],'application/vnd.apple.mpegurl');
+  assert.match(initial.text,/#EXT-X-START:TIME-OFFSET=0/);
+  assert.match(initial.text,/#EXT-X-PLAYLIST-TYPE:EVENT/);
+  assert.match(initial.text,/#EXTINF:4.01,\n0-0.ts/);
+  assert.doesNotMatch(initial.text,/ENDLIST|fixture|\.wav/);
+  assert.deepEqual(JSON.parse((await get('timeline.json')).text),{durations:[5.04]});
+  await get('0-0.ts',{method:'HEAD'});
+  assert.equal(jobs.length,1);
+  await register(['one','four','three']);
+  const res=await get('0-0.ts',{range:'bytes=1-3'});
+  assert.equal(res.code,206);assert.equal(res.text,'est');
+  assert.equal(res.headers['Content-Range'],'bytes 1-3/14');
+  assert.equal(res.headers['Content-Type'],'video/mp2t');
+  assert.equal(jobs.length,2);
+  assert.equal(jobs[1].input,files.get('four'));
+  await assert.rejects(register(['one','two','three']),{code:409});
+  await get('0-1.ts');
+  assert.equal(jobs.length,2);
+  jobs[1].finish();await tick();
+  assert.ok((await get()).text.startsWith(initial.text+'#EXT-X-DISCONTINUITY'));
+  await get('1-1.ts');
+  assert.equal(jobs.length,3);
+  jobs[2].finish();await tick();
+  const final=(await get()).text;
+  assert.equal(final.match(/DISCONTINUITY/g).length,2);
+  assert.match(final,/#EXT-X-ENDLIST\n$/);
+  assert.deepEqual(JSON.parse((await get('timeline.json')).text),{durations:[5.04,5.04,5.04]});
+  await assert.rejects(register(['one','four','three','two']),{code:409});
+});
+
+test('grants and input stamps bind segments to a single session, and invalid requests cannot cause conversions',async t=>{
+  const {register,get,jobs,files}=fixture(t);
+  await assert.rejects(register(['one'],'x','../outside'),{code:400});
+  await assert.rejects(register(Array(25).fill('one')),{code:400});
+  await assert.rejects(register(['one','absent']),{code:404});
+  await assert.rejects(get('../../etc/passwd'),{code:404});
+  assert.equal(jobs.length,0);
+  await register();
+  jobs[0].finish();await get();
+  await assert.rejects(get('0-0.ts',{who:'someone else'}),{code:404});
+  await assert.rejects(get('0-2.ts'),{code:404});
+  await assert.rejects(get('0-0.ts',{range:'bytes=99-100'}),{code:416});
+  const file=files.get('one');
+  files.delete('one');
+  await assert.rejects(get('0-0.ts'),{code:404});
+  files.set('one',file);
+  fs.appendFileSync(file,'changed');
+  await assert.rejects(get('0-0.ts'),{code:404});
+  assert.equal(jobs.length,1);
+});
+
+test('a revoked next song leaves a complete playable prefix and failed encoders never publish partial songs',async t=>{
+  const {register,get,jobs,files}=fixture(t);
+  await register();jobs[0].finish();await get();
+  files.delete('two');
+  assert.equal((await get('0-0.ts')).code,200);
+  assert.match((await get()).text,/#EXT-X-ENDLIST/);
+  assert.equal(jobs.length,1);
+  const key='b'.repeat(32);
+  await register(['one'],owner,key);
+  jobs[1].fail(Error('bad input'));
+  await assert.rejects(get('queue.m3u8',{key}),{code:422});
+});
+
+test('worker and storage limits, expiry, shutdown and the initial rendezvous are bounded',async t=>{
+  const {register,get,jobs,advance,service,work}=fixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const missing=assert.rejects(get(),{code:404});
+  t.mock.timers.tick(4000);
+  await missing;
+  for(let n=0;n<12;n++)await register(['one'],'owner'+n);
+  assert.equal(jobs.length,2);
+  await assert.rejects(register(['one'],'excess'),{code:429});
+  jobs[0].finish();await tick();
+  assert.equal(jobs.length,3);
+  advance(16*60*1000);
+  await register(['one'],'new');
+  assert.ok(jobs[1].killed&&jobs[2].killed);
+  await tick();
+  assert.equal(jobs.length,4);
+  service.shutdown();await tick();
+  assert.equal(fs.readdirSync(work).length,0);
+  await assert.rejects(register(['one']),{code:503});
+});
+
+test('a stuck initial encode cannot collect unlimited waiting requests and later recovery shares the same job',async t=>{
+  const {register,get,jobs}=fixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  await register();
+  const waiting=Array.from({length:16},()=>assert.rejects(get(),{code:503}));
+  await assert.rejects(get(),{code:429});
+  t.mock.timers.tick(20000);
+  await Promise.all(waiting);
+  jobs[0].finish();
+  assert.equal((await get()).code,200);
+  assert.equal(jobs.length,1);
+});

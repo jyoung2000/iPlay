@@ -30,6 +30,7 @@ const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR
 const exportsQueue=require('./queue-export.cjs').queueExports(path.join(root,'Work'));
 const searches=require('./discovery.cjs').mobileSearches({gate:network.gate,youtube});
 const join=(...parts)=>path.join(root,...parts);
+const appleSessions=require('./apple-queue.cjs').appleQueue(join('AppleQueue'));
 const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
 const storage=require('./queue-storage.cjs').queueStorage(db,root);
 const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.status());
@@ -339,7 +340,15 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.142',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route))
+      return send(req,res,path.join(__dirname,route==='/apple-check'?'apple-check.html':route.slice(1)));
+    if(read&&route.startsWith('/apple-check/')){
+      const file=route.slice('/apple-check/'.length),id='0'.repeat(32);
+      const silent=()=>path.join(__dirname,'silent-check.wav');
+      if(file==='queue.m3u8')await appleSessions.register('test',id,['1','2','3'],silent);
+      return await appleSessions.serve('test',id,file,silent,req,res);
+    }
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.143',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -417,7 +426,13 @@ const server=http.createServer(async(req,res)=>{
     const scope=user?accountScope(user.id):device==='guest'?guestScope(hash(secret)):'Shared';
     if(req.method!=='HEAD')userLog.observe(scope,route,res);
     const locate=u=>personal?libraryWorker().localFile(u):held(u);
+    const appleLocate=u=>{
+      if(!allowed(u)||state.device(secret)!==device)return null;
+      return (device==='guest'&&guestStart.lookup(hash(secret))(u)?.file)||locate(u);
+    };
     if(read){
+      const stream=route.match(/^\/hub\/apple-queue\/([a-f0-9]{32})\/([^/]+)$/);
+      if(stream&&!native)return await appleSessions.serve(hash(secret),stream[1],stream[2],appleLocate,req,res);
       const ticket=route.match(/^\/hub\/queue-zip\/([\w-]{43})$/)?.[1];
       if(ticket){
         if(native||req.method!=='GET'||req.headers['sec-fetch-site']==='cross-site')fail(403);
@@ -625,7 +640,7 @@ const server=http.createServer(async(req,res)=>{
       }
     }
     if(personal){
-      if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
+      if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
          !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
          !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
@@ -643,6 +658,10 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='POST')fail(405);
     const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/apple-queue'&&!native){
+      throttle('apple-queue:'+hash(secret),30);
+      return json(res,await appleSessions.register(hash(secret),p.id,p.urls,appleLocate));
+    }
     if(route==='/hub/guest-start'&&device==='guest'){
       throttle('guest-start:'+hash(secret),12);
       return json(res,guestStart.start(hash(secret)));
@@ -920,4 +939,4 @@ server.once('listening',tunnel.start);
 server.once('close',tunnel.close);
 server.once('close',exportsQueue.close);
 server.listen(4546,'0.0.0.0');
-process.once('SIGTERM',()=>{server.close();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});
+process.once('SIGTERM',()=>{server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

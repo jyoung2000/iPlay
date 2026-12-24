@@ -46,6 +46,7 @@ import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { recordingLinks } from './engine/recording-links';
+import { contiguous, nativePlaylist, openQueue, section } from './engine/apple-queue';
 import { lookupRecording } from './engine/recording-lookup';
 import { logEvent } from './engine/diagnostics';
 import { hubStream } from './engine/hub-sources';
@@ -59,20 +60,25 @@ import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel,
 function RecordingSearch({ track }: { track: Track }) {
   const artist = track.artist?.trim() || (track.artists ?? []).join(', ');
   const query = [artist, track.title].filter(Boolean).join(' ').trim();
-  const [answer, setAnswer] = useState<{key:string;music:string;youtube:string}|null>(null);
+  const [answer, setAnswer] = useState<({key:string} & Awaited<ReturnType<typeof lookupRecording>>)|null>(null);
   useEffect(() => {
     if (!window.AirwaveNative?.docker) return;
     let current = true;
     void lookupRecording(track).then(result => {
-      if (current && result.matched) setAnswer({key:track.key,...result});
+      if (current && (result.matched || result.preferYouTube)) setAnswer({key:track.key,...result});
     }).catch(() => undefined);
     return () => { current = false; };
   }, [track]);
-  const links = answer?.key === track.key ? {...answer,direct:true} : recordingLinks(track);
+  const known = recordingLinks(track);
+  const links = answer?.key === track.key ? {...answer,direct:answer.matched || known.direct} : known;
+  const youtubeFirst = answer?.key === track.key && answer.preferYouTube;
   const label = (service: string) => links.direct ? `Open ${query} on ${service}` : `Search ${service} for ${query}`;
   return <div className="np__search" role="group" aria-label={links.direct ? 'Open this recording' : 'Search for this song'}>
-    <a href={links.music} target="_blank" rel="noopener noreferrer" aria-label={label('YouTube Music')}>YouTube Music <span aria-hidden="true">↗</span></a>
-    <a href={links.youtube} target="_blank" rel="noopener noreferrer" aria-label={label('YouTube')}>YouTube <span aria-hidden="true">↗</span></a>
+    {(youtubeFirst ? ['YouTube','YouTube Music'] : ['YouTube Music','YouTube']).map(service =>
+      <a key={service} href={service==='YouTube'?links.youtube:links.music} target="_blank" rel="noopener noreferrer" aria-label={label(service)}>
+        {service} <span aria-hidden="true">↗</span>
+      </a>)}
+
   </div>;
 }
 
@@ -114,6 +120,7 @@ interface Props {
   readyTap?: {current: ((track: Track) => void) | null};
   playing: Playing | null;
   upNext: UpNext[];
+  continuousNext?: UpNext[];
   allowPreload?: boolean;
   onResumeRestored?: () => void;
   docked: boolean;
@@ -203,7 +210,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, readyTap, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
+export function Player({ playing, readyTap, upNext, continuousNext = upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -346,13 +353,33 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
   // `audio` is the deck playing now, so every existing use of it still means "the current element".
   // The mixer owns which deck that is: after a blend the incoming deck becomes the current one.
   const audio = deck === 'a' ? deckA : deckB;
+  const continuous = useRef<ReturnType<typeof openQueue> | null>(null);
+  const [deckRevision, reviseDeck] = useState(0);
+  const retryFile = useRef<{ key: string; paused:boolean; direct:boolean } | null>(null);
+  const reconcile = useRef<() => boolean>(() => false);
+  const seconds = (a: HTMLMediaElement) => Math.max(0, a.currentTime - (continuous.current?.offset ?? 0));
+  const lengthOf = (a: HTMLMediaElement) => {
+    const q=continuous.current;
+    return q ? q.durations[q.index] ?? playing?.track.duration ?? 0 : a.duration;
+  };
+  const resetQueue = useRef<(direct:boolean)=>void>(()=>{});
+  resetQueue.current = direct => {
+    const q=continuous.current, a=audio.current;
+    if(!q || !a || !key)return;
+    retryFile.current={key,paused:!direct && a.paused && !a.error,direct};
+    if(a.currentTime>0)resumeAtRef.current=seconds(a);
+    q.close();
+    continuous.current=null;
+    reviseDeck(n=>n+1);
+  };
+  useLayoutEffect(()=>()=>{continuous.current?.close();continuous.current=null;},[]);
   const tappedFile = useRef<{key:string;src:string;play:Promise<void>} | null>(null);
   useLayoutEffect(() => {
     if (!readyTap || !window.AirwaveNative?.docker) return;
     readyTap.current = track => {
       if (!directAudio()) { resumeEngine(); return; }
       const a = audio.current;
-      if (!a || track.key === key || String(track.provider) === 'imported') return;
+      if (!a || nativePlaylist(a) || track.key === key || String(track.provider) === 'imported') return;
       const url = readyLocalUrl(track);
       const source = url && localLibrary.src(url);
       if (!source?.startsWith('/local-audio?')) return;
@@ -826,6 +853,21 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
     setDur(0);
     setErr(null);
     setPaused(true);
+    // A single native HLS element keeps its place even if iPadOS suspends JS.
+    // Adopt the measured section without touching its src or play promise.
+    const previous=continuous.current;
+    if(previous && previous.adopting===key && audio.current && !deferRestored){
+      previous.adopting='';
+      const a=audio.current;
+      setCur(seconds(a)); setDur(lengthOf(a)); setPaused(a.paused); setLoading(false);
+      meter.current.seeked(seconds(a));
+      if(!a.paused)logSound();
+      return;
+    }
+    previous?.close();
+    continuous.current=null;
+    const retry=retryFile.current?.key===key ? retryFile.current : null;
+    retryFile.current=null;
     if (deferRestored) { setLoading(false); return; }
     if (native) {
       if (!playing) return;
@@ -903,7 +945,17 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       // about fifteen minutes, so one is fetched now. A late answer for a song the user has already
       // moved past must not take over the element, hence the live check.
       let live = true;
-      const recovery = src === localSrc && src.startsWith('/local-audio?')
+      const rows = key && localSource && src===localSrc && src.startsWith('/local-audio?') &&
+        !retry?.direct && !holdRestored() && canAdvance && repeat==='off' && nativePlaylist(a)
+        ? contiguous({key,url:localSource}, continuousNext, item=>item.track ? readyLocalUrl(item.track) : null) : [];
+      if(rows.length>1){
+        const q=openQueue(rows,()=>{
+          if(continuous.current!==q)return;
+          if(!reconcile.current())setDur(q.durations[q.index]??0);
+        },()=>{if(continuous.current===q)resetQueue.current(true);});
+        continuous.current=q;
+      }
+      const recovery = !continuous.current && src === localSrc && src.startsWith('/local-audio?')
         ? rangePlayback(a, {
           loading() { setLoading(true); setErr(null); },
           stopped(message) { setLoading(false); setPaused(true); setErr(message); },
@@ -937,7 +989,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
         // TRANSPORT-INTENT-001: opening the source (a lookup of seconds) must not restart a song the
         // listener paused while it ran. Only a press still waiting on the engine can hold it back; a
         // fresh selection (which clears the press) always starts.
-        if (pendingPlay() === false) { setLoading(false); return; }
+        if (retry?.paused || pendingPlay() === false) { setLoading(false); return; }
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         playbackSession();
@@ -948,6 +1000,9 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
         }
         a.play().catch((error: unknown) => {
           if (!live) return;
+          if (continuous.current && (error as Error)?.name !== 'NotAllowedError') {
+            resetQueue.current(true); return;
+          }
           // If a cold file arrived after Safari's activation expired, explain
           // the next action and let either the row or Play resume the deck.
           if (directAudio() && (error as Error)?.name === 'NotAllowedError')
@@ -970,7 +1025,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
         // A progressive stream was unavailable: attach HLS to the SAME permanent audio deck.
         // No blob/second element is created, so seeking, progress, WebAudio and mixer remain intact.
         return startHls(a, localSource, () => setStreamOf({ key, url: null, started: false, failed: true }));
-      } else begin(src);
+      } else begin(continuous.current?.src ?? src);
       return () => {
         live = false;
         recovery?.cancel();
@@ -982,7 +1037,15 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       a.load();
       setPaused(true);
     }
-  }, [key, src, deferRestored]);
+  }, [key, src, deferRestored, deckRevision]);
+
+  useEffect(()=>{
+    const q=continuous.current;
+    if(!q || q.adopting || q.rows[q.index]?.key!==key)return;
+    // Respect a new shuffle deal, a removal, repeat or an explicit Play Next.
+    if(!canAdvance || repeat!=='off' || q.rows.slice(q.index+1).some((row,i)=>row.key!==continuousNext[i]?.key))
+      resetQueue.current(false);
+  }, [key, continuousNext, canAdvance, repeat]);
 
   // A second tap on the same row has the same key and URL. Reuse the paused
   // deck (and its playhead) rather than waiting for a source change that
@@ -1163,8 +1226,9 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
   const publishProgress=(a:HTMLAudioElement,seek=false)=>{
     if(!key || !playing || holdRestored() || mode!=='local' || !window.AirwaveNative?.docker ||
         key.startsWith('imported:') || a.ended || !Number.isFinite(a.currentTime))return;
-    const duration=Number.isFinite(a.duration)&&a.duration>0?a.duration:playing.track.duration??0;
-    const value={key,positionMs:Math.round(a.currentTime*1000),durationMs:Math.round(duration*1000),playing:!a.paused};
+    const length=lengthOf(a);
+    const duration=Number.isFinite(length)&&length>0?length:playing.track.duration??0;
+    const value={key,positionMs:Math.round(seconds(a)*1000),durationMs:Math.round(duration*1000),playing:!a.paused};
     window.dispatchEvent(new CustomEvent('jplay-progress',{detail:{value,seek}}));
   };
   const toggle = () => {
@@ -1239,7 +1303,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       engineSend({ op: 'seek', positionMs: Math.round(Math.max(0, s) * 1000) });
     }
     else if (mode === 'full') yt.current?.seekTo(s, true);
-    else if (audio.current) audio.current.currentTime = s;
+    else if (audio.current) audio.current.currentTime = s + (continuous.current?.offset ?? 0);
     meter.current.seeked(s);
     setCur(s);
     if (mediaNativeAvailable()) pushMediaState({ positionMs: Math.round(Math.max(0, s) * 1000) });
@@ -1272,6 +1336,18 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       else if (n === 2) onListen('replay', playing.track, l, meta);
     }
   };
+  reconcile.current=()=>{
+    const q=continuous.current,a=audio.current;
+    if(!q || !a || !q.durations.length || q.adopting || a.seeking)return false;
+    const point=section(q.durations,a.currentTime);
+    if(point.index===q.index)return false;
+    if(point.index>q.index)recordEnd();
+    q.index=point.index;
+    q.offset=point.offset;
+    q.adopting=q.rows[point.index]!.key;
+    mediaAction(()=>onPickUpNext(q.adopting));
+    return true;
+  };
   onEndRef.current = async (engineHeard?: number) => {
     recordEnd(engineHeard);
     if (repeatRef.current === 'one' || repeatRef.current === 'once' || repeatRef.current === 'twice') {
@@ -1292,7 +1368,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
         yt.current?.seekTo(0, true);
         yt.current?.playVideo();
       } else if (audio.current) {
-        audio.current.currentTime = 0;
+        audio.current.currentTime = continuous.current?.offset ?? 0;
         if (rangePlayer.current) rangePlayer.current.play();
         else void audio.current.play().catch(() => setPaused(true));
       }
@@ -1525,7 +1601,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
     <p className="np__note np__note--bad" role="status">
       <Glyph name="warning" size={12} /> {found?.failure === 'timeout' ? 'Song lookup timed out.'
         : found?.failure === 'request' ? 'Couldn’t complete the song lookup.'
-        : 'No full recording matched this song.'}
+        : window.AirwaveNative?.docker ? 'No playable file in your library.' : 'No full recording matched this song.'}
       {playReady && ' Press Play for the first ready song.'}
     </p>
   ) : err && !recoveryPreviewUrl ? (
@@ -1585,8 +1661,8 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       const el = active ?? deckA.current ?? deckB.current;
       pushMediaState({
         playing: playingNow,
-        positionMs: Math.round(((el?.currentTime ?? clock.read()) || 0) * 1000),
-        durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
+        positionMs: Math.round(((el ? seconds(el) : clock.read()) || 0) * 1000),
+        durationMs: el && lengthOf(el) > 0 ? Math.round(lengthOf(el) * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
       });
     }
     // BROWSER-MEDIA-001: the OS controls' play state and position, on Windows and other browsers.
@@ -1595,8 +1671,8 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       applyBrowserMediaState({
         hasTrack: Boolean(playing),
         playing: playingNow,
-        positionMs: Math.round(((el?.currentTime ?? clock.read()) || 0) * 1000),
-        durationMs: el && el.duration > 0 ? Math.round(el.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
+        positionMs: Math.round(((el ? seconds(el) : clock.read()) || 0) * 1000),
+        durationMs: el && lengthOf(el) > 0 ? Math.round(lengthOf(el) * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1),
       });
     }
   });
@@ -1677,7 +1753,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
       pause: () => { if (isPlayingNow()) toggle(); },
       seek: (ms) => seek(Math.max(0, ms) / 1000),
       // The live playhead, read at key-press time (the published positionMs can lag up to a second).
-      getPositionMs: () => (native || mode === 'full' || !audio.current ? undefined : audio.current.currentTime * 1000),
+      getPositionMs: () => (native || mode === 'full' || !audio.current ? undefined : seconds(audio.current) * 1000),
     });
   });
   /**
@@ -1828,34 +1904,37 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
             setPaused(true);
             publishProgress(e.currentTarget);
             if(playing && mode==='local' && !holdRestored() && !e.currentTarget.ended)
-              writeResume(playing.track,playing.playback,e.currentTarget.currentTime,e.currentTarget.duration,Date.now(),true);
+              writeResume(playing.track,playing.playback,seconds(e.currentTarget),lengthOf(e.currentTarget),Date.now(),true);
           } syncPlayback(); }}
           onWaiting={() => { if (id === deck) { rangePlayer.current?.waiting(); setLoading(true); } }}
           onStalled={() => { if (id === deck) rangePlayer.current?.waiting(); }}
-          onLoadedMetadata={(e) => id === deck && setDur(e.currentTarget.duration || 0)}
+          onLoadedMetadata={(e) => id === deck && setDur(lengthOf(e.currentTarget) || 0)}
           onTimeUpdate={(e) => {
             const a = e.currentTarget;
             if (id !== deck) return;
-            measureListen(a.currentTime, !a.paused && !a.seeking);
-            setCur(a.currentTime);
+            if(reconcile.current())return;
+            const position=seconds(a),length=lengthOf(a);
+            measureListen(position, !a.paused && !a.seeking);
+            setCur(position);
             // BROWSER-MEDIA-POS-001: the OS sessions need the playhead as it moves, not only on play/pause/ended
             // (the Previous key restarts a song only when the published position is past 3 s). About once a second.
             const now = Date.now();
             if (now - lastPosPush.current >= 1000) {
               lastPosPush.current = now;
               if(!a.paused)publishProgress(a);
-              const positionMs = Math.round((a.currentTime || 0) * 1000);
-              const durationMs = a.duration > 0 ? Math.round(a.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1);
+              const positionMs = Math.round((position || 0) * 1000);
+              const durationMs = length > 0 ? Math.round(length * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1);
               if (browserMediaAvailable()) applyBrowserMediaState({ hasTrack: Boolean(playing), playing: !a.paused, positionMs, durationMs });
               if (mediaNativeAvailable()) pushMediaState({ positionMs, durationMs, playing: !a.paused });
             }
-            noteResume(a.currentTime, a.duration || 0);
+            noteResume(position, length || 0);
             // The blend has to begin before this song ends, so it is driven from the playhead.
             void mixer.current?.tick(mix, playThrough() / 100);
           }}
-          onSeeked={(e) => { if(id===deck){meter.current.seeked(e.currentTarget.currentTime);publishProgress(e.currentTarget,true)} }}
+          onSeeked={(e) => { if(id===deck){meter.current.seeked(seconds(e.currentTarget));publishProgress(e.currentTarget,true)} }}
           onEnded={() => {
             if (id !== deck) return;
+            reconcile.current();
             rangePlayer.current?.cancel();
             ended.current = true;
             setPaused(true);
@@ -1863,6 +1942,7 @@ export function Player({ playing, readyTap, upNext, allowPreload = true, onResum
             mediaAction(() => { void onEndRef.current(); });
           }}
           onError={(e) => {
+            if (id === deck && continuous.current) { resetQueue.current(true); return; }
             if (id === deck && rangePlayer.current) { rangePlayer.current.error(); return; }
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file
             // that fails is an error the listener needs to hear about.

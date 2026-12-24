@@ -30,6 +30,7 @@ import type { CustomStatus } from './CustomDiscovery';
 import type { MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { Player, type ListenTelemetry, type Playing } from './Player';
+import { appleTouch } from './engine/apple-touch';
 import { mediaAction } from './engine/mobile-browser';
 import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
@@ -1762,7 +1763,7 @@ export function App() {
       }
     })();
   };
-  const upNext = useMemo(() => {
+  const projectedNext = useMemo(() => {
     const i = inQueue ? activeItems.findIndex((x) => x.track.key === playingKey) : -1;
     // A song belongs in the deck queue when this build can play it at all. Inside the apps that is
     // every song in the list, because the player downloads the full track (QUEUE-PLAY-001); asking
@@ -1788,9 +1789,10 @@ export function App() {
     const others = ordered.filter((x) => !priority.has(x.track.key));
     return [...pinned, ...others.filter((x) => tier(x) === 0), ...others.filter((x) => tier(x) === 1)]
       .filter(x => playable(x) && (priority.has(x.track.key) || tier(x) < 2))
-      .slice(0, 4)
+      .slice(0, window.AirwaveNative?.docker && appleTouch() ? 23 : 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
   }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, requested, readySignature, heardOnRecord, orderReady, laterReady, nativeRoundRevision]);
+  const upNext = useMemo(() => projectedNext.slice(0,4), [projectedNext]);
   // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
   // Match Results: a seed already represented by a queue row stays at that
   // position. Neither the current track nor the shuffle deal moves the window.
@@ -3301,6 +3303,7 @@ export function App() {
           onPlayReady={blocked && idleStart && idleStart !== playingKey ? playQueue : undefined}
           playing={playing}
           upNext={upNext}
+          continuousNext={projectedNext}
           docked={docked}
           canPrev={Boolean(prevStep)}
           canNext={Boolean(nextPress)}

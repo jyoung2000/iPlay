@@ -376,7 +376,7 @@ it.each([true, false])('offers encoded, opt-in searches for an unmatched song (p
   const onPlayReady = vi.fn();
   const view = render(createElement(Player, { ...props, playing, docked, canAdvance: false, onPlayReady }));
   await settle();
-  expect(screen.getByText(/No full recording matched/)).toBeTruthy();
+  expect(screen.getByText(docked ? /No full recording matched/ : /No playable file in your library/)).toBeTruthy();
   for (const [label, base, field] of [
     ['YouTube Music', 'https://music.youtube.com/search', 'q'],
     ['YouTube', 'https://www.youtube.com/results', 'search_query'],
