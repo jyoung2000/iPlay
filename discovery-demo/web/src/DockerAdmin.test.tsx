@@ -17,7 +17,11 @@ const snapshot = {
 };
 let admin = false;
 let activity:()=>unknown;
+let users:()=>unknown;
 const calls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'preload-log').length;
+const userCalls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'users').length;
+const user = {id:'u1',name:'first-login',displayName:'Listener',email:'music@example.test',disabled:0,sessions:2,
+  hasPassword:true,passwordChangedAt:1730000000000,avatar:null};
 
 function AdminPage() {
   useAdmin();
@@ -40,10 +44,11 @@ beforeEach(() => {
   vi.stubGlobal('AirwaveNative',{docker:true});
   admin = false;
   activity = () => snapshot;
+  users = () => [];
   hubRequest.mockImplementation(async (_op:string,{action}) => {
     if (action === 'unlock') admin = true;
     if (action === 'lock') admin = false;
-    if (action === 'users') return {users:[],work:{limitGb:50,savedGb:0,savedBytes:0,parallel:10,songs:500,adaptive:false,enabled:true}};
+    if (action === 'users') return {users:await users(),work:{limitGb:50,savedGb:0,savedBytes:0,parallel:10,songs:500,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
     return {admin,configured:true};
   });
@@ -78,6 +83,152 @@ it('shows the 50 GB Docker queue separately from permanent playlist storage', as
   expect((screen.getByLabelText('Saved playlist music limit') as HTMLSelectElement).value).toBe('0');
   await act(async()=>{fireEvent.change(queue,{target:{value:'20'}})});
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',limitGb:20});
+});
+
+it('shows the profile, original name, and password status without private values', async () => {
+  users = () => [{...user,verifier:'ignored-private-field'},{
+    ...user,id:'u2',displayName:null,name:'Second',email:null,hasPassword:false,disabled:1,
+  }];
+  await openAdmin();
+  const first = screen.getByRole('article',{name:'Listener (first-login)'});
+  expect(first.querySelector('.jplay-avatar')?.textContent).toBe('L');
+  expect(first.querySelector('strong')?.textContent).toBe('Listener');
+  expect(within(first).getByText('Original name · first-login')).toBeTruthy();
+  expect(within(first).getByText('music@example.test')).toBeTruthy();
+  expect(within(first).getByText('2 connected')).toBeTruthy();
+  expect(within(first).getByText('Password set')).toBeTruthy();
+  expect(first.querySelector('time')?.dateTime).toBe(new Date(user.passwordChangedAt).toISOString());
+  expect(document.body.innerHTML).not.toContain('ignored-private-field');
+  const second = screen.getByRole('article',{name:'Second'});
+  expect(within(second).getByText('No password')).toBeTruthy();
+  expect(within(second).getByText('No email')).toBeTruthy();
+  expect(within(second).getByText('Suspended')).toBeTruthy();
+  expect(second.querySelector('time')).toBeNull();
+  expect(within(second).queryByText(/Original name/)).toBeNull();
+  fireEvent.click(within(second).getByRole('button',{name:/Show details/}));
+  expect(within(second).queryByRole('button',{name:'Sign out all'})).toBeNull();
+  await act(async () => { fireEvent.click(within(second).getByRole('button',{name:'Enable'})) });
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'enable',id:'u2'});
+  vi.stubGlobal('confirm',vi.fn().mockReturnValue(true));
+  fireEvent.click(within(first).getByRole('button',{name:/Show details/}));
+  await act(async () => { fireEvent.click(within(first).getByRole('button',{name:'Sign out all'})) });
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'disconnect',id:'u1'});
+  await act(async () => { fireEvent.click(within(first).getByRole('button',{name:'Suspend'})) });
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'suspend',id:'u1'});
+});
+
+it('refreshes saved profiles from the server immediately and ignores older snapshots', async () => {
+  let finish!:(value:unknown)=>void;
+  users = () => new Promise(resolve => { finish = resolve });
+  await openAdmin();
+  users = () => [{...user,displayName:'Server profile',email:'new@example.test',avatar:'headphones'}];
+  await act(async () => { window.dispatchEvent(new Event('jplay-profile-saved')) });
+  expect(userCalls()).toBe(2);
+  expect(screen.getByText('Server profile')).toBeTruthy();
+  expect(screen.getByRole('article').querySelector('.jplay-avatar svg')).toBeTruthy();
+  await act(async () => { finish([user]) });
+  expect(screen.queryByText('Listener')).toBeNull();
+  expect(screen.getByText('new@example.test')).toBeTruthy();
+  users = () => [{...user,displayName:'Another device'}];
+  await advance(5000);
+  expect(screen.getByText('Another device')).toBeTruthy();
+  expect(screen.getByRole('article').querySelector('.jplay-avatar')?.textContent).toBe('AD');
+});
+
+const listening = {
+  ...user,
+  usage:{totalBytes:2000000000,dayBytes:45000000,tenMinuteBytes:12000,since:1700000000000,
+    lastSeen:1730000200000,ip:'192.0.2.24',location:'Local network'},
+  nowPlaying:{state:'playing',title:'Sample track',artist:'Demo performer',at:1730000100000},
+  taste:{algorithm:'Custom mix',adventurous:0,popularity:61,newness:100,genres:['Indie','Alternative'],artists:['Example Band']},
+};
+
+it('puts users first and exposes live playback, network history and read-only taste on demand', async () => {
+  users = () => [listening];
+  await openAdmin();
+  expect(document.querySelector('.docker-admin h3')?.textContent).toBe('Users');
+  const row = screen.getByRole('article');
+  expect(within(row).getByText('Playing')).toBeTruthy();
+  expect(within(row).getByText('Sample track')).toBeTruthy();
+  expect(within(row).getByText('Demo performer')).toBeTruthy();
+  expect(within(row).getByText('45 MB')).toBeTruthy();
+  expect(within(row).queryByText('192.0.2.24')).toBeNull();
+  fireEvent.click(within(row).getByRole('button',{name:/Show details/}));
+  expect(within(row).getByText('12 kB')).toBeTruthy();
+  expect(within(row).getByText('2.00 GB')).toBeTruthy();
+  expect(within(row).getByText('192.0.2.24')).toBeTruthy();
+  expect(within(row).getByText('Local network')).toBeTruthy();
+  expect(within(row).getByText('Tracking since').nextElementSibling?.querySelector('time')?.dateTime).toBe(new Date(listening.usage.since).toISOString());
+  expect(within(row).getByText('Last seen').nextElementSibling?.querySelector('time')?.dateTime).toBe(new Date(listening.usage.lastSeen).toISOString());
+  expect(within(row).getByText('Custom mix')).toBeTruthy();
+  expect(within(row).getByText(/Indie, Alternative/)).toBeTruthy();
+  expect(within(row).getByText(/Example Band/)).toBeTruthy();
+  expect(within(row).getByLabelText('Familiar to adventurous').getAttribute('value')).toBe('0');
+  expect(within(row).getByLabelText('Underground to mainstream').getAttribute('value')).toBe('61');
+  expect(within(row).getByLabelText('Older to newer').getAttribute('value')).toBe('100');
+  expect(within(row).queryByRole('slider')).toBeNull();
+  users = () => [{...listening,nowPlaying:{...listening.nowPlaying,state:'recent'},taste:{...listening.taste,newness:null}}];
+  await advance(5000);
+  expect(within(row).getByText('Last played')).toBeTruthy();
+  expect(within(row).queryByText('Playing')).toBeNull();
+  expect(within(row).getByText('Not set')).toBeTruthy();
+  expect(within(row).queryByLabelText('Older to newer')).toBeNull();
+  fireEvent.click(within(row).getByRole('button',{name:/Hide details/}));
+  expect(within(row).queryByText('192.0.2.24')).toBeNull();
+});
+
+it('filters, searches and sorts the current snapshot locally, including missing usage', async () => {
+  users = () => [listening, {...user,id:'u2',displayName:'A listener',nowPlaying:{...listening.nowPlaying,state:'paused',title:'Paused song'}}];
+  await openAdmin();
+  expect(screen.getAllByRole('article')[0]?.querySelector('strong')?.textContent).toBe('A listener');
+  fireEvent.change(screen.getByLabelText('Sort users'),{target:{value:'dayBytes'}});
+  expect(screen.getAllByRole('article')[0]?.querySelector('strong')?.textContent).toBe('Listener');
+  fireEvent.change(screen.getByLabelText('Filter users'),{target:{value:'paused'}});
+  expect(screen.getByRole('article').textContent).toContain('Paused song');
+  const search = screen.getByLabelText('Search users');
+  fireEvent.change(search,{target:{value:'No such artist'}});
+  expect(screen.queryByRole('article')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Clear filters'}));
+  expect(screen.getAllByRole('article')).toHaveLength(2);
+  for (const value of ['eXample bAND','192.0.2.24','  sample TRACK ']) {
+    fireEvent.change(search,{target:{value}});
+    expect(screen.getByRole('article').textContent).toContain('Sample track');
+  }
+  expect(userCalls()).toBe(1);
+});
+
+it('distinguishes new accounts and missing network or taste details from reported activity', async () => {
+  users = () => [{...user,usage:{totalBytes:0,dayBytes:0,tenMinuteBytes:0,since:null,lastSeen:null,ip:null,location:null}}];
+  await openAdmin();
+  const row = within(screen.getByRole('article'));
+  expect(row.getByText('No recent playback')).toBeTruthy();
+  fireEvent.click(row.getByRole('button',{name:/Show details/}));
+  expect(row.getByText('Tracking since').nextElementSibling?.textContent).toBe('Not started');
+  expect(row.getByText('Total').nextElementSibling?.textContent).toBe('0 B');
+  expect(row.getByText('IP address').nextElementSibling?.textContent).toBe('Unknown');
+  expect(row.getByText('Approx. location').nextElementSibling?.textContent).toBe('Unknown');
+  expect(row.getByText('No listening profile yet.')).toBeTruthy();
+});
+
+it('refreshes users when visible again and drops the profile listener on lock', async () => {
+  const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  await openAdmin();
+  hidden.mockReturnValue(true);
+  users = () => [user];
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('jplay-profile-saved'));
+  });
+  await advance(21000);
+  expect(userCalls()).toBe(1);
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) });
+  expect(userCalls()).toBe(2);
+  expect(screen.getByText('Listener')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getAllByRole('button',{name:'Lock admin mode'})[0]!) });
+  await act(async () => { window.dispatchEvent(new Event('jplay-profile-saved')) });
+  expect(userCalls()).toBe(2);
+  expect(screen.queryByText('Listener')).toBeNull();
 });
 
 it('shows the latest sixty events and exports only the displayed fields', async () => {

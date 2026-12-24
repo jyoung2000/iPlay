@@ -8,13 +8,17 @@ import { folderSaves } from './engine/folder-saves';
 import { mobileWeb, directAudio } from './engine/mobile-browser';
 import { AdminUnlock } from './DockerAdmin';
 import { DockerYouTubeAccount } from './DockerYouTube';
-import { LockGlyph, PencilGlyph, RefreshGlyph } from './icons';
+import { RefreshGlyph } from './icons';
+import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
+import { ProfileIcon } from './ProfileIcon';
+import { phoneProfile, forgetPhoneProfile } from './engine/phone-profile';
+import { createPortal } from 'react-dom';
 import './hub.css';
 
 type Work = {personal?:boolean;enabled:boolean};
-type Status = {
+type Status = AccountDetails & {
   plan?:{parallel:number; songs:number}; connected:boolean; web?:boolean; url?:string; library?:string;
-  account?:string; email?:string; viewer?:boolean; signInName?:string|null; hasPassword?:boolean; canSetPassword?:boolean;
+  viewer?:boolean; canSetPassword?:boolean;
   phones?:number; preload?:boolean; folders?:boolean; work?:Work;
 };
 type Session = {id:string; kind:'android'|'web'|'guest'; label:string; seen:number};
@@ -23,13 +27,71 @@ const signal = 'jplay-hub-change';
 const supported = () => !!(window.AirwaveNative?.docker || window.AirwaveNative?.desktopHub || window.AirwaveNative?.hubAvailable?.());
 let info:Status = {connected:false};
 let message='', conflicts:string[]=[];
-let syncNow: ((choice?:Choice)=>Promise<void>) | undefined;
+let profileRevision=0;
+async function saveProfile(action:Change,value:string|null) {
+  await hubRequest(action,{[action]:value});
+  profileRevision++;
+  window.dispatchEvent(new Event('jplay-profile-saved'));
+  info=await hubRequest<Status>('info');
+  notify();
+}
+let syncNow: ((choice?:Choice,manual?:boolean)=>Promise<void>) | undefined;
+const syncKey=(library:string)=>'jplay.auto-sync.'+library;
+const syncOverrides=new Map<string,boolean>();
+function automatic(library=info.library){
+  if(!library)return true;
+  try{return syncOverrides.get(library)??(localStorage.getItem(syncKey(library))!=='off')}
+  catch{return syncOverrides.get(library)??true}
+}
+function setAutomatic(enabled:boolean){
+  if(!info.library)return;
+  syncOverrides.set(info.library,enabled);
+  try{localStorage.setItem(syncKey(info.library),enabled?'on':'off')}catch{ /* Remain usable without browser storage. */ }
+  message=enabled?'Syncing…':'Automatic sync is off.';
+  notify();
+  if(enabled)void syncNow?.();
+}
 const notify=()=>{
   folderSaves.setDestination(info.folders && info.library ? info.library : '');
   window.dispatchEvent(new Event(signal));
 };
 
-export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void) {
+type Activity = {
+  title:string; artist:string; playing:boolean;
+  taste?:{algorithm:string; genres:string[]; artists:string[]; adventurous:number; popularity:number; newness:number};
+};
+const tabId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+let sequence=0;
+function useListeningStatus(activity?:Activity) {
+  const library=useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() &&
+    (window.AirwaveNative?.account || window.AirwaveNative?.hubAvailable?.()) ? info.library??'' : '');
+  const state=!activity?.title?'idle':activity.playing?'playing':'paused';
+  const body=library && activity ? JSON.stringify({
+    state,title:activity.title.slice(0,200),artist:activity.artist.slice(0,160),taste:activity.taste,
+  }) : '';
+  useEffect(()=>{
+    if(!body)return;
+    const send=()=>{
+      if(info.library!==library || !automatic())return;
+      void hubRequest('presence',{...JSON.parse(body),tab:tabId,seq:++sequence}).catch(()=>undefined);
+    };
+    const soon=window.setTimeout(send,200);
+    const heartbeat=state==='idle'?undefined:window.setInterval(send,15000);
+    return ()=>{window.clearTimeout(soon);window.clearInterval(heartbeat)};
+  },[library,body,state]);
+  const enabled=!!body;
+  useEffect(()=>{
+    if(!enabled)return;
+    const clear=()=>{
+      if(info.library===library)void hubRequest('presence',{state:'idle',tab:tabId,seq:++sequence}).catch(()=>undefined);
+    };
+    window.addEventListener('pagehide',clear);
+    return ()=>{window.removeEventListener('pagehide',clear);clear()};
+  },[library,enabled]);
+}
+
+export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
+  useListeningStatus(activity);
   const latest=useRef({refresh,tracks,busy,initialSyncDone});
   latest.current={refresh,tracks,busy,initialSyncDone};
   const signature=tracks.map(t=>t.key).join('\n');
@@ -42,24 +104,26 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     lastQueue.current=signature;
     wasBusy.current=discovering;
     if(!supported()||discovering||(!edited&&!resumed))return;
-    const timer=setTimeout(()=>{if(info.connected)void syncNow?.()},resumed?0:350);
+    const timer=setTimeout(()=>{if(info.connected&&automatic())void syncNow?.()},resumed?0:350);
     return ()=>clearTimeout(timer);
   },[signature,discovering]);
   useEffect(()=>{
     if(!supported())return;
-    let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice;
+    let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
     let workLibrary='', lastWork=0;
     let work:Work|undefined;
     const refreshView=()=>{void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()})};
-    const sync=async (choice?:Choice)=>{
+    const sync=async (choice?:Choice,manual=false)=>{
       if(!live)return;
-      if(running){pending=true;pendingChoice=choice??pendingChoice;return}
+      if(running){pending=true;pendingManual ||= manual;pendingChoice=choice??pendingChoice;return}
       running=true;
       try{
+        const revision=profileRevision;
         const link=await hubRequest<Status>('info');
-        if(!live)return;
+        if(!live||revision!==profileRevision)return;
         info=link;
         if(!info.connected){message='';conflicts=[];return}
+        if(!manual&&!automatic()){message='Automatic sync is off.';return}
         // A server capability check must never hold up the first queue exchange.
         if(!link.web&&!link.work){
           if(workLibrary!==link.library){workLibrary=link.library??'';work=undefined;previous=''}
@@ -72,9 +136,10 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
           }
         }
         const current=latest.current;
-        if(!choice&&current.busy()){message='Sync will resume after discovery finishes.';return}
+        if(!manual&&current.busy()){message='Sync will resume after discovery finishes.';return}
         const status=await api.hubSync(choice);
         if(!live||info.library!==link.library)return;
+        if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
         if(status.changed)await latest.current.refresh();
         if(!status.changed&&!conflicts.length&&!info.account && info.work?.enabled!==false && (info.preload||info.web) && !window.AirwaveNative?.musicPaused?.()){
@@ -90,7 +155,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       finally{
         running=false;
         if(live)notify();
-        if(live&&pending){const next=pendingChoice;pending=false;pendingChoice=undefined;void sync(next)}
+        if(live&&pending){const next=pendingChoice,byHand=pendingManual;pending=false;pendingChoice=undefined;pendingManual=false;void sync(next,byHand)}
       }
     };
     syncNow=sync;
@@ -106,14 +171,19 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     void sync().finally(()=>{window.clearTimeout(deadline);release()});
     let later: number | undefined;
     const settingsSaved=()=>{
-      if(!info.connected)return;
+      if(!info.connected||!automatic())return;
       window.clearTimeout(later);
-      later=window.setTimeout(()=>void sync(),400);
+      later=window.setTimeout(()=>{if(automatic())void sync()},400);
     };
     window.addEventListener('jplay-settings-saved',settingsSaved);
     window.addEventListener('jplay-hub-refresh',refreshView);
-    const timer=window.setInterval(()=>void sync(),12000);
-    const wake=()=>{if(!document.hidden)void sync()};
+    const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
+    const wake=()=>{if(!document.hidden&&automatic())void sync()};
+    const storage=(event:StorageEvent)=>{
+      if(!info.library||event.key!==syncKey(info.library))return;
+      syncOverrides.delete(info.library);notify();if(automatic())void sync();
+    };
+    window.addEventListener('storage',storage);
     document.addEventListener('visibilitychange',wake);
     return ()=>{
       live=false;
@@ -121,6 +191,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       window.clearTimeout(later);
       window.removeEventListener('jplay-hub-refresh',refreshView);
       window.removeEventListener('jplay-settings-saved',settingsSaved);
+      window.removeEventListener('storage',storage);
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange',wake);
       syncNow=undefined;
@@ -141,27 +212,70 @@ export function useDockerPreload(){
 }
 export function AccountMenu({openSettings}:{openSettings:()=>void}) {
   const [open, setOpen] = useState(false);
-  const name = useSyncExternalStore(subscribeAccount, () => info.account);
-  if (!window.AirwaveNative?.docker) return null;
-  const linked = window.AirwaveNative.linked;
-  const displayName = linked ? name || 'Linked library' : 'Guest';
-  function showAccount() {
-    if (!linked) return setOpen(true);
+  const current = useSyncExternalStore(subscribeAccount, () => info);
+  const shell=window.AirwaveNative;
+  const phone=!shell?.docker && !shell?.desktopHub && !!shell?.hubAvailable?.();
+  if (!shell?.docker && !phone) return null;
+  const linked = phone ? current.connected : shell?.linked;
+  const profile=phone && linked ? phoneProfile(current.library) : undefined;
+  const displayName = linked ? profile?.name || current.account || 'Linked library' : 'Guest';
+  const owner=linked && !!current.account && !current.viewer;
+  function settings(devices=false) {
+    setOpen(false);
     openSettings();
-    requestAnimationFrame(() => document.getElementById('music-server')?.focus());
+    requestAnimationFrame(() => {
+      const target=(devices&&document.getElementById('acct-sync'))||document.getElementById('music-server');
+      target?.focus();
+      target?.scrollIntoView?.({block:'start'});
+    });
+  }
+  function showAccount() {
+    if (phone || (linked && !owner)) return settings();
+    setOpen(true);
   }
   return <>
-    <button type="button" className="account-icon" aria-label={linked ? 'My account' : 'Sign in'} title={displayName} onClick={showAccount}>
+    <button type="button" className="account-icon" aria-label={linked ? 'My account' : phone ? 'Link to Docker' : 'Sign in'} title={displayName} onClick={showAccount}>
       <span className="account-avatar" aria-hidden="true">
+        {linked && (current.account || profile) ? <ProfileIcon avatar={profile?.avatar ?? current.avatar} png={profile?.png} name={displayName} size={32}/> :
         <svg width="32" height="32" viewBox="0 0 32 32" fill="currentColor">
           <circle cx="16" cy="11.5" r="5.6"/>
           <path d="M4 29c.6-6.2 5.4-10 12-10s11.4 3.8 12 10a17 17 0 0 1-24 0Z"/>
-        </svg>
+        </svg>}
       </span>
       <span className="account-name">{displayName}</span>
     </button>
-    {open && <AccountDialog close={() => setOpen(false)}/>}
+    {open && createPortal(owner ?
+      <ProfileDialog profile={current} settings={()=>settings(true)} close={()=>setOpen(false)}/> :
+      <AccountDialog close={() => setOpen(false)}/>,document.body)}
   </>;
+}
+
+function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>void; close:()=>void}) {
+  const dialog=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{dialog.current?.showModal()},[]);
+  function canClose(){
+    const root=dialog.current;
+    if(!root||root.querySelector('[aria-busy=true]'))return false;
+    const changed=root.querySelector('[data-edited=true]')||
+      Array.from(root.querySelectorAll<HTMLInputElement>('details[open] input[name]')).some(field=>field.value);
+    return !changed||confirm('Discard your unsaved account changes?');
+  }
+  function dismiss(){if(canClose())dialog.current?.close()}
+  return <dialog className="account-dialog profile-dialog" aria-label="Account settings" ref={dialog} onClose={close}
+    onCancel={e=>{if(!canClose())e.preventDefault()}}>
+    <button type="button" className="account-close" aria-label="Close" onClick={dismiss}>&times;</button>
+    <div className="hub-panel acct">
+      <header className="acct-block acct-head">
+        <ProfileIcon name={profile.account??''} avatar={profile.avatar} size={48}/>
+        <div><h3>Account settings</h3><p>{profile.account}</p></div>
+      </header>
+      <AccountEditor profile={profile} save={saveProfile}/>
+      <footer className="acct-block profile-footer">
+        <button type="button" onClick={()=>{if(canClose())settings()}}>Sync and devices</button>
+        <button type="button" className="btn--primary" onClick={dismiss}>Done</button>
+      </footer>
+    </div>
+  </dialog>;
 }
 
 function AccountDialog({close}:{close:()=>void}) {
@@ -248,41 +362,8 @@ function SyncCode({code, persistent, hide}:{code:string; persistent:boolean; hid
   </div>;
 }
 
-function PasswordForm({viewer, initial, busy, save}:{viewer:boolean; initial:boolean; busy:boolean; save:(password:string)=>Promise<boolean>}) {
-  const [mismatch, setMismatch] = useState(false);
-  return <details className="acct-password" onToggle={e => {
-    if (!e.currentTarget.open) {
-      e.currentTarget.querySelector('form')?.reset();
-      setMismatch(false);
-    }
-  }}>
-    <summary><LockGlyph/>{viewer ? 'Set a password for your sync code' : initial ? 'Set password' : 'Change password'}</summary>
-    <form onSubmit={async event => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const fields = new FormData(form);
-      const password = String(fields.get('password'));
-      if (password !== fields.get('confirm')) return setMismatch(true);
-      if (await save(password)) {
-        form.reset();
-        form.closest('details')?.removeAttribute('open');
-      }
-    }} onChange={() => setMismatch(false)}>
-      <p>Use at least 10 characters. {viewer && 'Sign in on another browser with this password and your sync code.'}</p>
-      <div className="acct-row">
-        <label>{viewer ? 'Password for sync code' : 'New password'}<input type="password" name="password" minLength={10} maxLength={256} required autoComplete="new-password"/></label>
-        <label>Confirm password<input type="password" name="confirm" required autoComplete="new-password" aria-invalid={mismatch}/></label>
-        <button className="btn--primary" disabled={busy}>{viewer ? 'Set password' : 'Save password'}</button>
-      </div>
-      {mismatch && <p role="alert">Passwords don’t match. Check both fields and try again.</p>}
-    </form>
-  </details>;
-}
-
 export function HubSettings() {
   const [, draw] = useState(0);
-  const [email, setEmail] = useState(info.email ?? '');
-  const [displayName, setDisplayName] = useState(info.account ?? '');
   const [url, setUrl] = useState('https://jplay.jymedia.cc');
   const [code, setCode] = useState('');
   const [key, setKey] = useState('');
@@ -305,8 +386,6 @@ export function HubSettings() {
     const timer = setTimeout(() => setKey(''), web ? 300000 : 60000);
     return () => clearTimeout(timer);
   }, [key, web]);
-  useEffect(() => { setDisplayName(info.account ?? '') }, [info.account]);
-  useEffect(() => { setEmail(info.email ?? '') }, [info.email]);
   useEffect(() => { if (owner) setKey('') }, [owner, info.phones]);
   useEffect(() => {
     // Guest pairing first imports the browser library, then issues a code in its new account.
@@ -321,7 +400,7 @@ export function HubSettings() {
     setNotice(undefined);
     try {
       if (action === 'sync') {
-        await syncNow?.(payload.choice as Choice);
+        await syncNow?.(payload.choice as Choice,true);
         return true;
       }
       if (action === 'export' || (action === 'ticket' && owner)) {
@@ -366,14 +445,14 @@ export function HubSettings() {
       if (out.sessions) setSessions(out.sessions);
       if (action === 'revoke' || action === 'rotate') setSessions((await hubRequest<{sessions:Session[]}>('sessions')).sessions);
       if (action === 'rotate' || action === 'disconnect') setKey('');
-      if (['email','name','disconnect','password'].includes(action)) {
-        const text = action === 'email' ? 'Email saved.' : action === 'name' ? 'Display name saved.' :
-          action === 'password' ? 'Password saved.' : 'Android links disconnected.';
+      if (action === 'password' || action === 'disconnect') {
+        const text = action === 'password' ? 'Password saved.' : 'Android links disconnected.';
         setNotice({action, text});
         info = await hubRequest('info');
         notify();
       }
       if (action === 'unlink' || action === 'forget') {
+        if(!web)forgetPhoneProfile();
         setKey('');
         setSessions(null);
         info = {connected:false};
@@ -385,7 +464,7 @@ export function HubSettings() {
       if (['connect','config','pair'].includes(action)) {
         info = await hubRequest('info');
         notify();
-        await syncNow?.();
+        await syncNow?.(undefined,action!=='config');
       }
       return true;
     } catch (e) {
@@ -402,9 +481,9 @@ export function HubSettings() {
     return null;
   }
   const account = docker && !!info.account;
-  const initials = info.account?.split(/\s+/).filter(Boolean).slice(0,2).map(w => Array.from(w)[0]?.toUpperCase()).join('');
+  const phone=!web && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
-  const title = account ? 'jPlay account' : web ? info.connected ? 'Synced with Android' : 'Link to Android' :
+  const title = owner || (docker && !info.connected) ? 'Account settings' : account ? 'Linked library' : web ? info.connected ? 'Synced with Android' : 'Link to Android' :
     info.connected ? 'Synced with Docker' : 'Accept sync code';
   const issueTicket = <section className="acct-block" aria-labelledby="acct-link-h">
     <div className="acct-row">
@@ -425,12 +504,14 @@ export function HubSettings() {
   return <>
     <section id="music-server" className="hub-panel acct" tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
       <header className="acct-block acct-head">
-        {initials && <span className="acct-avatar" aria-hidden="true">{initials}</span>}
+        {account && <ProfileIcon avatar={info.avatar} name={info.account!} size={48}/>}
+        {phone && <ProfileIcon {...phone} size={48}/>}
         <div>
           <h3 id="acct-title">{title}</h3>
+          {phone && <p>Linked as <strong>{phone.name}</strong></p>}
           {account ? <>
             <p>Signed in as <strong>{info.account}</strong></p>
-            {info.signInName && info.signInName !== info.account && <p>Sign-in name · {info.signInName}</p>}
+            {info.viewer && <p>Sign in as the owner to edit this account.</p>}
             {info.email && <p>Email · {info.email}</p>}
           </> : info.connected ? <p>{info.url || 'Your library syncs with this device.'}</p> :
             <p>{desktop ? 'Enter the code from Android to sync this PC with jplay.jymedia.cc. Disconnecting keeps a local copy.' :
@@ -440,6 +521,7 @@ export function HubSettings() {
         {docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
         {signIn && <AccountDialog close={() => setSignIn(false)}/>}
       </header>
+      {owner && <AccountEditor profile={info} save={saveProfile}/>}
       {!info.connected ? <>
         {docker && issueTicket}
         <form className="acct-block" onSubmit={e => {
@@ -464,7 +546,7 @@ export function HubSettings() {
           }}>Generate sync code</button>
         </div>}
       </> : <>
-        <div className="acct-block">
+        <div className="acct-block" id="acct-sync" tabIndex={-1}>
           <div className="acct-row">
             <div>
               <h4><RefreshGlyph size={16}/>Library sync</h4>
@@ -472,6 +554,12 @@ export function HubSettings() {
             </div>
             <button disabled={working} onClick={() => void run('sync')}>Sync now</button>
           </div>
+          {!!info.library && <div className="auto-library">
+            <label><input type="checkbox" checked={automatic()} onChange={e=>setAutomatic(e.target.checked)}/>Automatically sync every minute</label>
+            <p>{automatic()?'Keeps your queue, playlists, taste and shared listening settings up to date while the app is open.':
+              docker?'Use Sync now before closing this tab. Reopening jPlay loads the last saved library.':'Use Sync now to send and receive changes on this device.'}</p>
+            <p>Server admins can see account data use, last IP and approximate location. Automatic sync also shares current playback and taste.</p>
+          </div>}
           {conflicts.length > 0 && <div className="acct-conflict" role="alert">
             <p>Changes on both devices affect {Array.from(new Set(conflicts.map(k => k.split(':')[0]))).join(', ')}. Which copy should jPlay keep?</p>
             <div className="acct-row">
@@ -483,25 +571,8 @@ export function HubSettings() {
         </div>
         {owner && issueTicket}
         {owner && <DockerYouTubeAccount/>}
-        {owner && <section className="acct-block" aria-labelledby="acct-profile-h">
-          <h4 id="acct-profile-h"><PencilGlyph/>Profile</h4>
-          <p>{info.signInName === null ? needsSignIn ? 'Add an email and set a password to sign in without your phone.' :
-            'Use your email and password to sign in without your phone.' : 'Changing your display name keeps your original sign-in name.'}</p>
-          <div className="acct-fields">
-            <form onSubmit={e => { e.preventDefault(); void run('name', {name:displayName.trim()}) }}>
-              <label>Display name<input value={displayName} maxLength={80} required autoComplete="nickname" onChange={e => setDisplayName(e.target.value)}/></label>
-              <button disabled={working || !displayName.trim() || displayName.trim() === info.account}>Save display name</button>
-              {feedback('name')}
-            </form>
-            <form onSubmit={e => { e.preventDefault(); void run('email', {email:email.trim()}) }}>
-              <label>{info.email ? 'Email' : 'Add email (optional)'}<input type="email" autoComplete="email" value={email} maxLength={254} required onChange={e => setEmail(e.target.value)}/></label>
-              <button disabled={working || !email.trim() || email.trim() === info.email}>{info.email ? 'Update email' : 'Save email'}</button>
-              {feedback('email')}
-            </form>
-          </div>
-        </section>}
-        {account && (owner || info.canSetPassword || notice?.action === 'password') && <div className="acct-block">
-          {(owner || info.canSetPassword) && <PasswordForm viewer={!!info.viewer} initial={info.hasPassword === false} busy={working} save={password => run('password', {password})}/>}
+        {account && !owner && (info.canSetPassword || notice?.action === 'password') && <div className="acct-block">
+          {info.canSetPassword && <PasswordForm viewer initial busy={working} save={password => run('password', {password})}/>}
           {feedback('password')}
         </div>}
         {!web && <>

@@ -1,0 +1,28 @@
+'use strict';
+const {crc32,deflateSync}=require('node:zlib');
+
+// Only fixed-size RGBA pixels cross the upload boundary. No paths, image
+// metadata, remote URLs or arbitrary file formats are stored or served.
+const side=96;
+const presets=new Set(['headphones','vinyl','note','bolt','star','wave']);
+function chunk(type,payload){
+  const data=Buffer.concat([Buffer.from(type),payload]);
+  const out=Buffer.alloc(data.length+8);
+  out.writeUInt32BE(payload.length);
+  data.copy(out,4);
+  out.writeUInt32BE(crc32(data),out.length-4);
+  return out;
+}
+function thumbnail(value){
+  if(typeof value!=='string'||value.length!==side*side*4/3*4+7||!value.startsWith('pixels:'))return null;
+  const rgba=Buffer.from(value.slice(7),'base64');
+  if(rgba.length!==side*side*4)return null;
+  const header=Buffer.alloc(13);
+  header.writeUInt32BE(side);header.writeUInt32BE(side,4);
+  header[8]=8;header[9]=6;
+  const stride=side*4,rows=Buffer.alloc((stride+1)*side);
+  for(let y=0;y<side;y++)rgba.copy(rows,y*(stride+1)+1,y*stride,(y+1)*stride);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+    chunk('IDAT',deflateSync(rows,{level:3})),chunk('IEND',Buffer.alloc(0))]);
+}
+module.exports={presets,thumbnail};

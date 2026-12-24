@@ -2,23 +2,52 @@ import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
 import { cachedSources, receiveSources, requestSources, type SourceUpdate } from './hub-sources';
+import { validateAlgorithmList } from './algorithms';
+import { clampPlayThrough, clampSlider } from './crossfade';
+import { parseEq } from './eq';
+import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile';
+import { isSimilarityPercent } from './similar-sound';
 
 type Fields = Record<string, unknown>;
-type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[] };
+type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
 type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[] };
 type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[] };
 export type SyncStatus = { changed:boolean; rev:number; conflicts:string[] };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
-const prefs = ['adventurous','newness','popularity','mood_queue','active_algorithm','algorithms','prefer_explicit','similar_percent',
-  'queue_size','mood_plan','mood_lead','genre_run_limit','rank_v2','include_unofficial','discover_while_listening'];
+const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
+  'queue_auto_clear','audio','local_mix'];
 const pending = new WeakMap<Store,Promise<SyncStatus>>();
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// Project both directions. A settings object may also contain device limits, account
+// details or credentials. Do not forward extensions nested inside an EQ or a preset.
+function preferences(value: unknown): Fields {
+  const s = (value && typeof value === 'object' ? value : {}) as Fields;
+  const out: Fields = {};
+  for (const k of switches) if (typeof s[k] === 'boolean') out[k] = s[k];
+  for (const k of ['adventurous','newness','popularity']) {
+    const n = s[k];
+    if (typeof n === 'number' && n >= 0 && n <= 1) out[k] = n;
+  }
+  if (typeof s.active_algorithm === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.active_algorithm)) out.active_algorithm = s.active_algorithm;
+  if (Array.isArray(s.algorithms)) {
+    try { out.algorithms = validateAlgorithmList(s.algorithms); } catch { /* Leave the other client's valid presets intact. */ }
+  }
+  if (isSimilarityPercent(s.similar_percent)) out.similar_percent = s.similar_percent;
+  if (typeof s.queue_size === 'number' && Number.isInteger(s.queue_size) && s.queue_size >= 5 && s.queue_size <= 100) out.queue_size = s.queue_size;
+  if (s.mood_plan === 'v1' || s.mood_plan === 'v2') out.mood_plan = s.mood_plan;
+  if (typeof s.genre_run_limit === 'number' && [0,3,5,8].includes(s.genre_run_limit)) out.genre_run_limit = s.genre_run_limit;
+  if (s.eq && typeof s.eq === 'object' && !Array.isArray(s.eq)) out.eq = parseEq(s.eq);
+  if (typeof s.mix === 'number' && Number.isFinite(s.mix)) out.mix = clampSlider(s.mix);
+  if (typeof s.play_through === 'number') out.play_through = clampPlayThrough(s.play_through);
+  return out;
+}
 function fields(store: Store) {
   const data: Fields = {};
   for (const key of keys) if (store.peek(key) != null) data[key]=store.get(key);
-  const settings = store.get<Fields>('settings') ?? {};
-  const preferences = Object.fromEntries(prefs.filter(k=>k in settings).map(k=>[k,settings[k]]));
-  if (Object.keys(preferences).length) data.preferences=preferences;
+  const shared = preferences(store.peek('settings'));
+  if (Object.keys(shared).length) data.preferences=shared;
   for (const list of parsePlaylists(store.get('playlists'))) data['playlist:'+list.id]=list;
   const seeds = store.seeds(), result = store.get<Fields>('last_result');
   if (seeds.length || (result && !result.sample)) {
@@ -48,19 +77,45 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   const delta={library,since:cursor.rev,changes,events,removed};
   const reply=await send(delta);
   if(!Number.isSafeInteger(reply.rev)||reply.rev<cursor.rev)throw Error('Invalid music server response');
-  const conflict = reply.conflicts;
+  const conflict = [...reply.conflicts];
+  const overwrite: Fields = {};
+  // Older hubs use one revision for the entire preference record. Compare each
+  // key with the last acknowledged snapshot so a slider and an unrelated EQ
+  // change made offline both survive. Keep a single bounded retry for races.
+  if (conflict.includes('preferences') && values.preferences && reply.records.preferences) {
+    const local = values.preferences as Fields;
+    const remote = preferences(reply.records.preferences);
+    const merged = { ...remote };
+    const base = cursor.preferences;
+    let collision = false;
+    for (const [key, value] of Object.entries(local)) {
+      if (same(value, remote[key])) continue;
+      if (!Object.hasOwn(remote,key)) { merged[key] = value; continue; }
+      // On initial link, an existing account wins overlapping defaults.
+      if (!base) { if (resolve === 'local') merged[key] = value; continue; }
+      if (same(value,base[key])) continue;
+      if (same(remote[key],base[key]) || resolve === 'local') merged[key] = value;
+      else if (resolve !== 'server') collision = true;
+    }
+    if (!collision) {
+      conflict.splice(conflict.indexOf('preferences'),1);
+      if (!same(remote,merged)) overwrite.preferences = preferences(merged);
+    }
+  }
   if(conflict.length && resolve!=='server' && resolve!=='local') return {changed:false,rev:cursor.rev,conflicts:conflict};
-  if(conflict.length && resolve==='local'){
-    const overwrite=Object.fromEntries(conflict.map(k=>[k,changes[k]]));
+  if(resolve==='local')for(const key of conflict)if(Object.hasOwn(changes,key))overwrite[key]=changes[key];
+  if(Object.keys(overwrite).length){
     const next=await send({library,since:reply.rev,changes:overwrite,events:[],removed:[]});
+    if(!Number.isSafeInteger(next.rev)||next.rev<reply.rev)throw Error('Invalid music server response');
     if(next.conflicts.length) return {changed:false,rev:cursor.rev,conflicts:next.conflicts};
-    Object.assign(reply.records,next.records);
+    Object.assign(reply.records,overwrite,next.records);
     reply.feedback.push(...next.feedback);reply.deleted.push(...next.deleted);reply.rev=next.rev;
   }
+  if (reply.records.preferences != null) reply.records.preferences = preferences(reply.records.preferences);
   const updates=Object.entries(reply.records).filter(([k,v])=>JSON.stringify(values[k]??null)!==JSON.stringify(v));
   // A queue edit made while the request was in flight must make the next delta.
   const latest=fields(store);
-  for(const [key] of updates)if(JSON.stringify(latest[key])!==JSON.stringify(values[key])){
+  for(const [key] of updates)if(key!=='preferences'&&!same(latest[key],values[key])){
     return {changed:false,rev:cursor.rev,conflicts:[key]};
   }
   const lists=new Map(parsePlaylists(latest.playlists??store.get('playlists')).map(l=>[l.id,l]));
@@ -79,10 +134,18 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
       if(q?.result)await store.put('last_result',q.result);else store.drop('last_result');
       if(q?.playlist)await store.put('queue_playlist',q.playlist);else store.drop('queue_playlist');
     }else if(key==='preferences'){
-      const settings=store.get<Fields>('settings')??{};
-      const incoming=(value??{}) as Fields;
-      for(const k of prefs)if(Object.hasOwn(incoming,k))settings[k]=incoming[k];else delete settings[k];
-      await store.put('settings',settings);
+      const before = (values.preferences ?? {}) as Fields;
+      // Missing fields in an older client's record aren't deletions. Keep
+      // any edits that happened in flight and send them on the next pass.
+      await store.update<Fields>('settings', (current = {}) => {
+        const now = preferences(current);
+        for (const key of Object.keys(value ?? before)) {
+          if (!same(now[key],before[key])) continue;
+          if (value === null) delete current[key];
+          else current[key] = (value as Fields)[key];
+        }
+        return current;
+      });
     }else if(keys.includes(key)){
       if(value===null)store.drop(key);else await store.put(key,value);
     }
@@ -102,8 +165,8 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     for(const id of reply.deleted)present.delete(id);
     changed=true;
   }
-  if(reply.rev!==cursor.rev||!old||updates.length||events.length||removed.length){
-    await store.put(cursorKey,{library,rev:reply.rev,hashes:updates.length?await hashes(values):prints,ids:[...present]});
+  if(reply.rev!==cursor.rev||!cursor.preferences||updates.length||events.length||removed.length){
+    await store.put(cursorKey,{library,rev:reply.rev,hashes:updates.length?await hashes(values):prints,ids:[...present],preferences:values.preferences??{}});
     await store.flush();
   }
   return {changed,rev:reply.rev,conflicts:[]};
@@ -117,9 +180,13 @@ export function syncHub(store:Store,resolve?:unknown){
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     return exchange(store,info.library,async delta=>{
-      const reply=await hubRequest<Reply & SourceUpdate>('sync',{
-        ...delta,...request,...(publish.length?{cachedSources:publish}:{}),
+      const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+      const avatar=phone ? phoneProfile(info.library) : undefined;
+      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile}>('sync',{
+        ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
+        ...delta,preferencesVersion:2,...request,...(publish.length?{cachedSources:publish}:{}),
       });
+      if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
       return reply;
     },resolve);

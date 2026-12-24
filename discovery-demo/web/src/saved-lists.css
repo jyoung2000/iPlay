@@ -343,19 +343,117 @@
   margin: 6px 0 10px;
 }
 
-/* PLAYLIST-TALL-001 (owner, 2026-11-30): a saved playlist's songs get the screen, like the Discover now
-   playing queue. The songs share styles.css's `.tracks` rule with the search results, which caps them at
-   max-height 420px with overflow: auto. Measured in the built app in Chromium at 412 x 839 with an Android
-   UA: the open list's songs sat in a 418px box holding 3474px of rows — TWO whole rows — and because the
-   box took the scrolling, the page itself was only 855px tall, so the page scroll could not reach the end
-   of the list at all. The queue (ol.recs) has no cap: it is as tall as its songs and the page scrolls.
-   Lifted here for the saved list only (`.album .tracks` already does the same for an album), and only at
-   the phone widths the rest of this sheet is written for, so a desktop window keeps its boxed list.
-   overflow: hidden, not visible: it is what the queue uses, and it keeps the rounded corners clipping the
-   first and last row's background. With no height cap there is nothing to scroll, so nothing is hidden. */
-@media (max-width: 899px) {
+/* PLAYLIST-TALL-001: keep one page scrollbar on phones and short windows.
+   The 420px cap on search results doesn't apply to a saved playlist. */
+@media (max-width: 899px), (max-height: 519px) {
   ul.tracks--saved {
     max-height: none;
     overflow: hidden;
+  }
+}
+
+.card.saved-library { grid-template-columns: minmax(0, 1fr); }
+.saved-browser, .saved-queue { display: contents; }
+.saved-queue--prompt, .saved-queue__title, .saved-queue__number, .saved-queue__duration { display: none; }
+@media (max-width: 899px), (max-height: 519px) {
+  .saved-queue > .queue__head:not(:has(.queue__actions)) { display: none; }
+}
+
+/* Use Discover's measured player clearance. The playlist picker and its
+   editing controls can grow without reducing the height of the song queue. */
+@media (min-width: 900px) and (min-height: 520px) {
+  .card.saved-library {
+    --saved-height: calc(100dvh - var(--player-space) - 40px - env(safe-area-inset-top));
+    grid-template-columns: minmax(265px, 31%) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--edge);
+    background: none;
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+  }
+  .saved-browser, .saved-queue {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: var(--radius);
+    border: 1px solid var(--hair);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+  }
+  .saved-browser {
+    padding: 16px;
+    gap: 12px;
+    max-height: var(--saved-height);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .saved-browser > * { flex: none; }
+  .saved-browser .lists__search { margin: 0; height: 44px; }
+  .saved-browser .lists__scroll { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .saved-browser .lists__tab, .saved-browser .lists__add {
+    width: 100%;
+    border-radius: 12px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-block: 8px;
+  }
+  .saved-browser .lists__count { margin-left: auto; }
+  .saved-browser .lists__bar, .saved-browser .lists { margin: 0; }
+  .saved-browser .lists__state { flex-basis: 100%; }
+  .saved-queue {
+    height: var(--saved-height);
+    padding: 0 14px 14px;
+  }
+  .saved-queue > .queue__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 0 10px;
+    gap: 10px;
+    border-bottom: 1px solid var(--hair);
+  }
+  .saved-queue__title { min-width: 0; display: flex; align-items: baseline; }
+  .saved-queue__title > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .saved-queue__title > .count { flex: none; }
+  .saved-queue > ul.tracks--saved {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    overflow: auto;
+    scrollbar-width: thin;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    background: var(--panel);
+  }
+  .saved-queue .tracks--saved > li.track {
+    --row-cover: 52px;
+    grid-template-columns: minmax(22px, auto) var(--row-cover) minmax(0, 1fr) auto auto;
+    grid-template-areas: 'rank art text played duration' 'rank art actions actions actions';
+    gap: 4px 8px;
+    padding: 11px 10px;
+    background: var(--panel);
+  }
+  .saved-queue .track__text { min-width: 0; }
+  .saved-queue__duration {
+    display: block;
+    grid-area: duration;
+    align-self: start;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-3);
+  }
+  .saved-queue__number {
+    display: block;
+    grid-area: rank;
+    align-self: start;
+    line-height: var(--row-cover);
+    text-align: center;
+    font-size: 12px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
 }

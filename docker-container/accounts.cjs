@@ -4,6 +4,7 @@ const {promisify}=require('node:util');
 const fs=require('node:fs');
 const path=require('node:path');
 const {State,hash}=require('./state.cjs');
+const {presets,thumbnail}=require('./profile-icon.cjs');
 const derive=promisify(scrypt);
 const random=()=>randomBytes(32).toString('base64url');
 const normalize=email=>String(email||'').trim().toLowerCase();
@@ -39,6 +40,10 @@ function accounts(state,root){
   if(!db.prepare('PRAGMA table_info(accounts)').all().some(c=>c.name==='password_set')){
     db.exec('ALTER TABLE accounts ADD COLUMN password_set INTEGER NOT NULL DEFAULT 1');
   }
+  const columns=new Set(db.prepare('PRAGMA table_info(accounts)').all().map(c=>c.name));
+  if(!columns.has('avatar'))db.exec('ALTER TABLE accounts ADD COLUMN avatar TEXT');
+  if(!columns.has('avatar_png'))db.exec('ALTER TABLE accounts ADD COLUMN avatar_png BLOB');
+  if(!columns.has('password_changed_at'))db.exec('ALTER TABLE accounts ADD COLUMN password_changed_at INTEGER');
   db.exec(`CREATE TABLE IF NOT EXISTS phone_codes(code TEXT PRIMARY KEY, account TEXT UNIQUE,expires INTEGER);
     CREATE TABLE IF NOT EXISTS account_cache(account TEXT PRIMARY KEY, directory TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS phone_links(code TEXT PRIMARY KEY,account TEXT,device TEXT UNIQUE);
@@ -58,10 +63,10 @@ function accounts(state,root){
     active++;
     try{
       const rows=byCode?[]
-        :email?db.prepare('SELECT * FROM accounts WHERE email=?').all(email)
-        :db.prepare('SELECT * FROM accounts WHERE handle=? LIMIT 2').all(handle);
+        :email?db.prepare('SELECT id,salt,verifier FROM accounts WHERE email=?').all(email)
+        :db.prepare('SELECT id,salt,verifier FROM accounts WHERE handle=? LIMIT 2').all(handle);
       const row=byCode
-        ?db.prepare('SELECT a.* FROM accounts a JOIN phone_links p ON p.account=a.id WHERE p.code=?').get(hash(code))
+        ?db.prepare('SELECT a.id,a.salt,a.verifier FROM accounts a JOIN phone_links p ON p.account=a.id WHERE p.code=?').get(hash(code))
         :rows.length===1?rows[0]:null;
       const salt=action==='register'?randomBytes(16):row?.salt||dummySalt;
       const verifier=await derive(password,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
@@ -70,7 +75,7 @@ function accounts(state,root){
         id=random();
         if(db.prepare('SELECT 1 FROM accounts WHERE handle=?').get(handle)||
            !db.prepare('INSERT OR IGNORE INTO accounts(id,email,name,salt,verifier,handle,display_name) VALUES(?,?,?,?,?,?,?)').run(id,email||null,name,salt,verifier,handle,name).changes)return null;
-      }else if(!row||!timingSafeEqual(row.verifier,verifier)||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0').get(id))return null;
+      }else if(!row||!timingSafeEqual(row.verifier,verifier)||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0 AND verifier=?').get(id,row.verifier))return null;
       return session(id,'account',label);
     }finally{active--}
   }
@@ -82,7 +87,7 @@ function accounts(state,root){
     return {secret,id};
   }
   const profile=secret=>{
-    const row=db.prepare(`SELECT id,name,email,handle,display_name,password_set,directory AS cacheId
+    const row=db.prepare(`SELECT id,name,email,handle,display_name,password_set,avatar,directory AS cacheId
       FROM accounts JOIN account_sessions ON id=account_sessions.account LEFT JOIN account_cache ON account_cache.account=id
       WHERE device=? AND disabled=0`).get(hash(secret));
     return row?{...row,displayName:row.display_name||row.name}:row;
@@ -97,8 +102,8 @@ function accounts(state,root){
     if(typeof value!=='string'||value.length<10||value.length>256)return false;
     const salt=randomBytes(16);
     const verifier=await derive(value,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
-    return !!db.prepare('UPDATE accounts SET salt=?,verifier=?,password_set=1 WHERE id=? AND disabled=0 AND (?=0 OR password_set=0)')
-      .run(salt,verifier,id,Number(initialOnly)).changes;
+    return !!db.prepare('UPDATE accounts SET salt=?,verifier=?,password_set=1,password_changed_at=? WHERE id=? AND disabled=0 AND (?=0 OR password_set=0)')
+      .run(salt,verifier,Date.now(),id,Number(initialOnly)).changes;
   }
   function displayName(id,value){
     const name=String(value||'').trim();
@@ -107,8 +112,17 @@ function accounts(state,root){
   }
   function email(id,value){
     const address=normalize(value);
+    // A library created by phone may only have an email for sign-in.
+    if(value==='')return !!db.prepare("UPDATE accounts SET email=NULL WHERE id=? AND disabled=0 AND handle IS NOT NULL AND handle!=''").run(id).changes;
     return validEmail(address)&&!!db.prepare('UPDATE OR IGNORE accounts SET email=? WHERE id=? AND disabled=0').run(address,id).changes;
   }
+  function avatar(id,value){
+    const png=thumbnail(value);
+    if(!png&&value!==null&&!presets.has(value))return false;
+    return !!db.prepare('UPDATE accounts SET avatar=?,avatar_png=? WHERE id=? AND disabled=0')
+      .run(png?'photo-'+random():value,png,id).changes;
+  }
+  const photo=token=>db.prepare('SELECT avatar_png AS png FROM accounts WHERE avatar=?').get(token)?.png;
   function ticket(id){
     const code=randomBytes(10).toString('hex');
     db.prepare('INSERT OR REPLACE INTO phone_codes VALUES(?,?,?)').run(hash(code),id,Date.now()+300000);
@@ -154,7 +168,10 @@ function accounts(state,root){
       db.prepare("DELETE FROM devices WHERE id IN (SELECT device FROM account_sessions WHERE account=?) AND (kind!='account' OR ?=1)").run(id,Number(action!=='unlink'));
     }
   }
-  const list=()=>db.prepare('SELECT id,name,email,disabled,(SELECT count(*) FROM account_sessions WHERE account=id) AS sessions FROM accounts ORDER BY name COLLATE NOCASE').all();
+  const list=()=>db.prepare(`SELECT id,name,email,disabled,COALESCE(display_name,name) AS displayName,avatar,
+    password_set AS hasPassword,password_changed_at AS passwordChangedAt,
+    (SELECT count(*) FROM account_sessions WHERE account=id) AS sessions
+    FROM accounts ORDER BY displayName COLLATE NOCASE`).all().map(row=>({...row,hasPassword:!!row.hasPassword}));
   function library(user,fn){
     if(!user||!/^[\w-]{43}$/.test(user.id))throw Error('Account unavailable');
     const dir=path.join(root,'Accounts',user.id);
@@ -162,6 +179,6 @@ function accounts(state,root){
     const personal=new State(dir);
     try{return fn(personal)}finally{personal.db.close()}
   }
-  return {authenticate,profile,adoptCache,claimedCache,password,displayName,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
+  return {authenticate,profile,adoptCache,claimedCache,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
 }
 module.exports={accounts};

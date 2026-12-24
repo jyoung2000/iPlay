@@ -2375,6 +2375,12 @@ export function App() {
 
   // ---------------------------------------------------------------- render
   const running = Boolean(job && !job.done);
+  const radioTrack = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().track);
+  const liveRadio = useSyncExternalStore(radioSession.subscribe, () => {
+    const { snapshot, error } = radioSession.get();
+    return !!snapshot && !snapshot.paused && !error;
+  });
+  const currentTrack = radioStation ? radioTrack : playing?.track;
   useHubSync(async () => {
     // Start queue preparation immediately. Loading a large saved library and
     // recalculating taste must not delay the first playable synced song.
@@ -2398,7 +2404,18 @@ export function App() {
     setMoodLead({ leading: mood.leading ?? [], confidence: mood.confidence ?? 0 });
     await favArtistsStore.reload();
     nudgeMood();
-  }, warmTracks, () => finding() || running, () => setCheckingLink(false));
+  }, warmTracks, () => finding() || running, () => setCheckingLink(false), {
+    title: currentTrack?.title || radioStation?.name || '',
+    artist: currentTrack ? artistOf(currentTrack) : '',
+    playing: radioStation ? liveRadio : songPlaying,
+    taste: settings && favArtistsStore.isLoaded() ? {
+      algorithm: (favArtistsStore.algorithmName() || 'jPlay default').slice(0,100),
+      genres: (taste?.likes ?? []).slice(0,6).map(g => (g.label || g.name).slice(0,100)),
+      artists: favArtistsStore.get().slice(0,6).map(a => a.name.slice(0,100)),
+      adventurous: settings.adventurous ?? 1, popularity: settings.popularity ?? 0.5,
+      newness: settings.newness ?? (settings.fresh ? 1 : 0.5),
+    } : undefined,
+  });
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
   useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.

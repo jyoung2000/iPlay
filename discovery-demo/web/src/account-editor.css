@@ -1,0 +1,44 @@
+.account-dialog.profile-dialog {
+  width: min(480px, 94vw);
+  max-height: 92dvh;
+  overscroll-behavior: contain;
+  padding: 0;
+}
+.account-dialog.profile-dialog .hub-panel.acct { border: 0; margin: 0; padding: 0; }
+.profile-dialog .account-close { z-index: 1; }
+.profile-dialog .acct-head { padding-right: 62px; }
+.profile-dialog .acct-head h3 { padding-right: 0; }
+.profile-dialog .acct-head p { font-size: 14px; }
+.profile-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.profile-footer .btn--primary { min-width: 88px; }
+.acct .icon-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.acct .icon-choices h4 { flex-basis: 100%; }
+.acct .avatar-swatches { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hub-panel.acct .avatar-swatches button {
+  display: grid; place-items: center; border-radius: 50%; min-height: 40px; width: 40px;
+  height: 40px; padding: 0; background: transparent; border: 2px solid transparent;
+}
+.hub-panel.acct .avatar-swatches button[aria-pressed=true] { border-color: var(--accent); }
+.hub-panel.acct .icon-choices input[hidden] { display: none; }
+.hub-panel.acct .profile-upload { display: inline-flex; gap: 7px; align-items: center; font-weight: 600; }
+.hub-panel.acct .profile-upload svg { color: var(--accent); }
+.acct .edit-profile .acct-fields { margin-top: 18px; }
+.acct .edit-profile form p { font-size: 12px; }
+.acct .edit-profile form button, .acct .acct-password .acct-fields { margin-top: 10px; }
+.acct .acct-password .acct-row { align-items: center; margin-top: 12px; }
+.acct .acct-password .acct-row label { margin: 0; font-weight: 500; }
+.acct .profile-feedback[role=status] { color: var(--accent); }
+.acct .acct-password summary { justify-content: start; }
+.account-avatar:has(.jplay-avatar) { background: transparent; }
+.account-avatar > .jplay-avatar { max-height: 100%; max-width: 100%; }
+.account-avatar .jplay-avatar svg { width: 62%; height: 62%; }
+@container (max-width: 400px) {
+  .acct .avatar-swatches { gap: 3px; }
+  .hub-panel.acct .avatar-swatches button { width: 38px; height: 38px; min-height: 38px; }
+  .acct .acct-password .acct-row { display: flex; }
+}
+@container (max-width: 340px) {
+  .profile-dialog .acct-head { flex-wrap: nowrap; }
+  .acct .avatar-swatches { gap: 1px; }
+  .hub-panel.acct .avatar-swatches button { width: 36px; height: 36px; min-height: 36px; }
+}

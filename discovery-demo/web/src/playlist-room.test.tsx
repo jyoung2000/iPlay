@@ -114,6 +114,22 @@ it('gives the banner\u2019s Bring back button a 44px target', () => {
   expect(listsCss).toMatch(/\.banner--list > \.push \{[^}]*min-height: 44px;/);
 });
 
+it('gives the desktop Saved list a full-height queue beside its own playlist controls', async () => {
+  await openList();
+  expect(document.querySelector('.card.saved-library > .saved-queue > ul.tracks--saved')).not.toBeNull();
+  expect(document.querySelector('.saved-browser .lists__search')).not.toBeNull();
+  expect(document.querySelector('.saved-queue .queue__head .queue__actions')).not.toBeNull();
+  expect(document.querySelector('.saved-queue__title')?.textContent).toContain('Late night');
+  expect([...document.querySelectorAll('.saved-queue__number')].map(n=>n.textContent)).toEqual(['1','2']);
+  const desktop = listsCss.split('@media (min-width: 900px) and (min-height: 520px)')[1] ?? '';
+  expect(desktop).toMatch(/\.card\.saved-library\s*\{[^}]*--saved-height:[^;]*100dvh[^;]*var\(--player-space\)/);
+  const songs = /\.saved-queue > ul\.tracks--saved\s*\{([^}]*)\}/.exec(desktop)?.[1];
+  expect(songs).toMatch(/flex:\s*1;/);
+  expect(songs).toMatch(/max-height:\s*none/);
+  expect(songs).toMatch(/overflow:\s*auto/);
+  expect(listsCss).toContain('@media (max-width: 899px), (max-height: 519px)');
+});
+
 /**
  * PLAYLIST-TALL-001 (owner, 2026-11-30): the open playlist's songs must fill the screen the way the
  * Discover now playing queue does.
@@ -129,6 +145,10 @@ it('gives the banner\u2019s Bring back button a 44px target', () => {
  * asserted here is the CSS itself; the pixels are re-measured in the browser.
  */
 /** The phone block (max-width: 899px) of saved-lists.css — the same breakpoint the list pills use. */
+it('gives the remaining height to the saved songs, keeping the search input compact', () => {
+  expect(listsCss).toMatch(/\.saved-browser \.lists__search\s*\{[^}]*height:\s*44px/);
+  expect(listsCss).toMatch(/\.saved-queue > ul\.tracks--saved\s*\{[^}]*flex:\s*1/);
+});
 const phoneBlock = (() => {
   const at = listsCss.indexOf('@media (max-width: 899px)', listsCss.indexOf('PLAYLIST-TALL-001'));
   if (at < 0) return '';

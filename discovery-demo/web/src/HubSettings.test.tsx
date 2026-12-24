@@ -2,16 +2,17 @@
 // entered code and server address to the server's pair/connect bridge.
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
-import { HubSettings, useHubSync } from './HubSettings';
+import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
+import { forgetPhoneProfile, phoneProfile, receiveProfile } from './engine/phone-profile';
 import { api } from './api';
 
-afterEach(() => { cleanup(); hubRequest.mockReset(); vi.restoreAllMocks(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
+afterEach(() => { cleanup(); vi.useRealTimers(); hubRequest.mockReset(); vi.restoreAllMocks(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
 
 it('Android Settings offers Accept sync code and submits the code with the server address', async () => {
   (window as { AirwaveNative?: unknown }).AirwaveNative = { hubAvailable: () => true, downloads: () => undefined };
@@ -64,4 +65,57 @@ it('syncs the Android queue immediately on pairing and offers cache playback for
   expect(hubRequest).toHaveBeenCalledWith('connect',{url:'https://jplay.jymedia.cc',code:'a-one-time-code'});
   expect((screen.getByRole('checkbox',{name:/Preload upcoming music/}) as HTMLInputElement).checked).toBe(true);
   expect(screen.queryByRole('checkbox',{name:/Save playlist and album folders/})).toBeNull();
+});
+
+it('syncs every minute on Android, reports the actual song and stops both when disabled',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
+  hubRequest.mockResolvedValue({connected:true,library:'timer-phone',work:{enabled:false}});
+  const sync=vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
+  function Linked(){
+    useHubSync(async()=>{},[],()=>false,undefined,{title:'Example',artist:'Listener',playing:true});
+    return <HubSettings/>;
+  }
+  vi.useFakeTimers();
+  await act(async()=>{render(<Linked/>)});
+  const tick=(n:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(n)});
+  expect(sync).toHaveBeenCalledTimes(1);
+  await tick(59999);
+  expect(sync).toHaveBeenCalledTimes(1);
+  expect(hubRequest).toHaveBeenCalledWith('presence',expect.objectContaining({state:'playing',title:'Example'}));
+  await tick(1);
+  expect(sync).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByLabelText(/Automatically sync every minute/));
+  expect(localStorage.getItem('jplay.auto-sync.timer-phone')).toBe('off');
+  expect(hubRequest).toHaveBeenCalledWith('presence',expect.objectContaining({state:'idle'}));
+  hubRequest.mockClear();
+  window.dispatchEvent(new Event('jplay-settings-saved'));
+  await tick(120000);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(hubRequest.mock.calls.some(([action])=>action==='presence')).toBe(false);
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Sync now'}))});
+  expect(sync).toHaveBeenCalledTimes(3);
+  await act(async()=>{fireEvent.click(screen.getByLabelText(/Automatically sync every minute/))});
+  expect(sync).toHaveBeenCalledTimes(4);
+});
+
+it('displays the paired profile on Android, reuses the thumbnail and clears it on replacement',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
+  hubRequest.mockResolvedValue({connected:true,library:'pair',work:{enabled:false}});
+  const avatar='photo-'+'a'.repeat(43);
+  const png='iVBORw0KGgoAAA==';
+  receiveProfile('pair',{name:'Before',avatar,png});
+  receiveProfile('pair',{name:'Linked profile',avatar});
+  expect(phoneProfile('other')).toBeUndefined();
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
+  function Linked(){
+    useHubSync(async()=>{},[],()=>false);
+    return <AccountMenu openSettings={()=>{}}/>;
+  }
+  render(<Linked/>);
+  const icon=await screen.findByTitle('Linked profile');
+  expect(icon.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,'+png);
+  receiveProfile('pair',{name:'Updated',avatar:'wave'});
+  expect(phoneProfile('pair')?.png).toBeUndefined();
+  forgetPhoneProfile();
+  expect(phoneProfile('pair')).toBeUndefined();
 });

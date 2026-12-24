@@ -194,6 +194,20 @@ if(require.main===module)for(const registered of [true,false]){
     const phone={'X-jPlay':'1',authorization:'Bearer '+paired.secret};
     const initial=await sync(phone);
     assert.deepEqual(initial.records.queue,queue);
+    assert.equal(initial.profile,undefined);
+    if(registered){
+      const changes={library,since:initial.rev,changes:{},events:[],profileIcon:''};
+      await post(owner,'avatar',{avatar:'pixels:'+Buffer.alloc(96*96*4,128).toString('base64')});
+      const {profile}=await post(phone,'sync',changes);
+      assert.equal(profile.name,'Listener');
+      assert.match(profile.png,/^iVBORw0KGgo/);
+      assert.deepEqual(Object.keys(profile).sort(),['avatar','name','png']);
+      assert.equal((await post(owner,'sync',changes)).profile,undefined);
+      changes.profileIcon=profile.avatar;
+      assert.equal((await post(phone,'sync',changes)).profile.png,undefined);
+      await post(owner,'avatar',{avatar:'wave'});
+      assert.deepEqual((await post(phone,'sync',changes)).profile,{name:'Listener',avatar:'wave'});
+    }
     queue.result.items.push({track:{key:'second',title:'Second row'}});
     const fromPhone=await sync(phone,initial.rev,{queue});
     const fromBrowser=await sync(owner);

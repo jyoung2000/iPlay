@@ -10,6 +10,8 @@ const bridge=require('./bridge.cjs');
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
+const usage=require('./account-usage.cjs').accountUsage(db);
+const listening=require('./listening-status.cjs').listeningStatus(db);
 const admin=require('./admin.cjs').admin(state);
 const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root);
 const compressCache=require('./cache-compression.cjs').createCacheCompressor();
@@ -252,12 +254,13 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Content-Security-Policy',"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'");
   try{
     const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.127',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.128',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
     const privateDevice=['account','viewer','phone'].includes(device);
     const user=privateDevice?accounts.profile(secret):null;
     if(privateDevice&&!user)fail(401);
+    if(user)usage.track(req,res,user.id);
     const mode=user?'account-'+user.id:device;
     const personal=device==='guest'||privateDevice;
     const libraryWorker=()=>personal?personalWorker(secret,user).dl:dl;
@@ -324,6 +327,14 @@ const server=http.createServer(async(req,res)=>{
     if(native&&(browser||!req.headers.authorization))fail(403);
     if(!native&&!read&&mode!==req.headers['x-jplay']&&!(device==='viewer'&&req.headers['x-jplay']==='web'))fail(409);
     if(read){
+      const photo=route.match(/^\/hub\/avatar\/(photo-[\w-]{43})$/)?.[1];
+      if(photo){
+        if(user?.avatar!==photo&&!admin.has(secret))fail(403);
+        const png=accounts.photo(photo);
+        if(!png)fail(404);
+        res.writeHead(200,{'Content-Type':'image/png','Content-Length':png.byteLength,'Cross-Origin-Resource-Policy':'same-origin'});
+        return res.end(req.method==='HEAD'?undefined:png);
+      }
       if(route==='/local-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
         const file=personal?libraryWorker().localFile(u):held(u);
@@ -368,7 +379,7 @@ const server=http.createServer(async(req,res)=>{
           const workers=[dl,...Array.from(guests.values(),item=>item.dl)];
           return json(res,{admin:true,events:preloadLog.latest(),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
         }
-        if(input.action==='users')return json(res,{users:accounts.list(),work:background.status()});
+        if(input.action==='users')return json(res,{users:listening.users(accounts.list(),usage),work:background.status()});
         if(input.action==='change'){
           throttle('admin:'+address,6);
           if(!admin.change(secret,input.current,input.password))return json(res,{error:'Check the current password and choose a different password of at least 12 characters.'},400);
@@ -385,17 +396,28 @@ const server=http.createServer(async(req,res)=>{
       }
       return json(res,{admin:admin.has(secret),configured:admin.enabled()});
     }
+    if(route==='/hub/presence'&&req.method==='POST'){
+      if(!user){
+        if(device==='android'||device==='web')return json(res,{ok:false});
+        fail(403);
+      }
+      throttle('presence:'+hash(secret),120);
+      const input=await body(req,8192);
+      if(state.device(secret)!==device)fail(401);
+      if(!listening.report(user.id,hash(secret),input))fail();
+      return json(res,{ok:true});
+    }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery'].includes(route)&&
          !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/password'].includes(route))&&
-         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/youtube'].includes(route))&&
+         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload'].includes(route)))fail(403);
       throttle(address,600);
     }
     if(route==='/hub/audio'&&req.method==='PUT'&&device==='android')return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'?12*1024*1024:2*1024*1024);
+    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'?12*1024*1024:route==='/hub/avatar'?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
@@ -411,7 +433,11 @@ const server=http.createServer(async(req,res)=>{
       }
       if(route==='/hub/ticket')return json(res,{code:accounts.ticket(user.id)});
       if(route==='/hub/disconnect'){accounts.manage(user.id,'unlink');return json(res,{ok:true})}
-      if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:'Enter an available email address.'},400);
+      if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:p.email===''?'Keep an email address so you can sign in.':'Enter an available email address.'},400);
+      if(route==='/hub/avatar'){
+        throttle('avatar:'+user.id,40);
+        return accounts.avatar(user.id,p.avatar)?json(res,{ok:true}):json(res,{error:'Choose an icon or a supported photo.'},400);
+      }
       if(route==='/hub/name'){
         if(!accounts.displayName(user.id,p.name))return json(res,{error:'Enter a display name up to 80 characters.'},400);
         return json(res,{ok:true,name:String(p.name).trim()});
@@ -458,7 +484,9 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/export'&&user){
       return json(res,accounts.library(user,s=>{
         const {records,feedback}=s.sync({since:0,library:s.library,changes:{},events:[]});
-        return {name:user.name,...(device==='account'?{email:user.email}:{}),records,feedback};
+        const photo=user.avatar?.startsWith('photo-')?accounts.photo(user.avatar):null;
+        return {name:user.name,displayName:user.displayName,avatar:photo?'data:image/png;base64,'+Buffer.from(photo).toString('base64'):user.avatar,
+          ...(device==='account'?{email:user.email}:{}),records,feedback};
       }));
     }
     if(route==='/hub/mp3'&&!native){
@@ -476,11 +504,16 @@ const server=http.createServer(async(req,res)=>{
       if(p.action==='start')throttle('search:'+address,10);
       return json(res,searches.handle(hash(secret),p));
     }
-    if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,connected:true,library:s.library,
+    if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,
       ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
+      if(device==='phone' && typeof p.profileIcon==='string'){
+        const avatar=user.avatar||null;
+        const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
+        snapshot.profile={name:user.displayName||user.name,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})};
+      }
       const matched=native&&p.wantSources&&!snapshot.conflicts.length?youtube.matches(user.id,s,libraryWorker):[];
       return queueSources(s,p,snapshot,url=>libraryWorker().localFile(url),matched);
     }));

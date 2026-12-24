@@ -60,21 +60,22 @@ it('cancels holds on swipes, then renames the held list and requires confirmatio
 it('retains the custom collection name across visits and can restore it without deleting likes', () => {
   const edit = vi.spyOn(api, 'playlistEdit');
   mount([]);
-  const heart = screen.getByText('All saved').querySelector('svg path');
+  const collection = () => screen.getByRole('button', {name: /^All saved\b/});
+  const heart = collection().querySelector('svg path');
   expect(heart?.getAttribute('d')).toBe(GLYPH_PATHS['heart-filled']);
-  fireEvent.contextMenu(screen.getByText('All saved'));
+  fireEvent.contextMenu(collection());
   click('Rename');
   fireEvent.change(screen.getByLabelText('Rename All saved'), { target: { value: 'My picks' } });
   click('Save name');
   cleanup();
   mount([]);
-  fireEvent.contextMenu(screen.getByText('My picks'));
+  fireEvent.contextMenu(screen.getByRole('button', {name: /^My picks\b/}));
   click('Delete playlist');
   click('Confirm delete');
   click('New list');
   expect(screen.getByLabelText('New list name')).toBeTruthy();
   click('Cancel');
   click('Restore All saved');
-  expect(screen.getByText('All saved')).toBeTruthy();
+  expect(collection()).toBeTruthy();
   expect(edit).not.toHaveBeenCalled();
 });

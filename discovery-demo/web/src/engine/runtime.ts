@@ -5,7 +5,7 @@
 import { Encoder, type Analyser, type OrtLike } from './encoder';
 import { WorkerEncoder } from './worker-encoder';
 import { openIdbBackend } from './idb';
-import { LocalApi } from './local-api';
+import { LocalApi, linkedDeviceSettings } from './local-api';
 import { defaultHttpPort, isNative } from './native-http';
 import { spotifySearchAvailable, spotifySearchRaw } from './downloads';
 import { searchSpotify } from './spotify-search';
@@ -72,9 +72,12 @@ export function startLocal(): Promise<LocalApi> {
     });
     if (window.AirwaveNative?.linked) {
       try {
-        const saved = JSON.parse(localStorage.getItem('jplay.device-settings') || '{}');
-        const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode','queue_auto_clear'];
-        await store.put('settings', Object.fromEntries(keys.filter(k => Object.hasOwn(saved,k)).map(k=>[k,saved[k]])));
+        const raw = localStorage.getItem('jplay.device-settings');
+        const saved = linkedDeviceSettings(JSON.parse(raw || '{}'));
+        await store.put('settings', saved);
+        // Remove old account-specific EQ, mix and queue controls even if the
+        // user never visits Settings after upgrading this browser.
+        if (raw && raw !== JSON.stringify(saved)) localStorage.setItem('jplay.device-settings', JSON.stringify(saved));
       } catch { /* A damaged preference must not prevent loading the shared library. */ }
     }
     // START-FAST-002: the big tables are still on their way in; the census and prune wait for them.

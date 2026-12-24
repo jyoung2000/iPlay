@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>jplay</Name>
-  <Repository>jplay:0.20.127</Repository>
+  <Repository>jplay:0.20.128</Repository>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Overview>jPlay music library with personal accounts, Android sync and server controls.</Overview>
@@ -12,6 +12,7 @@
   <Config Name="Admin password" Target="JPLAY_ADMIN_PASSWORD" Default="" Mode="" Description="At least 12 characters. Leave blank to use the installer password. Applying a changed value locks Admin on all devices and replaces the in-app password. Use a unique password." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Admin password file" Target="JPLAY_ADMIN_PASSWORD_FILE" Default="/data/.admin-password" Mode="" Description="Used when Admin password is blank" Type="Variable" Display="advanced" Required="false" Mask="false">/data/.admin-password</Config>
   <Config Name="Traffic counters" Target="JPLAY_TRAFFIC_DIR" Default="/run/jplay" Mode="" Description="Read only" Type="Variable" Display="advanced" Required="true" Mask="false">/run/jplay</Config>
+  <Config Name="Trusted tunnel IPs" Target="JPLAY_TRUSTED_PROXIES" Default="" Mode="" Description="Comma-separated exact IP addresses of trusted Cloudflare tunnel containers. Leave blank for direct connections only. Update if the tunnel IP changes." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Received bytes" Target="/run/jplay/rx_bytes" Mode="ro" Type="Path" Display="advanced" Required="true" Mask="false">/sys/devices/virtual/net/bond0/statistics/rx_bytes</Config>
   <Config Name="Sent bytes" Target="/run/jplay/tx_bytes" Mode="ro" Type="Path" Display="advanced" Required="true" Mask="false">/sys/devices/virtual/net/bond0/statistics/tx_bytes</Config>
   <Config Name="Link speed" Target="/run/jplay/speed" Mode="ro" Type="Path" Display="advanced" Required="true" Mask="false">/sys/devices/virtual/net/bond0/speed</Config>

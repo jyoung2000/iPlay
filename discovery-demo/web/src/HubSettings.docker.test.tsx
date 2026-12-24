@@ -7,7 +7,7 @@ const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
-import { HubSettings, useHubSync } from './HubSettings';
+import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
 import { api } from './api';
 
 beforeEach(() => {
@@ -50,6 +50,22 @@ function SyncedSettings() {
   return <HubSettings/>;
 }
 
+it('respects a saved browser opt-out and syncs immediately when enabled',async()=>{
+  vi.stubGlobal('AirwaveNative',{docker:true,account:true,linked:true,downloads:()=>undefined});
+  localStorage.setItem('jplay.auto-sync.browser-off','off');
+  hubRequest.mockResolvedValue({connected:true,web:true,account:'Test account',library:'browser-off'});
+  const sync=vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
+  render(<SyncedSettings/>);
+  const toggle=await screen.findByLabelText(/Automatically sync every minute/) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  expect(sync).not.toHaveBeenCalled();
+  fireEvent.click(toggle);
+  await waitFor(()=>expect(sync).toHaveBeenCalledTimes(1));
+  expect(localStorage.getItem('jplay.auto-sync.browser-off')).toBe('on');
+  window.dispatchEvent(new Event('jplay-settings-saved'));
+  await waitFor(()=>expect(sync).toHaveBeenCalledTimes(2));
+});
+
 it('syncs a burst of queue edits once and resumes immediately when discovery finishes', async () => {
   mockAccount();
   function Queue({keys,busy=false}:{keys:string[];busy?:boolean}) {
@@ -80,12 +96,13 @@ it('imports the guest queue before switching to the private library, storing onl
 });
 
 function mockAccount(viewer=false) {
-  const profile = { connected:true, web:true, account:'Test account', viewer, email:'', phones:0 };
+  const profile = { connected:true, web:true, account:'Test account', viewer, email:'', phones:0, avatar:null };
   vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
   hubRequest.mockImplementation(async (action:string, payload) => {
     if (action === 'info') return {...profile};
     if (action === 'name') profile.account = payload.name;
     if (action === 'email') profile.email = payload.email;
+    if (action === 'avatar') profile.avatar = payload.avatar;
     if (action === 'ticket') return {code:'android-ticket'};
     return {};
   });
@@ -115,6 +132,36 @@ it('edits the profile independently, confirms passwords, and preserves password 
   await screen.findByText('Password saved.');
   expect(hubRequest).toHaveBeenCalledWith('password',{password});
   expect((screen.getByLabelText('New password') as HTMLInputElement).value).toBe('');
+});
+
+it('opens the owner editor from the sidebar, updates the icon immediately and protects unsaved edits', async () => {
+  mockAccount();
+  vi.stubGlobal('AirwaveNative',{docker:true,linked:true,account:true,downloads:()=>undefined});
+  const settings=vi.fn(),saved=vi.fn();
+  const confirm=vi.fn().mockReturnValue(false);
+  vi.stubGlobal('confirm',confirm);
+  function Menu(){
+    useHubSync(async()=>{},[],()=>false);
+    return <AccountMenu openSettings={settings}/>;
+  }
+  render(<Menu/>);
+  await waitFor(()=>expect(api.hubSync).toHaveBeenCalled());
+  window.addEventListener('jplay-profile-saved',saved,{once:true});
+  fireEvent.click(screen.getByRole('button',{name:'My account'}));
+  await screen.findByRole('dialog',{name:'Account settings'});
+  fireEvent.click(screen.getByRole('button',{name:'Headphones'}));
+  await screen.findByText('Profile icon saved.');
+  expect(hubRequest).toHaveBeenCalledWith('avatar',{avatar:'headphones'});
+  expect(saved).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button',{name:'Headphones'}).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.change(screen.getByLabelText('Display name'),{target:{value:'Unsaved'}});
+  fireEvent.click(screen.getByRole('button',{name:'Done'}));
+  expect(confirm).toHaveBeenCalled();
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button',{name:'Sync and devices'}));
+  expect(settings).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('issues a single fresh ticket after importing a guest library', async () => {

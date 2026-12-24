@@ -1,11 +1,111 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryBackend, Store } from './store';
 import { exchange } from './hub-sync';
+import { LocalApi, linkedDeviceSettings } from './local-api';
+import { parseEq } from './eq';
+import type { HttpPort } from './net';
 
 const mk=()=>Store.open(new MemoryBackend());
 const reply={rev:1,records:{},feedback:[],deleted:[],conflicts:[]};
 
 describe('jPlay music server',()=>{
+  it('shares listening and playback in both directions without local transfer, account or sync data', async () => {
+    const phone = await mk(), browser = await mk();
+    const shared = { queue_auto_clear:false, audio:false, local_mix:true, mix:37, play_through:100,
+      eq:parseEq({on:true,gains:[6,-2],limiter:false}) };
+    const local = { daily_mb:88, request_mb:7, preload_count:8, cache_gb:2, dl_parallel:2, sample_mode:true };
+    const privateFields = { auto_sync:true, token:'secret', syncCode:'secret', email:'secret', windows_preload:true };
+    await phone.put('settings',{...shared,...local,...privateFields,eq:{...shared.eq,token:'secret'}});
+    await browser.put('settings',{daily_mb:40});
+    await exchange(phone,'server',async delta=>{
+      expect(delta.changes).toEqual({preferences:shared});
+      expect(JSON.stringify(delta)).not.toContain('secret');
+      await exchange(browser,'server',async()=>({...reply,records:{preferences:{...shared,...privateFields,...local}}}));
+      return {...reply,records:delta.changes};
+    });
+    expect(browser.get('settings')).toEqual({...shared,daily_mb:40});
+    const edited = {...shared,queue_auto_clear:true,mix:0,local_mix:false,audio:true};
+    await browser.put('settings',{...edited,daily_mb:40});
+    await exchange(browser,'server',async delta=>{
+      expect(delta.changes.preferences).toEqual(edited);
+      await exchange(phone,'server',async()=>({...reply,rev:2,records:delta.changes}));
+      return {...reply,rev:2,records:delta.changes};
+    });
+    expect(phone.get('settings')).toMatchObject({...edited,...local,...privateFields});
+    expect(linkedDeviceSettings({...shared,...local,...privateFields})).toEqual(local);
+    expect(linkedDeviceSettings({eq:{},daily_mb:'secret',preload_target:'secret',cache_gb:-1})).toEqual({});
+  });
+
+  it('does not publish untouched factory settings when a new browser adjusts a device limit', async () => {
+    const store = await mk();
+    const port = { request: async () => { throw Error('No network in sync tests'); } } as HttpPort;
+    const api = new LocalApi({store, port, encoder:null});
+    expect((await api.handle('PUT','/api/settings',{daily_mb:20})).status).toBe(200);
+    expect(api.settings().queue_auto_clear).toBe(true);
+    await exchange(store,'server',async delta=>{
+      expect(delta.changes).toEqual({});
+      return {...reply,records:{preferences:{queue_auto_clear:false,mix:12}}};
+    });
+    expect(api.settings()).toMatchObject({daily_mb:20,queue_auto_clear:false,mix:12});
+    await api.handle('PUT','/api/settings',{mix:0});
+    await exchange(store,'server',async delta=>{
+      expect(delta.changes).toEqual({preferences:{queue_auto_clear:false,mix:0}});
+      return {...reply,rev:2,records:delta.changes};
+    });
+  });
+
+  it('rebases independent offline edits on the hub revision and sends no redundant edits afterward',async()=>{
+    const store=await mk();
+    const initial={adventurous:0.3,mix:40,queue_auto_clear:true};
+    await store.put('settings',initial);
+    await exchange(store,'server',async delta=>({...reply,records:delta.changes}));
+    await store.put('settings',{...initial,mix:80});
+    let requests=0;
+    const merged={...initial,mix:80,queue_auto_clear:false};
+    const result=await exchange(store,'server',async delta=>{
+      requests++;
+      if (requests===1) return {...reply,rev:2,records:{preferences:{...initial,queue_auto_clear:false}},conflicts:['preferences']};
+      expect(delta).toMatchObject({since:2,changes:{preferences:merged},events:[],removed:[]});
+      return {...reply,rev:3,records:delta.changes};
+    });
+    expect(requests).toBe(2);
+    expect(result).toEqual({changed:true,rev:3,conflicts:[]});
+    expect(store.get('settings')).toEqual(merged);
+    await exchange(store,'server',async delta=>{
+      expect(delta.changes).toEqual({});
+      return {...reply,rev:3};
+    });
+  });
+
+  it('resolves an edit to the same control without losing other settings from either side',async()=>{
+    const store=await mk();
+    await store.put('settings',{mix:30,queue_auto_clear:true,audio:true});
+    await exchange(store,'server',async delta=>({...reply,records:delta.changes}));
+    await store.put('settings',{mix:50,queue_auto_clear:true,audio:false});
+    const conflict=async()=>({...reply,rev:2,conflicts:['preferences'],records:{preferences:{mix:70,queue_auto_clear:false,audio:true}}});
+    expect((await exchange(store,'server',conflict)).conflicts).toEqual(['preferences']);
+    await exchange(store,'server',async delta=>delta.since===1 ? conflict() : {...reply,rev:3,records:delta.changes},'server');
+    expect(store.get('settings')).toEqual({mix:70,queue_auto_clear:false,audio:false});
+  });
+
+  it('preserves old-client omissions and edits made while the hub request was in flight',async()=>{
+    const store=await mk();
+    const initial={mix:45,queue_auto_clear:false,adventurous:0.5,prefer_explicit:true};
+    await store.put('settings',initial);
+    await exchange(store,'server',async delta=>({...reply,records:delta.changes}));
+    const status=await exchange(store,'server',async()=>{
+      await store.put('settings',{...initial,mix:8});
+      return {...reply,rev:2,records:{preferences:{adventurous:0.8,prefer_explicit:true}}};
+    });
+    expect(status.conflicts).toEqual([]);
+    const expected={...initial,mix:8,adventurous:0.8};
+    expect(store.get('settings')).toEqual(expected);
+    await exchange(store,'server',async delta=>{
+      expect(delta.changes).toEqual({preferences:expected});
+      return {...reply,rev:3,records:delta.changes};
+    });
+  });
+
   it('moves ordered music, playlists, feedback and preferences between clients without local secrets',async()=>{
     const phone=await mk(),web=await mk();
     await phone.put('settings',{adventurous:0.7,popularity:0.21,newness:1,mood_plan:'v1',genre_run_limit:5,mood_lead:false,queue_size:12,rank_v2:false,include_unofficial:true,discover_while_listening:false,cache_gb:2,windows_preload:true,apiKey:'private'});

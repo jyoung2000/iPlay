@@ -117,7 +117,7 @@ internal object HubLink {
         check(p.edit().clear().commit())
       }
       "forget" -> check(p.edit().clear().commit())
-      "sync","preload","revoke","sessions","work" -> return post(open(p,"/hub/$action"),data)
+      "sync","preload","revoke","sessions","work","presence" -> return post(open(p,"/hub/$action"),data)
       else -> error("Unknown music server action")
     }
     return info(p)

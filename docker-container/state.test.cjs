@@ -13,6 +13,15 @@ function fixture(t){
   t.after(()=>{state.db.close();rmSync(dir,{recursive:true,force:true})});
   return {get state(){return state},restart(){state.db.close();return state=new State(dir)}};
 }
+test('older apps can edit discovery sliders without erasing v2 audio and queue settings',t=>{
+  const {state}=fixture(t);
+  const write=(since,preferences,preferencesVersion)=>state.sync({library:state.library,since,events:[],changes:{preferences},preferencesVersion});
+  const set={queue_auto_clear:false,eq:[1,0],mix:3,local_mix:false,play_through:100,audio:false};
+  const first=write(0,{popularity:0.2,...set},2);
+  const older=write(first.rev,{popularity:0.9});
+  assert.deepEqual(older.records.preferences,{popularity:0.9,...set});
+  assert.deepEqual(write(older.rev,{popularity:0.1},2).records.preferences,{popularity:0.1});
+});
 test('Tower applies fast settings once, preserves saved quota and distinguishes an unlinked queue',t=>{
   const {background}=require('./background.cjs');
   const db=fixture(t);

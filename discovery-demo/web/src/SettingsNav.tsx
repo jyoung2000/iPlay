@@ -9,6 +9,7 @@ import './settings-nav.css';
  * sections as an icon menu. Both take you to the place on the page; neither hides or moves a setting.
  */
 const ICONS: Record<SettingsIcon | 'search' | 'close', readonly string[]> = {
+  account: ['M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0', 'M4.5 20a7.5 6 0 0 1 15 0z'],
   search: ['M10.5 4.5a6 6 0 1 0 0 12a6 6 0 0 0 0-12z', 'M15 15l4.5 4.5'],
   close: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
   volume: ['M4 9.5h3l4-3.5v12l-4-3.5H4z', 'M15.5 9a4 4 0 0 1 0 6', 'M18 6.5a7.5 7.5 0 0 1 0 11'],

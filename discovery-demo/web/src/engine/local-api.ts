@@ -202,6 +202,18 @@ const DEFAULT_SETTINGS = { ...DEFAULT_DIALS, audio: true, daily_mb: TRANSFER.dai
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 100;
+/** A linked browser shares its device storage with every account signing in there. */
+export function linkedDeviceSettings(value: unknown): Dict {
+  const s = (value && typeof value === 'object' ? value : {}) as Dict;
+  const local: Dict = {};
+  for (const [key, min, max] of [['daily_mb',5,2000],['request_mb',2,200],['preload_count',1,500],['cache_gb',0.25,20],['dl_parallel',0,6]] as const) {
+    const n = s[key];
+    if (typeof n === 'number' && n >= min && n <= max) local[key] = n;
+  }
+  if (s.preload_target === 'count' || s.preload_target === 'all') local.preload_target = s.preload_target;
+  if (typeof s.sample_mode === 'boolean') local.sample_mode = s.sample_mode;
+  return local;
+}
 /** START-QUEUE-100-001 (owner, 2026-12-06): the app opens with at least this many songs ready to pick from. */
 export const START_QUEUE_TARGET = 100;
 /** At the five-song minimum, four batches cannot fill an empty queue. Bound work by the configured batch size. */
@@ -1863,6 +1875,7 @@ export class LocalApi {
   }
 
   private async putSettings(body: Dict): Promise<LocalResponse> {
+    const previous = this.store.peek<Dict>('settings') ?? {};
     const cur = this.settings();
     // ALGO-MANAGER-001: algorithms, active_algorithm and the legacy ranking_formula/weights keys.
     try { Object.assign(cur, applyAlgorithmPatch(cur, body)); }
@@ -1920,13 +1933,18 @@ export class LocalApi {
     if ('mix' in body) cur['mix'] = clampSlider(Number(body['mix']));
     if ('play_through' in body) cur['play_through'] = clampPlayThrough(body['play_through']);
     delete cur['ranking_formula']; // derived from the active algorithm on every read, never stored
-    await this.store.put('settings', cur);
+    // Keep the stored record sparse. Saving a device limit on a fresh client
+    // must not publish a full set of factory defaults as edits to the account.
+    const saved = { ...cur };
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+      if (!(key in body) && !(key in previous) && saved[key] === value) delete saved[key];
+    }
+    if (!('algorithms' in body) && !('algorithms' in previous) && Array.isArray(saved.algorithms) && !saved.algorithms.length) delete saved.algorithms;
+    if (!('active_algorithm' in body) && !('active_algorithm' in previous) && saved.active_algorithm === BUILT_IN_ID) delete saved.active_algorithm;
+    await this.store.put('settings', saved);
     if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
     if (typeof window !== 'undefined' && window.AirwaveNative?.linked) {
-      // The linked browser library is intentionally ephemeral. Only local playback
-      // and transfer preferences may survive sign-out on this browser.
-      const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode','queue_auto_clear'];
-      try { localStorage.setItem('jplay.device-settings',JSON.stringify(Object.fromEntries(keys.map(k=>[k,cur[k]])))); }
+      try { localStorage.setItem('jplay.device-settings',JSON.stringify(linkedDeviceSettings(saved))); }
       catch { /* Keep the in-memory settings if the browser refuses storage. */ }
     }
     return ok(settingsWithAlgorithms(cur));

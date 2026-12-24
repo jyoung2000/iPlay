@@ -1,11 +1,24 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { hubRequest } from './engine/downloads';
 import { fmtBytes } from './util';
 import { DockerYouTubeAdmin } from './DockerYouTube';
+import { ProfileIcon } from './ProfileIcon';
 import './docker-admin.css';
 
 type Access = {admin:boolean;configured:boolean};
-type User = {id:string;name:string;email?:string;disabled:number;sessions:number};
+/**
+ * Admin-only users snapshot. Times are epoch milliseconds. Usage combines jPlay HTTP request
+ * and response body bytes in one-minute buckets. Missing metrics are unknown, not zero.
+ * "recent" is the last reported song, never proof of current playback. Taste is read-only,
+ * with slider positions already scaled to 0–100 by the server. Keep the snapshot in memory.
+ */
+type User = {
+  id:string; name:string; displayName?:string|null; email?:string|null; avatar?:string|null;
+  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null;
+  usage?:{totalBytes:number;dayBytes:number;tenMinuteBytes:number;since:number|null;lastSeen:number|null;ip:string|null;location:string|null};
+  nowPlaying?:{title:string;artist:string;state:'playing'|'paused'|'recent';at:number}|null;
+  taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
+};
 type Work = {enabled:boolean;linked:boolean;adaptive:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
 type Snapshot = {users:User[];work:Work};
 type PreloadEvent = {id:number;at:number;action:string;scope:string;track?:string;reason?:string;bytes?:number};
@@ -164,28 +177,211 @@ export function DockerAdmin(){
   return <AdminPanel/>;
 }
 
+type UserControls = {busy:boolean;run:(action:string,payload:Record<string,unknown>)=>Promise<void>};
+const userIcons = {
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+  details:'M6 9l6 6 6-6',
+  data:'M6 20V10m6 10V4m6 16v-7',
+  taste:'M3 7h6m4 0h8M3 17h11m4 0h3M9 4v6m7 4v6',
+  location:'M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0zm-5 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+};
+function UserIcon({kind}:{kind:keyof typeof userIcons}) {
+  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={userIcons[kind]}/>
+  </svg>;
+}
+
+const dateTime = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+function userTime(ms?:number|null) {
+  if (!ms || !Number.isFinite(new Date(ms).getTime())) return 'Unknown';
+  return <time dateTime={new Date(ms).toISOString()}>{dateTime.format(ms)}</time>;
+}
+function TasteMeter({low,high,position}:{low:string;high:string;position:number|null}) {
+  const value = position != null && Number.isFinite(position) ? Math.max(0,Math.min(100,Math.round(position))) : null;
+  return <div className="admin-taste-meter">
+    <div><span>{low}</span><b>{value === null ? 'Not set' : value + '%'}</b><span>{high}</span></div>
+    {value !== null && <meter min={0} max={100} value={value} aria-label={low+' to '+high.toLowerCase()}/>}
+  </div>;
+}
+
+function UserDetails({user,busy,run,label}:{user:User;label:string} & UserControls) {
+  const {usage,taste} = user;
+  return <>
+    <div className="admin-user-stats">
+      <div>
+        <h4><UserIcon kind="data"/>Data usage</h4>
+        <dl>
+          <dt>Last 10 minutes</dt><dd>{fmtBytes(usage?.tenMinuteBytes)}</dd>
+          <dt>Last 24 hours</dt><dd>{fmtBytes(usage?.dayBytes)}</dd>
+          <dt>Total</dt><dd>{fmtBytes(usage?.totalBytes)}</dd>
+          <dt>Tracking since</dt><dd>{usage?.since === null ? 'Not started' : userTime(usage?.since)}</dd>
+        </dl>
+        <small>Includes jPlay uploads and downloads, counted by the minute.</small>
+      </div>
+      <div>
+        <h4><UserIcon kind="location"/>Last connection</h4>
+        <dl>
+          <dt>Last seen</dt><dd>{userTime(usage?.lastSeen)}</dd>
+          <dt>IP address</dt><dd>{usage?.ip || 'Unknown'}</dd>
+          <dt>Approx. location</dt><dd>{usage?.location || 'Unknown'}</dd>
+          {user.nowPlaying && <><dt>Song reported</dt><dd>{userTime(user.nowPlaying.at)}</dd></>}
+        </dl>
+      </div>
+      <div>
+        <h4><UserIcon kind="taste"/>Listening taste</h4>
+        {taste ? <>
+          <small>Algorithm · <b>{taste.algorithm || 'Unknown'}</b></small>
+          <TasteMeter low="Familiar" high="Adventurous" position={taste.adventurous}/>
+          <TasteMeter low="Underground" high="Mainstream" position={taste.popularity}/>
+          <TasteMeter low="Older" high="Newer" position={taste.newness}/>
+          <small><b>Top genres</b> · {taste.genres.join(', ') || 'None yet'}</small>
+          <small><b>Top artists</b> · {taste.artists.join(', ') || 'None yet'}</small>
+        </> : <small>No listening profile yet.</small>}
+      </div>
+    </div>
+    <div className="admin-user-actions">
+      {!user.disabled && <button type="button" disabled={busy} onClick={()=>{
+        if (confirm('Sign out all sessions for '+label+'?')) void run('disconnect',{id:user.id});
+      }}>Sign out all</button>}
+      <button type="button" disabled={busy} onClick={()=>{
+        if (user.disabled || confirm('Suspend '+label+' and sign out all sessions?')) void run(user.disabled?'enable':'suspend',{id:user.id});
+      }}>{user.disabled?'Enable':'Suspend'}</button>
+    </div>
+  </>;
+}
+
+function AdminUser({user,...controls}:{user:User} & UserControls) {
+  const details = useId();
+  const [open,setOpen] = useState(false);
+  const name = user.displayName || user.name;
+  const original = user.name && name !== user.name ? user.name : '';
+  const label = original ? name + ' (' + original + ')' : name;
+  const song = user.nowPlaying;
+  return <article className="admin-row" aria-label={label}>
+    <div className="admin-user-overview">
+      <div className="admin-user">
+        <ProfileIcon avatar={user.avatar} name={name}/>
+        <div>
+          <strong>{name}</strong>
+          {original && <small>Original name · {original}</small>}
+          <small>{user.email || 'No email'}</small>
+        </div>
+      </div>
+      <div className="admin-song">
+        {song ? <>
+          <span data-playback={song.state}>{{playing:'Playing',paused:'Paused',recent:'Last played'}[song.state]}</span>
+          <strong>{song.title || 'Unknown song'}</strong>
+          <small>{song.artist || 'Unknown artist'}</small>
+        </> : <small>No recent playback</small>}
+      </div>
+      <div className="admin-day-usage">
+        <strong>{fmtBytes(user.usage?.dayBytes)}</strong><small>Last 24 hours</small>
+      </div>
+      <div className="admin-access">
+        <span className={user.disabled ? 'is-suspended' : ''}>{user.disabled ? 'Suspended' : user.sessions + ' connected'}</span>
+        <small>{user.hasPassword == null ? 'Password status unknown' : user.hasPassword ? 'Password set' : 'No password'}</small>
+        {user.hasPassword && !!user.passwordChangedAt && <small>Updated {userTime(user.passwordChangedAt)}</small>}
+      </div>
+      <button type="button" className="admin-user-toggle" aria-controls={details} aria-expanded={open}
+        aria-label={(open ? 'Hide details for ' : 'Show details for ')+label} onClick={() => setOpen(v => !v)}>
+        Details <UserIcon kind="details"/>
+      </button>
+    </div>
+    <div className="admin-user-details" id={details} hidden={!open}>
+      {open && <UserDetails user={user} label={label} {...controls}/>}
+    </div>
+  </article>;
+}
+
+const userSorts = {
+  name:'Name', lastSeen:'Last seen', tenMinuteBytes:'Data · 10 min', dayBytes:'Data · 24 hours', totalBytes:'Data · total',
+};
+function AdminUsers({users,...controls}:{users?:User[]} & UserControls) {
+  const [query,setQuery] = useState('');
+  const [filter,setFilter] = useState('all');
+  const [sort,setSort] = useState<keyof typeof userSorts>('name');
+  const term = query.trim().toLocaleLowerCase();
+  const matches = (users ?? []).filter(u => {
+    if (filter === 'suspended' && !u.disabled) return false;
+    if (filter === 'connected' && (u.disabled || !u.sessions)) return false;
+    if ((filter === 'playing' || filter === 'paused') && u.nowPlaying?.state !== filter) return false;
+    return !term || [u.name,u.displayName,u.email,u.nowPlaying?.title,u.nowPlaying?.artist,u.usage?.ip,
+      u.usage?.location,u.taste?.algorithm,...(u.taste?.artists ?? []),...(u.taste?.genres ?? [])]
+      .some(field => field?.toLocaleLowerCase().includes(term));
+  }).sort((a,b) => {
+    const difference = sort === 'name' ? 0 : (b.usage?.[sort] ?? -1) - (a.usage?.[sort] ?? -1);
+    return difference || (a.displayName || a.name).localeCompare(b.displayName || b.name);
+  });
+  return <section className="hub-panel admin-users" aria-labelledby="admin-users-title">
+    <header>
+      <h3 id="admin-users-title">Users</h3>
+      {users && <span>{term || filter !== 'all' ? matches.length + ' of ' + users.length + ' shown' :
+        users.length + (users.length === 1 ? ' account' : ' accounts')} · {matches.filter(u=>u.nowPlaying?.state==='playing').length} playing</span>}
+    </header>
+    {!users ? <p>Loading users…</p> : !users.length ? <p>No accounts yet.</p> : <>
+      <div className="admin-user-tools">
+        <div><UserIcon kind="search"/>
+          <input type="search" aria-label="Search users" placeholder="Search names, email, music or IP" value={query}
+            autoComplete="off" onChange={e=>setQuery(e.target.value)}/>
+        </div>
+        <select className="field" aria-label="Filter users" value={filter} onChange={e=>setFilter(e.target.value)}>
+          <option value="all">All users</option><option value="connected">Connected</option>
+          <option value="playing">Playing</option><option value="paused">Paused</option><option value="suspended">Suspended</option>
+        </select>
+        <select className="field" aria-label="Sort users" value={sort} onChange={e=>setSort(e.target.value as keyof typeof userSorts)}>
+          {Object.entries(userSorts).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>
+      {matches.map(user => <AdminUser key={user.id} user={user} {...controls}/>)}
+      {!matches.length && <p>No matching users. <button type="button" onClick={()=>{setQuery('');setFilter('all')}}>Clear filters</button></p>}
+    </>}
+  </section>;
+}
+
 function AdminPanel(){
   const [data,setData]=useState<Snapshot>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
-  useEffect(()=>{
-    let live=true;
-    const update=async()=>{
-      if(document.hidden)return;
-      const id=generation;
-      try{const result=await request<Snapshot>('users');if(live&&id===generation)setData(result)}
-      catch{if(live){setError('Could not refresh Admin.');void check()}}
-    };
-    void update();
-    const timer=setInterval(()=>void update(),10000);
-    return ()=>{live=false;clearInterval(timer)};
+  const latest = useRef(0);
+  const fetching = useRef(false);
+  const refresh = useCallback(async (force=false) => {
+    if (document.hidden || !access.admin || (fetching.current && !force)) return;
+    const id = generation;
+    const ticket = ++latest.current;
+    const current = () => ticket === latest.current && id === generation && !document.hidden;
+    fetching.current = true;
+    try {
+      const result = await request<Snapshot>('users');
+      if (current()) {
+        setData(result);
+        setError(previous => previous === 'Could not refresh Admin.' ? '' : previous);
+      }
+    } catch {
+      if (current()) { setError('Could not refresh Admin.'); void check() }
+    } finally {
+      if (ticket === latest.current) fetching.current = false;
+    }
   },[]);
+  useEffect(()=>{
+    // Profile changes and a resumed tab supersede any older snapshot still in flight.
+    const update = () => void refresh(true);
+    update();
+    const timer = setInterval(() => void refresh(),5000);
+    window.addEventListener('jplay-profile-saved',update);
+    document.addEventListener('visibilitychange',update);
+    return ()=>{
+      latest.current++;
+      clearInterval(timer);
+      window.removeEventListener('jplay-profile-saved',update);
+      document.removeEventListener('visibilitychange',update);
+    };
+  },[refresh]);
   async function run(action:string,payload:Record<string,unknown>={}){
     setBusy(true);setError('');generation++;
     try{
       await request(action,payload);
       if(action==='change'||action==='lock'){publish({...access,admin:false});return}
-      setData(await request<Snapshot>('users'));
+      await refresh(true);
     }catch(e){setError((e as Error).message);void check()}
     finally{setBusy(false)}
   }
@@ -198,6 +394,7 @@ function AdminPanel(){
   return <div className="docker-admin">
     <header><h2>Admin</h2><button className="push" onClick={()=>void run('lock')}>Lock admin mode</button></header>
     {error&&<p role="alert">{error}</p>}
+    <AdminUsers users={data?.users} busy={busy} run={run}/>
     {w&&<section className="hub-panel">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
@@ -218,14 +415,6 @@ function AdminPanel(){
     </section>}
     <PreloadActivity/>
     <DockerYouTubeAdmin/>
-    <section className="hub-panel"><h3>Users</h3>
-      {data?.users.length===0&&<p>No accounts yet.</p>}
-      {data?.users.map(u=><div className="admin-row" key={u.id}>
-        <div><strong>{u.name}</strong><small>{u.email||'No email'} · {u.disabled?'Suspended':u.sessions+' connected'}</small></div>
-        <div>{!u.disabled&&<button disabled={busy} onClick={()=>{if(confirm('Sign out all sessions for '+u.name+'?'))void run('disconnect',{id:u.id})}}>Sign out all</button>}
-        <button disabled={busy} onClick={()=>{if(u.disabled||confirm('Suspend '+u.name+' and sign out all sessions?'))void run(u.disabled?'enable':'suspend',{id:u.id})}}>{u.disabled?'Enable':'Suspend'}</button></div>
-      </div>)}
-    </section>
     <form className="hub-panel" onSubmit={e=>{
       e.preventDefault();const form=e.currentTarget,fields=new FormData(form);
       if(fields.get('password')!==fields.get('confirmation')){setError('Passwords must match.');return}

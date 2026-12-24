@@ -1,3 +1,11 @@
+# jPlay 0.20.128 for Android, Windows and Docker
+
+- Saved now places the playlist picker beside a full-height song queue with track numbers, durations and the same layout as Discover. Phones and short windows keep one scrolling page.
+- Linked libraries sync every minute while jPlay is active. In Settings, each device can turn off automatic sync and use Sync now. Queue changes and listening settings sync sooner when discovery is idle.
+- Shared settings now include queue auto-clear, sound matching, EQ and mixing. Independent edits on two devices merge, and changes to the same setting can be reviewed in Settings.
+- Docker accounts can change display name, password, optional email and profile icon in Account settings. PNG, JPG and JPEG uploads appear on linked Android phones after sync. The redesigned Admin page shows account activity, taste, recent and total transfer usage, and last connection details.
+- Install the matching Docker update to use the new server features. Existing links and profiles continue to use the same data directory.
+
 # jPlay 0.20.127 for Android and Windows
 
 - Quick Picks and New from favorite artists appear together when enough songs are available. The grids use different recordings and refresh independently.

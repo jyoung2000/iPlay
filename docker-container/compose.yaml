@@ -1,7 +1,7 @@
 name: jplay
 services:
   jplay:
-    image: jplay:0.20.127
+    image: jplay:0.20.128
     container_name: jplay
     build:
       context: ..
@@ -13,6 +13,7 @@ services:
       JPLAY_ADMIN_PASSWORD: ${JPLAY_ADMIN_PASSWORD:-}
       JPLAY_ADMIN_PASSWORD_FILE: /data/.admin-password
       JPLAY_HOST: ${JPLAY_HOST:-}
+      JPLAY_TRUSTED_PROXIES: "${JPLAY_TRUSTED_PROXIES:-}"
     volumes:
       - jplay-data:/data
     read_only: true

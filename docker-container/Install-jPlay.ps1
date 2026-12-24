@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $remote = 'root@192.168.8.119'
-$imageName = 'jplay-0.20.127.tar'
+$imageName = 'jplay-0.20.128.tar'
 $scriptName = 'install-jplay.sh'
 $templateName = 'my-jPlay.xml'
 $image = Join-Path $PSScriptRoot $imageName
@@ -27,7 +27,7 @@ foreach ($item in @($image, $script, $template)) {
         throw "Checksum mismatch for $file"
     }
 }
-$dir = '/mnt/user/appdata/jplay-install-127'
+$dir = '/mnt/user/appdata/jplay-install-128'
 & ssh.exe $remote "set -eu; test -d /mnt/user/appdata; docker info >/dev/null; mkdir -p $dir; chmod 700 $dir"
 if ($LASTEXITCODE) { throw 'Could not prepare the Unraid host. Check SSH access and Docker.' }
 # Windows OpenSSH scp treats C:\... arguments as remote names, so send bare file names from the package folder.
@@ -37,12 +37,17 @@ if ($LASTEXITCODE) { throw 'File transfer failed.' }
 Write-Host 'Existing administrator settings are preserved. First-time setup prompts for a separate jPlay password with input hidden.'
 & ssh.exe -tt $remote "cd $dir && echo '$scriptHash  install-jplay.sh' | sha256sum -c - && echo '$templateHash  my-jPlay.xml' | sha256sum -c - && sh install-jplay.sh $digest"
 if ($LASTEXITCODE) { throw 'jPlay installation failed. See the server output above.' }
+function Test-JPlayHealth($Health) {
+    return ($Health.app -ceq 'jPlay' -and $Health.version -ceq '0.20.128' -and
+        $Health.ready -is [bool] -and $Health.ready -and
+        $Health.monitor -is [bool] -and $Health.monitor)
+}
 $ready = Invoke-RestMethod -Uri 'http://192.168.8.119:4546/healthz' -TimeoutSec 10
-if ($ready.app -ne 'jPlay' -or $ready.version -ne '0.20.127' -or -not $ready.ready) { throw 'The LAN health check failed.' }
+if (-not (Test-JPlayHealth $ready)) { throw 'The LAN health check failed.' }
 Write-Host "jPlay $($ready.version) is ready at http://192.168.8.119:4546"
 try {
     $tunnel = Invoke-RestMethod -Uri 'https://jplay.jymedia.cc/healthz' -TimeoutSec 12
-    if ($tunnel.app -eq 'jPlay' -and $tunnel.ready -and $tunnel.version -eq $ready.version) { Write-Host 'The tunnel is answering at https://jplay.jymedia.cc' }
+    if (Test-JPlayHealth $tunnel) { Write-Host 'The tunnel is answering at https://jplay.jymedia.cc' }
     else { Write-Warning 'Check the tunnel origin and cache settings.' }
 } catch { Write-Warning 'Point the tunnel to http://192.168.8.119:4546 and retry the public health check.' }
 Write-Host 'Existing links are preserved. Use Settings to link a new device.'

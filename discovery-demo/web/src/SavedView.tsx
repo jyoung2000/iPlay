@@ -22,7 +22,7 @@ import { ALBUM_KIND } from './AlbumShelf';
 import { SongCredits } from './SongCredits';
 import { PLAYLIST_NAME_MAX } from './engine/playlists';
 import type { CardCache } from './engine/queue-controls';
-import { classNames } from './util';
+import { classNames, fmtDuration } from './util';
 
 /** PLAYLIST-HEAD-001: the phone layout is Android only; Windows keeps the boxed header. */
 const isPhone = (): boolean => typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -267,11 +267,13 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
           .map((i) => ({ track: (String(i.track?.provider) === 'imported' ? i.track : byKey.get(i.key) ?? i.track) as Track | null, played: i.played, characteristics: (i as typeof i & { characteristics?: Characteristics }).characteristics }))
           .filter((r): r is { track: Track; played: boolean; characteristics: Characteristics | undefined } => Boolean(r.track));
 
+  const showSongs = matches(view) && (view !== ALL || !allRemoved);
   const playable = rows.map(r => r.track).filter(t => t.kind !== 'radio-programme');
   return (
-    <section className="card" aria-labelledby="saved-h">
+    <section className="card saved-library" aria-labelledby="saved-h">
       {/* SAVED-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
       <QueueTop headingId="saved-h" />
+      <div className="saved-browser">
       <div className="queue__head">
         <h2 id="saved-h">Saved</h2>
       </div>
@@ -393,24 +395,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
-      {matches(view) && (view !== ALL || !allRemoved) && <>
-      {(playable.length > 0 || !albumOf) && (
-        <div className="queue__actions">
-          {playable.length > 0 && <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
-            label={albumOf ? 'Play album' : current ? 'Play ' + current.name : savedName === DEFAULT_NAME ? 'Play all saved songs' : 'Play ' + savedName}
-            onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
-            <Glyph name="play" size={14} />
-          </ListPlayButton>}
-          {!albumOf && !renaming && !creating && !managing && (
-            <button className="iconbtn" type="button" aria-label="Rename" title="Rename"
-              onClick={() => { setRenaming(true); setName(current?.name ?? savedName); setError(null); }}>
-              <PencilGlyph />
-            </button>
-          )}
-          {playable.length > 0 && <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />}
-        </div>
-      )}
-
+      {showSongs && <>
       {current && albumOf && (
         <div className="lists__bar lists__bar--album">
           <p className="lists__state">
@@ -519,14 +504,35 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         </div>
       )}
 
+      </>}
+      </div>
+      {showSongs ? <div className="saved-queue">
+        <div className="queue__head">
+          <h2 className="saved-queue__title"><span>{current?.name ?? savedName}</span> <span className="count">{rows.length}</span></h2>
+          {(playable.length > 0 || !albumOf) && (
+            <div className="queue__actions">
+              {playable.length > 0 && <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+                label={albumOf ? 'Play album' : current ? 'Play ' + current.name : savedName === DEFAULT_NAME ? 'Play all saved songs' : 'Play ' + savedName}
+                onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
+                <Glyph name="play" size={14} />
+              </ListPlayButton>}
+              {!albumOf && !renaming && !creating && !managing && (
+                <button className="iconbtn" type="button" aria-label="Rename" title="Rename"
+                  onClick={() => { setRenaming(true); setName(current?.name ?? savedName); setError(null); }}>
+                  <PencilGlyph />
+                </button>
+              )}
+              {playable.length > 0 && <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />}
+            </div>
+          )}
+        </div>
       {saved == null ? (
         <MusicLoader />
       ) : rows.length === 0 ? (
         <p className="empty">{current ? 'Nothing in this list yet.' : 'Songs you like appear here.'}</p>
       ) : (
-        <>
-        <ul className="well tracks tracks--saved">
-          {rows.map(({ track, played, characteristics }) => {
+        <ul key={view} aria-label={current?.name ?? savedName} className="well tracks tracks--saved">
+          {rows.map(({ track, played, characteristics }, index) => {
             // IMPORT-GENRES-001 / SAVED-GENRES-001: every saved song the engine placed shows its genre bubbles.
             // RADIO-GENRES-001: a programme bookmark shows what its station broadcasts (a format, not a song genre).
             const station = (track as Track & { radio_station?: RadioStation }).radio_station;
@@ -543,6 +549,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                   <span className="sr">{cache.keptText ? `${cache.text}. ${cache.keptText}.` : `${cache.text}.`}</span>
                 </span>
               )}
+              <span aria-hidden="true" className="saved-queue__number">{index + 1}</span>
               <Art src={track.artwork} size={ROW_COVER} />
               <div className="track__text">
                 <Marquee className="track__title" title={track.title}>{track.title}</Marquee>
@@ -558,6 +565,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                   {played ? 'Played' : 'Not played'}
                 </span>
               )}
+              {track.duration != null && <span className="saved-queue__duration">{fmtDuration(track.duration)}</span>}
               <span className="track__actions">
                 {/* ROW-UNIFY-001 / STAR-MENU-001 (owner, 2026-11-19): the Discover row's order - Play, star
                     (the saved-list menu), X, Download, Find similar - so the three lists work alike. */}
@@ -602,9 +610,10 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
             );
           })}
         </ul>
-        </>
       )}
-      </>}
+      </div> : <div className="saved-queue saved-queue--prompt">
+        <p className="empty">Select a playlist to see its songs.</p>
+      </div>}
     </section>
   );
 }

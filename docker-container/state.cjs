@@ -63,7 +63,7 @@ class State {
     }
     this.db.prepare('DELETE FROM devices WHERE id=?').run(hash(secret));
   }
-  sync({since,changes,events,removed=[],library}){
+  sync({since,changes,events,removed=[],library,preferencesVersion}){
     if(library!==this.library || !Number.isSafeInteger(since)||since<0||!changes||typeof changes!=='object'||!Array.isArray(events))throw Error('Invalid sync');
     const db=this.db;
     db.exec('BEGIN IMMEDIATE');
@@ -75,7 +75,18 @@ class State {
       const save=db.prepare('INSERT OR REPLACE INTO records VALUES(?,?,?)');
       for(const [key,value] of Object.entries(changes)){
         if(!allowed.test(key))throw Error('Unknown field');
-        const old=read.get(key),body=JSON.stringify(value);
+        const old=read.get(key);
+        let record=value;
+        // Older apps send only the original preference set on every edit.
+        // Retain newer choices even if the phone hasn't upgraded yet.
+        if(key==='preferences' && old && preferencesVersion!==2){
+          const previous=JSON.parse(old.body);
+          record={...value};
+          for(const field of ['queue_auto_clear','eq','mix','local_mix','play_through','audio']){
+            if(previous && Object.hasOwn(previous,field))record[field]=previous[field];
+          }
+        }
+        const body=JSON.stringify(record);
         if(old?.body===body)continue;
         // An unseen edit wins over a stale device. The client keeps the losing copy for review.
         if(old && old.rev>since){

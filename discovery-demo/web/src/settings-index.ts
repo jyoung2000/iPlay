@@ -10,7 +10,7 @@
  */
 export type SettingsIcon =
   | 'volume' | 'discover' | 'artists' | 'similar' | 'audio' | 'eq' | 'algorithm' | 'data' | 'history' | 'mic'
-  | 'music' | 'folder' | 'youtube' | 'car' | 'sources' | 'storage' | 'gear';
+  | 'music' | 'folder' | 'youtube' | 'car' | 'sources' | 'storage' | 'gear' | 'account';
 
 export interface NavSection { key: string; label: string; short: string; icon: SettingsIcon; el: HTMLElement }
 
@@ -30,6 +30,7 @@ export interface SettingEntry {
 
 /** The section menu, in the order the page draws them. A heading not listed here is still found by search. */
 export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: SettingsIcon }[] = [
+  { test: /^account settings$/i, short: 'Account', icon: 'account' },
   { test: /^app updates$/i, short: 'Updates', icon: 'storage' },
   { test: /^android app$/i, short: 'Android', icon: 'storage' },
   { test: /^volume$/i, short: 'Volume', icon: 'volume' },

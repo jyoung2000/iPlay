@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 umask 077
-cd /mnt/user/appdata/jplay-install-127
+cd /mnt/user/appdata/jplay-install-128
 test "$#" = 1
-printf '%s  jplay-0.20.127.tar\n' "$1" | sha256sum -c -
-docker load -i jplay-0.20.127.tar
+printf '%s  jplay-0.20.128.tar\n' "$1" | sha256sum -c -
+docker load -i jplay-0.20.128.tar
 data=/mnt/user/appdata/jplay/data
-image=jplay:0.20.127
-backup=jplay-before-127
+image=jplay:0.20.128
+backup=jplay-before-128
 if [ ! -e "$data" ]; then
   mkdir -p "$data"; chown 1000:1000 "$data"
 fi
@@ -17,23 +17,74 @@ test -r "$uplink/statistics/rx_bytes" && test -r "$uplink/statistics/tx_bytes" &
 existing=no
 unset JPLAY_ADMIN_PASSWORD
 current=none
+# jPlay runs on the default bridge. Trust a single identifiable local tunnel
+# on that bridge only. Never inspect its command, environment, mounts or logs.
+detect_tunnel(){
+  candidates=$(docker ps --no-trunc --filter status=running --filter network=bridge --format '{{.ID}} {{.Image}}' 2>/dev/null) || return 0
+  tunnel=$(printf '%s\n' "$candidates" |
+    awk 'NF==2 && length($1)==64 && $1~/^[a-f0-9]+$/ &&
+      $2~/^(docker\.io\/)?cloudflare\/cloudflared(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?(@sha256:[a-f0-9]{64})?$/ {print $1}')
+  case "$tunnel" in ''|*[!a-f0-9]*) return 0 ;; esac
+  endpoint=$(docker inspect --type container --format '{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}' "$tunnel" 2>/dev/null) || return 0
+  case "$endpoint" in ''|*[!0-9.]*) return 0 ;; esac
+  printf '%s\n' "$endpoint" |
+    awk -F. 'NF==4 && $1>0 && $1<224 && $1!=127 {
+      for(i=1;i<=4;i++)if($i!~/^[0-9]+$/||$i+0>255||length($i)>3)exit
+      print
+    }'
+}
+check_storage(){
+  test "$(docker inspect -f '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind") .RW}}{{.Source}}{{end}}{{end}}' jplay)" = "$data"
+}
+wait_ready(){
+  check_storage || { echo 'Persistent /data mount missing or read-only.' >&2; return 1; }
+  for n in $(seq 1 22); do
+    if curl -fsS --max-time 2 http://192.168.8.119:4546/healthz 2>/dev/null |
+      docker exec -i jplay node --no-warnings -e '
+        try {
+          const h=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+          if(h.app!=="jPlay"||h.version!=="0.20.128"||
+             h.ready!==true||h.monitor!==true)process.exit(1);
+          const db=new (require("node:sqlite").DatabaseSync)("/data/jplay.db",{readOnly:true});
+          const names=new Set(db.prepare("PRAGMA table_info(accounts)").all().map(row=>row.name));
+          db.close();
+          if(!["avatar","password_changed_at","display_name"].every(name=>names.has(name)))process.exit(1);
+          const trusted=(process.env.JPLAY_TRUSTED_PROXIES||"").split(",").some(ip=>require("node:net").isIP(ip.trim()));
+          console.log(trusted?"Trusted tunnel configured":"Direct connections only");
+        } catch { process.exit(1); }' 2>/dev/null; then
+      echo 'Profile storage verified'
+      return 0
+    fi
+    sleep 2
+  done
+  echo 'jPlay version, network or storage verification failed.' >&2
+  return 1
+}
 if docker container inspect jplay >/dev/null 2>&1; then
   current=$(docker inspect -f '{{.Config.Image}}' jplay)
+  check_storage
   if [ "$current" = "$image" ]; then
     test "$(docker inspect -f '{{.Image}}' jplay)" = "$(docker image inspect -f '{{.Id}}' "$image")"
     docker start jplay
+    wait_ready
     exit 0
   fi
   case "$current" in
-    jplay:0.20.11[6-9]|jplay:0.20.12[0-6]) ;;
+    jplay:0.20.11[6-9]|jplay:0.20.12[0-7]) ;;
     *) echo "Unexpected current image $current"; exit 1 ;;
   esac
-  test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' jplay)" = "$data"
   if docker container inspect "$backup" >/dev/null 2>&1; then echo 'Backup already present.'; exit 1; fi
   # Forward an existing Unraid override by environment name only. Keep it
   # out of installer logs, command arguments and the persistent file.
   override=$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "JPLAY_ADMIN_PASSWORD"}}{{println .}}{{end}}{{end}}' jplay)
   JPLAY_ADMIN_PASSWORD=${override#JPLAY_ADMIN_PASSWORD=}
+  # Explicit settings, even a deliberately empty list, take precedence.
+  # Never carry a previously auto-detected IP across an upgrade unchecked.
+  if [ "${JPLAY_TRUSTED_PROXIES+x}" != x ] &&
+     [ "$(docker inspect -f '{{index .Config.Labels "cc.jplay.tunnel-auto"}}' jplay)" != yes ]; then
+    override=$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "JPLAY_TRUSTED_PROXIES"}}{{println .}}{{end}}{{end}}' jplay)
+    case "$override" in JPLAY_TRUSTED_PROXIES=*) JPLAY_TRUSTED_PROXIES=${override#JPLAY_TRUSTED_PROXIES=} ;; esac
+  fi
   unset override
   existing=yes
 fi
@@ -78,6 +129,12 @@ docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges "$@"
   const next=require("./network.cjs").sampler("/run/jplay");
   if(!next())process.exit(1);
   setTimeout(()=>{const s=next();if(!Number.isFinite(s?.rate))process.exit(1);console.log("Link Mbps",s.speed)},1000)'
+if [ "${JPLAY_TRUSTED_PROXIES+x}" != x ]; then
+  JPLAY_TRUSTED_PROXIES=$(detect_tunnel) || JPLAY_TRUSTED_PROXIES=
+  set -- "$@" --label cc.jplay.tunnel-auto=yes
+fi
+export JPLAY_TRUSTED_PROXIES
+set -- "$@" -e JPLAY_TRUSTED_PROXIES
 renamed=no
 started=no
 rollback(){
@@ -99,34 +156,29 @@ docker create --name jplay --restart unless-stopped --read-only \
   --pids-limit 384 --log-opt max-size=10m --log-opt max-file=3 \
   "$@" -e JPLAY_FAST_SETUP_122=1 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password -e JPLAY_TRAFFIC_DIR=/run/jplay \
   -p 192.168.8.119:4546:4546 -v "$data:/data" "$image"
-unset JPLAY_ADMIN_PASSWORD
+unset JPLAY_ADMIN_PASSWORD JPLAY_TRUSTED_PROXIES
 started=yes
 docker start jplay
-for n in $(seq 1 22); do
-  if curl -fsS --max-time 2 http://192.168.8.119:4546/healthz 2>/dev/null | grep -Fq '"version":"0.20.127","ready":true,"monitor":true'; then
-    trap - EXIT
-    if [ -n "$previous_monitor" ]; then docker stop "$previous_monitor"; fi
-    templates=/boot/config/plugins/dockerMan/templates-user
-    if [ -d "$templates" ]; then
-      if [ ! -e "$templates/my-jPlay.xml" ] || sed 's/jplay:0\.20\.12[0-6]</jplay:0.20.127</' "$templates/my-jPlay.xml" | cmp -s - my-jPlay.xml; then
-        cp my-jPlay.xml "$templates/my-jPlay.xml"
-      else
-        echo 'An existing Unraid template was preserved. The new template is in the installer directory.'
-      fi
+wait_ready
+trap - EXIT
+if [ -n "$previous_monitor" ]; then docker stop "$previous_monitor"; fi
+templates=/boot/config/plugins/dockerMan/templates-user
+template=$templates/my-jPlay.xml
+if [ -d "$templates" ]; then
+  if [ ! -e "$template" ] && [ ! -L "$template" ]; then
+    cp my-jPlay.xml "$template"
+  elif [ -f "$template" ] && [ ! -L "$template" ] &&
+       grep -Eq '<Repository>jplay:0\.20\.(11[6-9]|12[0-7])</Repository>' "$template"; then
+    # Keep custom values (including masked settings) out of the terminal.
+    sed -Ei 's#<Repository>jplay:0\.20\.(11[6-9]|12[0-7])</Repository>#<Repository>jplay:0.20.128</Repository>#' "$template"
+    if ! grep -Fq 'Target="JPLAY_TRUSTED_PROXIES"' "$template"; then
+      updated=$(mktemp "$templates/.jplay-template.XXXXXX")
+      awk 'NR==FNR {if(/Target="JPLAY_TRUSTED_PROXIES"/)field=$0; next}
+           /<\/Container>/ && field {print field} {print}' my-jPlay.xml "$template" > "$updated"
+      mv "$updated" "$template"
     fi
-    docker exec jplay node --no-warnings -e '
-      const db=new (require("node:sqlite").DatabaseSync)("/data/jplay.db",{readOnly:true});
-      const mode=db.prepare("SELECT value FROM meta WHERE id=?").get("adaptive_network")?.value;
-      console.log("Adaptive networking",mode==="on"?"enabled by admin":"off");
-      const get=k=>db.prepare("SELECT value FROM meta WHERE id=?").get(k)?.value;
-      const limits=JSON.parse(get("server_limits_v2")||get("server_limits")||"{}");
-      console.log("Queue configuration",get("background"),limits.limitGb,limits.parallel,limits.songs);
-      console.log("Shared Android library",get("sync")?"linked":"waiting for link");
-      db.close();' || echo 'Check the network preference in Admin.'
-    echo 'jPlay 0.20.127 is ready in one container. Unlock Admin in Settings to change network speeds.'
-    exit 0
+  else
+    echo 'An existing Unraid template was preserved. The new template is in the installer directory.'
   fi
-  sleep 2
-done
-docker logs --tail 10 jplay
-exit 1
+fi
+echo 'jPlay 0.20.128 is ready.'
