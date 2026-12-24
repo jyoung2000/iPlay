@@ -23,6 +23,7 @@ import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pu
 import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
 import { ServiceSync } from './engine/service-sync';
+import { linkedRows } from './engine/linked-order';
 import { hubStream } from './engine/hub-sources';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
@@ -195,15 +196,16 @@ async function startService(n: FullBridge): Promise<void> {
         for (let i = 0; i < fresh.length; i += 60) pushQueueTopUp(fresh.slice(i, i + 60).map(carSong));
       }
     };
-    const linked = new ServiceSync(() => api.hubSync(),async () => {
-      const result = await api.last();
-      const tracks = result?.items?.map(row=>row.track) ?? [];
+    const linked = new ServiceSync(() => api.hubSync(),async (cleared,keys) => {
+      const result = cleared ? await api.last().catch(()=>null) : await api.last();
+      const tracks = linkedRows(result?.items??[],keys).map(row=>row.track);
       local.onQueueCommit?.(tracks);
       await savedLists.refresh();
       const songs = tracks.slice(0,500).map(carSong);
-      n.media?.(JSON.stringify({linkedQueue:songs}));
+      n.media?.(JSON.stringify({linkedQueue:songs,...(cleared?{linkedQueueCleared:true}:{})}));
     });
     const canLink = window.AirwaveNative?.hubAvailable?.()===true;
+    if(canLink)window.addEventListener('jplay-queue-edited',()=>{void linked.tick(true)});
     const bootstrap = canLink ? linked.bootstrap().catch(()=>undefined) : Promise.resolve();
     void bootstrap.then(() => api.last()).then((r) => {
       if (!committed && r?.items?.length) local.onQueueCommit?.(r.items.map(x => x.track));

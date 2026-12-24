@@ -1,6 +1,7 @@
 import { hubRequest } from './downloads';
 import { receiveSources, requestSources, type SourceUpdate } from './hub-sources';
 import { listeningId } from './session';
+import { editOrder, readOrder } from './linked-order';
 
 type Info = {connected:boolean;library:string;preload:boolean;automatic?:boolean;session?:string};
 type Session = {automatic:boolean;session:string}&SourceUpdate;
@@ -14,12 +15,19 @@ export class ServiceSync {
   private foreground=false;
   private busy=false;
   private library='';
-  constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[]}>, private refresh:()=>Promise<void>) {}
-  observe(state:{pageLive?:boolean;handoff?:{session?:string}}) {
+  private queued=false;
+  private shuffle?:string[];
+  private orderVersion=0;
+  constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[];queueCleared?:boolean}>, private refresh:(cleared:boolean,keys:string[])=>Promise<void>) {}
+  observe(state:{pageLive?:boolean;handoff?:{session?:string};linkedShuffleKeys?:string[];queueRev?:number;queueResetRev?:number;queueOrderVersion?:number}) {
     this.foreground=state.pageLive!==false;
     const id=state.handoff?.session;
     if (id && /^[A-Za-z0-9_-]{1,96}$/.test(id)) {
       try { localStorage.setItem('jplay.listening-id',id); } catch { /* storage is optional */ }
+    }
+    if(!this.foreground && (state.queueRev||state.queueResetRev||state.queueOrderVersion||state.linkedShuffleKeys)){
+      if(Array.isArray(state.linkedShuffleKeys))this.shuffle=state.linkedShuffleKeys;
+      void this.tick(true);
     }
   }
   /** Both calls here are native preference reads only. The saved source hints
@@ -40,19 +48,30 @@ export class ServiceSync {
     // policy. Register their opt-in without waiting for the first catalog sync.
     if(!info.session) void hubRequest('queue-work',{library:info.library,automatic:true,preload:true}).catch(()=>{});
   }
-  async tick() {
-    if (this.foreground || this.busy) return;
+  async tick(urgent=false) {
+    if(this.foreground)return;
+    if(this.busy){if(urgent)this.queued=true;return}
     this.busy=true;
     try {
+      const shuffle=this.shuffle;
+      this.shuffle=undefined;
       const info=await hubRequest<Info>('info');
       if (this.foreground || !info.connected || !info.library || info.automatic===false || !automatic(info.library)) return;
+      if(shuffle)editOrder(info.library,shuffle,false);
       const result=await this.sync();
-      if (this.foreground || result.conflicts.length || (!result.changed && this.library===info.library)) return;
+      const order=readOrder(info.library);
+      // Shared shuffle has its own version, independent of queue contents.
+      const unchanged=!result.changed && this.library===info.library && this.orderVersion===order.version;
+      if (this.foreground || (!result.queueCleared && (result.conflicts.length || unchanged))) return;
       const current=await hubRequest<Info>('info');
       if (this.foreground || !current.connected || current.library!==info.library || current.automatic===false) return;
-      await this.refresh();
+      await this.refresh(!!result.queueCleared,order.keys);
       this.library=info.library;
+      this.orderVersion=order.version;
     } catch { /* Retry with the next interval. Playback and the local queue remain available. */ }
-    finally { this.busy=false; }
+    finally {
+      this.busy=false;
+      if(this.queued){this.queued=false;void this.tick()}
+    }
   }
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { relayDiagnostics } from './engine/hub-diagnostics';
+import { readOrder } from './engine/linked-order';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { sourceUrlFor } from './engine/local-audio';
@@ -119,7 +120,7 @@ export function useLinkedLibrary() {
   return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
 }
 
-export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
+export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
   useListeningStatus(activity);
   const synced = useLinkedLibrary();
   useEffect(() => {
@@ -148,6 +149,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
   useEffect(()=>{
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
+    let revisionSeen=0;
     let workLibrary='', lastWork=0, registeredWork='';
     const refreshView=()=>{
       if(latest.current.busy())deferred.current=info.library??'';
@@ -164,7 +166,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
         const switched=link.library!==info.library || link.connected!==info.connected;
         info=link;
-        if(switched){deferred.current='';notify()}
+        if(switched){deferred.current='';revisionSeen=0;notify()}
         if(!info.connected){message='';conflicts=[];return}
         // Register this browser independently of the potentially large library
         // exchange. An old tab, a conflict or a failed sync can leave the server
@@ -193,9 +195,11 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
+        revisionSeen=Math.max(revisionSeen,status.rev,status.queueResetRev??0);
         if(status.changed){
-          if(latest.current.busy())deferred.current=link.library??'';
-          try { await latest.current.refresh() }
+          if(status.queueCleared){deferred.current='';previous=''}
+          else if(latest.current.busy())deferred.current=link.library??'';
+          try { await latest.current.refresh(status.queueCleared) }
           catch {
             if(live && info.library===link.library)message='Sync complete. Reopen jPlay to refresh your library.';
             return;
@@ -235,10 +239,37 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       later=window.setTimeout(()=>{if(automatic())void sync()},400);
     };
     window.addEventListener('jplay-settings-saved',settingsSaved);
+    let queueTimer:number|undefined;
+    const queueEdited=()=>{
+      if(!info.connected||!info.library||!automatic()||queueTimer!==undefined)return;
+      const library=info.library;
+      // Coalesce a burst of taps without delaying behind a discovery pass.
+      queueTimer=window.setTimeout(()=>{
+        queueTimer=undefined;
+        if(live&&info.connected&&info.library===library&&automatic())void sync();
+      },60);
+    };
+    const remoteEdit=(event:Event)=>{
+      const hint=(event as CustomEvent<{library:string;revision:number;orderVersion?:number;resetRevision?:number}>).detail;
+      if(!hint?.library||info.library!==hint.library||!automatic())return;
+      if(Math.max(hint.revision??0,hint.resetRevision??0)>revisionSeen ||
+        (hint.orderVersion??0)>readOrder(hint.library).version)queueEdited();
+    };
+    window.addEventListener('jplay-queue-edited',queueEdited);
+    window.addEventListener('jplay-queue-revision',remoteEdit);
+    window.addEventListener('online',queueEdited);
     window.addEventListener('jplay-hub-refresh',refreshView);
     const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
     const wake=()=>{if(!document.hidden&&automatic())void sync()};
     const storage=(event:StorageEvent)=>{
+      if(info.library && automatic() && event.key==='jplay.library-reset.'+info.library && event.newValue){
+        const rev=Number(event.newValue);
+        if(Number.isSafeInteger(rev)&&rev>revisionSeen){
+          revisionSeen=rev;
+          deferred.current='';previous='';
+          void latest.current.refresh(true).catch(()=>{message='Could not refresh your library.';notify()});
+        }
+      }
       if(info.library && automatic() && event.key==='jplay.library-revision.'+info.library)refreshView();
       if(!info.library||event.key!==syncKey(info.library))return;
       syncOverrides.delete(info.library);notify();if(automatic())void sync();
@@ -249,6 +280,10 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       live=false;
       window.clearTimeout(deadline);
       window.clearTimeout(later);
+      window.clearTimeout(queueTimer);
+      window.removeEventListener('jplay-queue-edited',queueEdited);
+      window.removeEventListener('jplay-queue-revision',remoteEdit);
+      window.removeEventListener('online',queueEdited);
       window.removeEventListener('jplay-hub-refresh',refreshView);
       window.removeEventListener('jplay-settings-saved',settingsSaved);
       window.removeEventListener('storage',storage);

@@ -1,14 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { hubRequest } from './engine/downloads';
 import { listeningId } from './engine/session';
+import { watchLinkedQueue } from './engine/queue-watch';
+import { engineState } from './engine/native-engine';
 import { HandoffClient, type Handoff, type PlayOrder, type Progress } from './engine/handoff';
 
 const client='page-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'session'>, blocked:boolean) {
+export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'session'>, blocked:boolean,localPlayingKey?:string) {
   const latest=useRef(playback);
   latest.current=playback;
   const [incoming,setIncoming]=useState<Handoff|null>(null);
   const phone=!!window.AirwaveNative?.hubAvailable?.() && !window.AirwaveNative?.docker;
+  const playbackClient=useRef<HandoffClient|null>(null);
+  useEffect(()=>{
+    if(!library||(!window.AirwaveNative?.docker&&!phone))return;
+    return watchLinkedQueue(library,client,body=>hubRequest('playhead',body),
+      revision=>playbackClient.current?.remoteChanged(revision),()=>phone&&!!engineState());
+  },[library,phone]);
+  const priorSong=useRef('');
+  useEffect(()=>{
+    if(!library){priorSong.current='';return}
+    if(blocked||!localPlayingKey||localPlayingKey.startsWith('imported:'))return;
+    const identity=library+'\n'+localPlayingKey;
+    if(priorSong.current===identity)return;
+    priorSong.current=identity;
+    window.dispatchEvent(new Event('jplay-queue-edited'));
+  },[library,localPlayingKey,blocked]);
   const context=()=>({...latest.current,session:listeningId()});
   const signature=phone&&library?JSON.stringify(playback):'';
   useEffect(()=>{
@@ -26,6 +43,7 @@ export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'se
         if(takeover)window.dispatchEvent(new Event('jplay-yield-playback'));
         setIncoming(point);
       });
+    playbackClient.current=controller;
     const progress=(event:Event)=>{
       const {value,seek}=(event as CustomEvent<{value:Progress;seek:boolean}>).detail;
       if(value.playing)setIncoming(null);
@@ -40,6 +58,7 @@ export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'se
     tick();
     return ()=>{
       controller.dispose();
+      playbackClient.current=null;
       clearInterval(timer);
       window.removeEventListener('jplay-progress',progress);
       window.removeEventListener('jplay-clear-playback',clear);

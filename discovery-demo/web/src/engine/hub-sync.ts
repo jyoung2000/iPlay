@@ -12,11 +12,11 @@ import { beginOrderSync, type QueueOrder } from './linked-order';
 import type { LinkedDiagnostics } from './hub-diagnostics';
 
 type Fields = Record<string, unknown>;
-type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
-type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[] };
-type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[] };
+type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields; queueResetRev?:number };
+type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[]; queueCleared:boolean };
+type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[]; queueCleared?:boolean; queueResetRev?:number };
 type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile};
-export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate };
+export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
@@ -98,20 +98,65 @@ async function hashes(values: Fields, remember=false) {
   }));
   return Object.fromEntries(entries);
 }
-export async function exchange(store: Store, library: string, send:(d:Delta)=>Promise<Reply>, resolve?:unknown):Promise<SyncStatus> {
+export async function exchange(store: Store, library: string, send:(d:Delta)=>Promise<Reply>, resolve?:unknown,
+    beforeReset?:()=>void):Promise<SyncStatus> {
   const old = store.peek<Cursor>(cursorKey);
   const cursor:Cursor = old?.library===library ? old : {library,rev:0,hashes:{},ids:[]};
   const known=new Set(cursor.ids);
   const {present,events}=store.feedbackDelta(known);
+  const marker=store.peek<{library:string}>('hub_queue_clear');
+  const queueCleared=!!marker && marker.library===library;
   const values=fields(store), prints=await hashes(values,true);
   const changes: Fields={};
   for(const key of new Set([...Object.keys(cursor.hashes),...Object.keys(prints)])){
     if(prints[key]!==cursor.hashes[key]) changes[key]=structuredClone(values[key]??null);
   }
   const removed=cursor.ids.filter(id=>!present.has(id));
-  const delta={library,since:cursor.rev,changes,events,removed};
+  // A clear is a user action, even if the previously synced queue was empty
+  // or a new song has been added locally while offline.
+  if(queueCleared)changes.queue=structuredClone(values.queue??null);
+  const delta={library,since:cursor.rev,changes,events,removed,queueCleared};
   const reply=await send(delta);
   if(!Number.isSafeInteger(reply.rev)||reply.rev<cursor.rev)throw Error('Invalid music server response');
+  let reset=false,resetRevision=0;
+  const acceptReset=async (answer:Reply,ownClear:boolean)=>{
+    if(!answer.queueCleared||answer.conflicts.includes('queue'))return;
+    const rev=answer.queueResetRev??answer.rev;
+    if(!Number.isSafeInteger(rev)||rev<1||rev>answer.rev)throw Error('Invalid queue revision');
+    if(store.peek('hub_queue_clear')!==marker){
+      // A newer tap is still pending. Never replace it with the earlier response.
+      delete answer.records.queue;
+      return;
+    }
+    if(ownClear) {
+      store.drop('hub_queue_clear');
+      // The sender may have already begun a replacement queue. Keep that edit.
+      delete answer.records.queue;
+    } else if(rev>(cursor.queueResetRev??cursor.rev)) {
+      const q=answer.records.queue as {seeds:Fields[];result:Fields|null;playlist:unknown}|null;
+      if(q!==null&&(!q||!Array.isArray(q.seeds)||(q.result&&!Array.isArray(q.result.items))))throw Error('Invalid queue reset');
+      beforeReset?.();
+      store.drop('queue_saved');
+      store.drop('last_pool');
+      store.drop('discovery_events');
+      await store.setSeeds(q?.seeds??[]);
+      if(q?.result)await store.put('last_result',q.result);else store.drop('last_result');
+      if(q?.playlist)await store.put('queue_playlist',q.playlist);else store.drop('queue_playlist');
+      if(q) { values.queue=q;prints.queue=(await hashes({queue:q})).queue!;store.drop('hub_queue_empty'); }
+      else { delete values.queue;delete prints.queue;await store.put('hub_queue_empty',library); }
+      delete answer.records.queue;
+      reset=true;
+      resetRevision=rev;
+    }
+    // A playlist or preference conflict must not hold the queue hostage.
+    const hashesAfter={...cursor.hashes};
+    if(prints.queue)hashesAfter.queue=prints.queue;else delete hashesAfter.queue;
+    await store.put(cursorKey,{...cursor,hashes:hashesAfter,queueResetRev:rev});
+    await store.flush();
+  };
+  await acceptReset(reply,queueCleared);
+  const blocked=(conflicts:string[]):SyncStatus=>({changed:reset,rev:cursor.rev,conflicts,
+    ...(reset?{queueCleared:true,queueResetRev:store.peek<Cursor>(cursorKey)?.queueResetRev}:{})});
   const conflict = [...reply.conflicts];
   const overwrite: Fields = {};
   // Older hubs use one revision for the entire preference record. Compare each
@@ -137,12 +182,13 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
       if (!same(remote,merged)) overwrite.preferences = preferences(merged);
     }
   }
-  if(conflict.length && resolve!=='server' && resolve!=='local') return {changed:false,rev:cursor.rev,conflicts:conflict};
+  if(conflict.length && resolve!=='server' && resolve!=='local') return blocked(conflict);
   if(resolve==='local')for(const key of conflict)if(Object.hasOwn(changes,key))overwrite[key]=changes[key];
   if(Object.keys(overwrite).length){
-    const next=await send({library,since:reply.rev,changes:overwrite,events:[],removed:[]});
+    const next=await send({library,since:reply.rev,changes:overwrite,events:[],removed:[],queueCleared:false});
     if(!Number.isSafeInteger(next.rev)||next.rev<reply.rev)throw Error('Invalid music server response');
-    if(next.conflicts.length) return {changed:false,rev:cursor.rev,conflicts:next.conflicts};
+    await acceptReset(next,false);
+    if(next.conflicts.length) return blocked(next.conflicts);
     Object.assign(reply.records,overwrite,next.records);
     reply.feedback.push(...next.feedback);reply.deleted.push(...next.deleted);reply.rev=next.rev;
   }
@@ -151,7 +197,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   // A queue edit made while the request was in flight must make the next delta.
   const latest=updates.some(([key])=>key!=='preferences') ? fields(store) : values;
   for(const [key] of updates)if(key!=='preferences'&&!same(latest[key],values[key])){
-    return {changed:false,rev:cursor.rev,conflicts:[key]};
+    return blocked([key]);
   }
   const lists=new Map((updates.some(([key])=>key.startsWith('playlist:'))
     ? parsePlaylists(store.peek('playlists')) : []).map(l=>[l.id,l]));
@@ -188,7 +234,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     if(value===null)delete values[key];else values[key]=value;
   }
   if(listChanged)await store.put('playlists',Array.from(lists.values()));
-  let changed=updates.length>0;
+  let changed=reset||updates.length>0;
   const incoming:FeedbackRow[]=[];
   for(const e of reply.feedback){
     if(!present.has(e.event_id)&&!known.has(e.event_id)){
@@ -206,7 +252,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     await store.put(cursorKey,{library,rev:reply.rev,hashes:updates.length?await hashes(values):prints,ids:[...present],preferences:values.preferences??{}});
     await store.flush();
   }
-  return {changed,rev:reply.rev,conflicts:[]};
+  return {changed,rev:reply.rev,conflicts:[],...(reset?{queueCleared:true,queueResetRev:resetRevision}:{})};
 }
 type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;viewer?:boolean;automatic?:boolean};
 
@@ -224,7 +270,7 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
   if (update.profile) receiveProfile(link.library, update.profile);
 }
 
-export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics){
+export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics,beforeReset?:()=>void){
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
     const info=await hubRequest<LinkInfo>('info');
@@ -266,10 +312,13 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         radio=undefined;
       }
       return reply;
-    },resolve);
-    if(!status.conflicts.length)order.receive(orderReply);
+    },resolve,beforeReset);
+    if(!status.conflicts.length||status.queueCleared)order.receive(orderReply);
     if(phone && status.changed) {
-      try { localStorage.setItem('jplay.library-revision.'+info.library,String(status.rev)); } catch { /* foreground refresh still runs */ }
+      try {
+        if(status.queueCleared)localStorage.setItem('jplay.library-reset.'+info.library,String(status.queueResetRev));
+        else localStorage.setItem('jplay.library-revision.'+info.library,String(status.rev));
+      } catch { /* foreground refresh still runs */ }
     }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
     return status;

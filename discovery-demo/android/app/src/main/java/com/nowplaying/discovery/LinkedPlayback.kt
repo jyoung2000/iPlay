@@ -17,6 +17,12 @@ internal class LinkedPlayback(
 ):AutoCloseable {
   private val worker=Executors.newSingleThreadExecutor()
   private val preparation=Executors.newSingleThreadExecutor()
+  private val watcher=Executors.newSingleThreadExecutor()
+  private var cursor=QueueWatchCursor()
+  private var watchAfter=0L
+  private var watching=false
+  private var exchanging=false
+  private var expedited=false
   private var last:HubLink.Session?=null
   private var lease=HubLease()
   private var pending:HubPoint?=null
@@ -51,16 +57,66 @@ internal class LinkedPlayback(
   }
 
   private fun schedule(delay:Long) {
-    if (!closed) main.postDelayed(tick,delay)
+    if (closed) return
+    if (exchanging) { expedited=true;return }
+    main.removeCallbacks(tick)
+    main.postDelayed(tick,if(expedited) 0 else delay)
+    expedited=false
   }
 
   private val tick=Runnable { sample() }
 
   fun start() {
-    player.linkedStop = { lease.stop(); pending=null }
+    player.linkedStop = { lease.stop(); pending=null; schedule(0) }
+    player.linkedChange = { schedule(0) }
     worker.execute {
       HubLink.restore(context)
       main.post { if (!closed) sample() }
+    }
+  }
+
+  private fun noteReset(link:HubLink.Session,data:JSONObject):Boolean {
+    val reset=data.optLong("queueResetRev",0L)
+    if(reset<=HubLink.knownReset(link))return false
+    pending=null
+    player.notifyQueueReset(reset)
+    return true
+  }
+
+  // A blocked watch cannot hold up Play, Pause, a new selection or the
+  // separate cache-priority worker. Only the main thread updates the cursor.
+  private fun watch(link:HubLink.Session,now:Long) {
+    if(watching || now<watchAfter)return
+    val previous=cursor
+    watching=true
+    watcher.execute {
+      val result=runCatching {
+        val body=JSONObject().put("library",link.library).put("client",link.client)
+          .put("action","poll").put("compact",true).put("watchQueue",previous.json())
+        HubLink.exchange(context,link,"playhead",body)
+      }
+      main.post {
+        watching=false
+        if(closed)return@post
+        val current=HubLink.session(context)
+        if(current?.library!=link.library || current.client!=link.client || MusicPause.shared.updating)return@post
+        val data=result.getOrNull()
+        val next=data?.let { QueueWatchCursor.from(it) }
+        val at=SystemClock.elapsedRealtime()
+        if(next==null){
+          watchAfter=at+if(data==null)8000L else 60000L
+          return@post
+        }
+        cursor=next
+        watchAfter=at+200L
+        noteReset(current,data)
+        if(next.revision!=previous.revision || next.order!=previous.order)
+          player.notifyQueueRevision(next.revision,next.order)
+        if(next.playback!=previous.playback && !data.optBoolean("own")){
+          lease.changed(next.playback)
+          schedule(0)
+        } else schedule(200)
+      }
     }
   }
 
@@ -70,6 +126,8 @@ internal class LinkedPlayback(
     if (link?.client!=last?.client || link?.library!=last?.library) {
       pending=null
       lease=HubLease()
+      cursor=QueueWatchCursor()
+      watchAfter=0L
       lastPriority=null
       retryAt=0L
     }
@@ -81,11 +139,13 @@ internal class LinkedPlayback(
       else if (player.follow(it)) { pending=null; HubLink.acceptSession(context,link,it.session) }
     }
     val now=SystemClock.elapsedRealtime()
+    watch(link,now)
     prioritize(link,now)
     if (retryAt>now) { schedule(1000); return }
     val request=lease.next(player.linkedPoint(link.id),now)
     if (request==null) { schedule(1000); return }
     val revision=player.transportRevision
+    exchanging=true
     worker.execute {
       val result=runCatching {
         val body=JSONObject().put("library",link.library).put("client",link.client).put("action",request.action).put("compact",true)
@@ -93,15 +153,17 @@ internal class LinkedPlayback(
         HubLink.exchange(context,link,"playhead",body)
       }
       main.post {
+        exchanging=false
         if (closed) return@post
         val current=HubLink.session(context)
         if (current?.library==link.library && current.client==link.client) {
           try {
             val data=result.getOrThrow()
+            val reset=noteReset(current,data)
             val answer=lease.receive(request,data)
             if (player.transportRevision==revision) {
               if (answer.pause) player.pagePlay(false)
-              if (answer.restore!=null && !player.playWhenReady) {
+              if (!reset && answer.restore!=null && !player.playWhenReady) {
                 lease.followed(data.getLong("revision"))
                 pending=answer.restore.takeUnless {
                   data.optBoolean("own") && player.restoredAt > it.updatedAt
@@ -121,8 +183,10 @@ internal class LinkedPlayback(
   override fun close() {
     closed=true
     player.linkedStop=null
+    player.linkedChange=null
     main.removeCallbacks(tick)
     worker.shutdownNow()
+    watcher.shutdownNow()
     preparation.shutdownNow()
     HubLink.discardWarm()
   }

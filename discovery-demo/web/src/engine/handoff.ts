@@ -18,6 +18,7 @@ export class HandoffClient {
   private closed=false;
   private intent=0;
   private lastRevision=-1;
+  private notified=0;
   private lastWrite=0;
   private active=false;
   constructor(private library:string, private client:string, private order:()=>PlayOrder,
@@ -42,6 +43,14 @@ export class HandoffClient {
     if(this.running||this.closed)return;
     this.next??=this.active&&this.current?.playing?'update':'poll';
     return this.flush();
+  }
+  // A change notification contains no playback payload. Read the authoritative
+  // point on the normal channel without publishing an out-of-date playhead.
+  remoteChanged(revision:number){
+    if(this.closed||revision<=this.lastRevision)return;
+    if(this.running){this.notified=Math.max(this.notified,revision);return}
+    this.next??='poll';
+    void this.flush();
   }
   clear(){
     if(!this.active)return;
@@ -74,6 +83,8 @@ export class HandoffClient {
       // so reconnecting cannot take the player back from another device.
     } finally {
       this.running=false;
+      if(this.notified>this.lastRevision&&this.notified>0)this.next??='poll';
+      this.notified=0;
       if(this.next&&!this.closed)void this.flush();
     }
   }

@@ -660,7 +660,7 @@ export class Store {
       exported: new Date(this.now() * 1000).toISOString().replace(/\.\d+Z$/, 'Z'),
       seeds: this.seeds(),
       settings: this.get('settings', {}),
-      user_data: Object.fromEntries([...this.kv].filter(([key]) => !['last_pool', 'last_result', 'settings', 'hub_cursor_v1'].includes(key)).map(([key, value]) => [key, structuredClone(value)])),
+      user_data: Object.fromEntries([...this.kv].filter(([key]) => !['last_pool', 'last_result', 'settings', 'hub_cursor_v1', 'hub_queue_clear', 'hub_queue_empty'].includes(key)).map(([key, value]) => [key, structuredClone(value)])),
       feedback: this.feedback(),
     };
   }

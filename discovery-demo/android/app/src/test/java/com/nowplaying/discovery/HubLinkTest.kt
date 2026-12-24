@@ -15,6 +15,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubLinkTest {
+  @Test fun queueResetAcknowledgementsCannotMoveBackwardsOrCrossPairings() {
+    val session=HubLink.Session("l1","test-phone","s1",false)
+    HubLink.acknowledgeReset(session.library,session.client,42)
+    HubLink.acknowledgeReset(session.library,session.client,41)
+    assertEquals(42L,HubLink.knownReset(session))
+    assertEquals(42L,HubLink.knownReset(session.copy(id="s2",preload=true)))
+    assertEquals(0L,HubLink.knownReset(session.copy(client="other")))
+    assertEquals(0L,HubLink.knownReset(session.copy(library="other")))
+  }
   @Test fun onlyPlaybackMaySkipTheLocalTransferEvenAfterPromotionToForeground() {
     assertTrue(Downloads.mayStreamInstead(true, "original", false, false))
     assertFalse(Downloads.mayStreamInstead(false, "original", false, false))

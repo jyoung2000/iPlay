@@ -34,6 +34,19 @@ describe('service playback sync',()=>{
     expect(hubSource('k')).toBeNull();
     expect(request).not.toHaveBeenCalledWith('queue-work',expect.anything());
   });
+  it('pulls an explicit clear immediately in the background even during unrelated conflicts',async()=>{
+    sync.mockResolvedValueOnce({changed:true,queueCleared:true,conflicts:['playlist:test']} as never);
+    service.observe({pageLive:false,queueResetRev:13});
+    await vi.waitFor(()=>expect(refresh).toHaveBeenCalledWith(true,[]));
+    expect(sync).toHaveBeenCalledOnce();
+  });
+  it('updates the car on a shuffle-only change, even with no new queue rows',async()=>{
+    await service.tick();
+    sync.mockResolvedValueOnce({changed:false,conflicts:[]});
+    storage.set('jplay.queue-order.fixture',JSON.stringify({version:7,keys:['b','a']}));
+    service.observe({pageLive:false,queueOrderVersion:7});
+    await vi.waitFor(()=>expect(refresh).toHaveBeenLastCalledWith(false,['b','a']));
+  });
   it('keeps the car session id and refreshes the native queue without a phone page',async()=>{
     service.observe({pageLive:false,handoff:{session:'cross-device'}});
     await Promise.all([service.tick(),service.tick()]);

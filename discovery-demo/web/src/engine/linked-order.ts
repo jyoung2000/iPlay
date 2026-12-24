@@ -41,10 +41,10 @@ function save(library:string, value:Snapshot) {
   window.dispatchEvent(new Event(signal));
 }
 
-export function editOrder(library:string, keys:string[]) {
+export function editOrder(library:string, keys:string[],notify=true) {
   if (!library || !valid(keys)) return;
   save(library, {version:readOrder(library).version, keys, pending:true});
-  window.dispatchEvent(new Event('jplay-settings-saved'));
+  if(notify)window.dispatchEvent(new Event('jplay-queue-edited'));
 }
 
 export function beginOrderSync(library:string) {

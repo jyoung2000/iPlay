@@ -167,6 +167,36 @@ class NativeStateCodecTest {
     assertEquals(10, page.getInt("mix"))
   }
 
+  @Test fun queuedPlayerWriteCannotRestorePlaybackAfterAnExplicitClear() {
+    val io=MapIo()
+    NativeLibraryState.initForTest(io)
+    val entries=listOf("a" to NativeStateCodec.songOf(song("a"),allowed)!!)
+    val control=PlayQueue.Control(0, PlayQueue.Repeat.OFF, false, listOf("a"), emptyList(), listOf("a"),listOf("a"))
+    val queued=NativeStateCodec.NativeQueue(entries,control,31_500,wasPlaying=true)
+    NativeLibraryState.recordLibrary(JSONObject().put("songs",JSONArray().put(song("a")))
+      .put("playlists",JSONArray().put(JSONObject().put("id","p1").put("songs",JSONArray().put(song("a"))))))
+    NativeLibraryState.recordNativeState(NativeStateCodec.nativeJson(queued))
+    val release=java.util.concurrent.CountDownLatch(1)
+    NativeLibraryState.writer.execute { release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+    try {
+      NativeLibraryState.saveQueue(queued)
+      NativeLibraryState.recordLibrary(JSONObject().put("songs",JSONArray()))
+      NativeLibraryState.clearPlayback()
+      assertEquals(-1,NativeLibraryState.nativeState()!!.getInt("index"))
+    } finally { release.countDown() }
+    NativeLibraryState.writer.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
+    val cold=NativeStateCodec.Store(io)
+    val restored=NativeStateCodec.nativeOf(cold.nativeState()!!,allowed)!!
+    assertTrue(restored.entries.isEmpty())
+    assertFalse(restored.wasPlaying)
+    assertEquals(0L,restored.positionMs)
+    assertEquals(0,cold.library()!!.getJSONArray("songs").length())
+    assertEquals(1,cold.library()!!.getJSONArray("playlists").length())
+    NativeLibraryState.saveQueue(queued.copy(positionMs=77L))
+    NativeLibraryState.writer.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
+    assertEquals(77L,NativeLibraryState.nativeState()!!.getLong("positionMs"))
+  }
+
   @Test fun nativeQueueRoundTripsWithItsShuffleRoundAndDropsDisallowedLinks() {
     val entries = listOf(
       "a" to NativeStateCodec.songOf(song("a").put("ready", true).put("source", "https://allowed.example/a"), allowed)!!,

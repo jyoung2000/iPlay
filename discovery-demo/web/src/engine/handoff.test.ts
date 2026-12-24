@@ -3,6 +3,22 @@ import { HandoffClient, type HandoffReply } from './handoff';
 
 const order=()=>({session:'library_session',shuffle:true,repeat:'off' as const,order:['a','b'],heard:['x']});
 const playing={key:'a',positionMs:42000,durationMs:160000,playing:true};
+it('fetches a new remote song immediately even when the previous poll is still in flight',async()=>{
+  const receive=vi.fn();
+  let finish!:(r:HandoffReply)=>void;
+  const send=vi.fn().mockImplementationOnce(()=>new Promise<HandoffReply>(r=>{finish=r}))
+    .mockResolvedValueOnce(reply(3,false));
+  const client=new HandoffClient('library','client123',order,send,receive);
+  const pending=client.poll();
+  client.remoteChanged(2);client.remoteChanged(3);
+  finish(reply(1,false));
+  await pending;
+  await Promise.resolve();
+  client.remoteChanged(3);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]![0]).toMatchObject({action:'poll',since:1});
+  expect(receive).toHaveBeenCalledWith(expect.objectContaining({key:'a'}),false);
+});
 const reply=(rev:number,own:boolean):HandoffReply=>({ok:true,own,accepted:own,revision:rev,serverTime:4400,
   point:{...order(),...playing,updatedAt:1400}});
 it('restores the account clock and yields on takeover without reclaiming from the next pause',async()=>{

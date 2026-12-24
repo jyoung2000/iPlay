@@ -950,10 +950,11 @@ export function App() {
    * find and load 100 more songs for the user based on their current 3 slider settings, listening algorithm, and
    * listening mood". Only once the old queue is really gone, a new one is asked for and followed like any run.
    */
-  const clearList = (idle = false) => {
+  const clearList = (idle = false, car = false) => {
     if (blockReplacement()) return Promise.resolve(false);
     const generation = stopGeneration.current;
-    return api.clearQueue(idle).then(
+    const hold=!!linkedLibrary && !idle && !car;
+    return (hold ? api.clearQueue(false,linkedLibrary) : api.clearQueue(idle)).then(
       (cleared) => {
         if(!idle){
           if(engineAvailable())engineSend({op:'clear-playback'});
@@ -970,6 +971,11 @@ export function App() {
         setRunErr(null);
         setFocusKey(null);
         setHidden(new Set());
+        if(hold){
+          clearLinkedPlayer();
+          flash('Queue cleared. Choose a song or find new music to start again.');
+          return true;
+        }
         flash('Now playing queue cleared. Finding 100 new songs from your sliders, your listening and your mood\u2026');
         void (async () => {
           try {
@@ -1870,6 +1876,17 @@ export function App() {
     shownRef.current.clear();
     logEvent('queue', 'cleared');
   };
+  const clearLinkedPlayer=()=>{
+    restoreRef.current=null;
+    setNativeHandoff(null);
+    if (playingContext!==null || radioStation) return;
+    startTokenRef.current++;
+    clearResume();
+    setPlaying(null);
+    setSongPlaying(false);
+    setUnavailableSelection(null);
+    setRemoteLive(false);
+  };
 
   // Android owns this timer in PlaybackService so the car can run it with the page asleep.
   useEffect(() => {
@@ -2299,6 +2316,11 @@ export function App() {
   useEffect(() => {
     engineSync.current = (st) => {
       logNativePlayback(st);
+      if(linkedLibrary && (st.queueResetRev||st.queueRev||st.queueOrderVersion)){
+        window.dispatchEvent(new CustomEvent('jplay-queue-revision',{detail:{
+          library:linkedLibrary,revision:Math.max(st.queueResetRev??0,st.queueRev??0),orderVersion:st.queueOrderVersion
+        }}));
+      }
       // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's
       // Next it did not answer in time). A 0-second skip is no listen, so the page never learned those songs played and
       // its shuffle chose them again once it woke. Every song the engine has had counts as played this round here too.
@@ -2371,7 +2393,7 @@ export function App() {
       },
       panelActions: { save: patchSettings, mood: patchMood, resolvePick: resolveCarPick, preparePick: prioritisePress, clear: async (idle) => {
         if (idle && (!autoClear || queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
-        if (!await clearList(idle)) throw new Error('Queue busy');
+        if (!await clearList(idle,true)) throw new Error('Queue busy');
         if (idle) resetListening();
       } },
       carSettings: (change) => {
@@ -2548,7 +2570,25 @@ export function App() {
     return !!snapshot && !snapshot.paused && !error;
   });
   const currentTrack = radioStation ? radioTrack : playing?.track;
-  useHubSync(async () => {
+  useHubSync(async (queueCleared) => {
+    if(queueCleared){
+      if(finding())cancel();
+      queueAddTailRef.current=null;
+      pendingPick.current=null;
+      consumedPicks.current.clear();
+      setFocusKey(null);
+      setHidden(new Set());
+      setRunErr(null);
+      setResult(null);
+      setSeeds([]);
+      setQueueList(null);
+      setCanRestore(false);
+      if(playingContext===null&&!radioStation){
+        if(engineAvailable())engineSend({op:'clear-playback'});
+        window.dispatchEvent(new Event('jplay-clear-playback'));
+      }
+      clearLinkedPlayer();
+    }
     // Start queue preparation immediately. Loading a large saved library and
     // recalculating taste must not delay the first playable synced song.
     const [seed, next] = await Promise.all([api.seeds(), api.last().catch(() => null)]);
@@ -2590,7 +2630,7 @@ export function App() {
   const {incoming}=useHandoff(linkedLibrary,{
     shuffle,repeat,order:activeItems.slice(0,500).map(x=>x.track.key),
     heard:[...heardRef.current].slice(-500),...(playingContext?{list:playingContext}:{})
-  },!!radioStation || !!result?.sample);
+  },!!radioStation || !!result?.sample,songPlaying&&!playing?.restored?playing?.track.key:undefined);
   const appliedHandoff=useRef('');
   useEffect(()=>{
     if(!linkedLibrary || !incoming?.playing){setRemoteLive(false);return}

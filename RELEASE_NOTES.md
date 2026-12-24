@@ -1,3 +1,10 @@
+# jPlay 0.20.145 for Android, Windows and Docker
+
+- Linked Android and Docker clients now send play, add, clear and shuffle changes immediately when automatic sync is on. The regular one-minute sync still catches missed updates.
+- Clearing the linked queue stops playback and clears its resume position. Reconnecting a device with an older copy no longer brings the cleared songs back. Saved playlists and history stay intact.
+- Safari can start playback as soon as the first audio segments are available. Guest sessions can retry playback after a failed start.
+- In Docker, open **Admin → User logs → Apple checks** to review silent playback checks from guests and accounts. The log shows time in the background, playback progress, track transitions and media errors.
+
 # jPlay 0.20.144 for Android, Windows and Docker
 
 - Android, Android Auto and Windows now open the app files for the installed version. They bypass old page caches and retry failed startup files once.

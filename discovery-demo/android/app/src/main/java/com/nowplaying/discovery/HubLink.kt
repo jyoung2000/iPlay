@@ -61,6 +61,20 @@ internal class HubTransfers {
 /** The account credential stays in Android private storage. Only the separate, revocable
  * browser code is ever returned to the settings view. */
 internal object HubLink {
+  // A playhead poll can see a queue reset before the library catches up.
+  // Keep the watermark local to this pairing, never to a shared account ID.
+  private data class Reset(val library:String,val client:String,val revision:Long)
+  @Volatile private var reset:Reset?=null
+  internal fun knownReset(link:Session):Long =
+    reset?.takeIf { it.library==link.library && it.client==link.client }?.revision ?: 0L
+  internal fun acknowledgeReset(library:String,client:String,revision:Long) {
+    if (library.isBlank() || client.isBlank() || revision<=0) return
+    synchronized(sourceLock) {
+      val prior=reset
+      if (prior==null || prior.library!=library || prior.client!=client || prior.revision<revision)
+        reset=Reset(library,client,revision)
+    }
+  }
   @Volatile var transfers = HubTransfers()
     private set
   private val sources = HubSources()
@@ -128,7 +142,7 @@ internal object HubLink {
     if (action=="preload") check(link["preload"]==true)
     val c=connect(link["url"] as String,"/hub/$action",link["secret"] as String)
     c.connectTimeout=1800
-    c.readTimeout=4000
+    c.readTimeout=if (action=="playhead" && payload.has("watchQueue")) 15000 else 4000
     val reply=post(c,payload)
     check(p.getString("secret",null)==link["secret"] && p.getBoolean("automatic",true))
     return reply
@@ -273,6 +287,9 @@ internal object HubLink {
         val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data)
         synchronized(sourceLock) {
           check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
+          if ((reply.optJSONArray("conflicts")?.length() ?: 0) == 0) {
+            acknowledgeReset(link["library"] as String,link["client"] as? String ?: "",reply.optLong("queueResetRev"))
+          }
           if (p.getBoolean("preload",false) && p.getBoolean("automatic",true)) {
             unavailableUntil = 0L
             if (reply.has("cachedSources")) {

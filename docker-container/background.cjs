@@ -127,6 +127,10 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
     cacheLimit:()=>limits.limitGb,compression:()=>limits.compression||'balanced',
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
     client:engine.client,control:engine.control,permitted:engine.permitted,
+    reset(user){
+      engine.reset(user);
+      if(!user)configureCache(limits,[],[],[]);
+    },
     close(){closed=true;clearTimeout(queued);clearInterval(timer);off();engine.stop()}};
 }
 module.exports={background,source};

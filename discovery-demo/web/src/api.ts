@@ -709,6 +709,11 @@ import { takeSyncDiagnostics } from './engine/hub-diagnostics';
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     const value = await requestApi<T>(path, init);
+    if (typeof window !== 'undefined' && init.method==='POST' &&
+        /^\/api\/queue\/(clear|add|playlist|restore)$/.test(path)) {
+      // Signal after the durable edit even if discovery suppresses UI-driven sync.
+      window.dispatchEvent(new Event('jplay-queue-edited'));
+    }
     if (typeof window !== 'undefined' && window.AirwaveNative?.account && init.method &&
         /^\/api\/(feedback|playlists|mood\/manual|fav-artists|settings|saved|seeds|import)(\/|$)/.test(path)) {
       window.dispatchEvent(new Event('jplay-settings-saved'));
@@ -933,7 +938,7 @@ export const api = {
   status: () => call<Status>('/api/status'),
   reset: (clearCache: boolean) => call<{ ok: boolean }>('/api/reset', { method: 'POST', body: json({ clear_cache: clearCache }) }),
   resetTaste: () => call<{ ok: boolean }>('/api/reset/taste', { method: 'POST', body: json({}) }),
-  clearQueue: (idle = false) => call<{ ok: boolean; refill?: { job: string | null; reason?: string } }>('/api/queue/clear', { method: 'POST', body: json({ refill: true, ...(idle ? { idle: true } : {}) }) }),
+  clearQueue: (idle = false, library = '') => call<{ ok: boolean; refill?: { job: string | null; reason?: string } }>('/api/queue/clear', { method: 'POST', body: json({ ...(library ? { hold:true, library } : { refill:true }), ...(idle ? { idle: true } : {}) }) }),
   /** QUEUE-ADD-001: put a row in the now playing queue after `after` (the song playing), or at the top. */
   queueAdd: (item: RecItem, after: string | null, placement?: 'append') => call<RecResult>('/api/queue/add', { method: 'POST', body: json({ item, after, placement }) }),
   modelInstall: () => call<{ installed: boolean; downloaded: number }>('/api/model/install', { method: 'POST', body: '{}' }),

@@ -432,6 +432,7 @@ export class LocalApi {
   private handoffWrite: Promise<unknown> = Promise.resolve();
 
   private beginDiscovery(job: Job, handoff = false): void {
+    if(this.store.peek('hub_queue_empty'))this.store.drop('hub_queue_empty');
     if (this.stopped) this.onAutomaticQueuePause?.(false);
     this.stopped = false;
     this.jobs.set(job.id, job);
@@ -625,7 +626,16 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/hub/sync') {
         const { syncHub } = await import('./hub-sync');
         await this.settingsWrite;
-        const status = await syncHub(this.store, body?.resolve, this.finding, body?.diagnostics);
+        const status = await syncHub(this.store, body?.resolve, this.finding, body?.diagnostics,()=>{
+          // A clear on the linked device invalidates every in-flight result
+          // belonging to the previous queue, including a deferred car refill.
+          if(this.currentJob&&this.finding)this.cancelJob(this.currentJob);
+          this.currentJob=null;
+          this.store.drop('pending_discovery_jobs');
+          this.store.drop('pending_discovery_resumed');
+          this.lastCleared.clear();
+          this.clearedForRefill.clear();
+        });
         if (status.changed) {
           setPreferExplicit(this.settings().prefer_explicit === true);
           this.moodManualNow = undefined;
@@ -633,6 +643,10 @@ export class LocalApi {
           this.lastMemo = this.listsMemo = null;
           this.pool = null;
           this.store.drop('last_pool');
+          if(status.queueCleared){
+            const rows=this.store.peek<{items?:{track:QueueTrack}[]}>('last_result')?.items??[];
+            this.onQueueCommit?.(rows.map(row=>row.track));
+          }
         }
         return ok(status);
       }
@@ -752,7 +766,7 @@ export class LocalApi {
           if (typeof window !== 'undefined' && window.AirwaveNative?.sessionDue?.() === false)
             return fail(409, 'Listening resumed.');
         }
-        const cleared = await this.clearQueue();
+        const cleared = await this.clearQueue(body?.['hold']===true,typeof body?.library==='string'?body.library:undefined);
         // The Android activity can disappear before it receives the clear acknowledgement.
         // The service must own both halves of a refresh, even if its caller disconnects.
         if (cleared.status !== 200 || !this.onDiscoveryChange || body?.['refill'] !== true) return cleared;
@@ -2132,7 +2146,11 @@ export class LocalApi {
 
   private recommend(body: Dict = {}, handoff = true): LocalResponse {
     if (this.finding) return ok({ job: null, active_job: this.currentJob, reason: 'Discovery is already running.' });
-    if (this.stopped && ['open', 'listening', 'queue'].includes(String(body['trigger']))) {
+    const held=this.store.peek('hub_queue_empty');
+    const cleared=held && (held===this.store.peek<{library:string}>('hub_cursor_v1')?.library ||
+      held===this.store.peek<{library:string}>('hub_queue_clear')?.library) &&
+      !this.store.peek('last_result') && !this.store.seeds().length;
+    if ((this.stopped || cleared) && ['open', 'listening', 'queue'].includes(String(body['trigger']))) {
       return ok({ job: null, skip: 'stopped', reason: 'Press Find new music to resume discovery.' });
     }
     let seeds = this.store.seeds() as Dict[];
@@ -5171,7 +5189,7 @@ export class LocalApi {
   }
 
   /** Empty the song list: starting songs and the remembered queue. Taste, history and settings stay. */
-  private async clearQueue(): Promise<LocalResponse> {
+  private async clearQueue(hold=false,linked?:string): Promise<LocalResponse> {
     if (this.finding) return fail(409, 'Press Stop before replacing the queue.');
     // QUEUE-CLEAR-REFILL-001: what was on the list, so the refill that follows finds new songs rather than these.
     const was = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track?: Dict }[];
@@ -5183,6 +5201,13 @@ export class LocalApi {
     // A cleared queue is no longer a saved list's, and there is nothing to go back to.
     this.store.drop(QUEUE_PLAYLIST_KEY);
     this.store.drop(QUEUE_SAVED_KEY);
+    const library=linked||this.store.peek<{library:string}>('hub_cursor_v1')?.library;
+    if(library){
+      await this.store.put('hub_queue_clear',{library});
+      if(hold)await this.store.put('hub_queue_empty',library);
+      else this.store.drop('hub_queue_empty');
+      await this.store.flush();
+    }
     return ok({ ok: true });
   }
 

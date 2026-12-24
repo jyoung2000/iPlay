@@ -1,5 +1,6 @@
 'use strict';
 const {hash}=require('./state.cjs');
+const queueWatch=require('./queue-watch.cjs');
 
 const slot='listening_handoff_v1';
 function identify(state,key){
@@ -43,7 +44,14 @@ function playhead(state,secret,input,now=Date.now()){
     !/^[\w-]{8,96}$/.test(input.client)||!['claim','update','poll','clear'].includes(input.action))return;
   const {db}=state;
   const player=hash(secret+'\n'+input.client);
-  const raw=db.prepare('SELECT value FROM meta WHERE id=?').get(slot)?.value;
+  // Reuse the normal lightweight playback heartbeat to wake a linked app
+  // promptly when another device cleared its queue.
+  const {raw,reset,queueRev,version}=db.prepare(`SELECT (SELECT value FROM meta WHERE id=?) raw,
+    (SELECT value FROM meta WHERE id='queueResetRev') reset,
+    (SELECT rev FROM records WHERE id='queue') queueRev,
+    COALESCE((SELECT value FROM meta WHERE id='queueOrderVersion'),
+      (SELECT json_extract(value,'$.version') FROM meta WHERE id='queue_order_v1')) version`).get(slot);
+  const queue={queueRev:queueRev||0,queueOrderVersion:Number(version||0),...(reset?{queueResetRev:Number(reset)}:{})};
   let last=raw?JSON.parse(raw):{};
   let revision=last.revision||0;
   // Linked account points survive queue rollover. An explicit clear retires them.
@@ -59,14 +67,15 @@ function playhead(state,secret,input,now=Date.now()){
     own=input.action!=='clear';
     last={...next,owner:own?player:null,revision:++revision};
     db.prepare('INSERT OR REPLACE INTO meta(id,value) VALUES(?,?)').run(slot,JSON.stringify(last));
+    queueWatch.changed(state.library);
   }
   // A player already knows the point it just wrote. Idle followers need no
   // copy of the order or metadata until the library revision advances.
-  if(input.compact===true && (own && input.action!=='poll' ||
+  if(input.compact===true && (input.watchQueue || own && input.action!=='poll' ||
     input.action==='poll' && input.since===revision))
-    return {ok:true,own,accepted,revision,serverTime:now,point:null};
+    return {ok:true,own,accepted,revision,serverTime:now,point:null,...queue};
   const {owner:_,revision:_rev,...safe}=last;
   if(safe.playing&&now-safe.updatedAt>25000)safe.playing=false;
-  return {ok:true,own,accepted,revision,serverTime:now,point:safe.key?safe:null};
+  return {ok:true,own,accepted,revision,serverTime:now,point:safe.key?safe:null,...queue};
 }
 module.exports={playhead};

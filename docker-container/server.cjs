@@ -4,6 +4,7 @@ const {Transform}=require('node:stream');
 const {pipeline}=require('node:stream/promises');
 const {randomUUID,createHash}=require('node:crypto');
 const {State,hash}=require('./state.cjs');
+const queueWatch=require('./queue-watch.cjs');
 const {canSaveLibrary}=require('./library-saving.cjs');
 const {savedPair}=require('./saved-audio.cjs');
 const {queueSources}=require('./queue-sources.cjs');
@@ -369,7 +370,7 @@ const server=http.createServer(async(req,res)=>{
       if(file==='queue.m3u8')await appleSessions.register('test',id,['1','2','3'],silent);
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.144',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.145',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -666,12 +667,23 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/playhead'&&req.method==='POST'){
       if(!user&&device!=='android'&&device!=='web')fail(403);
-      throttle('playhead:'+hash(secret),90);
       const input=await body(req,160*1024);
+      const watch=input.watchQueue;
+      throttle((watch?'watch:':'playhead:')+hash(secret),90);
       if(state.device(secret)!==device)fail(401);
+      if(watch!==undefined&&(!watch||input.action!=='poll'||input.compact!==true||
+         ![watch.rev,watch.order,watch.playback].every(v=>Number.isSafeInteger(v)&&v>=0)))fail();
       const exchange=s=>require('./playhead.cjs').playhead(s,secret,input);
-      const result=user?accounts.library(user,exchange):exchange(state);
+      const snapshot=()=>user?accounts.library(user,exchange):exchange(state);
+      let result=snapshot();
       if(!result)fail(400);
+      if(watch&&result.queueRev<=watch.rev&&result.queueOrderVersion===watch.order&&result.revision===watch.playback){
+        await queueWatch.watch(input.library,hash(secret+'\n'+input.client),res);
+        if(res.destroyed)return;
+        if(state.device(secret)!==device||(user&&accounts.profile(secret)?.id!==user.id))fail(401);
+        result=snapshot();
+        if(!result)fail(400);
+      }
       return json(res,result);
     }
     if(route==='/hub/presence'&&req.method==='POST'){
@@ -902,7 +914,7 @@ const server=http.createServer(async(req,res)=>{
     const controlsQueue=native || (user && p.queueWork && ('automatic' in Object(p.queueWork) || 'preload' in Object(p.queueWork)));
     if(route==='/hub/sync'&&controlsQueue&&p.queueWork&&
        (typeof p.queueWork.automatic!=='boolean'||typeof p.queueWork.preload!=='boolean'))fail();
-    function queueActivity(){
+    function queueActivity(snapshot){
       // Native clients piggyback fresh diagnostics on a successful library
       // sync. Invalid, expired or throttled batches must never fail the sync.
       if(Array.isArray(p.diagnostics)&&(native||
@@ -912,16 +924,18 @@ const server=http.createServer(async(req,res)=>{
           userLog.receive(scope,native?'android':'windows',p.diagnostics);
         }catch{}
       }
+      if(snapshot.queueCleared && !snapshot.conflicts.includes('queue') &&
+        (p.queueCleared===true || (p.changes?.queue===null && snapshot.records.queue===null)))background.reset(user);
       if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
       if(p.queueWork?.discovering===true)background.client(user);
-      if(p.changes?.queue||p.events?.length)background.schedule();
+      if(Object.hasOwn(p.changes,'queue')||p.events?.length)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,
       ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
-      queueActivity();
+      queueActivity(snapshot);
       if(device==='phone' && typeof p.profileIcon==='string'){
         const avatar=user.avatar||null;
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
@@ -944,7 +958,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/sync'){
       const snapshot=state.sync(p);
-      queueActivity();
+      queueActivity(snapshot);
       const matched=p.wantSources&&!snapshot.conflicts.length?[
         ...(dl.savedSources?.()||[]),
         ...(native?youtube.matches('shared',state,()=>dl):[])

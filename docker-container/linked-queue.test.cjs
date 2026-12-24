@@ -390,6 +390,63 @@ test('playhead order, skips, taste, artists and mood drive append-only discovery
   assert.equal(jobs.length,2);
 });
 
+test('a linked edit and shuffle survive concurrent background additions without restoring removed rows',async t=>{
+  const {state,open,jobs,opts}=setup(t);
+  const link=state.pair(state.code(),'android','test',token());
+  const initial=write(state,{queue:from([song(1),song(2)])});
+  const engine=open();
+  engine.control(null,hash(link.secret),enabled);
+  await engine.tick();
+  jobs[0].items=[song(3)];
+  await engine.tick();
+  opts.now+=70000;await engine.tick();
+  jobs[1].items=[song(4),song(5)];
+  await engine.tick();
+  const edit=state.sync({library:state.library,since:initial.rev,events:[],queueCleared:false,
+    queueOrder:{version:0,keys:['test-2','test-6']},changes:{queue:from([song(6),song(2),song(5)])}});
+  assert.deepEqual(edit.conflicts,[]);
+  assert.deepEqual(edit.records.queue.result.items,[song(6),song(2),song(5),song(3),song(4)]);
+  assert.deepEqual(edit.queueOrder,{version:1,keys:['test-2','test-6']});
+  assert.deepEqual(readQueue(state),edit.records.queue);
+  const older=state.sync({library:state.library,since:initial.rev,events:[],queueCleared:false,
+    changes:{queue:from([song(1),song(2)])}});
+  assert.deepEqual(older.conflicts,['queue'],'a conflicting manual edit still needs resolution');
+});
+
+test('a reset stops the old discovery job and ignores an in-flight worker response only in that library',async t=>{
+  const {phone,open,jobs}=setup(t),a=phone(),b=phone(),service=open();
+  for(const link of [a,b]){
+    link.library(s=>write(s,{queue:from([song(1)])}));
+    service.control(link.user,link.id,enabled);
+  }
+  const cancelled=[];
+  let held;
+  for(const link of [a,b]){
+    const handle=link.dl.handle;
+    link.dl.handle=p=>{
+      if(p.op==='cancel')cancelled.push(p.id);
+      if(!held&&p.op==='start'){
+        return new Promise(resolve=>{held={link,resolve}});
+      }
+      return handle(p);
+    };
+  }
+  const active=service.tick();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(jobs.length,1);
+  held.link.library(s=>s.sync({library:s.library,since:0,events:[],changes:{queue:null},queueCleared:true}));
+  service.reset(held.link.user);
+  assert.equal(jobs[0].ended,'stop');
+  held.resolve({job:{id:'old'}});
+  await active;
+  assert.deepEqual(cancelled,['old']);
+  assert.equal(jobs.length,2);
+  jobs[1].items=[song(3)];
+  await service.tick();
+  assert.equal(held.link.library(readQueue),null);
+  assert.deepEqual((held.link===a?b:a).library(readQueue),from([song(1),song(3)]));
+});
+
 test('a foreground search takes precedence while resolved URLs persist only in the correct library',async t=>{
   const {phone,open,jobs,resolvers,opts}=setup(t);
   const a=phone(),b=phone(),engine=open();

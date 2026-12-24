@@ -56,14 +56,29 @@ object NativeLibraryState {
     ))
   }
 
-  fun saveQueue(snapshot: NativeStateCodec.NativeQueue) {
-    writer.execute { recordNativeState(NativeStateCodec.nativeJson(snapshot)) }
+  private var queueGeneration=0L
+  @Synchronized fun saveQueue(snapshot: NativeStateCodec.NativeQueue) {
+    val generation=queueGeneration
+    writer.execute {
+      val state=NativeStateCodec.nativeJson(snapshot)
+      synchronized(this) { if (generation==queueGeneration) recordNativeState(state) }
+    }
   }
 
-  fun savePosition(id: String, ms: Long, at: Long) {
+  /** Invalidate queued writes before a cold Media3 restore can see a cleared queue. */
+  @Synchronized internal fun clearPlayback() {
+    queueGeneration++
+    positionPrefs?.edit()?.remove("last")?.apply()
+    recordNativeState(JSONObject().put("queue",JSONArray()).put("index",-1).put("positionMs",0))
+  }
+
+  @Synchronized fun savePosition(id: String, ms: Long, at: Long) {
+    val generation=queueGeneration
     writer.execute {
       val json = JSONObject().put("id", id).put("positionMs", ms).put("savedAt", at)
-      positionPrefs?.edit()?.putString("last", json.toString())?.apply()
+      synchronized(this) {
+        if (generation==queueGeneration) positionPrefs?.edit()?.putString("last", json.toString())?.apply()
+      }
     }
   }
 

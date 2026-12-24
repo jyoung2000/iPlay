@@ -27,6 +27,42 @@ test('an idle shuffle syncs in full, survives restart and ignores stale devices'
   assert.throws(()=>sync({version:1,keys:['a','a']}),/Invalid queue order/);
   assert.deepEqual(sync({version:1,keys:[]}),{version:2,keys:[]});
 });
+
+test('a queue reset retires only that library’s queue and survives stale discovery, restart and later replacement',t=>{
+  const db=fixture(t), other=fixture(t);
+  const send=(since,changes={},opts={},source=db)=>source.state.sync({
+    library:source.state.library,since,changes,events:[],queueCleared:false,...opts
+  });
+  const queue={seeds:[],result:{items:[{track:{key:'start'}}]}};
+  const preferences={queue_auto_clear:false};
+  const playlist={name:'Keep'};
+  const initial=send(0,{queue,preferences,'playlist:a':playlist},{queueOrder:{version:0,keys:['start']}});
+  const fill=send(initial.rev,{queue:{...queue,result:{items:[...queue.result.items,{track:{key:'added'}}]}}});
+  assert.throws(()=>send(initial.rev,{}, {queueCleared:true,events:[null]}));
+  assert.equal(send(initial.rev).queueResetRev,undefined);
+  const cleared=send(initial.rev,{}, {queueCleared:true,queueOrder:{version:1,keys:['start']}});
+  assert.equal(cleared.rev,fill.rev+1);
+  assert.equal(cleared.queueResetRev,cleared.rev);
+  assert.deepEqual(cleared.records,{queue:null});
+  assert.deepEqual(cleared.conflicts,[]);
+  assert.deepEqual(cleared.queueOrder,{version:2,keys:[]});
+  db.restart();
+  const stale=send(initial.rev,{queue,mood_manual:['test']},{queueOrder:{version:1,keys:['start']}});
+  assert.deepEqual(stale.conflicts,[]);
+  assert.equal(stale.records.queue,null);
+  assert.equal(stale.queueCleared,true);
+  assert.equal(stale.queueResetRev,cleared.rev);
+  assert.deepEqual(stale.queueOrder,{version:2,keys:[]});
+  const replacement={seeds:[],result:{items:[{track:{key:'new'}}]}};
+  const next=send(stale.rev,{queue:replacement});
+  assert.equal(next.queueCleared,undefined);
+  const rejoin=send(0,{queue});
+  assert.equal(rejoin.queueCleared,true);
+  assert.equal(rejoin.rev,next.rev);
+  assert.deepEqual(rejoin.records,{queue:replacement,preferences,'playlist:a':playlist,mood_manual:['test']});
+  assert.equal(send(0,{queue},{},other).queueResetRev,undefined);
+  assert.throws(()=>send(next.rev,{queue:null},{queueCleared:'true'}));
+});
 test('older apps can edit discovery sliders without erasing v2 audio and queue settings',t=>{
   const {state}=fixture(t);
   const write=(since,preferences,preferencesVersion)=>state.sync({library:state.library,since,events:[],changes:{preferences},preferencesVersion});

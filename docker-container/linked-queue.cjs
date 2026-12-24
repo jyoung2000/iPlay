@@ -30,14 +30,16 @@ function queuePlan(db,now){
   // A queue replacement starts a new listening order. Old feedback still
   // informs discovery but must not prevent an intentional replay.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
-  const baseline=row&&row.rev===last?.rev?last.baseline:row?.rev;
+  const continuous=row&&row.rev===last?.rev;
+  const baseline=continuous?last.baseline:row?.rev;
+  const appends=continuous?array(last.appends):[];
   if(row)for(const event of db.prepare("SELECT body FROM events WHERE rev>? AND body!='null' ORDER BY rev DESC LIMIT 1000").all(baseline)){
     const e=JSON.parse(event.body);
     if(e.kind==='skip'||e.kind==='complete')heard.add(e.key);
   }
   const order=new Set([first,current,...(shared?ordered:recent?array(head.order):[]),...tracks.keys()]);
   const ahead=[...order].filter(k=>tracks.has(k)&&(k===first||k===current||!heard.has(k))).map(k=>tracks.get(k));
-  return {queue,items,tracks,ahead,current,heard,baseline,rev:row?.rev,settings:record(db,'preferences')||{}};
+  return {queue,items,tracks,ahead,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
 // Each authenticated device grants queue work for its own session. The
@@ -92,6 +94,14 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       for(const job of r.jobs.values())r.worker.handle({op:'cancel',id:job.id});
       scopes.delete(id);
     }
+  }
+  function reset(user){
+    const id=user?.id||'',scope=scopes.get(id);
+    // Never call stop(undefined) here. That would cancel other libraries.
+    if(scope)stop(scope);
+    if(id)finishFill.run(id);
+    clients.delete(id);
+    schedule();
   }
   function control(user,device,input){
     if(typeof input?.automatic!=='boolean'||typeof input?.preload!=='boolean')
@@ -208,7 +218,8 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         const next=[...original,...fresh];
         const result=s.sync({library:s.library,since:Number(read(s.db,'revision')),events:[],changes:{queue:{...queue,
           result:{...queue.result,items:next,count:next.length}}}});
-        save(s.db,'queueFillRevision',JSON.stringify({rev:result.rev,baseline:plan.baseline}));
+        const appends=[...plan.appends,[result.rev,original.length]];
+        save(s.db,'queueFillRevision',JSON.stringify({rev:result.rev,baseline:plan.baseline,appends}));
         schedule();
       }
       save(s.db,'nextSearch',now()+(fresh.length?60000:300000));
@@ -301,6 +312,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     for(const url of played)if(!candidates.has(url)&&!r.released.has(url)&&r.held(url)){
       await r.worker.handle({op:'evict',url,ifNeeded:true});
+      if(scopes.get(r.id)!==r)return;
       r.released.add(url);
     }
     const ready=[];
@@ -313,6 +325,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       return;
     }
     const health=r.id?await r.worker.handle({op:'health'}):r.worker.health?.();
+    if(scopes.get(r.id)!==r)return;
     if(health?.cache_limit_bytes>0&&health.cache_bytes-(health.cache_reclaimable_bytes||0)>=health.cache_limit_bytes)return;
     // All songs also covers earlier rows, after upcoming songs. Never evict
     // a played song just to reload another one. Reserve the per-job size cap.
@@ -336,9 +349,14 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(!automatic())break;
       try{
         const row=await r.worker.handle({op:'local',url});
+        if(scopes.get(r.id)!==r)return;
         if(row.running||row.file)continue;
         attempts++;
         const answer=await r.worker.handle({op:'start',url,cache:true,tool:'yt-dlp',background:true,format:'original'});
+        if(scopes.get(r.id)!==r){
+          if(answer.job?.id)await r.worker.handle({op:'cancel',id:answer.job.id});
+          return;
+        }
         if(answer.job?.id)r.jobs.set(url,{id:answer.job.id,key:candidates.get(url)});
       }catch(error){
         if([429,507].includes(error.code)||/too many downloads/i.test(error.message))break;
@@ -375,7 +393,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     if(firstError)throw firstError;
   }
-  return {tick,control,client,permitted,stop,searching:()=>!!search,
+  return {tick,control,client,permitted,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
 module.exports={linkedQueue,source,queuePlan};

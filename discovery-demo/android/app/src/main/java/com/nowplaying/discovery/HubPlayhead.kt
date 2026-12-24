@@ -77,6 +77,10 @@ internal class HubLease {
   private var previous: HubPoint? = null
   private var sentAt = -1L
   private var adopted = -1L
+  private var confirmed = -1L
+  private var notified = -1L
+
+  fun changed(revision: Long) { notified=maxOf(notified,revision) }
 
   fun stop() { stopped = true }
   fun followed(revision: Long) { adopted = revision }
@@ -89,6 +93,7 @@ internal class HubLease {
     val action = when {
       stopped && !active && (own || wasActive) -> "clear"
       active && !wasActive -> "claim"
+      notified > confirmed -> "poll"
       active && !own -> "poll"
       own && point != null && (wasActive != active || prior?.key != point.key ||
         (active && interval >= 8000) ||
@@ -113,6 +118,7 @@ internal class HubLease {
   fun receive(r: Request, data: JSONObject): Reply {
     check(data.optBoolean("ok"))
     val revision = data.getLong("revision")
+    confirmed = revision
     val lost = !data.optBoolean("own") && own && active
     own = data.optBoolean("own") && r.action != "clear" && (own || r.action == "claim")
     if (lost) active = false
@@ -124,5 +130,21 @@ internal class HubLease {
       it.copy(positionMs=(it.positionMs+drift).coerceAtMost(it.durationMs.takeIf { d->d>0 } ?: 86400000L))
     } else null
     return Reply(lost,point)
+  }
+}
+
+/** Never send track details on a held request. Only a normal lease exchange
+ * can apply a playback point. Each pairing starts with a new cursor. */
+internal data class QueueWatchCursor(val revision:Long=0,val order:Long=0,val playback:Long=0) {
+  fun json()=JSONObject().put("rev",revision).put("order",order).put("playback",playback)
+  companion object {
+    fun from(data:JSONObject):QueueWatchCursor? {
+      if(!data.optBoolean("ok"))return null
+      val rev=data.optLong("queueRev",-1L)
+      val order=data.optLong("queueOrderVersion",-1L)
+      val playback=data.optLong("revision",-1L)
+      if(rev<0 || order<0 || playback<0)return null
+      return QueueWatchCursor(maxOf(rev,data.optLong("queueResetRev",0L)),order,playback)
+    }
   }
 }

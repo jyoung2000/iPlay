@@ -4,7 +4,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const {randomBytes}=require('node:crypto');
 const base='http://127.0.0.1:14546';
-const name='jplay-check-144';
+const name='jplay-check-145';
 test('mobile guest discovery continues through a frozen page, queue stays scrollable, direct playback works',{skip:process.env.JPLAY_SMOKE!=='1',timeout:85000},async t=>{
   const docker=(...args)=>execFileSync('docker',args,{stdio:['ignore','pipe','pipe']});
   assert.ok(JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name))['/data']);

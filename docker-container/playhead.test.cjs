@@ -13,10 +13,10 @@ const client='player-001';
 function setup(t){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  db.exec('CREATE TABLE meta(id TEXT PRIMARY KEY,value TEXT);CREATE TABLE records(id TEXT PRIMARY KEY,body TEXT)');
+  db.exec('CREATE TABLE meta(id TEXT PRIMARY KEY,value TEXT);CREATE TABLE records(id TEXT PRIMARY KEY,body TEXT,rev INTEGER DEFAULT 0)');
   const state={db,library:token()};
   const secret=token();
-  const put=(id,body)=>db.prepare('INSERT OR REPLACE INTO records VALUES(?,?)').run(id,JSON.stringify(body));
+  const put=(id,body)=>db.prepare('INSERT OR REPLACE INTO records(id,body) VALUES(?,?)').run(id,JSON.stringify(body));
   const ask=(input,now=10000)=>playhead(state,secret,{library:state.library,client,...input},now);
   return {ask,put};
 }
@@ -102,6 +102,63 @@ test('invalid library, client, action, key and progress cannot mutate playback',
   }
   for(const input of invalid)assert.equal(ask(input),undefined);
   assert.deepEqual(ask({action:'poll'}),first);
+});
+
+test('compact watches see linked play, reorder, clear, reconnect and revocation without waiting on a database lock',async t=>{
+  const base=await fixture(t);
+  const post=async(who,route,input,status=200)=>{
+    const res=await fetch(base+'/hub/'+route,{method:'POST',headers:who,body:JSON.stringify(input),signal:AbortSignal.timeout(4500)});
+    assert.equal(res.status,status,route);
+    const json=await res.json();
+    if(res.headers.has('set-cookie')){
+      who.cookie=res.headers.get('set-cookie').split(';')[0];
+      who['X-jPlay']=json.mode||'web';
+    }
+    return json;
+  };
+  const syncKey=token(),pair=await post({'X-jPlay':'1'},'pair',{code:'new-private-library',syncKey});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+pair.secret},web={origin:base,'X-jPlay':'guest'};
+  const {library}=pair;
+  await post(web,'pair',{code:syncKey});
+  const sync=(who,since,changes={},data={})=>post(who,'sync',{library,since,changes,events:[],queueCleared:false,...data});
+  const poll={action:'poll',client,library,compact:true};
+  const watch=(who,rev=0,order=0,playback=0,status=200)=>post(who,'playhead',{...poll,watchQueue:{rev,order,playback}},status);
+  const pause=()=>new Promise(resolve=>setTimeout(resolve,60));
+  const queue={seeds:[],result:{items:[{track:{key:point.key}}]}};
+  const added=watch(web);
+  await pause();
+  const first=await sync(phone,0,{queue});
+  assert.equal((await added).queueRev,first.rev);
+  const reordered=watch(phone,first.rev);
+  await pause();
+  await sync(web,first.rev,{},{queueOrder:{version:0,keys:[point.key]}});
+  assert.equal((await reordered).queueOrderVersion,1);
+  const playing=watch(web,first.rev,1);
+  await pause();
+  const claim=await post(phone,'playhead',{action:'claim',library,client,point});
+  assert.equal((await playing).revision,claim.revision);
+  const cleared=watch(phone,first.rev,1,claim.revision);
+  await pause();
+  const reset=await sync(web,first.rev,{queue:null},{queueCleared:true});
+  const notice=await cleared;
+  assert.equal(notice.queueResetRev,reset.rev);
+  assert.equal(notice.revision,claim.revision+1);
+  assert.equal(notice.queueOrderVersion,2);
+  assert.equal(notice.point,null);
+  const stale=await post(phone,'playhead',{action:'update',library,client,point});
+  assert.equal(stale.accepted,false);
+  assert.equal(stale.point,null);
+  assert.equal((await sync(phone,first.rev,{queue})).records.queue,null);
+  const second=await sync(web,reset.rev,{queue});
+  assert.equal((await watch(phone,reset.rev,2,notice.revision)).queueRev,second.rev);
+  const removed=await sync(phone,second.rev,{}, {queueCleared:true});
+  assert.equal((await sync(web,second.rev)).queueResetRev,removed.rev);
+  await post(web,'playhead',{...poll,watchQueue:{rev:-1,order:3,playback:notice.revision}},400);
+  const revoke=watch(web,removed.rev,3,notice.revision+1,401);
+  await pause();
+  await post(phone,'rotate',{syncKey:token()});
+  await sync(phone,removed.rev,{queue});
+  await revoke;
 });
 
 test('non-admin phone and browser can hand off and resume after restart, with stale writes rejected',async t=>{

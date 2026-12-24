@@ -268,6 +268,13 @@ object EngineHub {
     }
     main.post {
       val p = player
+      if (cmd.optString("op") == "clear-playback") {
+        // A clear can arrive before the player attaches. Never restore the
+        // previous song or replay a queued load after the user's clear.
+        forgetDiscovery()
+        p?.clearMediaItems()
+        return@post
+      }
       if (p == null) {
         if (cmd.optString("op") == "settings") mergeSettings(cmd) else { waiting.addLast(cmd); while (waiting.size > 32) waiting.removeFirst() }
       } else dispatch(p, cmd)
@@ -301,7 +308,6 @@ object EngineHub {
       "reshuffle" -> p.reshuffle(fromCar = false)
       "play" -> p.pagePlay(true)
       "pause" -> p.pagePlay(false)
-      "clear-playback" -> p.clearMediaItems()
       "seek" -> p.pageSeek(cmd.optLong("positionMs", 0))
       "settings" -> {
         // VOLUME-BOOST-001: a page that slept through the car's Volume press sends its stale level first.
@@ -320,7 +326,18 @@ object EngineHub {
    * queue (EnginePlayer.appendFound ignores this while a page is open and drops songs already queued). Main thread.
    */
   fun appendFound(songs: List<MediaHub.Song>): Int = player?.appendFound(songs) ?: 0
-  internal fun linkedQueue(songs: List<MediaHub.Song>) { player?.linkedQueue(songs) }
+  private fun forgetDiscovery() {
+    waiting.removeAll { it.optString("op") in listOf("load","cue","play","seek","reshuffle") }
+    MediaHub.clearDiscoveryQueue()
+    NativeLibraryState.clearPlayback()
+  }
+  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean=false) {
+    if (cleared && page?.live!=true) {
+      val p=player
+      if (p==null || p.discoverSession()) forgetDiscovery()
+    }
+    player?.linkedQueue(songs,cleared)
+  }
 
   /**
    * CAR-QUEUE-SYNC-001: the engine's queue changed (a top-up, a car pick, a mood rearrangement, a Next). The service

@@ -2,6 +2,7 @@
 const {DatabaseSync}=require('node:sqlite');
 const {createHash,randomBytes}=require('node:crypto');
 const path=require('node:path');
+const queueWatch=require('./queue-watch.cjs');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=()=>randomBytes(32).toString('base64url');
 const allowed=/^(queue|mood_manual|mood_log|favourite_artists|saved_dates|saved_tags|list_tracks|preferences|playlist:.{1,180})$/;
@@ -126,7 +127,7 @@ class State {
   }
   // The playhead is a short-lived cursor and only holds 500 keys. Keep an
   // explicit shuffle separately so an idle queue can be shared in full.
-  syncQueueOrder(input,conflicts){
+  syncQueueOrder(input,conflicts,changed){
     const current=JSON.parse(this.db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'{"version":0,"keys":[]}');
     if(input.version===current.version && Array.isArray(input.keys) && !conflicts.includes('queue')){
       const keys=input.keys;
@@ -136,17 +137,58 @@ class State {
         current.version++;
         current.keys=keys;
         this.db.prepare("INSERT OR REPLACE INTO meta VALUES('queue_order_v1',?)").run(JSON.stringify(current));
+        this.db.prepare("INSERT OR REPLACE INTO meta VALUES('queueOrderVersion',?)").run(String(current.version));
+        changed();
       }
     }
     return input.version===current.version ? {version:current.version} : current;
   }
-  sync({since,changes,events,removed=[],library,preferencesVersion,radio,queueOrder}){
+  resetQueue(rev){
+    // Persist the clear even if a new queue is built before an offline peer
+    // returns. Retire both cursors in the same transaction as the queue. A
+    // version bump prevents a sleeping owner from restoring a stale order.
+    const read=this.db.prepare('SELECT value FROM meta WHERE id=?');
+    const save=this.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+    const order=JSON.parse(read.get('queue_order_v1')?.value||'{}');
+    const head=JSON.parse(read.get('listening_handoff_v1')?.value||'{}');
+    save.run('queueResetRev',String(rev));
+    save.run('queue_order_v1',JSON.stringify({version:(order.version||0)+1,keys:[]}));
+    save.run('queueOrderVersion',String((order.version||0)+1));
+    save.run('listening_handoff_v1',JSON.stringify({owner:null,revision:(head.revision||0)+1}));
+    this.db.exec("DELETE FROM meta WHERE id IN ('queueFillRevision','upcoming','upcomingRev','nextSearch')");
+  }
+  // The only unseen writes we can safely merge into a manual edit are
+  // appended rows from this library's background discovery. Never restore a
+  // deleted row, cross a queue replacement, or splice into a saved playlist.
+  mergeQueueAppend(old,since,edit){
+    if(!Array.isArray(edit?.result?.items)||!edit.result.items.length||edit.playlist)return;
+    const fill=JSON.parse(this.db.prepare("SELECT value FROM meta WHERE id='queueFillRevision'").get()?.value||'null');
+    if(fill?.rev!==old.rev||fill.baseline>since)return;
+    const first=fill.appends?.find(([revision])=>revision>since);
+    if(!first)return;
+    const rows=JSON.parse(old.body).result.items;
+    const items=[...edit.result.items],seen=new Set(items.map(row=>row?.track?.key));
+    if(!rows.slice(0,first[1]).some(row=>seen.has(row?.track?.key)))return;
+    for(const row of rows.slice(first[1])){
+      if(items.length>=10000)break;
+      if(!seen.has(row.track.key)){
+        items.push(row);
+        seen.add(row.track.key);
+      }
+    }
+    return {...edit,result:{...edit.result,items,count:items.length}};
+  }
+  sync({since,changes,events,removed=[],library,preferencesVersion,radio,queueOrder,queueCleared}){
     if(library!==this.library || !Number.isSafeInteger(since)||since<0||!changes||typeof changes!=='object'||!Array.isArray(events))throw Error('Invalid sync');
+    if(queueCleared!==undefined&&typeof queueCleared!=='boolean')throw Error('Invalid queue clear');
     const db=this.db;
     db.exec('BEGIN IMMEDIATE');
     try {
       let rev=Number(db.prepare("SELECT value FROM meta WHERE id='revision'").get()?.value||0);
       if(since>rev)throw Error('Restored server. Reconnect to review your library.');
+      let resetRev=Number(db.prepare("SELECT value FROM meta WHERE id='queueResetRev'").get()?.value||0);
+      if(queueCleared&&!Object.hasOwn(changes,'queue'))changes={...changes,queue:null};
+      let queueChanged=false;
       const conflicts=[];
       const read=db.prepare('SELECT rev,body FROM records WHERE id=?');
       const save=db.prepare('INSERT OR REPLACE INTO records VALUES(?,?,?)');
@@ -164,16 +206,30 @@ class State {
           }
         }
         const body=JSON.stringify(record);
-        if(old?.body===body)continue;
+        // Explicit clears supersede unseen background appends. A returning
+        // peer accepts the post-clear snapshot instead of merging old rows
+        // or blocking all the other library fields on a queue conflict.
+        const clear=key==='queue'&&queueCleared===true;
+        if(key==='queue'&&queueCleared===false&&since<resetRev)continue;
+        if(old?.body===body&&(!clear||since<resetRev))continue;
         // An unseen edit wins over a stale device. The client keeps the losing copy for review.
-        if(old && old.rev>since){
-          if(['list_tracks','saved_dates','saved_tags'].includes(key)){
+        if(old && old.rev>since&&!clear){
+          const edited=key==='queue'&&this.mergeQueueAppend(old,since,value);
+          if(edited){
+            save.run(key,++rev,JSON.stringify(edited));
+            queueChanged=true;
+          }else if(['list_tracks','saved_dates','saved_tags'].includes(key)){
             const merged={...value,...JSON.parse(old.body)};
             save.run(key,++rev,JSON.stringify(merged));
           }else conflicts.push(key);
           continue;
         }
         save.run(key,++rev,body);
+        if(key==='queue')queueChanged=true;
+        if(clear||(key==='queue'&&value===null)){
+          resetRev=rev;
+          this.resetQueue(rev);
+        }
       }
       const append=db.prepare('INSERT OR IGNORE INTO events VALUES(?,?,?)');
       for(const event of events){
@@ -190,9 +246,13 @@ class State {
       const feedback=rows.filter(x=>x.body!=='null').map(x=>JSON.parse(x.body));
       const deleted=rows.filter(x=>x.body==='null').map(x=>x.id);
       const result={rev,records,feedback,deleted,conflicts};
-      if(queueOrder && Number.isSafeInteger(queueOrder.version))result.queueOrder=this.syncQueueOrder(queueOrder,conflicts);
+      if(resetRev)result.queueResetRev=resetRev;
+      if(since<resetRev)result.queueCleared=true;
+      if(queueOrder && Number.isSafeInteger(queueOrder.version))
+        result.queueOrder=this.syncQueueOrder(since<resetRev?{version:-1}:queueOrder,conflicts,()=>{queueChanged=true});
       if(radio&&typeof radio==='object'&&!Array.isArray(radio))result.radio=this.syncRadio(radio);
       db.exec('COMMIT');
+      if(queueChanged)queueWatch.changed(this.library);
       return result;
     }catch(err){db.exec('ROLLBACK');throw err}
   }

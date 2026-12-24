@@ -83,6 +83,26 @@ it('syncs a burst of queue edits once and resumes immediately when discovery fin
   await waitFor(()=>expect(api.hubSync).toHaveBeenCalledTimes(3));
 });
 
+it('pushes queue edits during discovery and pulls new revisions only for the linked library', async () => {
+  hubRequest.mockResolvedValue({connected:true,web:true,account:'Test',library:'one'});
+  const sync=vi.spyOn(api,'hubSync').mockResolvedValue({changed:false,rev:3,conflicts:[]});
+  const refresh=vi.fn(async()=>{});
+  function View(){ useHubSync(refresh,[],()=>true); return null }
+  render(<View/>);
+  await waitFor(()=>expect(sync).toHaveBeenCalledTimes(1));
+  window.dispatchEvent(new Event('jplay-queue-edited'));
+  window.dispatchEvent(new Event('jplay-queue-edited'));
+  await waitFor(()=>expect(sync).toHaveBeenCalledTimes(2));
+  const hint=(library:string,revision:number)=>window.dispatchEvent(new CustomEvent('jplay-queue-revision',{detail:{library,revision}}));
+  hint('other',9);hint('one',3);
+  await new Promise(r=>setTimeout(r,100));
+  expect(sync).toHaveBeenCalledTimes(2);
+  sync.mockResolvedValueOnce({changed:true,rev:4,queueCleared:true,conflicts:[]});
+  hint('one',4);
+  await waitFor(()=>expect(refresh).toHaveBeenCalledWith(true));
+  expect(sync).toHaveBeenCalledTimes(3);
+});
+
 it('imports the guest queue before switching to the private library, storing only a resume flag', async () => {
   hubRequest.mockImplementation(async (action:string) => action === 'ticket' ? { upgraded:true } : {connected:false,web:true});
   const sync = vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});

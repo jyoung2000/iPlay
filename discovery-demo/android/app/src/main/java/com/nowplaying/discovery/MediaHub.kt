@@ -106,6 +106,14 @@ object MediaHub {
     notifyListeners()
   }
 
+  /** Explicit clears retire the cold-start rows while preserving playlists. */
+  fun clearDiscoveryQueue() {
+    libraryChanged()
+    synchronized(catalogLock) { queueFound=emptyList() }
+    recordLibrary(JSONObject().put("songs",JSONArray()))
+    retireIdleQueue()
+  }
+
   /**
    * RESTORE-OFF-MAIN-001 (audit item 10): rises whenever a live push replaces [songs] or [playlists]. A
    * saved library decoded on a worker is committed only while this is unchanged, so a read that finishes

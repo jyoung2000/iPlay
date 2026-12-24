@@ -117,6 +117,9 @@ class EnginePlayer(
   internal var restoredAt = 0L
     private set
   internal var linkedStop: (() -> Unit)? = null
+  internal var linkedChange: (() -> Unit)? = null
+  private var lastLinkedKey:String?=null
+  private var lastLinkedIntent=false
   internal var transportRevision = 0L
     private set
 
@@ -579,11 +582,41 @@ class EnginePlayer(
     playFromSource(song.copy(source=match),++loadGeneration)
   }
 
+  // Send a sync hint to the active UI and the service that owns the store.
+  // They choose one sync owner from pageLive. Never enqueue a transport
+  // command or replay old events just to wake a sync.
+  private fun linkedHint(add:JSONObject.()->Unit) {
+    val json=stateJson(null).apply(add)
+    observer?.invoke(json)
+    page?.takeIf { it.live }?.state(json)
+  }
+
+  internal fun notifyQueueReset(revision:Long) {
+    if (revision>0L) linkedHint { put("queueResetRev",revision) }
+  }
+
+  internal fun notifyQueueRevision(rev:Long,order:Long) {
+    linkedHint { put("queueRev",rev); put("queueOrderVersion",order) }
+  }
+
+  private fun publishCarShuffle() {
+    linkedChange?.invoke()
+    if (pageLive || radioLive || queue.items.isEmpty() || queue.items.any { it.mediaId != it.song.id }) return
+    val keys=if (queue.shuffle) queue.control().order else emptyList()
+    linkedHint { put("linkedShuffleKeys",JSONArray(keys.take(500)));put("linkedShuffle",queue.shuffle) }
+  }
+
   /** The foreground page and explicitly playing playlist keep their own order.
    * For a background Discover session, include a playing selection even if the
    * synced queue has moved on. Never open or restart the decoder here. */
-  internal fun linkedQueue(songs: List<MediaHub.Song>) {
-    if (radioLive || pageLive || queue.current?.let { it.mediaId != it.song.id } == true) return
+  internal fun discoverSession() = !radioLive && queue.current?.let { it.mediaId != it.song.id } != true
+
+  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false) {
+    if (!discoverSession() || pageLive) return
+    if (cleared) {
+      clearMediaItems()
+      if (songs.isEmpty()) return
+    }
     MediaHub.rememberQueueFound(songs)
     val rows = songs.map { Entry(MediaHub.sourced(it)) }
     val current = queue.current
@@ -593,6 +626,10 @@ class EnginePlayer(
       val matching = if (index < 0) listOf(current) + rows else rows
       queue.restore(matching,queue.control().copy(index=index.coerceAtLeast(0)))
     }
+    // The service already applied the linked order. Keep heard songs behind us
+    // and replace any old gapless cue before the next automatic transition.
+    if (queue.shuffle) queue.arrangeRound(rows.map { it.mediaId })
+    prepareNext()
     nativeChange()
     invalidateState()
     emit(null)
@@ -1055,6 +1092,7 @@ class EnginePlayer(
       cue = null
       cueFor = null
       prepareNext()
+      if (fromCar) publishCarShuffle()
     }
     invalidateState()
     emitSoon()
@@ -1070,7 +1108,7 @@ class EnginePlayer(
     }
     queue.shuffle = shuffleModeEnabled
     if (pageLive) page?.command(JSONObject().put("type", "shuffle").put("on", shuffleModeEnabled))
-    else { preparedNextKey = null; prepareNext() }
+    else { preparedNextKey = null; prepareNext(); publishCarShuffle() }
     invalidateState()
     return Futures.immediateVoidFuture()
   }
@@ -1765,6 +1803,13 @@ class EnginePlayer(
   private fun emit(event: JSONObject?, tick: Boolean = false) {
     val snap = engine.snapshot
     val song = queue.current?.song
+    val linkedKey=song?.id?.takeUnless { radioLive || queue.staged }
+    val linkedIntent=linkedKey!=null && playWhenReady && !ended && error==null
+    if (lastLinkedKey!=linkedKey || lastLinkedIntent!=linkedIntent) {
+      lastLinkedKey=linkedKey
+      lastLinkedIntent=linkedIntent
+      linkedChange?.invoke()
+    }
     if (starts.observe(song?.id, snap.playing && !snap.buffering && snap.key == song?.id && !radioLive,
         ended || radioLive || event?.optString("cause") == "repeat") && song != null) {
       com.nowplaying.discovery.ListeningHistory.append(context, song)

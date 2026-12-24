@@ -30,6 +30,29 @@ class HubPlayheadTest {
     assertNull(lease.receive(next,response(false,5)).restore)
     assertEquals("claim",lease.next(local,14100)!!.action)
   }
+  @Test fun watchWakesFollowerBeforeNextHeartbeatWithoutStealingPlayback() {
+    val lease=HubLease()
+    lease.receive(lease.next(null,1000)!!,response(false,5))
+    lease.changed(5)
+    assertNull(lease.next(null,1100))
+    lease.changed(6)
+    val poll=lease.next(null,1150)!!
+    assertEquals("poll",poll.action)
+    assertEquals("next",lease.receive(poll,response(false,6,local.copy(key="next"))).restore!!.key)
+    assertNull(lease.next(null,1200))
+    lease.changed(7)
+    assertEquals("claim",lease.next(local,1300)!!.action)
+  }
+  @Test fun watchUsesOnlyBoundedRevisionFieldsAndAcceptsClearedQueue() {
+    val data=response(false,9)
+    assertNull(QueueWatchCursor.from(data))
+    data.put("queueRev",0).put("queueResetRev",21L).put("queueOrderVersion",7)
+    val cursor=QueueWatchCursor.from(data)!!
+    assertEquals(QueueWatchCursor(21,7,9),cursor)
+    assertEquals(3,cursor.json().length())
+    assertFalse(cursor.json().has("point"))
+    assertNull(QueueWatchCursor.from(data.put("queueOrderVersion",-1)))
+  }
   @Test fun activeUpdatesOnHeartbeatSkipSeekPauseAndExplicitStopOnly() {
     val lease=HubLease()
     claim(lease)

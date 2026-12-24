@@ -59,6 +59,9 @@ export interface EngineEvent {
 }
 
 export interface EngineState {
+  queueResetRev?:number;
+  queueRev?:number;
+  queueOrderVersion?:number;
   handoff?: import('./handoff').PlayOrder & {updatedAt:number};
   /** Bumped by every change of song the engine made itself; sent back with `load`. */
   rev: number;
