@@ -59,6 +59,7 @@ export interface EngineEvent {
 }
 
 export interface EngineState {
+  handoff?: import('./handoff').PlayOrder & {updatedAt:number};
   /** Bumped by every change of song the engine made itself; sent back with `load`. */
   rev: number;
   id: string | null;
@@ -97,6 +98,7 @@ const bridge = (): Bridge | undefined =>
 export const engineAvailable = (): boolean => typeof bridge()?.engine === 'function';
 
 type Command =
+  | { op: 'clear-playback' }
   | { op: 'reshuffle' }
   | { op: 'load'; song: EngineSong; mediaId?: string | null; positionMs: number; play: boolean; rev: number; press?: number }
   | { op: 'cue'; song: EngineSong | null }

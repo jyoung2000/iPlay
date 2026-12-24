@@ -29,6 +29,11 @@ export interface CardCache {
   saving?: { progress: number; indeterminate: boolean } | null;
 }
 
+export function streamingCard(card:CardCache, available:boolean):CardCache {
+  if (!available || card.state==='ready') return card;
+  return { ...card, state:'ready', glyph:'✓', text:'Ready to stream from Docker', progress:100, indeterminate:false };
+}
+
 export function cacheStateOf(o: {
   status: LocalStatus;
   kept: boolean;

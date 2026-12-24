@@ -177,14 +177,14 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   return {changed,rev:reply.rev,conflicts:[]};
 }
-type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean};
+type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;automatic?:boolean};
 
 /** Android's foreground page and playback service have different JS heaps.
  * A cold foreground page needs a snapshot even when the service's hint
  * version hasn't changed. Check the native link again before accepting it. */
 export async function applyPhoneUpdate(update:PhoneUpdate) {
   const link = await hubRequest<LinkInfo>('info');
-  if (!link.connected || link.library !== update.library) {
+  if (!link.connected || link.automatic===false || link.library !== update.library) {
     requestSources('');
     return;
   }
@@ -193,11 +193,14 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
   if (update.profile) receiveProfile(link.library, update.profile);
 }
 
-export function syncHub(store:Store,resolve?:unknown){
+export function syncHub(store:Store,resolve?:unknown,discovering=false){
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
     const info=await hubRequest<LinkInfo>('info');
-    const library=info.connected&&(info.preload || info.web) ? info.library : '';
+    const automatic=info.automatic!==false && (()=>{
+      try{return localStorage.getItem('jplay.auto-sync.'+info.library)!=='off'}catch{return true}
+    })();
+    const library=info.connected&&automatic&&(info.preload || info.web) ? info.library : '';
     const request=requestSources(library);
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
@@ -206,7 +209,9 @@ export function syncHub(store:Store,resolve?:unknown){
       const avatar=phone ? phoneProfile(info.library) : undefined;
       const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile}>('sync',{
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
-        ...delta,preferencesVersion:2,...request,...(publish.length?{cachedSources:publish}:{}),
+        ...delta,preferencesVersion:2,
+        queueWork:phone ? {automatic,preload:!!info.preload,discovering} : {discovering},
+        ...request,...(publish.length?{cachedSources:publish}:{}),
       });
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);

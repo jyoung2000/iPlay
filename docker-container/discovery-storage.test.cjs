@@ -51,12 +51,33 @@ test('private defaults, quota overrides and the sharing policy survive reopening
   assert.equal(restored.users([{id:'member'}])[0].queueGb,3);
   restored.setQuota('member',null);
   assert.equal(restored.allowance('member',false),8);
-  for(const gb of [0,-1,0.3,51,'5',Infinity]){
+  restored.configure({guestGb:100,personalGb:100});
+  assert.equal(restored.allowance(null,false),100);
+  restored.setQuota('member',100);
+  assert.equal(restored.allowance('member',false),100);
+  for(const gb of [0,-1,0.3,100.25,'5',Infinity]){
     assert.throws(()=>storage.setQuota('member',gb));
     assert.throws(()=>storage.configure({guestGb:gb}));
   }
   assert.throws(()=>storage.configure({sharedDiscovery:'yes'}));
   assert.throws(()=>storage.setQuota('unknown',2));
+});
+
+test('fast setup lifts the old account ceiling once and keeps guest and individual quotas',t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE meta(id TEXT PRIMARY KEY,value TEXT);CREATE TABLE accounts(id TEXT PRIMARY KEY);INSERT INTO accounts VALUES('member')");
+  db.prepare('INSERT INTO meta VALUES(?,?)').run('discovery_storage',JSON.stringify({guestGb:3,personalGb:50}));
+  const open=()=>discoveryStorage(db,()=>fake('pool'),()=>100,true);
+  let storage=open();
+  assert.equal(storage.allowance('user',false),100);
+  assert.equal(storage.allowance(null,false),3);
+  storage.setQuota('member',5);
+  storage.configure({personalGb:50});
+  storage=open();
+  assert.equal(storage.allowance('user',false),50);
+  assert.equal(storage.allowance('member',false),5);
+  assert.equal(storage.allowance(null,false),3);
 });
 
 test('shared mode deduplicates only requested public discovery songs and keeps admin and private content separate',async t=>{

@@ -73,6 +73,7 @@ object Downloads {
     @Volatile var cancelled = false
     /** Explicit Download while a cache fetch is active: keep the same original-format source permanently. */
     @Volatile var keepRequested = false
+    internal var linkedInstead = false
     val created = android.os.SystemClock.elapsedRealtime()
     val files = CopyOnWriteArrayList<Triple<String, Long, Uri?>>() // name, bytes, uri
   }
@@ -391,6 +392,7 @@ object Downloads {
         order.remove(id)
       }
     }
+    if (job.linkedInstead) return // A remote hit is neither a local file nor a failed source.
     val out = JSONObject().put("url", job.url).put("state", if (job.state == "done") "ready" else "failed")
       .put("error", job.error).toString()
     events.forEach { runCatching { it(out) } }
@@ -610,6 +612,13 @@ object Downloads {
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     val dequeued = android.os.SystemClock.elapsedRealtime()
     val tag = job.id.take(8)
+    // A queued background job can become unnecessary while an earlier job
+    // holds the lane. Never suppress explicit saves or an offline fallback.
+    if (job.cache && job.format=="original" && job.queueTask?.background==true &&
+        !job.keepRequested && HubLink.canStreamInstead(job.url)) {
+      job.linkedInstead=true; job.state="cancelled"; job.stage="done"
+      return
+    }
     if (HubLink.pull(context, job)) return finishFiles(context, job, dequeued, tag)
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     // DL-COLD-READY-001: the car can start a download with the phone app never opened, before (or

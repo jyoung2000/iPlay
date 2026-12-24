@@ -54,7 +54,7 @@ class HubLinkTest {
   private inner class Reply(url: URL, val status: Int = 206, val mime: String = "audio/mpeg",
                             val format: String = "mp3", val range: String? = null) : HttpsURLConnection(url) {
     val headers = mutableMapOf<String, String>()
-    val start get() = headers.getValue("Range").removePrefix("bytes=").removeSuffix("-").toInt()
+    val start get() = headers.getValue("Range").removePrefix("bytes=").substringBefore("-").toInt()
     val body by lazy { bytes.inputStream(start, bytes.size - start) }
     var disconnected = false
     override fun connect() {}
@@ -96,6 +96,31 @@ class HubLinkTest {
       assertFalse(c.useCaches)
       assertTrue(c.connectTimeout in 1..1500 && c.readTimeout in 1..2000)
       assertTrue(c.disconnected)
+    }
+  }
+
+  @Test fun persistedCarHintsCanOnlyRestorePublicPages() {
+    val hints=HubSources()
+    hints.restore("""[["fixture","https://music.youtube.com/watch?v=fixture0011"],["private","file:///folder"]]""")
+    val revived=HubSources().also { it.restore(hints.encode()) }
+    assertTrue(revived.holds("https://music.youtube.com/watch?v=fixture0011"))
+    assertNull(revived.get("private"))
+    assertNull(HubSources().also { it.restore("broken") }.get("fixture"))
+  }
+
+  @Test fun warmRequestReadsOnlyOneBlockThenReusesItAndContinuesAtExactOffset() {
+    val calls=mutableListOf<Reply>()
+    HubLink.streamBlocks(source,{null},{paired},prefixOnly=true) { Reply(it).also(calls::add) }!!.use { reader ->
+      assertEquals("bytes=0-16383",calls.single().headers["Range"])
+      reader.keepPrefix()
+      assertTrue(calls.single().disconnected)
+      val block=ByteArray(AudioBlocks.BLOCK)
+      assertEquals(block.size,reader.readAt(0,block,0,block.size))
+      assertEquals(1,calls.size)
+      assertEquals(block.size,reader.readAt(block.size.toLong(),block,0,block.size))
+      assertEquals("bytes=16384-",calls.last().headers["Range"])
+      assertEquals(2,calls.size)
+      assertTrue(block.contentEquals(bytes.copyOfRange(block.size,2*block.size)))
     }
   }
 

@@ -54,7 +54,7 @@ beforeEach(() => {
     if (action === 'lock') admin = false;
     if (action === 'work'&&typeof next==='boolean') allowSaved=next;
     if (action === 'work'&&typeof shared==='boolean') sharedDiscovery=shared;
-    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestGb:1,personalGb:null,limitGb:50,savedGb:0,savedBytes:0,parallel:10,songs:500,adaptive:false,enabled:true}};
+    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestGb:1,personalGb:null,limitGb:100,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
     return {admin,configured:true};
   });
@@ -88,9 +88,13 @@ it('controls the shared discovery pool separately from default and individual li
   };
   await change('Guest queue limit','2');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',guestGb:2});
-  await change('Default account queue limit','6');
-  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',personalGb:6});
+  await change('Guest queue limit','100');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',guestGb:100});
+  await change('Default account queue limit','100');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',personalGb:100});
   fireEvent.click(screen.getByRole('button',{name:/Show details/}));
+  await change('Private queue limit','100');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'quota',id:user.id,limitGb:100});
   await change('Private queue limit','');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'quota',id:user.id,limitGb:null});
   await act(async()=>{fireEvent.click(screen.getByRole('checkbox',{name:/Share discovery storage/}))});
@@ -111,10 +115,15 @@ it('does not poll activity without admin access or outside Docker', async () => 
   expect(hubRequest).not.toHaveBeenCalled();
 });
 
-it('shows the 50 GB Docker queue separately from permanent playlist storage', async () => {
+it('prepares all songs within a 100 GB queue by default, separately from permanent storage', async () => {
   await openAdmin();
   const queue=screen.getByLabelText('Docker queue cache') as HTMLSelectElement;
-  expect(queue.value).toBe('50');
+  expect(queue.value).toBe('100');
+  const songs=screen.getByLabelText('Upcoming songs to prepare') as HTMLSelectElement;
+  expect(songs.selectedOptions[0]?.textContent).toBe('All songs');
+  expect(songs.value).toBe('10000');
+  await act(async()=>{fireEvent.change(songs,{target:{value:'500'}})});
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',songs:500});
   expect((screen.getByLabelText('Saved playlist music limit') as HTMLSelectElement).value).toBe('0');
   await act(async()=>{fireEvent.change(queue,{target:{value:'20'}})});
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',limitGb:20});

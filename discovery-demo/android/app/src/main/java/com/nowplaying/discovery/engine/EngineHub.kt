@@ -261,7 +261,8 @@ object EngineHub {
     if (cmd.optString("op") == "warm") {
       val list = cmd.optJSONArray("sources")
       for (i in 0 until minOf(list?.length() ?: 0, 4)) {
-        Streams.warm(list?.optString(i)?.takeIf { it.isNotEmpty() && it.length <= 2048 })
+        val source=list?.optString(i)?.takeIf { it.isNotEmpty() && it.length <= 2048 } ?: continue
+        if (!com.nowplaying.discovery.HubLink.held(source)) Streams.warm(source)
       }
       return
     }
@@ -300,6 +301,7 @@ object EngineHub {
       "reshuffle" -> p.reshuffle(fromCar = false)
       "play" -> p.pagePlay(true)
       "pause" -> p.pagePlay(false)
+      "clear-playback" -> p.clearMediaItems()
       "seek" -> p.pageSeek(cmd.optLong("positionMs", 0))
       "settings" -> {
         // VOLUME-BOOST-001: a page that slept through the car's Volume press sends its stale level first.
@@ -318,6 +320,7 @@ object EngineHub {
    * queue (EnginePlayer.appendFound ignores this while a page is open and drops songs already queued). Main thread.
    */
   fun appendFound(songs: List<MediaHub.Song>): Int = player?.appendFound(songs) ?: 0
+  internal fun linkedQueue(songs: List<MediaHub.Song>) { player?.linkedQueue(songs) }
 
   /**
    * CAR-QUEUE-SYNC-001: the engine's queue changed (a top-up, a car pick, a mood rearrangement, a Next). The service

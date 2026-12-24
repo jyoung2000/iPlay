@@ -5,6 +5,7 @@ import { DockerYouTubeAdmin } from './DockerYouTube';
 import { ProfileIcon } from './ProfileIcon';
 import './docker-admin.css';
 
+import { DockerStorage } from './DockerStorage';
 type Access = {admin:boolean;configured:boolean};
 /**
  * Admin-only users snapshot. Times are epoch milliseconds. Usage combines jPlay HTTP request
@@ -21,7 +22,7 @@ type User = {
 };
 type Work = {compression?:string;enabled:boolean;linked:boolean;adaptive:boolean;allowSaved:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
 type Snapshot = {users:User[];work:Work & {sharedDiscovery:boolean;guestGb:number;personalGb:number|null}};
-const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50];
+const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50,60,75,80,100];
 type PreloadEvent = {id:number;at:number;action:string;scope:string;track?:string;reason?:string;bytes?:number};
 type PreloadCache = {scope:string;bytes:number;limit:number;count:number;active:boolean};
 type Activity = {admin:true; events:PreloadEvent[]; caches:PreloadCache[]};
@@ -417,7 +418,7 @@ function AdminPanel(){
   const w=data?.work;
   function select(label:string,key:'limitGb'|'savedGb'|'parallel'|'songs'|'guestGb',values:number[],unit=''){
     return <label>{label}<select className="field" disabled={busy} value={w?.[key]} onChange={e=>void run('work',{[key]:Number(e.target.value)})}>
-      {values.map(n=><option key={n} value={n}>{n?n+unit:'Unlimited'}</option>)}
+      {values.map(n=><option key={n} value={n}>{key==='songs'&&n===10000?'All songs':n?n+unit:'Unlimited'}</option>)}
     </select></label>;
   }
   return <div className="docker-admin">
@@ -427,7 +428,7 @@ function AdminPanel(){
     {w&&<section className="hub-panel">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
-      {w.enabled&&!w.linked&&<p>Waiting for a shared Android queue. Guests and accounts preload their own music while jPlay is open.</p>}
+      {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
       <label><input type="checkbox" checked={!!w.allowSaved} disabled={busy} aria-describedby="saved-access-help"
         onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on Docker</label>
       <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only unlocked admins can store new playlist music.'}
@@ -463,11 +464,13 @@ function AdminPanel(){
         </>}
         {select('Saved playlist music limit','savedGb',[0,0.25,0.5,1,2,4,5,8,10,20,25,50,100,250,500,1000,2000,5000,10000],' GB')}
         {select('Docker download slots','parallel',[1,2,3,4,5,6,7,8,9,10])}
-        {select('Upcoming songs to prepare','songs',[1,5,10,25,50,100,150,200,300,500])}
+        {select('Upcoming songs to prepare','songs',[1,5,10,25,50,100,150,200,300,500,1000,10000])}
       </div>
-      <p>Applies to new background downloads. AAC is lossy. Lossless preserves the audio samples. jPlay keeps the source format if the conversion saves less than 20%.</p>
+      <p>All songs prepares up to 10,000 queue tracks, starting with the next songs to play. Each library stays within its storage limit.</p>
+      <p>Audio changes apply to new background downloads. AAC is lossy. Lossless preserves the audio samples. jPlay keeps the source format if the conversion saves less than 20%.</p>
       <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering a limit keeps existing files. A full queue pauses new downloads until a song is removed or a played or skipped song can make room.</p>
     </section>}
+    <DockerStorage/>
     <PreloadActivity/>
     <DockerYouTubeAdmin/>
     <form className="hub-panel" onSubmit={e=>{

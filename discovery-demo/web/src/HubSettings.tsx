@@ -6,7 +6,6 @@ import { ownVideoId } from './engine/explicit-pref';
 import { sourceUrlFor } from './engine/local-audio';
 import { folderSaves } from './engine/folder-saves';
 import { mobileWeb, directAudio } from './engine/mobile-browser';
-import { AdminUnlock } from './DockerAdmin';
 import { DockerYouTubeAccount } from './DockerYouTube';
 import { RefreshGlyph } from './icons';
 import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
@@ -62,6 +61,12 @@ function setAutomatic(enabled:boolean){
   if(!info.library)return;
   syncOverrides.set(info.library,enabled);
   try{localStorage.setItem(syncKey(info.library),enabled?'on':'off')}catch{ /* Remain usable without browser storage. */ }
+  if(window.AirwaveNative?.hubAvailable?.()&&!window.AirwaveNative.docker) {
+    const config={automatic:enabled,library:info.library,preload:!!info.preload};
+    void hubRequest('session-control',config).catch(()=>{});
+    void hubRequest('queue-work',config).catch(()=>{});
+    if(!enabled)requestSources('');
+  }
   message=enabled?'Syncing…':'Automatic sync is off.';
   notify();
   if(enabled)void syncNow?.();
@@ -165,7 +170,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
           }
         }
         if(!status.changed&&!conflicts.length&&!info.account && info.work?.enabled!==false && (info.preload||info.web) && !window.AirwaveNative?.musicPaused?.()){
-          const urls=latest.current.tracks.slice(0,info.plan?.songs??100).map(t=>queueAudio.sourceHint(t)??sourceUrlFor(ownVideoId(t))).filter(Boolean);
+          const urls=latest.current.tracks.slice(0,info.plan?.songs??10000).map(t=>queueAudio.sourceHint(t)??sourceUrlFor(ownVideoId(t))).filter(Boolean);
           const key=JSON.stringify(urls);
           if(urls.length && (key!==previous || Date.now()-lastWarm>180000)){
             previous=key;lastWarm=Date.now();
@@ -219,6 +224,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       syncNow=undefined;
     };
   },[]);
+  return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
 }
 function subscribeAccount(listener:()=>void) {
   window.addEventListener(signal,listener);
@@ -234,7 +240,7 @@ export function useDockerPreload(){
   const count=useSyncExternalStore(subscribeAccount,()=>info.plan?.songs);
   const shell=window.AirwaveNative;
   if(!shell?.docker)return;
-  return {parallel:current??shell.preloadPlan?.parallel??10,songs:count??shell.preloadPlan?.songs??500};
+  return {parallel:current??shell.preloadPlan?.parallel??10,songs:count??shell.preloadPlan?.songs??10000};
 }
 export function AccountMenu({openSettings}:{openSettings:()=>void}) {
   const [open, setOpen] = useState(false);
@@ -346,7 +352,6 @@ function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>vo
       {editable ? <AccountEditor profile={details} displayOnly={limited} save={limited?linkedProfile:saveProfile}/> :
         <div className="acct-block"><p>{!profile.connected ? 'Link this phone to your jPlay library to set your name and icon.' :
           readError || profile.work?.personal===false || !mobile ? 'This server has no editable profile. Check your link in Settings.' : 'Loading profile…'}</p></div>}
-      {!mobile && profile.viewer && <OwnerAccess claim={!!profile.canSetPassword}/>}
       <footer className="acct-block profile-footer">
         <button type="button" onClick={()=>{if(canClose())settings()}}>{profile.connected?'Sync and devices':'Link to Docker'}</button>
         <button type="button" className="btn--primary" onClick={dismiss}>Done</button>
@@ -540,7 +545,10 @@ export function HubSettings() {
       setCode('');
       if (['connect','config','pair'].includes(action)) {
         info = await hubRequest('info');
-        if(!web && action==='config' && payload.preload===false)requestSources('');
+        if(!web && action==='config' && payload.preload===false){
+          requestSources('');
+          void hubRequest('queue-work',{automatic:automatic(),preload:false,library:info.library}).catch(()=>{});
+        }
         notify();
         await syncNow?.(undefined,action!=='config');
       }
@@ -661,7 +669,8 @@ export function HubSettings() {
         {!web && <>
           <section className="acct-block" aria-labelledby="acct-audio-h">
             <h4 id="acct-audio-h">Music on Docker</h4>
-            <label><input type="checkbox" checked={!!info.preload} disabled={working} onChange={e => void run('config',{preload:e.target.checked})}/> Preload upcoming music on Docker and use its cache first</label>
+            <label><input type="checkbox" checked={!!info.preload} disabled={working} onChange={e => void run('config',{preload:e.target.checked})}/> Preload upcoming music and find new songs on Docker</label>
+            <p>Play from Docker’s cache first. With automatic sync on, Docker can also search using your queue and listening history. Your phone takes over when the server is unavailable.</p>
             {!info.work?.personal && <>
               <label><input type="checkbox" checked={!!info.folders} disabled={working} onChange={e => void run('config',{folders:e.target.checked})}/> Save playlist and album folders on Docker</label>
               {info.folders && <>
@@ -721,6 +730,5 @@ export function HubSettings() {
         <p>Direct playback supports the lock screen. Turn it off for the equalizer, boost and crossfade.</p>
       </div>}
     </section>
-    <AdminUnlock/>
   </>;
 }

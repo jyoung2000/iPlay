@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>jplay</Name>
-  <Repository>jplay:0.20.129</Repository>
+  <Repository>jplay:0.20.130</Repository>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Overview>jPlay music library with personal accounts, Android sync and server controls.</Overview>
   <WebUI>http://[IP]:[PORT:4546]/</WebUI>
   <ExtraParams>--read-only --tmpfs /tmp:size=256m --cap-drop=ALL --security-opt no-new-privileges --pids-limit 384 --log-opt max-size=10m --log-opt max-file=3</ExtraParams>
   <Config Name="Web interface" Target="4546" Default="4546" Mode="tcp" Description="Web UI and Android sync" Type="Port" Display="always" Required="true" Mask="false">4546</Config>
+  <Config Name="Additional queue folders" Target="/storage" Default="/mnt/user/appdata/jplay/queue" Mode="rw" Description="Optional dedicated storage for the queue. Map only a directory owned by jPlay (UID 1000)." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/jplay/queue</Config>
+  <Config Name="Queue host path label" Target="JPLAY_QUEUE_HOST" Default="/mnt/user/appdata/jplay/queue" Mode="" Description="Match the Additional queue folders mapping." Type="Variable" Display="advanced" Required="false" Mask="false">/mnt/user/appdata/jplay/queue</Config>
+  <Config Name="Data host path label" Target="JPLAY_DATA_HOST" Default="/mnt/user/appdata/jplay/data" Mode="" Description="Match the Persistent data mapping." Type="Variable" Display="advanced" Required="false" Mask="false">/mnt/user/appdata/jplay/data</Config>
   <Config Name="Persistent data" Target="/data" Default="/mnt/user/appdata/jplay/data" Mode="rw" Description="Keep this directory across upgrades." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/jplay/data</Config>
   <Config Name="Admin password" Target="JPLAY_ADMIN_PASSWORD" Default="" Mode="" Description="At least 12 characters. Leave blank to use the installer password. Applying a changed value locks Admin on all devices and replaces the in-app password. Use a unique password." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Admin password file" Target="JPLAY_ADMIN_PASSWORD_FILE" Default="/data/.admin-password" Mode="" Description="Used when Admin password is blank" Type="Variable" Display="advanced" Required="false" Mask="false">/data/.admin-password</Config>

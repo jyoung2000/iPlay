@@ -8,6 +8,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class CarPanelTest {
+  @Test fun incompleteGridBackfillsOnSubsequentBrowseButDoesNotRefetchInALoop() {
+    assertTrue(CarPanel.gridDue(0,null,100L))
+    assertFalse(CarPanel.gridDue(0,1000L,1001L))
+    assertTrue(CarPanel.gridDue(8,1000L,9000L))
+    assertFalse(CarPanel.gridDue(9,1000L,9000L))
+    assertTrue(CarPanel.gridDue(9,1000L,301000L))
+  }
+
   @Test fun eachGridHasItsOwnSingleUseRefresh() {
     val panel = CarPanel()
     val quick = panel.refreshRow(CarPanel.QUICK)

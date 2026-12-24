@@ -51,8 +51,7 @@ const item = (key: string, title: string, playback: Partial<Playback> = {}): Rec
     playback: { preview: null, embed: null, ...playback } as Playback,
   }) as unknown as RecItem;
 
-const view = (items: RecItem[]) =>
-  render(
+const rows = (items: RecItem[]) =>
     createElement(Results, {
       seeds: [],
       onRemoveSeed: () => undefined,
@@ -66,8 +65,17 @@ const view = (items: RecItem[]) =>
       onPlayTrack: () => undefined,
       onFeedback: () => undefined,
       onDownload: () => undefined,
-    }),
-  );
+    });
+const view = (items: RecItem[]) => render(rows(items));
+
+it('numbers visible rows immediately after removing a song, even with stale ranks',()=>{
+  const list=[item('x','First'),item('y','Second'),item('z','Third')];
+  const page=view(list);
+  const numbers=()=>Array.from(page.container.querySelectorAll('.rec__rank'), el=>el.textContent);
+  expect(numbers()).toEqual(['1','2','3']);
+  page.rerender(rows(list.filter(t=>t.track.key!=='y')));
+  expect(numbers()).toEqual(['1','2']);
+});
 
 afterEach(() => {
   cleanup();

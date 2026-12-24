@@ -8,6 +8,7 @@ import './settings-rhythm.css';
 import { UpdateSettings } from './UpdateSettings';
 import { AndroidAppDownload } from './AndroidAppDownload';
 import { HubSettings, useAndroidLinked } from './HubSettings';
+import { AdminUnlock } from './DockerAdmin';
 import { SettingsNav } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
@@ -844,6 +845,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
           </dl>
         </section>
       )}
+      {window.AirwaveNative?.docker && <AdminUnlock/>}
     </div>
   );
 }

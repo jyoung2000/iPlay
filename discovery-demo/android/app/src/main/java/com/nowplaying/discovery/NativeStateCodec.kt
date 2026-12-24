@@ -175,6 +175,12 @@ object NativeStateCodec {
   fun restorePositionMs(savedAtMs: Long, positionMs: Long, nowMs: Long, autoClear: Boolean = true): Long =
     if (isNewSession(savedAtMs, nowMs, autoClear)) 0L else positionMs
 
+  /** Resume lifetime is independent of the one-hour queue refresh preference. */
+  fun resumeExpired(savedAtMs:Long,nowMs:Long,synced:Boolean):Boolean =
+    !synced && savedAtMs>0L && nowMs-savedAtMs>=2L*60*60*1000
+  fun resumePosition(savedAtMs:Long,positionMs:Long,nowMs:Long,synced:Boolean):Long =
+    if (resumeExpired(savedAtMs,nowMs,synced)) 0L else positionMs
+
   /** Every saved entry comes back (none is silently dropped); an invalid state as a whole is null. */
   fun nativeOf(o: JSONObject, sourceAllowed: (String) -> Boolean): NativeQueue? {
     if (!validNative(o)) return null

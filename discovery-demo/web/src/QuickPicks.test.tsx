@@ -83,6 +83,73 @@ it('shares sparse results and fills remaining slots without replacing earlier pi
   frames[0]!.forEach((grid,i)=>expect(final[i]).toEqual(expect.arrayContaining(grid)));
 });
 
+it('does not halve a complete catalog just because the starting queue has three songs', async () => {
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api,'artist').mockImplementation(async ({name})=>({artist:{name,
+    songs:Array.from({length:3},(_,i)=>song('Release '+name+i,name)),albums:[],singles:[]}} as never));
+  const {frames,queue} = watchPicks();
+  queue(3);
+  await waitFor(()=>expect(frames.at(-1)?.[1]).toHaveLength(9));
+  expect(frames.at(-1)?.[0]).toHaveLength(3);
+  expect(frames.at(-1)![1]!.every(title=>title.startsWith('Release'))).toBe(true);
+});
+
+it('backfills a manually refreshed grid as sync arrives and repairs hidden tiles without another refresh',async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[star]});
+  const lookup = vi.spyOn(api,'artist').mockImplementation(async ({refresh})=>({artist:{
+    name:'River',songs:[song(refresh?'Refreshed':'First')],albums:[],singles:[]}} as never));
+  const publish = vi.fn();
+  const view = (count:number,blocked:string[]=[]) => <QuickPicks lists={[]} saved={null} follow={false} mood={null}
+    discoveries={Array.from({length:count},(_,i)=>({track:song('Track '+i,'Artist '+i)})) as never}
+    heard={new Set()} blocked={new Set(blocked)} onPick={vi.fn()} playingKey={null} onArtistRows={publish}/>;
+  const {rerender}=render(view(2));
+  const right=within(screen.getByRole('region',{name:'New from favorite artists'}));
+  const left=within(screen.getByRole('region',{name:'Quick picks'}));
+  const labels=(grid:typeof right)=>grid.getAllByRole('button',{name:/^Play /}).map(b=>b.title.split(' · ')[0]!);
+  expect(await right.findByText('First')).toBeTruthy();
+  fireEvent.click(right.getByRole('button',{name:/Refresh/}));
+  expect(await right.findByText('Refreshed')).toBeTruthy();
+  const original=labels(right);
+  rerender(view(26));
+  await waitFor(()=>expect(labels(right)).toHaveLength(9));
+  const full=labels(right),quick=labels(left);
+  expect(full.slice(0,original.length)).toEqual(original);
+  expect(new Set([...full,...quick]).size).toBe(18);
+  rerender(view(30,[full[3]!]));
+  const repaired=labels(right);
+  expect(repaired).toHaveLength(9);
+  expect(repaired).not.toContain(full[3]);
+  expect(repaired.slice(0,8)).toEqual(full.filter((_,i)=>i!==3));
+  expect(labels(left)).toEqual(quick);
+  expect(new Set([...repaired,...quick]).size).toBe(18);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  await waitFor(()=>expect(publish.mock.calls.at(-1)?.[0]?.map((t:Track)=>t.key)).toEqual(repaired));
+});
+
+it('uses spare unheard library choices only as labeled picks during a catalog outage',async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[star]});
+  vi.spyOn(api,'artist').mockRejectedValue(new Error('offline'));
+  const library = Array.from({length:23},(_,i)=>song('Saved '+i,'Artist '+i));
+  render(<QuickPicks lists={[list(library)]} saved={null} follow={false} mood={null} discoveries={[]}
+    heard={new Set(['Saved 12'])} blocked={new Set(['Saved 11'])} onPick={vi.fn()} playingKey={null}/>);
+  const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
+  await waitFor(()=>expect(grid.getAllByText('Pick')).toHaveLength(9));
+  expect(grid.queryByText('Saved 11')).toBeNull();
+  expect(grid.queryByText('Saved 12')).toBeNull();
+  expect(grid.getByText(/New to you/)).toBeTruthy();
+  expect(new Set(screen.getAllByRole('button',{name:/^Play /}).map(b=>b.title)).size).toBe(18);
+});
+
+it('checks a bounded second batch of favorites if the first nine return no releases',async()=>{
+  const stars=Array.from({length:24},(_,i)=>({name:'Artist '+i} as FavArtist));
+  let calls=0;
+  vi.spyOn(api,'artist').mockImplementation(async ({name})=>({artist:{name,
+    songs:++calls>9?[song('New '+name,name)]:[],albums:[],singles:[]}} as never));
+  const tracks=await artistReleases(stars,0,new AbortController().signal,()=>{});
+  expect(tracks).toHaveLength(9);
+  expect(calls).toBe(18);
+});
+
 it('uses saved artists when the current preset has no explicit favorites and never writes a star',async()=>{
   vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
   const edit = vi.spyOn(api,'editFavArtists');

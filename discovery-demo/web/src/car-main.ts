@@ -22,6 +22,8 @@ import { carFeedback, carPlaylistAdd, type CarSaveDeps } from './engine/car-save
 import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
+import { ServiceSync } from './engine/service-sync';
+import { hubStream } from './engine/hub-sources';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
 import { engineSend } from './engine/native-engine';
@@ -35,6 +37,7 @@ import { bootMark, bootReport } from './engine/boot-marks';
 export const CAR_CATALOG_DB = 'airwave-car-catalog';
 
 interface ServiceBridge {
+  media?: (json:string) => void;
   serviceApiVersion?: () => number;
   /** Before opening the original database: true = it is this page's (EngineOwner, ServiceApi.kt). */
   claimEngine?: () => boolean;
@@ -192,7 +195,17 @@ async function startService(n: FullBridge): Promise<void> {
         for (let i = 0; i < fresh.length; i += 60) pushQueueTopUp(fresh.slice(i, i + 60).map(carSong));
       }
     };
-    void api.last().then((r) => {
+    const linked = new ServiceSync(() => api.hubSync(),async () => {
+      const result = await api.last();
+      const tracks = result?.items?.map(row=>row.track) ?? [];
+      local.onQueueCommit?.(tracks);
+      await savedLists.refresh();
+      const songs = tracks.slice(0,500).map(carSong);
+      n.media?.(JSON.stringify({linkedQueue:songs}));
+    });
+    const canLink = window.AirwaveNative?.hubAvailable?.()===true;
+    const bootstrap = canLink ? linked.bootstrap().catch(()=>undefined) : Promise.resolve();
+    void bootstrap.then(() => api.last()).then((r) => {
       if (!committed && r?.items?.length) local.onQueueCommit?.(r.items.map(x => x.track));
     }).catch(() => undefined);
     // QUEUE-HEARD-001: with the phone app closed, songs the engine finishes are recorded and the Discover queue is
@@ -219,6 +232,7 @@ async function startService(n: FullBridge): Promise<void> {
     w.__awServiceState = (json) => {
       try {
         const state = JSON.parse(json);
+        linked.observe(state);
         fill.visibility(state.pageLive === false);
       } catch { return; }
       cars.onState(json);
@@ -268,7 +282,7 @@ async function startService(n: FullBridge): Promise<void> {
         return saved;
       },
       // CAR-SETTINGS-001: with the phone closed, the car's EQ / discovery / mood choice is saved by this engine.
-      panelActions: { resolvePick: carTrackFor, preparePick: t => { queueGrew([t]); queue.downloadAll([t]); }, clear: async (idle) => {
+      panelActions: { resolvePick: carTrackFor, preparePick: t => { queueGrew([t]); if (!hubStream(t.key)) queue.downloadAll([t]); }, clear: async (idle) => {
         const result = await api.clearQueue(idle);
         if (result.refill?.job) carRefill = new Set();
       } },
@@ -293,6 +307,10 @@ async function startService(n: FullBridge): Promise<void> {
     });
     n.apiReady();
     bootReport('engine');
+    if (canLink) {
+      void bootstrap.then(() => linked.tick());
+      setInterval(() => void linked.tick(),30000);
+    }
     // RADIO-001: the service page remains alive with the phone closed, naming broadcasts and
     // crediting only unique, recognised music actually consumed by the same native engine.
     void radioSession.restore();

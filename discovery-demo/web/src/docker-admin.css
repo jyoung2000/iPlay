@@ -145,6 +145,7 @@
 .account-dialog h3 { padding-right:40px; }
 .account-close { position:absolute; top:12px; right:12px; font-size:22px; }
 @media (hover:hover) {
+  .admin-users .admin-user-toggle:enabled:hover { color:var(--accent); border-color:var(--accent); }
   .account-icon:hover,.account-close:hover,.docker-admin button:hover { background-color:var(--btn-hover-tint); }
 }
 @media(max-width:899px) {

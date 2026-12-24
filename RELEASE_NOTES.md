@@ -1,3 +1,13 @@
+# jPlay 0.20.130 for Android, Windows and Docker
+
+- Continue a listening session on another linked device. The player restores the track, position, shuffle, repeat and queue order paused. Press Play to take over. A guest or a device with automatic sync off keeps its local resume point for two hours.
+- Linked Android and Android Auto can use prepared Docker audio and offload queue preparation and discovery. The phone can fall back to local processing. A blue play button can indicate a verified stream. The status distinguishes Docker from a local file.
+- Queue rows renumber as songs leave. Idle preloading prioritizes the first visible track. Quick picks and New from favorite artists stay separate and can fill gaps as more eligible songs arrive.
+- Docker admins can choose up to 100 GB and All songs, browse mounted queue folders and see volume use. Changes to the queue folder take effect after a container restart. The Tower upgrade enables 100 GB and All songs once, retaining custom user and guest quotas.
+- Admin sign-in is at the bottom of Settings. The account modal opens the profile directly.
+
+Install the matching Docker update for playback handoff. Keep a separate backup of the persistent data directory before upgrading.
+
 # jPlay 0.20.129 for Android, Windows and Docker
 
 - Open Profile in Settings or tap your name or icon to edit a linked profile. The main taste tab is now Algorithm. The Android download button hides after linking.

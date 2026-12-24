@@ -37,10 +37,10 @@ describe('resume point (RESUME-001)', () => {
     expect(readResume(NOW)).toMatchObject({ track: { key: 'playing' }, t: 3 });
   });
 
-  it('drops a place older than a week instead of resurrecting it', () => {
+  it('expires local playback after exactly two hours', () => {
     writeResume(track(), playback, 94, 240, NOW);
-    expect(readResume(NOW + 6 * 24 * 3600 * 1000)).not.toBeNull();
-    expect(readResume(NOW + 8 * 24 * 3600 * 1000)).toBeNull();
+    expect(readResume(NOW + 2 * 3600 * 1000 - 1)).not.toBeNull();
+    expect(readResume(NOW + 2 * 3600 * 1000)).toBeNull();
   });
 
   it('survives corrupt storage rather than failing the launch', () => {

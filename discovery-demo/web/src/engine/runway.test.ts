@@ -55,6 +55,13 @@ describe('the preload order follows the listener', () => {
     expect(ordered.slice(0, 26).map((x) => x.key)).toEqual(['seed-99', ...fresh.map((x) => x.key)]);
     expect(ordered.slice(0, 100).filter((x) => x.key.startsWith('fresh-'))).toHaveLength(25);
   });
+  it('prioritizes a previously heard first visible song while idle, without disturbing the active song',()=>{
+    const heard = new Set(['a','b']);
+    const order=(currentKey:string|null)=>preloadOrder(rows,t=>t.key,{heard,currentKey,visibleHead:true}).map(t=>t.key);
+    expect(order(null)[0]).toBe('a');
+    expect(order('c')[0]).toBe('c');
+    expect(order(null).filter(k=>k==='a')).toHaveLength(1);
+  });
   it('drops duplicate keys and keeps the order given when nothing is heard', () => {
     const out = preloadOrder([...rows, t('a')], (x) => x.key, { currentKey: null, heard: new Set() });
     expect(out.map((x) => x.key)).toEqual(['a', 'b', 'c', 'd', 'e']);

@@ -62,6 +62,10 @@ internal class CarPanel {
     const val QUICK = "car/picks/quick"
     const val STARRED = "car/picks/starred"
     val grids = linkedMapOf(QUICK to "Quick Picks", STARRED to "New from favorite artists")
+    /** Keep complete grids stable. A cold grid may be short until inventory
+     * arrives, so a later browse can backfill without a five-minute wait. */
+    fun gridDue(count:Int,loaded:Long?,now:Long) =
+      loaded==null || now-loaded >= (if (count<9) 8000L else 300000L)
     fun gridOf(id: String) = grids.keys.firstOrNull { id == it || id.startsWith("$it/refresh/") }
     const val PICK = "jpick/"
     const val HISTORY = "car/history"

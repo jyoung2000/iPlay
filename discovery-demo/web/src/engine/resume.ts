@@ -22,8 +22,8 @@ export interface ResumePoint {
 }
 
 const KEY = 'airwave.resume';
-/** A week later this is not "where I was", it is archaeology. */
-const MAX_AGE_S = 7 * 24 * 60 * 60;
+// Unlinked and opted-out devices keep only a short local resume point.
+export const LOCAL_RESUME_MS = 2 * 3600000;
 /**
  * Below this the listener had barely started, and restoring it would fight the obvious intent of
  * pressing play on a fresh song. Above `MIN_LEFT_S` from the end there is nothing worth returning to.
@@ -47,7 +47,10 @@ export function readResume(now = Date.now()): ResumePoint | null {
       || (track.artists != null && (!Array.isArray(track.artists) || !track.artists.every(a => typeof a === 'string')))
       || !playback || typeof playback !== 'object' || !Array.isArray(playback.open)
       || typeof t !== 'number' || !Number.isFinite(t) || t < 0) return null;
-    if (typeof saved_at !== 'number' || !Number.isFinite(saved_at) || now / 1000 - saved_at > MAX_AGE_S) return null;
+    if (typeof saved_at !== 'number' || !Number.isFinite(saved_at) || saved_at * 1000 > now + 1000 || now - saved_at * 1000 >= LOCAL_RESUME_MS) {
+      clearResume();
+      return null;
+    }
     return { track, playback, t, saved_at };
   } catch {
     // Corrupt or written by an older version: a lost place is not worth a crash on launch.
@@ -61,7 +64,7 @@ export function writeResume(track: Track, playback: Playback, t: number, duratio
   if (!Number.isFinite(t) || !Number.isFinite(duration) || !(duration > 0)) return false;
   if (fullSong ? t < 1 || t >= duration : t < MIN_T_S || duration - t <= MIN_LEFT_S) return false;
   try {
-    const point: ResumePoint = { track, playback, t: Math.round(t), saved_at: Math.round(now / 1000) };
+    const point: ResumePoint = { track, playback, t: Math.round(t), saved_at: now / 1000 };
     window.localStorage.setItem(KEY, JSON.stringify(point));
     return true;
   } catch {

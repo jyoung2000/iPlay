@@ -179,8 +179,8 @@ if(require.main===module)for(const registered of [true,false]){
       assert.ok(!upgraded.code);
     }
     assert.ok(owner.cookie!==before && owner['X-jPlay'].startsWith('account-'));
-    assert.equal(await workerLimit(),50*1024**3,'The existing worker adopts the Docker limit when its guest signs in');
-    assert.equal(await limit(),50*1024**3,'The client cannot replace the server quota');
+    assert.equal(await workerLimit(),100*1024**3,'The existing worker adopts the Docker limit when its guest signs in');
+    assert.equal(await limit(),100*1024**3,'The client cannot replace the server quota');
     const {library}=await post(owner,'info');
     const sync=(headers,since=0,changes={},status=200)=>post(headers,'sync',{library,since,changes,events:[]},status);
     const queue={seeds:[],result:{phase:'final',items:[{track:{key:'fixture',title:'Test row',url}}]}};

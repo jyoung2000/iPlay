@@ -1,0 +1,115 @@
+.hub-panel.docker-storage {
+  --ds-border: var(--hair,#8e9eb64d);
+  --ds-muted: var(--ink-2,#57606d);
+  --ds-blue: var(--accent,#1667cf);
+  container-type: inline-size;
+  min-width: 0;
+}
+.docker-storage .ds-heading, .docker-storage .ds-tools, .docker-storage .ds-form,
+.docker-storage .ds-pending, .docker-storage .ds-destination,
+.docker-storage .ds-capacity > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.docker-storage .ds-heading, .docker-storage .ds-capacity > div { justify-content: space-between; }
+.docker-storage .ds-heading h3 { margin: 0; }
+.hub-panel.docker-storage button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  min-height: 36px;
+  margin: 0;
+  font-size: 13px;
+}
+.hub-panel.docker-storage button.ds-refresh { padding: 8px; width: 36px; background: var(--panel); }
+.hub-panel.docker-storage button:disabled { cursor: default; }
+.hub-panel.docker-storage :is(button,input):focus-visible { outline: 2px solid var(--ds-blue); outline-offset: -2px; }
+.docker-storage .ds-summary {
+  display: grid;
+  grid-template-columns: 36px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.docker-storage .ds-summary > svg { color: var(--ds-blue); width: 30px; height: 30px; }
+.docker-storage strong { font-size: 14px; font-weight: 600; }
+.docker-storage small, .docker-storage .ds-status { display: block; font-size: 13px; color: var(--ds-muted); margin-top: 3px; }
+.docker-storage .ds-status:empty { display: none; }
+.docker-storage .ds-pending {
+  background: #3885ea12;
+  margin-top: 12px;
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 14px;
+}
+.docker-storage .ds-pending > div, .docker-storage .ds-destination > div { flex: 1 1 180px; min-width: 0; }
+.docker-storage .ds-browser { border-radius: 13px; margin-top: 14px; background: var(--panel); border: 1px solid var(--ds-border); }
+.docker-storage .ds-crumbs { display: flex; flex-wrap: wrap; align-items: center; padding: 6px; }
+.docker-storage .ds-crumbs > span { display: inline-flex; align-items: center; max-width: 100%; }
+.docker-storage .ds-crumbs span[aria-hidden] { color: var(--ds-muted); opacity: .6; }
+.hub-panel.docker-storage .ds-crumbs button { background: transparent; color: var(--ds-blue); padding: 6px 8px; border: 0; border-radius: 7px; overflow-wrap: anywhere; }
+.hub-panel.docker-storage .ds-crumbs button:disabled { color: inherit; opacity: 1; }
+.docker-storage .ds-tools, .docker-storage .ds-form { padding: 0 12px 10px; }
+.hub-panel.docker-storage .ds-browser input:not([type=checkbox]) {
+  flex: 1 1 120px;
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  margin: 0;
+  padding: 8px 10px;
+  min-height: 38px;
+  font-size: 15px;
+  background: transparent;
+  border-color: var(--ds-border);
+}
+.docker-storage .ds-form small { flex-basis: 100%; }
+.docker-storage .ds-list {
+  border-block-start: 1px solid var(--ds-border);
+  max-height: min(36vh,310px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 12px 12px;
+}
+.hub-panel.docker-storage .ds-list button {
+  background: transparent;
+  display: flex;
+  gap: 10px;
+  padding: 9px 14px;
+  text-align: start;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 0;
+  border: 0;
+  font-weight: 500;
+  font-size: 14px;
+}
+.docker-storage .ds-list button + button { border-top: 1px solid var(--ds-border); }
+.docker-storage .ds-list svg { flex: none; color: var(--ds-blue); }
+.docker-storage .ds-list button > span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.docker-storage .ds-list button > span:last-child { color: var(--ds-muted); font-size: 21px; }
+.docker-storage .ds-list small { margin: 0; font-size: 12px; }
+.docker-storage .ds-list p { text-align: center; color: var(--ds-muted); padding: 14px; }
+.docker-storage .ds-destination { padding: 13px; border-top: 1px solid var(--ds-border); }
+.docker-storage .ds-destination small { margin: 0 0 3px; }
+.docker-storage .ds-capacity { margin-top: 14px; font-size: 13px; color: var(--ds-muted); }
+.docker-storage .ds-capacity strong { font-size: 13px; color: var(--ink); }
+.docker-storage meter { display: block; width: 100%; height: 12px; margin-top: 5px; }
+.docker-storage meter::-webkit-meter-bar { background: var(--ds-border); border: 0; }
+.docker-storage meter::-webkit-meter-optimum-value { background: var(--ds-blue); }
+.docker-storage meter::-moz-meter-bar { background: var(--ds-blue); }
+.docker-storage [role=alert] { color: var(--danger,#b4332a); }
+@media (hover: hover) {
+  .hub-panel.docker-storage .ds-refresh:not(:disabled):hover { color: var(--ds-blue); border-color: var(--ds-blue); }
+  .hub-panel.docker-storage :is(.ds-list,.ds-crumbs) button:not(:disabled):hover { background: #3885ea14; }
+}
+@container (max-width: 400px) {
+  .docker-storage .ds-summary { grid-template-columns: 25px minmax(0,1fr); }
+  .docker-storage .ds-summary > button, .docker-storage .ds-destination > div { grid-column: 1/-1; width: 100%; flex-basis: 100%; }
+  .docker-storage .ds-form input, .docker-storage .ds-tools button:last-child:not(:first-child) { flex-basis: 100%; }
+  .hub-panel.docker-storage button { min-height: 42px; }
+  .hub-panel.docker-storage .ds-browser input:not([type=checkbox]) { min-height: 42px; font-size: 16px; }
+}

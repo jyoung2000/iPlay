@@ -34,6 +34,22 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it('streams verified phone matches without duplicate transfers and honors a manual download',async()=>{
+  const r=rig();
+  const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,
+    linked:t=>'url:'+t.key,streamable:k=>k==='t0'});
+  const songs=tracks(2);
+  loader.update(songs);
+  await tick();
+  expect(r.started).toEqual(['url:t1']);
+  expect(loader.snapshotFor(songs)).toMatchObject({ready:1,active:1});
+  expect(loader.cardOf('t0',{kept:false,percent:null})).toMatchObject({state:'ready',text:'Ready to stream from Docker'});
+  expect(loader.isReady(songs[0]!)).toBe(false);
+  loader.downloadAll([songs[0]!]);
+  await tick();
+  expect(r.started).toContain('url:t0');
+  loader.dispose(); r.loader.dispose();
+});
 it('dispatches remembered links in queue order without waiting on fresh source searches', async()=>{
   const r=rig();
   const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,known:t=>'url:'+t.key});

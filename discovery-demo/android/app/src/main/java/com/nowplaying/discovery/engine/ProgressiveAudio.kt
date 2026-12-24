@@ -16,7 +16,7 @@ import java.net.URL
  * can revisit recent blocks without reconnecting.
  */
 internal class AudioBlocks(
-  private val local: () -> File? = { null },
+  private var local: () -> File? = { null },
   private val validate: ((HttpURLConnection, Long) -> Unit)? = null,
   private val connect: (Long) -> HttpURLConnection,
 ) : AutoCloseable {
@@ -33,6 +33,11 @@ internal class AudioBlocks(
   init {
     try { prefix = block(0) } catch (e: Exception) { close(); throw e }
   }
+
+  /** A speculative request retains just block zero. Do not keep a connection
+   * or the decoder open between songs. Later reads resume at the next block. */
+  fun keepPrefix() = disconnect()
+  fun onLocalFile(resolve: () -> File?) { local=resolve }
 
   private fun open(start: Long) {
     disconnect()

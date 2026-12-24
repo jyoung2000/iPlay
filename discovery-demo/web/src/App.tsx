@@ -71,7 +71,11 @@ import { markSavedSettingsApplied, setEqConfig, setLocalMix, setMixSlider, setPl
 import { PLAY_THROUGH_DEFAULT } from './engine/crossfade';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { searchPlayNeedsDownload } from './search-download';
-import { clearResume, readResume } from './engine/resume';
+import { hubStream } from './engine/hub-sources';
+import { useHandoff } from './useHandoff';
+import type { Handoff } from './engine/handoff';
+import { adoptListeningId } from './engine/session';
+import { clearResume, readResume, LOCAL_RESUME_MS } from './engine/resume';
 import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, readStoppedAt, writeStoppedAt } from './engine/session';
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
 import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
@@ -313,6 +317,9 @@ export function App() {
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
   const [songPlaying, setSongPlaying] = useState(false);
+  const [remoteLive,setRemoteLive]=useState(false);
+  const [nativeHandoff,setNativeHandoff]=useState<Handoff|null>(null);
+  const nativeUpdate=useRef(0);
   const playingKey = playing?.track.key ?? null;
   const radioStation = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().station);
   // CAR-RADIO-ADOPT-001: a station the car starts while this page is open in the background is adopted too.
@@ -495,8 +502,7 @@ export function App() {
         // installed shells, where the song is a local file: the place is useless without the audio.
         // Restore a paused song only within the same session. A new one fills silently.
         const point = downloadsAvailable() ? readResume() : null;
-        if (launchFresh) clearResume();
-        if (point && !launchFresh) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: true });
+        if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: true });
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
         (lastOnLaunch.current ??= api.last()).then(
           (r) => {
@@ -903,6 +909,10 @@ export function App() {
     const generation = stopGeneration.current;
     return api.clearQueue(idle).then(
       (cleared) => {
+        if(!idle){
+          if(engineAvailable())engineSend({op:'clear-playback'});
+          window.dispatchEvent(new Event('jplay-clear-playback'));
+        }
         queueAddTailRef.current = null;
         pendingPick.current = null;
         consumedPicks.current.clear();
@@ -1182,7 +1192,7 @@ export function App() {
     setAlbumPlaying(Boolean(o?.album));
     setSearchList(keepList ? (list.length ? list : [t]) : []);
     // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
-    if (!window.AirwaveNative?.docker && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
+    if (!window.AirwaveNative?.docker && !hubStream(t.key) && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     prioritisePress(t);
     if (!keepList) addPlayedSong(t);
     enterPlayingContext(keepList ? SEARCH_CONTEXT : null);
@@ -1586,7 +1596,7 @@ export function App() {
   // The + action inserts after the current song without starting playback.
   const queueNext = (t: Track) => {
     // SEARCH-DL-001: a searched song added to the queue is fetched too, or it can never play from there.
-    if (!window.AirwaveNative?.docker && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
+    if (!window.AirwaveNative?.docker && !hubStream(t.key) && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     void addToDiscoverQueue(t).then((added) => {
       if (!added) return;
       flash(`Added \u201c${t.title}\u201d to your now playing queue.`);
@@ -1670,7 +1680,7 @@ export function App() {
   // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
   // downloaded while the app was open, and the listener waited on a download when the queue reached them.
   const queueTracks = useMemo(() => preloadOrder(queuePlayRows.map(row => row.track),
-    (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
+    (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:true }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
   [queuePlayRows, playingKey, playingContext, heardOnRecord]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
@@ -1730,7 +1740,7 @@ export function App() {
   // Android owns this timer in PlaybackService so the car can run it with the page asleep.
   useEffect(() => {
     if (nativeClock || !sessionReady.current || queueRestoring || !loaded) return;
-    if (!autoClear || songPlaying || radioStation) {
+    if (!autoClear || songPlaying || radioStation || remoteLive) {
       refreshDue.current = false;
       clearStoppedAt(localStorage);
       return;
@@ -1757,8 +1767,10 @@ export function App() {
         if (!ok) { if (!disposed) timer = setTimeout(check, 15_000); return; }
         refreshDue.current = false;
         clearStoppedAt(localStorage);
-        listeningId(true);
-        resetListening();
+        if(!readResume()&&!playing?.handoffAt){
+          listeningId(true);
+          resetListening();
+        } else setPlays({});
       });
     };
     const touch = () => {
@@ -1781,7 +1793,7 @@ export function App() {
       window.removeEventListener('online', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [loaded, queueRestoring, songPlaying, radioStation, autoClear]);
+  }, [loaded, queueRestoring, songPlaying, radioStation, autoClear, remoteLive]);
   // ROW-DL-KEPT-001: asked again each time one of the listener's own downloads finishes.
   const keptKeys = useKeptKeys(cacheTracks, dls.jobs.filter((j) => j.state === 'done').length);
   const queueCache = useCardCache(cacheTracks, keptKeys);
@@ -1789,7 +1801,7 @@ export function App() {
   // button turns blue (and its ring fills) as the download runs and finishes, with nothing else asked of the listener.
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
-  const preloaded = usePreloadedCount(warmTracks, cardCache);
+  const preloaded = usePreloadedCount(queueTracks, cardCache);
   const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
@@ -2168,6 +2180,13 @@ export function App() {
           });
         }
       }
+      if(st.id && st.handoff && !st.playWhenReady && !st.playing){
+        if(st.handoff.updatedAt>nativeUpdate.current){
+          nativeUpdate.current=st.handoff.updatedAt;
+          setNativeHandoff({...st.handoff,key:st.id,positionMs:st.positionMs,durationMs:st.durationMs,playing:false});
+        }
+        return;
+      }
       if (st.pending && st.id && st.id !== playingKey) {
         // COLD-RESTORE-001: a queue the service put back paused is SHOWN, never played: no load, no count.
         if (!st.playWhenReady && !playing) { restoreRef.current = { id: st.id, mediaId: st.mediaId ?? st.id, played: st.played }; adoptRestored(); }
@@ -2270,9 +2289,15 @@ export function App() {
     const k = track.key;
     if (feedbackPending.current.has(k)) return;
     feedbackPending.current.add(k);
+    const removing = (kind === 'hide' || kind === 'dislike') && !hidden.has(k);
+    if (removing) setHidden(h => new Set(h).add(k));
     try {
-      // Persist before presenting a successful judgement; a failed write must not poison the UI.
-      if (!result?.sample) await api.feedback(kind, track, { event_id: newEventId(kind, k), session: listeningId(), origin: 'explicit' });
+      try {
+        if (!result?.sample) await api.feedback(kind, track, { event_id: newEventId(kind, k), session: listeningId(), origin: 'explicit' });
+      } catch (error) {
+        if (removing) setHidden(h => { const restored=new Set(h); restored.delete(k); return restored; });
+        throw error;
+      }
       setFlags((f) => {
         const cur = { ...(f[k] ?? {}) };
         if (kind === 'like') Object.assign(cur, { like: true, dislike: false });
@@ -2287,7 +2312,6 @@ export function App() {
       // REMOVE-X-001 (owner, 2026-11-24: "removing songs / the x button doesnt work"): a dislike takes the row out
       // at once and for this list, played or not. The engine keeps songs already played in its answer (the history is
       // protected), so leaving the removal to the re-rank kept every heard song in the queue, painted red.
-      if (kind === 'hide' || kind === 'dislike') setHidden((h) => new Set(h).add(k));
       // The song playing is the one taken out: the next one plays now. The car moves on by itself (CAR-X-001: its
       // service asks with a `leave` command), so a dislike from the car never moves the song twice.
       if (kind === 'dislike' && !o?.fromCar && playing?.track.key === k) leaveSong(k);
@@ -2388,7 +2412,7 @@ export function App() {
     return !!snapshot && !snapshot.paused && !error;
   });
   const currentTrack = radioStation ? radioTrack : playing?.track;
-  useHubSync(async () => {
+  const linkedLibrary=useHubSync(async () => {
     // Start queue preparation immediately. Loading a large saved library and
     // recalculating taste must not delay the first playable synced song.
     const [seed, next] = await Promise.all([api.seeds(), api.last().catch(() => null)]);
@@ -2423,6 +2447,65 @@ export function App() {
       newness: settings.newness ?? (settings.fresh ? 1 : 0.5),
     } : undefined,
   });
+  const {incoming}=useHandoff(linkedLibrary,{
+    shuffle,repeat,order:activeItems.slice(0,500).map(x=>x.track.key),
+    heard:[...heardRef.current].slice(-500),...(playingContext?{list:playingContext}:{})
+  },!!radioStation || !!result?.sample);
+  const appliedHandoff=useRef('');
+  useEffect(()=>{
+    if(!linkedLibrary || !incoming?.playing){setRemoteLive(false);return}
+    setRemoteLive(true);
+    const timer=setTimeout(()=>setRemoteLive(false),30000);
+    return ()=>clearTimeout(timer);
+  },[incoming,linkedLibrary]);
+  useEffect(()=>{
+    if(checkingLink && !linkedLibrary)return;
+    if(!linkedLibrary){setNativeHandoff(null);appliedHandoff.current='';return}
+    const point=nativeHandoff??incoming;
+    if(!point || !loaded || queueRestoring || radioStation)return;
+    const id=linkedLibrary+'/'+point.session+'/'+point.updatedAt+'/'+point.key;
+    if(appliedHandoff.current===id)return;
+    if(songPlaying && !nativeHandoff)return;
+    const row=queuePlayRows.find(x=>x.track.key===point.key);
+    const list=point.list&&lists.some(l=>l.id===point.list)?point.list:null;
+    const track=row?.track??trackById(point.key)??(point.track?.key===point.key?point.track:undefined);
+    if(!track || hidden.has(track.key) || String(track.provider)==='imported')return;
+    appliedHandoff.current=id;
+    restoreRef.current=null;
+    adoptListeningId(point.session);
+    enterPlayingContext(list);
+    playingListRef.current=list;
+    heardRef.current=new Set(point.heard);
+    heardCache.current=null;
+    setShuffle(point.shuffle===true);
+    writeFlag(SHUFFLE_KEY,point.shuffle?'on':'off');
+    setRepeat(point.repeat);
+    writeFlag(REPEAT_KEY,point.repeat);
+    if(point.shuffle && point.order.length){
+      shuffleOrderRef.current=point.order;
+      shuffleKeptRead.current=true;shuffleEpochDone.current=shuffleEpoch;
+      setPlayOrder(point.order);
+    }
+    const playback=Array.isArray(row?.playback?.open)?row!.playback:playbackOfTrack(track);
+    setPlaying({track,playback,restored:true,
+      resumeAt:point.positionMs/1000,handoffAt:point.updatedAt});
+    setSongPlaying(false);
+    setFocusKey(track.key);
+    if(nativeHandoff)setNativeHandoff(null);
+  },[checkingLink,linkedLibrary,nativeHandoff,incoming,loaded,queueRestoring,radioStation,queuePlayRows,lists,saved,songPlaying]);
+  useEffect(()=>{
+    if(linkedLibrary || !playing || songPlaying || radioStation)return;
+    const expire=()=>{
+      const local=readResume();
+      if(!local || local.track.key!==playing.track.key)return;
+      const left=local.saved_at*1000+LOCAL_RESUME_MS-Date.now();
+      return setTimeout(()=>{
+        if(!readResume()){clearResume();setPlaying(null);}
+      },Math.max(0,left+20));
+    };
+    const timer=expire();
+    return ()=>clearTimeout(timer);
+  },[linkedLibrary,playing,songPlaying,radioStation]);
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
   useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.
@@ -3055,7 +3138,7 @@ export function App() {
       <aside className="rail" aria-label="Player">
         {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
-          preload={{ target: dockerPreload ? dockerPreload.songs >= 500 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
+          preload={{ target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
           allowPreload={autoPreload}

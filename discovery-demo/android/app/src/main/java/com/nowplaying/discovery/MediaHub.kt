@@ -966,7 +966,7 @@ object MediaHub {
   }
 
   /** QUEUE-HEARD-001: songs a page sent for the queue, parsed like a reply's (bounded, no repeats). */
-  fun songsOf(a: JSONArray): List<Song> = parseSongs(a).distinctBy { it.id }.take(60)
+  fun songsOf(a: JSONArray,limit:Int=60): List<Song> = parseSongs(a).distinctBy { it.id }.take(limit.coerceIn(0,500))
 
   private fun parseSongs(a: JSONArray): List<Song> {
     val out = ArrayList<Song>(a.length())

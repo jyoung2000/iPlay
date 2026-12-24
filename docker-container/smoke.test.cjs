@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:80000},async(t)=>{
-  const name='jplay-check-129';
+  const name='jplay-check-130';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -91,10 +91,10 @@ test('guest, Android ownership, browser linking, private media and session contr
   assert.equal((await put()).status,200);
   assert.equal((await post('downloads',playlist)).held,1);
   assert.equal((await media(guest))[0],404);
-  assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'50');
-  assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'500');
+  assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'100');
+  assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'10000');
   assert.equal(await page.getByLabel('Docker download slots').inputValue(),'10');
-  assert.deepEqual(await guest.evaluate(()=>window.AirwaveNative.preloadPlan),{parallel:10,songs:500});
+  assert.deepEqual(await guest.evaluate(()=>window.AirwaveNative.preloadPlan),{parallel:10,songs:10000});
   const adaptive=page.getByRole('checkbox',{name:'Adaptive network speeds',exact:true});
   await adaptive.waitFor();
   assert.equal(await adaptive.isChecked(),false);

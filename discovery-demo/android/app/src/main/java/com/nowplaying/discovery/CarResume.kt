@@ -16,12 +16,15 @@ object CarResume {
     sourceAllowed: (String) -> Boolean = { true },
     nowMs: Long = System.currentTimeMillis(),
     autoClear: Boolean = true,
+    synced: Boolean? = null,
   ): Plan? {
     val q = saved?.let { runCatching { NativeStateCodec.nativeOf(it, sourceAllowed) }.getOrNull() }
     if (q != null && q.entries.isNotEmpty()) {
       val i = q.control.index
-      // SESSION-RESET-001: a car Play after a long stop starts the song at its beginning.
-      val at = NativeStateCodec.restorePositionMs(q.savedAtMs, q.positionMs, nowMs, autoClear)
+      // Old callers know only the queue timeout. A linked client tracks resume
+      // lifetime separately, including guest pairings and explicit opt-outs.
+      val at = if (synced==null) NativeStateCodec.restorePositionMs(q.savedAtMs,q.positionMs,nowMs,autoClear)
+        else NativeStateCodec.resumePosition(q.savedAtMs,q.positionMs,nowMs,synced)
       return if (i in q.entries.indices) Plan(q.entries, i, at) else Plan(q.entries, 0, 0)
     }
     if (libraryQueue.isEmpty()) return null

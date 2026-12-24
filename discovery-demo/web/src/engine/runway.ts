@@ -53,7 +53,7 @@ export function runwayLowWater(preloadCount: number, queueSize: number = Number.
  * player will actually step through), then the heard ones. The preloader takes the first `preload_count` of what it
  * is given, so this is what makes the window follow the listener instead of the list's top.
  */
-export function preloadOrder<T>(rows: readonly T[], keyOf: (row: T) => string, o: { currentKey: string | null; heard: ReadonlySet<string> }): T[] {
+export function preloadOrder<T>(rows: readonly T[], keyOf: (row: T) => string, o: { currentKey: string | null; heard: ReadonlySet<string>; visibleHead?: boolean }): T[] {
   const current: T[] = [];
   const ahead: T[] = [];
   const behind: T[] = [];
@@ -66,6 +66,9 @@ export function preloadOrder<T>(rows: readonly T[], keyOf: (row: T) => string, o
     else if (o.heard.has(k)) behind.push(row);
     else ahead.push(row);
   }
+  // Before Play, the first visible row is the default selection even if it
+  // was heard on another device. Do not bury it under the unheard window.
+  if (o.visibleHead && !current.length && rows.length && behind[0]===rows[0]) current.push(behind.shift()!);
   return [...current, ...ahead, ...behind];
 }
 

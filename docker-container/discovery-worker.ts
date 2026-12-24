@@ -50,7 +50,7 @@ async function run(){
     parentPort!.postMessage({done:true});return;
   }
   api.excludeClearedTracks(avoid);
-  const started=await api.handle('POST',body.current_key?'/api/recommend/active':'/api/recommend',body);
+  const started=await api.handle('POST',body.current_key&&!body.trigger?'/api/recommend/active':'/api/recommend',body);
   const id=(started.body as {job?:string}).job;
   if(!id)throw Error('Could not start a new catalogue search.');
   let previous='';

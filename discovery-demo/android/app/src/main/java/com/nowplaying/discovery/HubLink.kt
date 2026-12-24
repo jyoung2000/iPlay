@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Base64
 import com.nowplaying.discovery.engine.AudioBlocks
 import com.nowplaying.discovery.engine.ProgressiveAudio
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -20,6 +21,12 @@ internal class HubSources {
   @Volatile private var links: Map<String,String> = emptyMap()
   private val publicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
   fun get(key: String): String? = links[key]
+  fun holds(url: String): Boolean = links.containsValue(url)
+  fun encode(): String = JSONArray().apply { links.forEach { (key,url) -> put(JSONArray().put(key).put(url)) } }.toString()
+  fun restore(raw: String?) {
+    if (raw == null || raw.length > 1024 * 1024) return
+    runCatching { receive(JSONObject().put("cachedSources",JSONArray(raw))) }
+  }
   fun clear() { links = emptyMap() }
   fun receive(reply: JSONObject) {
     val rows = reply.optJSONArray("cachedSources") ?: return // unchanged version
@@ -39,6 +46,33 @@ internal class HubSources {
 internal object HubLink {
   private val sources = HubSources()
   fun cachedSource(key: String) = sources.get(key)
+  fun held(url: String) = sources.holds(url)
+  fun canStreamInstead(url:String) = held(url) && android.os.SystemClock.elapsedRealtime()>=unavailableUntil
+  @Volatile private var initialized = false
+  private val sourceLock = Any()
+  private class Warm(val source:String,val library:String,val client:String,val created:Long,val blocks:AudioBlocks)
+  private var first:Warm?=null
+  fun discardWarm() = synchronized(sourceLock) { first?.blocks?.close(); first=null }
+  private const val savedSources = "held_sources"
+  @Volatile private var unavailableUntil = 0L
+  private fun dropSources() = synchronized(sourceLock) {
+    initialized = true
+    sources.clear()
+    discardWarm()
+    controls=null
+    unavailableUntil = 0L
+  }
+  /** Called on a background worker. A cold car doesn't need to await a network sync. */
+  fun restore(context: Context) {
+    if (initialized) return
+    val p = prefs(context)
+    synchronized(sourceLock) {
+      if (!initialized && p.contains("secret") && p.getBoolean("preload",false)) {
+        sources.restore(p.getString(savedSources,null))
+      }
+      initialized = true
+    }
+  }
   private const val MAX_AUDIO = 96L * 1024 * 1024
   private val formats = setOf("m4a","mp3","webm","flac","opus","ogg","wav","aac")
   private fun prefs(context: Context) = context.getSharedPreferences("jplay-hub", Context.MODE_PRIVATE)
@@ -49,6 +83,42 @@ internal object HubLink {
     .put("connected",p.contains("secret")).put("library",p.getString("library",""))
     .put("url",p.getString("url","")).put("preload",p.getBoolean("preload",false))
     .put("folders",p.getBoolean("folders",false))
+    .put("automatic",p.getBoolean("automatic",true))
+    .put("session",p.getString("session",null))
+
+  internal data class Session(val library:String, val client:String, val id:String, val preload:Boolean)
+  @Volatile private var controls:JSONObject?=null
+  internal fun phoneControls()=controls
+  internal fun automatic(context:Context):Boolean {
+    val p=prefs(context)
+    return p.contains("secret") && p.getBoolean("automatic",true)
+  }
+  internal fun session(context:Context):Session? {
+    val p = prefs(context)
+    if (!p.contains("secret") || !p.getBoolean("automatic",true)) return null
+    val library=p.getString("library",null) ?: return null
+    val client=p.getString("client",null) ?: return null
+    val session=p.getString("session",null) ?: return null
+    return Session(library,client,session,p.getBoolean("preload",false))
+  }
+  internal fun exchange(context:Context, current:Session, action:String, payload:JSONObject):JSONObject {
+    val p=prefs(context)
+    val link=p.all
+    check(link["library"]==current.library && link["client"]==current.client && link["automatic"]!=false)
+    if (action=="preload") check(link["preload"]==true)
+    val c=connect(link["url"] as String,"/hub/$action",link["secret"] as String)
+    c.connectTimeout=1800
+    c.readTimeout=4000
+    val reply=post(c,payload)
+    check(p.getString("secret",null)==link["secret"] && p.getBoolean("automatic",true))
+    return reply
+  }
+  internal fun acceptSession(context:Context, current:Session, session:String) {
+    val p=prefs(context)
+    if (session!=current.id && current==this.session(context) && HubPoint.idPattern.matches(session)) {
+      p.edit().putString("session",session).apply()
+    }
+  }
 
   internal fun origin(raw: String): String {
     val uri = URI(raw)
@@ -119,17 +189,47 @@ internal object HubLink {
       check(p.edit().clear().putString("url",base).putString("secret",secret)
         .putString("library",reply.getString("library")).putString("sync",sync)
         .putBoolean("preload",true).commit())
-      sources.clear()
+      dropSources()
       return info(p)
     }
     require(p.contains("secret")) { "Connect your music server first." }
     when (action) {
+      "session-control" -> synchronized(sourceLock) {
+        check(p.getString("library",null)==data.getString("library")) { "Music server link changed" }
+        if (data.optBoolean("bootstrap")) restore(context)
+        val session=data.optString("session",p.getString("session",null) ?: key())
+        require(HubPoint.idPattern.matches(session))
+        val edit=p.edit()
+        if (!p.contains("client")) edit.putString("client",key())
+        if (data.optBoolean("bootstrap") && p.contains("automatic")) {
+          if (!data.getBoolean("automatic")) edit.putBoolean("automatic",false)
+        } else edit.putBoolean("automatic",data.getBoolean("automatic"))
+        if (!data.optBoolean("bootstrap") || !p.contains("session")) edit.putString("session",session)
+        edit.apply()
+        val automatic=p.getBoolean("automatic",true)
+        if (!automatic) { controls=null; discardWarm() }
+        else if (data.has("order")) controls=JSONObject()
+          .put("order",JSONArray(HubPoint.keys(data.optJSONArray("order"))))
+          .put("heard",JSONArray(HubPoint.keys(data.optJSONArray("heard"))))
+          .put("session",session).put("shuffle",data.optBoolean("shuffle")).put("repeat",data.optString("repeat"))
+        return JSONObject().put("session",p.getString("session",session)).put("automatic",automatic)
+          .apply { if (data.optBoolean("bootstrap") && p.getBoolean("preload",false)) put("cachedSources",JSONArray(sources.encode())) }
+      }
+      "playhead","queue-work" -> {
+        val link=p.all
+        require(link["library"]==data.optString("library"))
+        if (action=="playhead") require(link["automatic"]!=false)
+        val reply=post(connect(link["url"] as String,"/hub/$action",link["secret"] as String),data)
+        check(p.getString("secret",null)==link["secret"]) { "Music server link changed" }
+        return reply
+      }
       "show" -> return JSONObject().put("code",p.getString("sync",""))
       "config" -> {
         val edit = p.edit()
         for (flag in listOf("folders","preload")) if (data.has(flag)) edit.putBoolean(flag,data.getBoolean(flag))
+        if (data.has("preload") && !data.getBoolean("preload")) edit.remove(savedSources)
         check(edit.commit())
-        if (!p.getBoolean("preload",false)) sources.clear()
+        if (!p.getBoolean("preload",false)) dropSources()
       }
       "rotate" -> {
         val sync = key()
@@ -139,36 +239,108 @@ internal object HubLink {
       "unlink" -> {
         post(open(p,"/hub/unlink"),JSONObject(),true)
         check(p.edit().clear().commit())
-        sources.clear()
+        dropSources()
       }
-      "forget" -> { check(p.edit().clear().commit()); sources.clear() }
+      "forget" -> { check(p.edit().clear().commit()); dropSources() }
       "sync" -> {
         val link = p.all
         check(link["library"] == data.optString("library")) { "Music server link changed" }
         val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data)
-        check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
-        if (p.getBoolean("preload",false)) sources.receive(reply)
-        else { sources.clear(); reply.remove("cachedSources"); reply.remove("sourceVersion") }
+        synchronized(sourceLock) {
+          check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
+          if (p.getBoolean("preload",false)) {
+            unavailableUntil = 0L
+            if (reply.has("cachedSources")) {
+              initialized = true
+              sources.receive(reply)
+              val next=sources.encode()
+              if (next!=p.getString(savedSources,null)) p.edit().putString(savedSources,next).apply()
+            }
+          } else { dropSources(); reply.remove("cachedSources"); reply.remove("sourceVersion") }
+        }
         return reply
       }
+      "discovery" -> return discover(data,{p.all})
       "preload","revoke","sessions","work","presence","profile" -> return post(open(p,"/hub/$action"),data)
       else -> error("Unknown music server action")
     }
     return info(p)
   }
 
+  /** Pin each catalog job to the selected library, including polls after a reconnect.
+   * Cleanup contains only the job id and is safe even after the user turns discovery off. */
+  internal fun discover(
+    data: JSONObject,
+    settings: () -> Map<String,*>,
+    openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+  ): JSONObject {
+    val initial = settings()
+    val library = data.getString("library")
+    val body = data.getJSONObject("request")
+    val action = body.getString("action")
+    require(action in setOf("start","status","stop","finish"))
+    val cleanup = action == "stop" || action == "finish"
+    val base = initial["url"] as? String
+    val secret = initial["secret"] as? String
+    fun allowed(snapshot: Map<String,*>) = library.isNotBlank() && snapshot["library"] == library &&
+      snapshot["url"] == base && snapshot["secret"] == secret &&
+      (cleanup || (snapshot["preload"] == true && snapshot["automatic"] != false))
+    fun unavailable() = JSONObject().put("response",JSONObject().put("missing",true))
+    if (base == null || secret == null || !allowed(initial)) return unavailable()
+    val request = if (cleanup) JSONObject().put("action",action).put("id",body.getString("id")) else body
+    val connection = connect(base,"/hub/discovery",secret,openConnection).apply {
+      connectTimeout = 3500
+      readTimeout = 9000
+    }
+    val result = post(connection,request)
+    if (!allowed(settings())) return unavailable()
+    // The worker's optional error belongs to the job, not to the native transport.
+    return JSONObject().put("response",result)
+  }
+
   private fun query(url: String) = "?u=" + URLEncoder.encode(url,"UTF-8")
+
+  /** One speculative, bounded range. The matching play takes ownership of
+   * those bytes; seeks and subsequent ranges re-check the current account. */
+  internal fun warm(context:Context,source:String) {
+    val link=session(context) ?: return
+    if (!link.preload || !held(source) || android.os.SystemClock.elapsedRealtime()<unavailableUntil) return
+    synchronized(sourceLock) { if (first?.source==source && first?.client==link.client) return }
+    val p=prefs(context)
+    val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true) ?: return
+    blocks.keepPrefix()
+    synchronized(sourceLock) {
+      if (link!=session(context) || !held(source)) { blocks.close(); return }
+      discardWarm()
+      first=Warm(source,link.library,link.client,android.os.SystemClock.elapsedRealtime(),blocks)
+    }
+  }
 
   /** Only the selected song is probed. The native decoder gets bytes, never the token or server URL. */
   fun stream(context: Context, source: String, local: () -> File?): ProgressiveAudio? {
     val p = prefs(context)
-    return streamBlocks(source, local, { p.all })?.let { ProgressiveAudio(it) }
+    val link=session(context)
+    val ready=synchronized(sourceLock) {
+      first?.takeIf { it.source==source && it.client==link?.client && it.library==link.library &&
+        link.preload && held(source) && android.os.SystemClock.elapsedRealtime()-it.created<600000 }
+        ?.also { first=null }
+    }
+    if (ready!=null) return ProgressiveAudio(ready.blocks.apply { onLocalFile(local) })
+    if (android.os.SystemClock.elapsedRealtime()<unavailableUntil) return null
+    return try { streamBlocks(source, local, { p.all })?.let { ProgressiveAudio(it) } }
+    catch (e: IOException) {
+      if (e is java.net.SocketTimeoutException || e is java.net.UnknownHostException || e is java.net.ConnectException) {
+        unavailableUntil = android.os.SystemClock.elapsedRealtime()+15000
+      }
+      null
+    }
   }
 
   internal fun streamBlocks(
     source: String,
     local: () -> File?,
     settings: () -> Map<String, *>,
+    prefixOnly:Boolean = false,
     openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
   ): AudioBlocks? {
     val paired = settings()
@@ -176,6 +348,7 @@ internal object HubLink {
     val base = paired["url"] as? String ?: return null
     val secret = paired["secret"] as? String ?: return null
     val path = "/local-audio" + query(source)
+    var initial=prefixOnly
     return AudioBlocks(local, validate = { c, size ->
       if (c.responseCode != 206 || size !in 12..MAX_AUDIO ||
           c.getHeaderField("X-Jplay-Format") !in formats || !c.contentType.orEmpty().startsWith("audio/")) {
@@ -188,10 +361,11 @@ internal object HubLink {
       }
       connect(base, path, secret, openConnection).apply {
         // A single GET starts playback or falls back on a cache miss. No separate HEAD probe.
-        connectTimeout = 1000
-        readTimeout = 1500
+        connectTimeout = 650
+        readTimeout = 1200
         setRequestProperty("Accept-Encoding", "identity")
-        setRequestProperty("Range", "bytes=$start-")
+        setRequestProperty("Range", if (initial) "bytes=0-${AudioBlocks.BLOCK-1}" else "bytes=$start-")
+        initial=false
       }
     }
   }

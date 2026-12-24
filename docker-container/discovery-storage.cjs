@@ -4,14 +4,22 @@ const {publicSource}=require('./saved-audio.cjs');
 // The optional pool has its own downloader, cache index and directory. Only
 // canonical public sources explicitly requested by a library can be served to it.
 // No library can enumerate, cancel, or reorder another library's transfers.
-function discoveryStorage(db,createPool,limit){
+function discoveryStorage(db,createPool,limit,fastSetup=false){
   db.exec(`CREATE TABLE IF NOT EXISTS discovery_limits(account TEXT PRIMARY KEY,gb REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS discovery_grants(scope TEXT,url TEXT,released INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(scope,url)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS discovery_url ON discovery_grants(url,released)`);
-  const read=db.prepare("SELECT value FROM meta WHERE id='discovery_storage'");
-  const write=db.prepare("INSERT OR REPLACE INTO meta VALUES('discovery_storage',?)");
-  const options={sharedDiscovery:false,guestGb:1,personalGb:null,...JSON.parse(read.get()?.value||'{}')};
+  const read=db.prepare("SELECT value FROM meta WHERE id=?");
+  const write=db.prepare("INSERT OR REPLACE INTO meta VALUES('discovery_storage_v2',?)");
+  const options={sharedDiscovery:false,guestGb:1,personalGb:null,
+    ...JSON.parse(read.get('discovery_storage_v2')?.value||read.get('discovery_storage')?.value||'{}')};
+  if(fastSetup&&!read.get('private_queue_130')){
+    // Follow the new queue default if the previous default was at its ceiling.
+    // Preserve individual account overrides and the separate guest allowance.
+    if(options.personalGb===50)options.personalGb=null;
+    write.run(JSON.stringify(options));
+    db.prepare("INSERT OR REPLACE INTO meta VALUES('private_queue_130','1')").run();
+  }
   const quota=db.prepare('SELECT gb FROM discovery_limits WHERE account=?');
   const permission=db.prepare('SELECT released FROM discovery_grants WHERE scope=? AND url=?');
   const entries=db.prepare('SELECT url,released FROM discovery_grants WHERE scope=?');
@@ -38,7 +46,7 @@ function discoveryStorage(db,createPool,limit){
     }
     return pool;
   }
-  function valid(n){return Number.isFinite(n)&&n>=0.25&&n<=50&&Number.isInteger(n*4)}
+  function valid(n){return Number.isFinite(n)&&n>=0.25&&n<=100&&Number.isInteger(n*4)}
   function configure(input){
     const next={...options};
     if(Object.hasOwn(input,'sharedDiscovery')){

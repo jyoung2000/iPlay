@@ -41,3 +41,18 @@ test('a broken cache probe or stale metadata does not abort library sync or publ
   const next=queueSources(state,{wantSources:true},{conflicts:['queue']},()=>false);
   assert.deepEqual(next.cachedSources,[]);
 });
+
+test('source hints persist beyond one sync window and prioritize the current song and upcoming shuffle order',t=>{
+  const state=fixture(t);
+  const pairs=Array.from({length:1221},(_,i)=>['t'+i,'https://soundcloud.com/fixture/song-'+i]);
+  const queue={result:{items:pairs.map(([key])=>({track:{key}}))}};
+  state.db.prepare("INSERT INTO records VALUES('queue',?)").run(JSON.stringify(queue));
+  for(let i=0;i<pairs.length;i+=1000)
+    queueSources(state,{cachedSources:pairs.slice(i,i+1000)},{conflicts:[]},()=>true);
+  const get=()=>queueSources(state,{wantSources:true},{conflicts:[]},()=>true).cachedSources;
+  assert.equal(get().length,1000);
+  assert.deepEqual(get()[0],pairs[0]);
+  const head={key:'t1220',order:['t1200','t1220','t1210'],heard:['t1200']};
+  state.db.prepare("INSERT INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head));
+  assert.deepEqual(get().slice(0,3),[pairs[1220],pairs[1210],pairs[0]]);
+});

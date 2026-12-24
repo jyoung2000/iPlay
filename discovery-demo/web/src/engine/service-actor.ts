@@ -11,6 +11,7 @@
  */
 import { bootNow, bootRequest } from './boot-marks';
 import type { Track } from '../api';
+import { hubStream } from './hub-sources';
 import { QUEUE_PATH, type CacheSnapshot, type ServiceQueue, type TrackCacheDto } from './queue-remote';
 import type { ServiceResponse } from './service-client';
 import { CancelToken } from './net';
@@ -231,7 +232,7 @@ export class CarSources {
       this.d.queue.update(ordered);
     }
     const selected = ctx.tracks[index];
-    if (snap.waiting && selected && !this.d.queue.readyUrl(selected)) this.d.queue.downloadAll([selected]);
+    if (snap.waiting && selected && !this.d.queue.readyUrl(selected) && !hubStream(selected.key)) this.d.queue.downloadAll([selected]);
     const near = [ctx.tracks[index], ctx.tracks[index - 1], ctx.tracks[index + 1]]
       .flatMap(t => (t ? [this.d.queue.sourceHint(t)] : [])).filter((u): u is string => u !== null);
     void this.d.queue.protect(this.gb, near).catch(() => undefined);

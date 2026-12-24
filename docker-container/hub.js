@@ -6,10 +6,11 @@
   if(linked){
     // Never persist another device's queue, resume point or recommendations into guest storage.
     const memory=new Map(),preferences=window.localStorage;
-    const device=k=>k==='jplay.web-audio'||k==='jplay.device-settings'||/^jplay\.auto-sync\.[\w-]{1,100}$/.test(k);
+    const scoped=k=>k==='airwave.resume'?'jplay.resume.'+mode:k;
+    const device=k=>k==='airwave.resume'||k==='jplay.web-audio'||k==='jplay.device-settings'||/^jplay\.auto-sync\.[\w-]{1,100}$/.test(k);
     Object.defineProperty(window,'localStorage',{value:{
-      get length(){return memory.size},getItem:k=>device(k)?preferences.getItem(k):memory.get(String(k))??null,
-      setItem:(k,v)=>device(k)?preferences.setItem(k,v):memory.set(String(k),String(v)),removeItem:k=>device(k)?preferences.removeItem(k):memory.delete(String(k)),
+      get length(){return memory.size},getItem:k=>device(k)?preferences.getItem(scoped(k)):memory.get(String(k))??null,
+      setItem:(k,v)=>device(k)?preferences.setItem(scoped(k),v):memory.set(String(k),String(v)),removeItem:k=>device(k)?preferences.removeItem(scoped(k)):memory.delete(String(k)),
       key:i=>Array.from(memory.keys())[i]??null,clear:()=>memory.clear()
     }});
   }
@@ -31,7 +32,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.129',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.130',
     request(id,json){send(id,'__awHttp',post('request',JSON.parse(json)))},
     downloads(id,json){
       const p=JSON.parse(json);

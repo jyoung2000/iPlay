@@ -615,7 +615,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/hub/sync') {
         const { syncHub } = await import('./hub-sync');
         await this.settingsWrite;
-        const status = await syncHub(this.store, body?.resolve);
+        const status = await syncHub(this.store, body?.resolve, this.finding);
         if (status.changed) {
           setPreferExplicit(this.settings().prefer_explicit === true);
           this.moodManualNow = undefined;
@@ -2110,7 +2110,8 @@ export class LocalApi {
   excludeClearedTracks(keys:string[]):void { this.lastCleared=new Set(keys); this.clearedForRefill=new Set(keys); }
 
   private async dispatchDiscovery(job:Job,body:Dict,local:()=>Promise<unknown>) {
-    if(typeof window!=='undefined' && window.AirwaveNative?.docker){
+    const shell = typeof window !== 'undefined' ? window.AirwaveNative : undefined;
+    if(shell?.docker || (!shell?.desktopHub && shell?.hubAvailable?.())){
       const handled=await serverDiscovery(this.store,job,body,this.refillAvoid.get(job.id)??new Set(),
         result=>this.putFor(job,'last_result',result),()=>this.refusedTest()).catch(()=>false);
       if(job.token.cancelled||this.currentJob!==job.id)return;

@@ -26,6 +26,12 @@ export function listeningId(fresh = false): string {
   return fallbackId;
 }
 
+export function adoptListeningId(id:string):void {
+  if(!/^[\w-]{1,96}$/.test(id))return;
+  fallbackId=id;
+  try { localStorage.setItem('jplay.listening-id',id); } catch { /* session only */ }
+}
+
 /** Most shade steps a row can take. Past this the row stops darkening so text and icons stay legible. */
 export const MAX_SHADE_STEP = 3;
 

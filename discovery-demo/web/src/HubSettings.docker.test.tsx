@@ -5,7 +5,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 
 const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
-vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
 import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
 import { SettingsView } from './Settings';
@@ -233,12 +232,19 @@ it('opens the linked profile from Settings, hides the Android download and requi
   const tile=await screen.findByRole('button',{name:'Go to Profile'});
   expect(tile.querySelector('svg')).toBeTruthy();
   fireEvent.click(tile);
-  const editor=within(await screen.findByRole('dialog',{name:'Account settings'}));
-  fireEvent.change(editor.getByLabelText('Display name'),{target:{value:'New listener'}});
-  fireEvent.click(editor.getByRole('button',{name:'Save display name'}));
-  await editor.findByText('Display name saved.');
+  const modal=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  fireEvent.change(modal.getByLabelText('Display name'),{target:{value:'New listener'}});
+  fireEvent.click(modal.getByRole('button',{name:'Save display name'}));
+  await modal.findByText('Display name saved.');
   expect(hubRequest).toHaveBeenCalledWith('profile',{action:'name',name:'New listener'});
   expect(screen.getByRole('button',{name:'Open profile for New listener'})).toBeTruthy();
+  expect(modal.queryByText('Sign in as owner')).toBeNull();
+  expect(modal.queryByLabelText('Owner password')).toBeNull();
+  fireEvent.click(modal.getByRole('button',{name:'Done'}));
+  const editor=within(screen.getByRole('region',{name:'Profile'}));
+  const admin=screen.getByRole('heading',{name:'Admin mode'});
+  expect(admin.closest('section')).toBe(admin.closest('.settings')?.lastElementChild);
+  expect(editor.queryByText('Admin mode')).toBeNull();
   fireEvent.click(editor.getByText('Sign in as owner'));
   const password=editor.getByLabelText('Owner password');
   fireEvent.change(password,{target:{value:'incorrect-test'}});
@@ -251,18 +257,20 @@ it('opens the linked profile from Settings, hides the Android download and requi
   await editor.findByLabelText('Add email (optional)');
   expect(editor.getByText('Change password')).toBeTruthy();
   expect(screen.queryByText('Download Android app')).toBeNull();
-  fireEvent.click(editor.getByRole('button',{name:'Done'}));
   const versions=await screen.findByRole('checkbox',{name:'Include artist previews, demos, unreleased songs, leaks, remixes and mashups'});
   expect((versions as HTMLInputElement).checked).toBe(false);
   fireEvent.click(versions);
   expect(onSettings).toHaveBeenCalledWith({include_unofficial:true});
 });
 
-it('requires the active phone code and matching passwords to claim an Android library from the profile modal',async()=>{
+it('requires the active phone code and matching passwords to claim an Android library in Settings',async()=>{
   linkedViewer(true);
   render(<SyncedSettings/>);
   fireEvent.click(await screen.findByRole('button',{name:'Open profile for Android library'}));
-  const editor=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  const modal=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  expect(modal.queryByText('Claim this library')).toBeNull();
+  fireEvent.click(modal.getByRole('button',{name:'Done'}));
+  const editor=within(screen.getByRole('region',{name:'Profile'}));
   fireEvent.click(editor.getByText('Claim this library'));
   fireEvent.change(editor.getByLabelText('Android sync code'),{target:{value:' phone-code '}});
   fireEvent.change(editor.getByLabelText('Password for sync code'),{target:{value:'test-owner-pass'}});

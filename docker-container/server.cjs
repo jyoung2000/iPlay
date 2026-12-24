@@ -24,6 +24,7 @@ const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR
 const searches=require('./discovery.cjs').mobileSearches({gate:network.gate});
 const join=(...parts)=>path.join(root,...parts);
 const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
+const storage=require('./queue-storage.cjs').queueStorage(db,root);
 const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.status());
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
 function downloader(dir,scope='Shared',onEvent){
@@ -33,8 +34,8 @@ function downloader(dir,scope='Shared',onEvent){
       preloadLog.event(action,options.cacheScope,details);
       onEvent?.(action,details);
     },
-    network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:dir===root?()=>background.schedule():undefined,
-    tempRoot:path.join(dir,'Work'),cacheDir:path.join(dir,'Cache'),spawnImpl:spawnTool,
+    network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:()=>background.schedule(),
+    tempRoot:path.join(dir,'Work'),cacheDir:storage.cacheFor(dir),spawnImpl:spawnTool,
   };
   const worker=createDownloads(options);
   worker.setCacheScope=next=>{options.cacheScope=next};
@@ -66,7 +67,8 @@ async function pipeResponse(res,r){
 }
 const dl=downloader(root);
 const discoveryStorage=require('./discovery-storage.cjs').discoveryStorage(db,
-  onEvent=>downloader(join('DiscoveryPool'),'Discovery pool',onEvent),()=>background.cacheLimit());
+  onEvent=>downloader(join('DiscoveryPool'),'Discovery pool',onEvent),()=>background.cacheLimit(),
+  process.env.JPLAY_FAST_SETUP_122==='1');
 const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config()});
 const guests=new Map();
 network.onResume(()=>{dl.pump();discoveryStorage.active()?.pump();for(const guest of guests.values())guest.dl.pump()});
@@ -90,7 +92,7 @@ function personalWorker(secret,user){
   }
   // A guest can claim an existing cache on sign-up. Adopt the same server
   // quota as a signed-in browser or linked phone without losing those files.
-  const unlocked=admin.has(secret);
+  const unlocked=!!secret&&admin.has(secret);
   const limitGb=discoveryStorage.allowance(user?.id,unlocked);
   if(item.limitGb!==limitGb){
     item.dl.handle({op:'cache-config',limitGb,parallel:10,keepQueued:true});
@@ -114,6 +116,7 @@ function prune(){
     // A worker may be idle or the server may have just restarted. Neither
     // expires the guest cookie. State.sessions() removes expired sessions.
     if(accounts.claimedCache(id)||validGuest.get(id))continue;
+    storage.forget(path.join(guestRoot,id));
     discoveryStorage.clear(id);
     savedAudio.forgetGuest(path.join(guestRoot,id));
     preloadLog.event('expired',guestScope(id),{reason:'Guest inactive'});
@@ -251,7 +254,8 @@ async function downloads(p,worker=dl,user=null){
   }
   return answer;
 }
-const background=require('./background.cjs').background({state,dl,held,allowed,network,searches,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
+const background=require('./background.cjs').background({state,accounts,dl,held:dl.hasLocal,allowed,network,searches,
+  privateDownloads:user=>personalWorker(null,user).dl,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
 prune();setInterval(prune,300000).unref();
 const page=fs.readFileSync(path.join(web,'index.html'),'utf8').replace('<head>','<head><script src="/hub.js"></script>');
 function cookie(res,secret,secure){
@@ -277,7 +281,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.129',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.130',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -389,10 +393,16 @@ const server=http.createServer(async(req,res)=>{
         res.setHeader('Cache-Control','public, max-age=31536000, immutable');
       return await send(req,res,file);
     }
-    if(route==='/hub/admin'&&req.method==='POST'){
+    if((route==='/hub/admin'||route==='/hub/storage')&&req.method==='POST'){
       if(!origin||native||!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))fail(403);
       const input=await body(req,2048);
       if(state.device(secret)!==device)fail(401);
+      if(route==='/hub/storage'){
+        if(!admin.has(secret))fail(403);
+        throttle('storage:'+hash(secret),90);
+        try{return json(res,storage.handle(input))}
+        catch{return json(res,{error:'Choose a writable jPlay folder. New folder names must be unique and cannot start with a dot.'},400)}
+      }
       if(input.action==='unlock'){
         throttle('admin:'+address,6);
         if(!admin.unlock(secret,input.password))return json(res,{error:'Check the administrator password.'},403);
@@ -433,6 +443,16 @@ const server=http.createServer(async(req,res)=>{
       }
       return json(res,{admin:admin.has(secret),configured:admin.enabled()});
     }
+    if(route==='/hub/playhead'&&req.method==='POST'){
+      if(!user&&device!=='android'&&device!=='web')fail(403);
+      throttle('playhead:'+hash(secret),90);
+      const input=await body(req,160*1024);
+      if(state.device(secret)!==device)fail(401);
+      const exchange=s=>require('./playhead.cjs').playhead(s,secret,input);
+      const result=user?accounts.library(user,exchange):exchange(state);
+      if(!result)fail(400);
+      return json(res,result);
+    }
     if(route==='/hub/presence'&&req.method==='POST'){
       if(!user){
         if(device==='android'||device==='web')return json(res,{ok:false});
@@ -450,7 +470,7 @@ const server=http.createServer(async(req,res)=>{
          !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
-         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload'].includes(route)))fail(403);
+         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
       // A full queue generates many status requests. Keep sync and discovery
       // independent of those polls and of other devices behind the same NAT.
       const lane=route==='/hub/sync'?'sync':route==='/hub/downloads'?'downloads':route==='/hub/request'?'catalog':'control';
@@ -495,8 +515,23 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
-      return json(res,{personal,enabled:personal||background.status().enabled});
+      return json(res,{personal,enabled:background.permitted(hash(secret))});
     }
+    if(route==='/hub/queue-work'){
+      if(!native)fail(403);
+      if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail();
+      background.control(user,hash(secret),p);
+      return json(res,{ok:true});
+    }
+    if(route==='/hub/discovery'){
+      if(p.action==='start')throttle('search:'+address,10);
+      const result=searches.handle(hash(secret),p);
+      if(device!=='guest'&&!result.missing&&!result.busy)
+        background.client(user,p.action==='stop'?900000:45000,
+          p.action==='start'?{owner:hash(secret),id:result.id}:undefined);
+      return json(res,result);
+    }
+    if(route==='/hub/preload'&&!background.permitted(hash(secret)))return json(res,{count:0});
     if(device==='account'){
       if(route==='/hub/youtube'){
         if(!origin||(!origin.startsWith('https:')&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
@@ -574,15 +609,19 @@ const server=http.createServer(async(req,res)=>{
         await send(req,res,file);
       });
     }
-    if(route==='/hub/discovery'&&device!=='android'){
-      if(p.action==='start')throttle('search:'+address,10);
-      return json(res,searches.handle(hash(secret),p));
+    if(route==='/hub/sync'&&native&&p.queueWork&&
+       (typeof p.queueWork.automatic!=='boolean'||typeof p.queueWork.preload!=='boolean'))fail();
+    function queueActivity(){
+      if(native&&p.queueWork)background.control(user,hash(secret),p.queueWork);
+      if(p.queueWork?.discovering===true)background.client(user);
+      if(p.changes?.queue||p.events?.length)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,
       ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
+      queueActivity();
       if(device==='phone' && typeof p.profileIcon==='string'){
         const avatar=user.avatar||null;
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
@@ -604,14 +643,13 @@ const server=http.createServer(async(req,res)=>{
       if(route==='/hub/rotate'){state.rotate(p.syncKey);return json(res,{ok:true})}
     }
     if(route==='/hub/sync'){
-      background.client();
       const snapshot=state.sync(p);
-      if(p.changes?.queue)background.schedule();
+      queueActivity();
       const matched=p.wantSources&&!snapshot.conflicts.length?[
         ...(dl.savedSources?.()||[]),
         ...(native?youtube.matches('shared',state,()=>dl):[])
       ]:[];
-      return json(res,queueSources(state,p,snapshot,held,matched));
+      return json(res,queueSources(state,p,snapshot,dl.hasLocal,matched));
     }
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&
       !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);

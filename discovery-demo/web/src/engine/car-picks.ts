@@ -1,54 +1,86 @@
 import { api, type Track } from '../api';
-import { releaseArtists, knownReleases, artistReleases, discoveryPool, latestPicks, moodPicks, pickLibrary, searchChoices, fillPicks } from './quick-picks';
+import { releaseArtists, outsideGrid, artistReleases, discoveryPool, artistGrid, type ArtistGrid, moodPicks, pickLibrary, searchChoices, fillPicks } from './quick-picks';
 import { listeningId } from './session';
 import { heardIn, startedOnRecord } from './shuffle-order';
 import { songFromTrack } from './media-native';
 import { addedRow } from './queue-context';
 
 type Grid = 'quick' | 'starred';
-const grids: Record<Grid, { round: number; rows: Track[] }> = {
-  quick: { round: 0, rows: [] }, starred: { round: 0, rows: [] },
+const grids: Record<Grid, ArtistGrid & {round:number}> = {
+  quick: {round:0,rows:[],suggestions:new Set()}, starred: {round:0,rows:[],suggestions:new Set()},
 };
+let session = '';
+const libraryData = () => Promise.all([
+  api.playlists().catch(()=>({lists:[]})), api.saved().catch(()=>({items:[]})),
+]);
+// Android Auto can browse both lists together. Share the same library read
+// across that pair, while still reading the freshest queue for every backfill.
+let snapshot: {kind:Grid; at:number; data:ReturnType<typeof libraryData>} | undefined;
+function pairedLibrary(kind:Grid) {
+  if (snapshot && snapshot.kind!==kind && Date.now()-snapshot.at < 2000) {
+    const {data}=snapshot;
+    snapshot=undefined;
+    return data;
+  }
+  snapshot = {kind,at:Date.now(),data:libraryData()};
+  return snapshot.data;
+}
 
 export async function carPicks(kind: Grid, refresh: boolean) {
+  const current = listeningId();
+  if (session !== current) {
+    session = current;
+    snapshot=undefined;
+    for (const grid of Object.values(grids)) { grid.rows=[]; grid.round=0; grid.suggestions.clear(); }
+  }
   const grid = grids[kind];
   const round = refresh ? ++grid.round : grid.round;
   const previous = refresh ? grid.rows : [];
   const { state } = await api.feedbackState();
   const blocked = new Set(Object.keys(state).filter(key => state[key]?.hide || state[key]?.dislike));
   const heard = new Set([...heardIn(state), ...startedOnRecord()]);
-  const manual=searchChoices.get().filter(t=>!blocked.has(t.key));
-  let rows: Track[];
-  if (kind === 'quick') {
-    const [lists, saved, queue, settings] = await Promise.all([
-      api.playlists(), api.saved(), api.last().catch(() => null), api.settings(),
-    ]);
-    const pool = pickLibrary(lists.lists,saved.items,manual,blocked);
-    const fresh = discoveryPool(queue?.items ?? [], saved.items, heard, blocked);
-    rows = await moodPicks(pool, previous, settings.mood_queue !== false, round, fresh,manual);
-    rows = fillPicks(rows,[],(queue?.items??[]).map(x=>x.track).filter(t=>!blocked.has(t.key)),previous,round,manual);
-  } else {
-    const [{artists: stars}, queue] = await Promise.all([
-      api.favArtists().catch(()=>({artists:[]})), api.last().catch(()=>null),
-    ]);
-    const items = queue?.items ?? [];
-    const choices = stars.length ? manual : await Promise.all([api.playlists().catch(()=>({lists:[]})), api.saved().catch(()=>({items:[]}))])
-      .then(([lists,saved])=>pickLibrary(lists.lists,saved.items,manual,blocked));
-    const {artists} = releaseArtists(stars,choices,items,heard,blocked);
-    const known = knownReleases(artists,items);
-    const omit = new Set([...heard, ...blocked]);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    let partial: Track[] = [];
-    try {
-      const tracks = await Promise.race([
-        artistReleases(artists, round, controller.signal, songs => { partial = songs; },manual).catch(()=>partial),
-        new Promise<Track[]>(resolve => controller.signal.addEventListener('abort', () => resolve(partial), { once: true })),
-      ]);
-      rows = latestPicks([...tracks,...known], previous, omit, artists.length,listeningId()+round,manual);
-    } finally { clearTimeout(timer); }
+  const manual = searchChoices.get().filter(t=>!blocked.has(t.key));
+  const other = grids[kind === 'quick' ? 'starred' : 'quick'];
+  let rows = refresh ? [] : grid.rows.filter(t=>!blocked.has(t.key)).filter(outsideGrid(other.rows));
+  if (rows.length < 9) {
+    const [[lists,saved], queue] = await Promise.all([pairedLibrary(kind), api.last().catch(()=>null)]);
+    const library = pickLibrary(lists.lists,saved.items,manual,blocked);
+    const discoveries = queue?.items ?? [];
+    if (kind === 'quick') {
+      const settings = await api.settings();
+      const fresh = discoveryPool(discoveries, saved.items, heard, blocked);
+      const ranked = await moodPicks(library, previous, settings.mood_queue !== false, round, fresh,manual).catch(()=>[]);
+      // The other grid may have finished while the mood request was pending.
+      const free = outsideGrid(other.rows);
+      const picks = [...rows.filter(free),...ranked.filter(free).filter(outsideGrid(rows))];
+      const reserve = discoveries.map(x=>x.track).filter(t=>!blocked.has(t.key)&&free(t));
+      rows = fillPicks(picks,library.filter(free),reserve,previous,round,manual);
+    } else {
+      const {artists:stars} = await api.favArtists().catch(()=>({artists:[]}));
+      const {artists,source} = releaseArtists(stars,library,discoveries,heard,blocked);
+      const input = {artists,discoveries,library,manual,heard,blocked};
+      const choose = (tracks:Track[]) => artistGrid(input,other.rows,round,tracks,refresh?undefined:grid,previous);
+      let selection = choose([]);
+      if (artists.length && (refresh || selection.rows.length<9 || (source==='favorites' && selection.suggestions.size))) {
+        const controller = new AbortController();
+        // Don't make the car wait on a slow catalog if there are already nine local picks.
+        const timeout = selection.rows.length===9 ? 750 : 8000;
+        const timer = setTimeout(() => controller.abort(), timeout);
+        let partial: Track[] = [];
+        try {
+          const tracks = await Promise.race([
+            artistReleases(artists, round, controller.signal, songs => { partial = songs; },manual).catch(()=>partial),
+            new Promise<Track[]>(resolve => controller.signal.addEventListener('abort', () => resolve(partial), { once: true })),
+          ]);
+          selection = choose(tracks);
+        } finally { clearTimeout(timer); controller.abort(); }
+      }
+      rows = selection.rows;
+      if (grid.round === round && session===current) grid.suggestions = selection.suggestions;
+    }
   }
-  if (grid.round === round) grid.rows = rows;
+  if (grid.round === round && session === current) grid.rows = rows;
+  else rows = grid.rows;
   // Keep the exact catalogue record with the row. The phone may become the
   // playback owner after the background service answered this browse request.
   return { grid: kind, songs: rows.map(t => ({ ...songFromTrack(t, false), track: t })) };

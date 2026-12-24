@@ -9,7 +9,8 @@ import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
 import { ownVideoId } from './explicit-pref';
 import { rememberedSource } from './yt-signed-in';
-import { hubSource, onHubSources } from './hub-sources';
+import { streamingCard } from './queue-controls';
+import { hubSource, hubStream, onHubSources } from './hub-sources';
 export { youtubeAgeRefusal } from './source-failure';
 
 export interface QueueSource {
@@ -58,6 +59,7 @@ function localQueue(): QueuePreloader {
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
     known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready'),
     linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),
+    streamable: key => !!hubStream(key),
     onLinkedChange: onHubSources,
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
@@ -141,7 +143,7 @@ export class SwitchingQueue implements QueueAudioPort {
   update(...a: Parameters<QueueAudioPort['update']>) { this.shown = a[0]; return this.target.update(...a); }
   protect(...a: Parameters<QueueAudioPort['protect']>) { return this.target.protect(...a); }
   limits(...a: Parameters<QueueAudioPort['limits']>) { return this.target.limits(...a); }
-  cardOf(...a: Parameters<QueueAudioPort['cardOf']>) { return this.target.cardOf(...a); }
+  cardOf(...a: Parameters<QueueAudioPort['cardOf']>) { return streamingCard(this.target.cardOf(...a),!!hubStream(a[0])); }
   retryFailed(opts?: { signIn?: boolean }) { return this.target.retryFailed(opts); }
   dispose() { this.off(); this.offHub(); this.target.dispose(); this.listeners.clear(); }
 }

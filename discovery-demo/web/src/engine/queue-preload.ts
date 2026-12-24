@@ -1,6 +1,6 @@
 import { phoneTimer } from './native-http';
 import type { Track } from '../api';
-import { cacheStateOf, preloadPlan, type CardCache, type PreloadSetting } from './queue-controls';
+import { cacheStateOf, streamingCard, preloadPlan, type CardCache, type PreloadSetting } from './queue-controls';
 import type { LocalStatus } from './local-audio';
 import { youtubeAgeRefusal } from './source-failure';
 
@@ -38,6 +38,7 @@ interface Backend {
   known?(track: Track): string | null;
   /** A linked cache is playable, but never counts as a completed local download. */
   linked?(track: Track): string | null;
+  streamable?(key: string): boolean;
   onLinkedChange?(fn: (before: ReadonlyMap<string,string>) => void): () => void;
   /** Previously expired discovery keys, scoped to recent failed searches, not owner-kept files. */
   expiredKeys?(): readonly string[];
@@ -188,6 +189,9 @@ export class QueuePreloader {
     this.pump();
     void this.configure().catch(() => undefined);
   }
+  private served(key:string):boolean {
+    return !this.manualKeys.has(key) && !!this.backend.streamable?.(key);
+  }
   /**
    * The beat only runs while a wanted song is not yet ready - downloading, waiting, retrying after a
    * failure, or parked for space. A loader with nothing left to do holds NO timer at all, which is
@@ -196,7 +200,7 @@ export class QueuePreloader {
    */
   private syncBeat(): void {
     const work = !this.stopped && [...this.entries].some(([key, e]) =>
-      this.wantedKeys.has(key) && e.phase !== 'ready' && e.phase !== 'expired');
+      this.wantedKeys.has(key) && !this.served(key) && e.phase !== 'ready' && e.phase !== 'expired');
     if (work && this.beat === undefined) {
       this.beat = phoneTimer(() => {
         this.beat = undefined;
@@ -265,7 +269,7 @@ export class QueuePreloader {
     for (const [key, e] of this.entries) {
       // DL-KEEP-RUNNING-001: a transfer finishing for a song no longer listed is still work the service must stay up for.
       if (this.finishing.has(key) && e.phase === 'downloading') return true;
-      if (!this.wantedKeys.has(key)) continue;
+      if (!this.wantedKeys.has(key) || this.served(key)) continue;
       if (e.phase === 'preparing' || e.phase === 'downloading') return true;
       if (!this.blocked && (e.phase === 'waiting' || e.phase === 'failed') && Number.isFinite(e.after)) return true;
     }
@@ -290,7 +294,7 @@ export class QueuePreloader {
       if (url) observe.push(url);
       const state = url ? this.backend.library.status(url) : 'unknown';
       if (!this.blocked && this.manualKeys.has(track.key) && state !== 'ready' && e?.phase !== 'failed') result.bulkActive = true;
-      if (state === 'ready') result.ready++;
+      if (state === 'ready' || this.served(track.key)) result.ready++;
       else if (state === 'running' || e?.phase === 'preparing' || e?.phase === 'downloading') result.active++;
       // Given up on: it reads as unavailable, and nothing is booked for it, so nothing may spin.
       else if (e?.phase === 'expired') result.failed++;
@@ -409,14 +413,15 @@ export class QueuePreloader {
   }
   /** What one card should say about its own audio: provenance plus live progress. */
   cardOf(key: string, o: { kept: boolean; percent: number | null }): CardCache {
-    return cacheStateOf({ ...this.cardFacts(key), kept: o.kept, percent: o.percent });
+    return streamingCard(cacheStateOf({ ...this.cardFacts(key), kept: o.kept, percent: o.percent }),this.served(key));
   }
   /** The loader's own half of a card (everything but the kept copy and job percent). */
   cardFacts(key: string): { status: LocalStatus; blocked: boolean; inTarget: boolean; error: string | null; givenUp: boolean } {
     const e = this.entries.get(key);
     const url = e?.url;
     return {
-      status: url ? (this.backend.library.status(url) as LocalStatus) : 'unknown',
+      status: e?.phase==='preparing' && (!url || this.backend.library.status(url)!=='ready')
+        ? 'running' : url ? (this.backend.library.status(url) as LocalStatus) : 'unknown',
       blocked: this.blocked && e?.phase === 'failed',
       inTarget: this.wantedKeys.has(key), error: url ? this.backend.library.error(url) : null,
       givenUp: e?.phase === 'failed' || e?.phase === 'expired',
@@ -453,7 +458,7 @@ export class QueuePreloader {
       if (seen.has(t.key) || this.unavailable(t.key)) continue;
       seen.add(t.key);
       if (seen.size >= minimum) return false;
-      if (this.isReady(t)) ready++;
+      if (this.isReady(t) || this.served(t.key)) ready++;
       else {
         const e = this.entries.get(t.key);
         if (!e || e.phase === 'waiting' || e.phase === 'preparing' || e.phase === 'downloading') return false;
@@ -614,7 +619,7 @@ export class QueuePreloader {
     // PRELOAD-FAIR-001: keep listening order within each group. Reserve a lane for
     // new songs while any are waiting. A single lane alternates after a retry.
     const pending = [...this.entries.values()].filter(e =>
-      (e.phase === 'waiting' || e.phase === 'failed') && e.after <= Date.now() && this.wantedKeys.has(e.track.key));
+      (e.phase === 'waiting' || e.phase === 'failed') && e.after <= Date.now() && this.wantedKeys.has(e.track.key) && !this.served(e.track.key));
     if (this.manualKeys.size) pending.sort((a, b) =>
       Number(this.manualKeys.has(b.track.key)) - Number(this.manualKeys.has(a.track.key)));
     let fresh = pending.filter(e => !e.attempts).length;

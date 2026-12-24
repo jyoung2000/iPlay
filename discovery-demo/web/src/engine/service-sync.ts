@@ -1,0 +1,55 @@
+import { hubRequest } from './downloads';
+import { receiveSources, requestSources, type SourceUpdate } from './hub-sources';
+import { listeningId } from './session';
+
+type Info = {connected:boolean;library:string;preload:boolean;automatic?:boolean;session?:string};
+type Session = {automatic:boolean;session:string}&SourceUpdate;
+function automatic(library:string) {
+  try { return localStorage.getItem('jplay.auto-sync.'+library)!=='off'; } catch { return false; }
+}
+
+/** The hidden page owns the existing LocalApi. It may sync only while the phone
+ * page isn't answering. Never start another store or duplicate an active sync. */
+export class ServiceSync {
+  private foreground=false;
+  private busy=false;
+  private library='';
+  constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[]}>, private refresh:()=>Promise<void>) {}
+  observe(state:{pageLive?:boolean;handoff?:{session?:string}}) {
+    this.foreground=state.pageLive!==false;
+    const id=state.handoff?.session;
+    if (id && /^[A-Za-z0-9_-]{1,96}$/.test(id)) {
+      try { localStorage.setItem('jplay.listening-id',id); } catch { /* storage is optional */ }
+    }
+  }
+  /** Both calls here are native preference reads only. The saved source hints
+   * reach the background queue before its first automatic download pass. */
+  async bootstrap(){
+    const info=await hubRequest<Info>('info');
+    if (!info.connected || !info.library) return;
+    const current=await hubRequest<Session>('session-control',{
+      bootstrap:true,library:info.library,automatic:automatic(info.library),session:listeningId()
+    });
+    if (!info.preload || info.automatic===false || current.automatic===false || !automatic(info.library)) {
+      requestSources('');
+      return;
+    }
+    requestSources(info.library);
+    receiveSources(info.library,current);
+  }
+  async tick() {
+    if (this.foreground || this.busy) return;
+    this.busy=true;
+    try {
+      const info=await hubRequest<Info>('info');
+      if (this.foreground || !info.connected || !info.library || info.automatic===false || !automatic(info.library)) return;
+      const result=await this.sync();
+      if (this.foreground || result.conflicts.length || (!result.changed && this.library===info.library)) return;
+      const current=await hubRequest<Info>('info');
+      if (this.foreground || !current.connected || current.library!==info.library || current.automatic===false) return;
+      await this.refresh();
+      this.library=info.library;
+    } catch { /* Retry with the next interval. Playback and the local queue remain available. */ }
+    finally { this.busy=false; }
+  }
+}

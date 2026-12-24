@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Track } from '../api';
+import * as linked from './hub-sources';
 import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, WATCH_BUSY_MS, WATCH_IDLE_MS, type WatchTimer } from './queue-remote';
 import { CarSources, LibraryContexts, ServiceActor, type CarContext } from './service-actor';
@@ -140,6 +141,20 @@ describe('ServiceActor', () => {
     expect(t.q.snapshot().total).toBe(0);
     expect((await t.actor.route('POST', '/_native/queue/look', { tracks: [{ title: 'no key' }] })).status).toBe(400);
     t.q.dispose();
+  });
+
+  it('does not separately download the song already streaming to the car from its linked cache',()=>{
+    const tracks=[track('streamable')];
+    const t=setup({item:{tracks,ids:['item'],index:0}});
+    const request=vi.spyOn(t.q,'downloadAll');
+    const source=vi.spyOn(linked,'hubStream').mockReturnValue('https://music.youtube.com/watch?v=fixture0011');
+    try {
+      t.cars.onState({rev:1,id:'streamable',mediaId:'item',waiting:true,playing:false});
+      expect(request).not.toHaveBeenCalled();
+      source.mockReturnValue(undefined);
+      t.cars.onState({rev:2,id:'streamable',mediaId:'item',waiting:true,playing:false});
+      expect(request).toHaveBeenCalledWith(tracks);
+    } finally { source.mockRestore();t.q.dispose(); }
   });
 
   it('keeps the car-selected list in charge until the native player leaves it', async () => {

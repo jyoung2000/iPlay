@@ -147,7 +147,7 @@ function createLibrary(saveDir) {
 function createDownloads(cfg) {
   // Only the container coordinates a shared ten-slot scheduler.
   const parallelMax = cfg.network?.slots ? 10 : PARALLEL_MAX;
-  const cacheMaxGb = cfg.network?.slots ? 50 : 20;
+  const cacheMaxGb = cfg.network?.slots ? 100 : 20;
   // The queue cache is private and evictable. A deliberate Download is copied to the user's Music
   // folder and never counted against, or removed by, this limit.
   const cacheDir = cfg.cacheDir || path.join(cfg.tempRoot, 'audio-cache');

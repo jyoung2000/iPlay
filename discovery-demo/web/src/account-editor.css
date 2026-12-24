@@ -30,7 +30,10 @@
   border-color:transparent; background:transparent; color:var(--ink);
 }
 .acct-head .profile-open strong { font-size:15px; }
-.hub-panel.acct .acct-head .profile-open:hover { background:var(--panel); }
+@media (hover: hover) {
+  .hub-panel.acct .acct-head .profile-open:hover { background:var(--panel); }
+  .hub-panel.acct .profile-upload:enabled:hover { color:var(--accent); border-color:var(--accent); }
+}
 .acct .edit-profile form p { font-size: 12px; }
 .acct .edit-profile form button, .acct .acct-password .acct-fields { margin-top: 10px; }
 .acct .acct-password .acct-row { align-items: center; margin-top: 12px; }

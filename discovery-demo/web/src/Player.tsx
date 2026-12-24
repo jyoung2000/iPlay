@@ -42,6 +42,7 @@ import { queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSo
 import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
+import { hubSource } from './engine/hub-sources';
 import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
 import { PreviewMixer } from './engine/preview-mixer';
@@ -59,6 +60,7 @@ export interface Playing {
    * ordinary plays of the same song start from zero.
    */
   resumeAt?: number;
+  handoffAt?: number;
   /**
    * SESSION-RESET-001 / RESUME-PAUSED-001: the app put this song back when it opened (it was not chosen now). It
    * opens PAUSED — at 0:00 in a new session, at `resumeAt` in the same one — and starts only on the listener's Play.
@@ -267,6 +269,12 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // RESUME-PAUSED-001 (owner, 2026-12-05: "opening the app on a fresh listening session didnt start with the song
   // paused"): a restored song waits for Play. The listener's own Play on it is remembered here, by song.
   const playedRestored = useRef<string | null>(null);
+  const handoffAt=useRef<number | undefined>(undefined);
+  if(playing?.handoffAt && playing.restored && playing.handoffAt!==handoffAt.current){
+    handoffAt.current=playing.handoffAt;
+    resumeAtRef.current=playing.resumeAt??0;
+    playedRestored.current=null;
+  }
   const holdRestored = () => Boolean(playing?.restored) && playedRestored.current !== (playing?.track.key ?? null);
   const instance = useRef('');
   const endsThisInstance = useRef(0);
@@ -407,7 +415,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
   const heldGuess = guessStatus === 'ready' ? directGuess : null;
   const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
-  const deferRestored = !allowPreload && holdRestored();
+  const deferRestored = (!allowPreload || (!native && !!playing?.handoffAt)) && holdRestored();
   const needsLookup = !deferRestored && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
   const lookingUp = needsLookup && !lookedUp;
@@ -438,7 +446,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const rescue = stranded
     ? rescueSource({
         badVideoId: badVideo,
-        links: playing?.playback.open.length ? playing.playback.open : playing?.track.url ? [{ url: playing.track.url }] : [],
+        links: playing?.playback.open?.length ? playing.playback.open : playing?.track.url ? [{ url: playing.track.url }] : [],
         shell: canLocal,
       })
     : null;
@@ -447,6 +455,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // play the full song and never substitute a 30-second catalogue preview; the queue and player
   // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
   const localSource = deferRestored ? null : replacement?.key === key ? replacement.url : originalSource;
+  const linkedStream = native && !!key && !!localSource && hubSource(key)===localSource;
   const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
   const upcomingSource = canLocal && nextTrackForCache
@@ -492,14 +501,14 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     void queueAudio.protect(cacheGb, protectedUrls).catch((e) => setErr('Queue cache: ' + e.message));
   }, [canLocal, localSource, upcomingSource, cacheGb]);
   useEffect(() => {
-    if (canLocal && localSource && playing) {
+    if (canLocal && localSource && playing && !linkedStream && !deferRestored) {
       void localLibrary.ensure(localSource, playing.track.title + ' — ' + playing.track.artist, true);
     }
-  }, [canLocal, key, localSource]);
+  }, [canLocal, key, localSource, linkedStream, deferRestored]);
   useEffect(() => {
-    if (!localSource || !playing || canLocal) return;
+    if (!localSource || !playing || canLocal || linkedStream || deferRestored) return;
     void localLibrary.ensure(localSource, `${playing.track.title} — ${playing.track.artist}`, true);
-  }, [localSource, playing, canLocal]);
+  }, [localSource, playing, canLocal, linkedStream, deferRestored]);
   const askingLocal = localSource !== null && !latched && (localStatus === 'unknown' || (localStatus === 'ready' && localSrc === null));
   const fetchingLocal = canLocal && localSource !== null && localStatus === 'running';
   // RING-CLOSE-001: from the press, the song's row shows the player is finding or fetching it.
@@ -1011,6 +1020,27 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       if (mounted.current && selectedRequest.current === token) resumePreview();
     }).finally(() => { if (recovering.current === token) recovering.current = null; });
   };
+  useEffect(()=>{
+    if(!window.AirwaveNative?.docker)return;
+    const yieldPlayback=()=>{
+      told(false);
+      deckA.current?.pause();
+      deckB.current?.pause();
+      setPaused(true);
+    };
+    window.addEventListener('jplay-yield-playback',yieldPlayback);
+    return ()=>window.removeEventListener('jplay-yield-playback',yieldPlayback);
+  },[key]);
+  useEffect(()=>{
+    if(playing?.handoffAt && playing.restored && !native)setCur(playing.resumeAt??0);
+  },[playing?.handoffAt,native]);
+  const publishProgress=(a:HTMLAudioElement,seek=false)=>{
+    if(!key || !playing || holdRestored() || mode!=='local' || !window.AirwaveNative?.docker ||
+        key.startsWith('imported:') || a.ended || !Number.isFinite(a.currentTime))return;
+    const duration=Number.isFinite(a.duration)&&a.duration>0?a.duration:playing.track.duration??0;
+    const value={key,positionMs:Math.round(a.currentTime*1000),durationMs:Math.round(duration*1000),playing:!a.paused};
+    window.dispatchEvent(new CustomEvent('jplay-progress',{detail:{value,seek}}));
+  };
   const toggle = () => {
     if (deferRestored) {
       resumeEngine();
@@ -1192,7 +1222,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // either — is skipped rather than dead-ended (owner: "if a song really cant be played or found on
   // any platform just skip to next track"). Only where the app has nowhere else to go, guarded per
   // song, so a run of unavailable songs cannot skip-storm.
-  const unavailableKey = canLocal && lookedUp && !videoId && !foundSource && !localSource && !previewSrc && !rescue && !importedSource ? key : null;
+  const unavailableKey = !holdRestored() && canLocal && lookedUp && !videoId && !foundSource && !localSource && !previewSrc && !rescue && !importedSource ? key : null;
   const skippedUnavailable = useRef(new Set<string>());
   // `onNext` is a fresh prop each render, so hold it in a ref: depending on it would restart (and
   // clear) the timer on every re-render — during playback that is several times a second, and the
@@ -1354,7 +1384,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // the worst case): the bad note outranks the "only while playing" rule; other notes still hide.
   // PREVIEW-FALLBACK-004: except once a preview is playing — then the engine's error belongs to the
   // source that was replaced, and leaving it up showed a raw downloader message over the music.
-  const status = err && !recoveryPreviewUrl ? (
+  const status = deferRestored ? null : err && !recoveryPreviewUrl ? (
     <p className="np__note np__note--bad" role="status">
       <Glyph name="warning" size={12} /> {err}
     </p>
@@ -1397,7 +1427,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // FOLDER-IMPORT-PLAY-001: an imported file has no service page to open; an "imported ↗" link was noise.
   // PLAYER-ONE-SOURCE-001: one platform at a time, cycling through every one the song is on.
   const openLinks = playing && !t?.url?.startsWith('imported:') && (
-    <OpenLinkCycle links={playing.playback.open.length ? playing.playback.open : t?.url ? [{ provider: trackSource(t), label: `Open in ${trackSourceLabel(t)}`, url: t.url }] : []} />
+    <OpenLinkCycle links={playing.playback.open?.length ? playing.playback.open : t?.url ? [{ provider: trackSource(t), label: `Open in ${trackSourceLabel(t)}`, url: t.url }] : []} />
   );
 
   const syncPlayback = () => queueMicrotask(() => {
@@ -1636,13 +1666,19 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
           onPlay={() => { if (id === deck) { playbackSession(); setPaused(false); } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
+            publishProgress(e.currentTarget);
             logSound();
             if (key && mode === 'local') markSound(key, !!streamSrc);
             setLoading(false);
             // STREAM-DL-001: once the stream sounds, it is this song's source to the end.
             if (streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key && !streamNow?.started) setStreamOf({ key, url: streamSrc, started: true, failed: false, hls: streamNow?.hls });
           }}
-          onPause={() => { if (id === deck) setPaused(true); syncPlayback(); }}
+          onPause={e => { if (id === deck) {
+            setPaused(true);
+            publishProgress(e.currentTarget);
+            if(playing && mode==='local' && !holdRestored() && !e.currentTarget.ended)
+              writeResume(playing.track,playing.playback,e.currentTarget.currentTime,e.currentTarget.duration,Date.now(),true);
+          } syncPlayback(); }}
           onWaiting={() => id === deck && setLoading(true)}
           onLoadedMetadata={(e) => id === deck && setDur(e.currentTarget.duration || 0)}
           onTimeUpdate={(e) => {
@@ -1655,6 +1691,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             const now = Date.now();
             if (now - lastPosPush.current >= 1000) {
               lastPosPush.current = now;
+              if(!a.paused)publishProgress(a);
               const positionMs = Math.round((a.currentTime || 0) * 1000);
               const durationMs = a.duration > 0 ? Math.round(a.duration * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1);
               if (browserMediaAvailable()) applyBrowserMediaState({ hasTrack: Boolean(playing), playing: !a.paused, positionMs, durationMs });
@@ -1664,7 +1701,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             // The blend has to begin before this song ends, so it is driven from the playhead.
             void mixer.current?.tick(mix, playThrough() / 100);
           }}
-          onSeeked={(e) => id === deck && meter.current.seeked(e.currentTarget.currentTime)}
+          onSeeked={(e) => { if(id===deck){meter.current.seeked(e.currentTarget.currentTime);publishProgress(e.currentTarget,true)} }}
           onEnded={() => {
             if (id !== deck) return;
             ended.current = true;

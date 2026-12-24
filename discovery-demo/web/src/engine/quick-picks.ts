@@ -57,7 +57,7 @@ const playable = (t: Track) => !!t.key && !!t.title && !t.radio_station && t.pro
 
 /** Alternate artists within each group of similarly ranked songs. Refresh tries
  * other recordings before reusing any currently on screen. */
-export function selectPicks(pool: Track[], previous: Track[], rank: (t: Track) => number, artistLimit?: number): Track[] {
+export function selectPicks(pool: Track[], previous: Track[], rank: (t: Track) => number, artistLimit?: number, held: Track[] = []): Track[] {
   const old = new Set(previous.map(identity));
   const seen = new Set<string>();
   const keys = new Set<string>();
@@ -74,13 +74,19 @@ export function selectPicks(pool: Track[], previous: Track[], rank: (t: Track) =
     // Take one release per artist before taking any artist's second track,
     // even when a whole album is newer than every other artist's single.
     const groups = new Map<string, Track[]>();
+    const counts = new Map<string,number>();
+    for (const t of held) {
+      const key = artistKey(splitArtists(artists(t))[0] ?? '');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     for (const { artist, t } of candidates) {
       if (!groups.has(artist)) groups.set(artist, []);
       groups.get(artist)!.push(t);
     }
     for (let i = 0; i < artistLimit; i++) {
-      for (const group of groups.values()) {
-        if (group[i]) picked.push(group[i]!);
+      for (const [key,group] of groups) {
+        const t = group[i - (counts.get(key) ?? 0)];
+        if (t) picked.push(t);
         if (picked.length === SIZE) return picked;
       }
     }
@@ -211,7 +217,8 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
   const preferred=new Set(manual.flatMap(t=>splitArtists(artists(t))).map(artistKey));
   const score=(s:FavArtist)=>Number(preferred.has(artistKey(s.name)))+draw(seed,artistKey(s.name));
   const shuffled=stars.length<=SIZE?stars:[...stars].sort((a,b)=>score(b)-score(a));
-  const selected = Array.from({ length: width }, (_, i) => shuffled[(round * width + i) % stars.length]!);
+  const batch = (offset:number) => Array.from({length:Math.min(width,stars.length-offset)},
+    (_, i) => shuffled[(round * width + offset + i) % stars.length]!);
   const pool: Track[] = [];
   const token = round ? crypto.randomUUID() : undefined;
   let successes = 0;
@@ -260,25 +267,87 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
   }
   // Start the artist batch together with a fixed concurrency ceiling. One failed source shouldn't
   // hide later stars, and refresh can cancel outstanding work.
-  await Promise.all(Array.from({ length: Math.min(width, 6) }, async () => {
-    while (selected.length && !signal.aborted) {
-      await readArtist(selected.shift()!).catch(() => {});
-    }
-  }));
+  for (const offset of [0, width]) {
+    // A handful of artists with no recent songs shouldn't exhaust a large
+    // favorites list. Try at most one extra page within the same time budget.
+    if (signal.aborted || offset >= stars.length) break;
+    if (offset && latestPicks(pool,[],new Set(),stars.length).length===SIZE) break;
+    const selected = batch(offset);
+    await Promise.all(Array.from({ length: Math.min(selected.length, 6) }, async () => {
+      while (selected.length && !signal.aborted) {
+        await readArtist(selected.shift()!).catch(() => {});
+      }
+    }));
+  }
   if (!successes && width && !signal.aborted) throw new Error('Could not check artist releases.');
   return pool;
 }
 
-export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>, starCount = 1, seed='',manual:Track[]=[]) {
+export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>, starCount = 1, seed='',manual:Track[]=[], held:Track[]=[]) {
   const played = new Set(pool.filter(t => heard.has(t.key)).map(identity));
   // FAVORITE-ARTISTS-DIVERSE-001: never let one artist fill the whole nine-tile grid.
   const limit = Math.min(3, Math.ceil(SIZE / Math.min(3, Math.max(1, starCount))));
   const eligible=pool.filter(t=>!played.has(identity(t)));
-  if(!seed)return selectPicks(eligible,previous,t=>releaseTime(t.release?.date),limit);
+  if(!seed)return selectPicks(eligible,previous,t=>releaseTime(t.release?.date),limit,held);
   const liked=affinity(manual);
   const newest=eligible.reduce<Track|undefined>((best,t)=>!best||releaseTime(t.release?.date)>releaseTime(best.release?.date)?t:best,undefined);
   const rank=(t:Track)=>t===newest?3:draw(seed,t.key)+(liked(t) ? 0.4 : 0);
   // Keep the per-artist ceiling here too; QuickPicks fills any remaining tiles from other
   // artists/discoveries instead of repeating one artist for the rest of the grid.
-  return selectPicks(eligible,previous,rank,limit);
+  return selectPicks(eligible,previous,rank,limit,held);
+}
+
+export type ArtistGrid = {rows: Track[]; suggestions: Set<string>};
+export type ArtistInputs = {
+  artists: readonly FavArtist[]; discoveries: RecItem[]; library: Track[]; manual: Track[];
+  heard: ReadonlySet<string>; blocked: ReadonlySet<string>;
+};
+
+/** One allocation policy for Discover and Android Auto. The queue is shared by both
+ * grids; artist-only catalog results never consume the other grid's share. Keep
+ * published tiles in place while filling holes from later sync or discovery batches. */
+export function artistGrid(input: ArtistInputs, quick: Track[], round: number, catalog: Track[],
+  held?: ArtistGrid, previous: Track[] = []): ArtistGrid {
+  const {artists, discoveries, library, manual, heard, blocked} = input;
+  const other = outsideGrid(quick);
+  const keep = held?.rows.filter(t => other(t) && !blocked.has(t.key)) ?? [];
+  if (held && keep.length === SIZE) return held;
+  const queue = discoveries.map(row => row.track);
+  const rejected = [...queue, ...catalog, ...library].filter(t => heard.has(t.key) || blocked.has(t.key));
+  const available = outsideGrid([...quick, ...keep, ...rejected]);
+  // Keep the first nine library choices for Quick picks, even when scoring is slow.
+  const reserved = selectPicks(library.filter(other), [], () => 0).slice(0, SIZE - quick.length);
+  const free = outsideGrid(reserved);
+  const eligible = (t:Track) => playable(t) && available(t) && free(t);
+  const omit = new Set([...heard, ...blocked]);
+  const seed = listeningId()+round;
+  const preferred = affinity(manual);
+  const rank = (t:Track) => draw(seed,t.key) + (preferred(t) ? 1 : 0);
+  const real = latestPicks(catalog.filter(eligible),previous,omit,artists.length,seed,manual,keep);
+  const picks = [...keep, ...real].slice(0, SIZE);
+  if (picks.length < SIZE) {
+    const local = knownReleases(artists,discoveries).filter(eligible).filter(outsideGrid(picks));
+    picks.push(...latestPicks(local,previous,omit,artists.length,seed,manual,picks).slice(0,SIZE-picks.length));
+  }
+  // Favor a spread of unheard queue picks before using spare library tracks.
+  // A short catalog must never masquerade as a full set of new releases.
+  const reserve = queue.filter(eligible).filter(outsideGrid(picks));
+  const more = selectPicks(reserve, previous, rank, 3, picks);
+  let rows = fillPicks([...picks, ...more], [], reserve, previous, round, manual);
+  if (rows.length < SIZE) {
+    const spare = library.filter(eligible).filter(outsideGrid(rows));
+    rows.push(...selectPicks(spare,previous,rank,3,rows).slice(0,SIZE-rows.length));
+  }
+  // A failed refresh may retain a previous unheard pick instead of replacing
+  // a usable tile with a hole. A hidden or played track is never reintroduced.
+  if (rows.length < SIZE) rows.push(...previous.filter(eligible).filter(outsideGrid(rows)).slice(0,SIZE-rows.length));
+  if (quick.length < SIZE && rows.length > keep.length) {
+    const left = selectPicks([...quick,...library,...queue].filter(t => !blocked.has(t.key)).filter(outsideGrid(rows)),[],()=>0);
+    const catalogOnly = real.filter(outsideGrid([...library,...queue])).length;
+    const share = Math.floor((rows.length + left.length) / 2);
+    rows = rows.slice(0,Math.max(keep.length + catalogOnly,share));
+  }
+  const releaseKeys = new Set(picks.map(t => t.key));
+  const suggestions = new Set(rows.filter(t => !releaseKeys.has(t.key) || held?.suggestions.has(t.key)).map(t => t.key));
+  return {rows,suggestions};
 }

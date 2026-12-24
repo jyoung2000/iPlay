@@ -65,4 +65,14 @@ export function receiveSources(library: string, reply: SourceUpdate) {
     for (const fn of listeners) fn(before);
   }
 }
+// A current, server-confirmed source is playable via the native range proxy.
+// It must never become a record of a file stored on the phone.
+export function hubStream(key:string):string|undefined {
+  if (typeof window==='undefined' || window.AirwaveNative?.docker ||
+      !window.AirwaveNative?.hubAvailable?.() || window.navigator.onLine===false) return;
+  return hints.get(key);
+}
+if (typeof window!=='undefined') window.addEventListener('offline',()=>{
+  if(window.AirwaveNative?.hubAvailable?.()) requestSources('');
+});
 export function hubSource(key: string) { return hints.get(key) ?? null; }

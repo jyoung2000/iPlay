@@ -492,7 +492,7 @@ const QueueRow = memo(function QueueRow({
         </span>
       )}
       <span className="rec__rank" aria-hidden="true">
-        {playing ? <Glyph name="speaker" size={12} /> : it.rank}
+        {playing ? <Glyph name="speaker" size={12} /> : i + 1}
       </span>
       <button className="rec__art" type="button" onClick={() => (playable ? onPlay(it) : undefined)} disabled={!playable} aria-label={playable ? `Play ${t.title}` : `${t.title} has no player here`} tabIndex={-1}>
         <Art src={t.artwork} size={ROW_COVER} />

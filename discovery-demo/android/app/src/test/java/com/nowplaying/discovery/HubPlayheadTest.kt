@@ -1,0 +1,93 @@
+package com.nowplaying.discovery
+
+import com.nowplaying.discovery.engine.PlayQueue
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class HubPlayheadTest {
+  private val local=HubPoint("b",12000,210000,true,"abc123",true,PlayQueue.Repeat.ONCE,listOf("b","a"),listOf("b"))
+  private fun response(own:Boolean, revision:Long,point:HubPoint=local) = JSONObject()
+    .put("ok",true).put("own",own).put("accepted",own).put("revision",revision)
+    .put("point",point.json().put("updatedAt",1000)).put("serverTime",2000)
+  private fun claim(lease:HubLease) {
+    val start=lease.next(local,1000)!!
+    assertEquals("claim",start.action)
+    assertNull(lease.receive(start,response(true,1)).restore)
+  }
+  @Test fun pausedFollowerAdoptsOnlyOnceAndNeverReclaimsUntilUserPlays() {
+    val lease=HubLease()
+    val req=lease.next(null,1000)!!
+    assertEquals("poll",req.action)
+    val received=lease.receive(req,response(false,5))
+    assertFalse(received.pause)
+    assertEquals(13000L,received.restore!!.positionMs)
+    lease.followed(5)
+    val paused=received.restore.copy(playing=false)
+    assertNull(lease.next(paused,3000))
+    val next=lease.next(paused,14000)!!
+    assertEquals("poll",next.action)
+    assertNull(lease.receive(next,response(false,5)).restore)
+    assertEquals("claim",lease.next(local,14100)!!.action)
+  }
+  @Test fun activeUpdatesOnHeartbeatSkipSeekPauseAndExplicitStopOnly() {
+    val lease=HubLease()
+    claim(lease)
+    assertNull(lease.next(local.copy(positionMs=18000),7000))
+    var revision=1L
+    fun update(p:HubPoint,time:Long) {
+      val next=lease.next(p,time)!!
+      assertEquals("update",next.action)
+      lease.receive(next,response(true,++revision,p))
+    }
+    update(local.copy(positionMs=20000),9000)
+    update(local.copy(positionMs=80000),9100)
+    update(local.copy(key="a",positionMs=100),9500)
+    update(local.copy(key="a",positionMs=500,playing=false),9900)
+    assertNull(lease.next(local.copy(key="a",positionMs=500,playing=false),10000))
+    lease.stop()
+    assertEquals("clear",lease.next(null,11000)!!.action)
+  }
+  @Test fun takeoverPausesPlaybackAndNoReclaimAfterLostResponse() {
+    val lease=HubLease()
+    val start=lease.next(local,0)!!
+    lease.failed(start)
+    val retry=lease.next(local,8000)!!
+    assertEquals("update",retry.action)
+    val result=lease.receive(retry,response(false,9,local.copy(key="a")))
+    assertTrue(result.pause)
+    assertEquals("a",result.restore!!.key)
+    assertNull(lease.next(result.restore.copy(playing=false),8200))
+  }
+  @Test fun onlyPreviouslyKnownTrackKeysCanParticipateInTheRestoredRound() {
+    val old=PlayQueue.Control(0,PlayQueue.Repeat.OFF,false,listOf("a"),emptyList(),emptyList())
+    val remote=local.copy(order=listOf("b","bogus","a"),heard=listOf("gone","a"))
+    assertNull(remote.controls(old,listOf("a")))
+    val restored=remote.controls(old,listOf("a","b"))!!
+    assertEquals(1,restored.index)
+    assertEquals(listOf("b","a"),restored.order)
+    assertEquals(listOf("a","b"),restored.heard)
+    assertEquals(PlayQueue.Repeat.ONCE,restored.repeat)
+    assertTrue(restored.shuffle)
+  }
+  @Test fun malformedPointsOrUntrustedTrackAddressesAreIgnored() {
+    val data=local.json().put("updatedAt",1000)
+    for (key in listOf("","imported:content://secret","https://private", "a".repeat(513))) {
+      assertNull(HubPoint.read(data.put("key",key)))
+    }
+    val fallback=JSONObject().put("key","b").put("title","Synthetic fixture").put("artist","Test")
+      .put("provider","ytmusic").put("platform_id","fixture0011").put("source","content://private").put("token","private")
+    val point=HubPoint.read(data.put("key","b").put("track",fallback))!!
+    assertFalse(point.json().toString().contains("private"))
+    assertEquals("https://music.youtube.com/watch?v=fixture0011",point.song()!!.source)
+    assertFalse(point.song()!!.ready)
+    assertNull(HubPoint.read(data.put("session","bad id")))
+  }
+  @Test fun guestPointExpiresAtTwoHoursButAutomaticLinkHasNoIdleDeadline() {
+    val start=10000L
+    val deadline=start+7200000L
+    assertEquals(25000L,NativeStateCodec.resumePosition(start,25000,deadline-1,false))
+    assertEquals(0L,NativeStateCodec.resumePosition(start,25000,deadline,false))
+    assertEquals(25000L,NativeStateCodec.resumePosition(start,25000,deadline+100000000L,true))
+  }
+}

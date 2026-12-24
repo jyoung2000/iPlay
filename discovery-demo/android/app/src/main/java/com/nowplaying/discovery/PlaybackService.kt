@@ -279,6 +279,7 @@ class PlaybackService : MediaLibraryService() {
   private var carProjection: CarProjection.Watcher? = null
   private var projected = false
   private var idle: ListeningIdle? = null
+  private var linkedPlayback: LinkedPlayback? = null
 
   /** Projection and phone playback can start in either order. Publish the real player,
    * even if the car was last showing the empty playlist-picker session. */
@@ -299,7 +300,7 @@ class PlaybackService : MediaLibraryService() {
       if (cleared && session != null && !player.isPlaying && ListeningIdle.pending()) {
         setPickFor(null)
         MediaHub.retireIdleQueue()
-        player.clearMediaItems()
+        player.retireUpcoming()
         session?.notifyChildrenChanged(FOLDER_SONGS, 1, null)
       }
       done(cleared)
@@ -321,6 +322,7 @@ class PlaybackService : MediaLibraryService() {
       // rest of the state and reaches the WebView warm-up gate without waiting on the read.
       MediaHub.restoreLibrary(restoreExec, onMain)
       EngineHub.attachPlayer(player)
+      linkedPlayback = LinkedPlayback(applicationContext,player,mainHandler).also { it.start() }
       // WEBVIEW-WARM-001: the WebView itself waits until its provider has loaded off the main thread.
       WebViewWarmup.whenReady(startCatalogWeb)
     }
@@ -428,6 +430,8 @@ class PlaybackService : MediaLibraryService() {
   }
 
   override fun onDestroy() {
+    linkedPlayback?.close()
+    linkedPlayback = null
     idle?.close()
     idle = null
     catalogStart.destroy()
@@ -1335,7 +1339,7 @@ class PlaybackService : MediaLibraryService() {
       CarPanel.gridOf(parentId)?.let { grid ->
         val refresh = panel.consumeRefresh(parentId)
         val now = android.os.SystemClock.elapsedRealtime()
-        if ((refresh || now - (loadedPicks[grid] ?: -300000L) >= 300000L) && loadingPicks.add(grid)) {
+        if ((refresh || CarPanel.gridDue(MediaHub.gridSongs(grid).size,loadedPicks[grid],now)) && loadingPicks.add(grid)) {
           failedPicks.remove(grid)
           val action = grid.substringAfterLast('/') + if (refresh) "-refresh" else ""
           val request = MediaHub.carPanel(action)
@@ -1452,7 +1456,7 @@ class PlaybackService : MediaLibraryService() {
         parentId.startsWith(HINT_PREFIX) -> emptyList()
         parentId == FOLDER_PLAYLISTS -> listOfNotNull(
           folderItem(CarPanel.QUICK, CarPanel.grids.getValue(CarPanel.QUICK), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Playlists and discoveries"),
-          folderItem(CarPanel.STARRED, CarPanel.grids.getValue(CarPanel.STARRED), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Unheard releases"),
+          folderItem(CarPanel.STARRED, CarPanel.grids.getValue(CarPanel.STARRED), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Unheard releases and queue picks"),
           searchFolder(),
           radioFolder(RadioCatalog.ROOT),
           settingsFolder(),
@@ -1609,7 +1613,7 @@ class PlaybackService : MediaLibraryService() {
       if (listPick) { setPickFor(null); currentSongId()?.let { return Futures.immediateFuture(stayOnCurrent(it)) } }
       NativeLibraryState.init(this@PlaybackService)
       val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::sourceAllowed,
-        autoClear = ListeningIdle.queueAutoClear(this@PlaybackService))
+        autoClear = ListeningIdle.queueAutoClear(this@PlaybackService), synced=HubLink.automatic(this@PlaybackService))
         ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing has been played yet."))
       player.offerResumed(plan.entries)
       // START-PAUSED-001: a resumption on a cold start opens the queue at its song, paused; only a listening

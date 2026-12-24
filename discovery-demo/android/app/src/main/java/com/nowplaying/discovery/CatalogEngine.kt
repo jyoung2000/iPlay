@@ -235,6 +235,9 @@ class CatalogEngine(private val context: Context) {
         obj.optJSONArray("queueTopUp")?.let { found ->
           if (claimed) Log.i(TAG, "queue top-up: ${EngineHub.appendFound(MediaHub.songsOf(found))} new songs")
         }
+        obj.optJSONArray("linkedQueue")?.let { rows ->
+          if (claimed && rows.length() <= 500) EngineHub.linkedQueue(MediaHub.songsOf(rows,500))
+        }
         val updates = obj.optJSONArray("sourceUpdates")
         if (claimed && updates != null && MediaHub.applySourceUpdates(updates) > 0) EngineHub.libraryChanged()
       }

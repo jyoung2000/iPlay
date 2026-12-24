@@ -30,10 +30,10 @@ test('Tower applies fast settings once, preserves saved quota and distinguishes 
       setAdaptive:value=>{adaptive=value},onResume:()=>()=>{}},allowed:()=>true,dl:{handle(){}}});
   };
   let service=make(false);
-  assert.deepEqual(service.plan(),{parallel:10,songs:500});
+  assert.deepEqual(service.plan(),{parallel:10,songs:10000});
   assert.equal(service.status().enabled,true);
   assert.equal(service.status().linked,false);
-  assert.equal(service.remember(Array.from({length:510},(_,i)=>String(i))),500);
+  assert.equal(service.remember(Array.from({length:10001},(_,i)=>String(i))),10000);
   service.configure(false);
   service.setAdaptive(true);
   service.setLimits({limitGb:4,savedGb:25,parallel:1,songs:100});
@@ -41,7 +41,7 @@ test('Tower applies fast settings once, preserves saved quota and distinguishes 
   service=make(true);
   const {enabled,adaptive,limitGb,savedGb,parallel,songs}=service.status();
   assert.deepEqual({enabled,adaptive,limitGb,savedGb,parallel,songs},
-    {enabled:true,adaptive:false,limitGb:50,savedGb:25,parallel:10,songs:500});
+    {enabled:true,adaptive:false,limitGb:100,savedGb:25,parallel:10,songs:10000});
   service.configure(false);service.setAdaptive(true);service.setLimits({songs:50,parallel:4,limitGb:16});
   service.close();db.restart();
   service=make(true);
@@ -68,16 +68,41 @@ test('Tower upgrades only the queue quota once and leaves the previous settings 
   assert.equal(service.cacheLimit(),20,'a normal upgrade preserves a configured quota');
   service.close();db.restart();
   service=launch(true);
-  assert.equal(service.cacheLimit(),50);
+  assert.equal(service.cacheLimit(),100);
   assert.equal(service.status().enabled,false);
   assert.equal(service.status().savedGb,8);
-  assert.deepEqual(service.plan(),{parallel:3,songs:200});
-  assert.throws(()=>service.setLimits({limitGb:50.25}),/Invalid cache setting/);
+  assert.deepEqual(service.plan(),{parallel:3,songs:10000});
+  assert.throws(()=>service.setLimits({limitGb:100.25}),/Invalid cache setting/);
+  assert.throws(()=>service.setLimits({songs:10001}),/Invalid cache setting/);
   service.setLimits({limitGb:40});
   service.close();db.restart();
   service=launch(true);
   assert.equal(service.cacheLimit(),40);
   assert.deepEqual(JSON.parse(db.state.db.prepare("SELECT value FROM meta WHERE id='server_limits'").get().value),old);
+  service.close();
+});
+test('the 50 GB Tower upgrade prepares all songs once without changing unrelated settings or rollback limits',t=>{
+  const {background}=require('./background.cjs');
+  const db=fixture(t);
+  const old={limitGb:50,parallel:5,songs:50,savedGb:7,compression:'compact'};
+  const put=db.state.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+  for(const id of ['fast_setup_122','ten_slots_123','queue_cache_127'])put.run(id,'1');
+  put.run('server_limits_v2',JSON.stringify(old));
+  put.run('adaptive_network','on');
+  const open=()=>background({state:db.state,fastSetup:true,network:{
+    gate:new Int32Array(1),status:()=>({}),setAdaptive:on=>assert.equal(on,true),onResume:()=>()=>{}
+  },allowed:()=>true,dl:{handle(){}}});
+  let service=open();
+  assert.equal(service.cacheLimit(),100);
+  assert.deepEqual(service.plan(),{parallel:5,songs:10000});
+  assert.equal(service.status().savedGb,7);
+  assert.equal(service.compression(),'compact');
+  service.setLimits({limitGb:25,songs:150});
+  service.close();db.restart();
+  service=open();
+  assert.equal(service.cacheLimit(),25);
+  assert.deepEqual(service.plan(),{parallel:5,songs:150});
+  assert.deepEqual(JSON.parse(db.state.db.prepare("SELECT value FROM meta WHERE id='server_limits_v2'").get().value),old);
   service.close();
 });
 test('shared cache uses all ten slots when idle and retains changed limits across restarts', async t=>{
@@ -108,7 +133,7 @@ test('shared cache uses all ten slots when idle and retains changed limits acros
   assert.deepEqual(configs.at(-1).wanted,Array.from({length:12},(_,i)=>'fixture-'+i));
   scheduler.prioritize({wanted:['first','fixture-0'],protected:['playing'],limitGb:2,parallel:1,manualOnly:true});
   assert.deepEqual(configs.at(-1),{
-    op:'cache-config',limitGb:50,parallel:10,keepQueued:true,
+    op:'cache-config',limitGb:100,parallel:10,keepQueued:true,
     wanted:['first',...Array.from({length:12},(_,i)=>'fixture-'+i)],protected:['playing'],
   });
   assert.throws(()=>scheduler.prioritize({protected:['a','b','c','d']}));

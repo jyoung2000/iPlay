@@ -32,6 +32,8 @@ import com.nowplaying.discovery.CarQueue
 import com.nowplaying.discovery.CarPanel
 import com.nowplaying.discovery.ListeningIdle
 import com.nowplaying.discovery.MediaHub
+import com.nowplaying.discovery.HubPoint
+import com.nowplaying.discovery.HubLink
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
 import com.nowplaying.discovery.ScHls
@@ -111,6 +113,14 @@ class EnginePlayer(
   val queueVersion: Long get() = queue.version
   /** NATIVE-COLD-STATE-001: restored from storage and not opened yet: paused, nothing decoded, streamed or downloaded. */
   private var restored = false
+  private var handoff: HubPoint? = null
+  internal var restoredAt = 0L
+    private set
+  internal var linkedStop: (() -> Unit)? = null
+  internal var transportRevision = 0L
+    private set
+
+  private fun tookControl() { transportRevision++; handoff = null }
 
   private val main = Handler(looper)
   private val opener = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveOpen").apply { isDaemon = true } }
@@ -330,6 +340,10 @@ class EnginePlayer(
       return
     }
     leaveRadio()
+    // A paused restore is display-only. A UI echo cannot turn it into a new
+    // decoder open, nor interrupt the car's currently playing track.
+    if (!play && handoff != null) { emit(null); return }
+    if (play) tookControl()
     if (current != null && current.song.id == song.id) {
       // Same song: keep it playing where it is; only pick up a file that arrived for it.
       if (loadedKey != song.id) replaceCurrent(Entry(song, mediaId ?: current.mediaId))
@@ -368,7 +382,7 @@ class EnginePlayer(
     if (radioLive) return
     val now = queue.current?.song?.id
     // AA-SHUFFLE-NO-REPEAT-001: a page that is behind may cue a song the engine already played; shuffle never replays it.
-    val wanted = song?.takeIf { it.source != null && it.id != now && !queue.alreadyPlayed(it.id) }
+    val wanted = song?.takeIf { canFetch(Entry(it)) && it.id != now && !queue.alreadyPlayed(it.id) }
     if (wanted?.id == cue?.id && wanted?.source == cue?.source && cueFor == now) return
     cue = wanted
     cueFor = now
@@ -380,6 +394,7 @@ class EnginePlayer(
   fun pagePlay(play: Boolean) = changePlayWhenReady(play)
   fun pageSeek(positionMs: Long) {
     if (queue.current == null) return
+    tookControl()
     if (restored || loadedKey != queue.current?.song?.id) {
       pendingStartMs = positionMs.coerceAtLeast(0); invalidateState(); emit(null); return
     }
@@ -491,6 +506,97 @@ class EnginePlayer(
   fun snapshotForPage(): JSONObject = stateJson(null).put("pending", pending())
     // AA-SHUFFLE-NO-REPEAT-001: a page that wakes learns every song the engine played meanwhile, so it never replays one.
     .put("played", JSONArray(queue.playedForPage().takeLast(NativeStateCodec.MAX_QUEUE)))
+    .apply { handoff?.let { put("handoff", it.json()) } }
+
+  /** Snapshot taken on the player looper, never query Media3 from a network thread. */
+  internal fun linkedPoint(session: String): HubPoint? {
+    val song = queue.current?.song ?: return null
+    if (radioLive || queue.staged || !HubPoint.safeKey(song.id)) return null
+    val snap = engine.snapshot
+    val control = queue.control()
+    val phone = HubLink.phoneControls()?.takeIf { pageLive && it.optString("session")==session }
+    val order = HubPoint.keys(phone?.optJSONArray("order")).takeIf { song.id in it }
+    val repeat = PlayQueue.Repeat.entries.firstOrNull { it.name.equals(phone?.optString("repeat"),true) }
+    return HubPoint(song.id, positionMs(snap).coerceIn(0L,86400000L), (durationUs(song,snap) / 1000).coerceIn(0L,86400000L),
+      playWhenReady && !ended && error == null, session, phone?.optBoolean("shuffle") ?: control.shuffle,repeat ?: control.repeat,
+      order ?: control.order.filter(HubPoint::safeKey).take(500),
+      (queue.playedForPage()+HubPoint.keys(phone?.optJSONArray("heard"))).filter(HubPoint::safeKey).distinct().takeLast(500))
+  }
+
+  /** A foreign selection is never allowed to inject media. Wait for the
+   * corresponding library row, then move the pointer paused without opening it. */
+  internal fun follow(point: HubPoint): Boolean {
+    if (radioLive || playWhenReady) return false
+    val entries = if (queue.items.any { it.song.id==point.key }) queue.items else {
+      val missing=lookup(point.key)?.takeIf { it.id==point.key } ?: point.song() ?: return false
+      listOf(Entry(missing)) + queue.items
+    }
+    val next = point.controls(queue.control(), entries.map { it.song.id }) ?: return false
+    ++loadGeneration
+    main.removeCallbacks(fileWatch)
+    pageTransport.clear()
+    loadedKey = null; waitingFor = null; streamingKey = null
+    preparedNextKey = null; cue = null; cueFor = null
+    engine.pause()
+    engine.setNext(null,null)
+    queue.restore(entries,next)
+    engine.setRepeatOne(queue.repeatsSong)
+    pendingStartMs = point.positionMs
+    ended = false; error = null; restored = true; handoff = point
+    nativeChange()
+    invalidateState()
+    observer?.invoke(snapshotForPage())
+    page?.takeIf { it.live }?.state(snapshotForPage())
+    return true
+  }
+
+  /** Idle refresh retires upcoming items, not the user's progress. The
+   * explicit clear command still removes the whole queue and its playhead. */
+  internal fun retireUpcoming() {
+    val current=queue.current
+    if (current==null || queue.staged) { queue.stage(emptyList()); invalidateState(); return }
+    if (playWhenReady || radioLive) return
+    queue.restore(listOf(current), queue.control().copy(index=0))
+    cue=null; cueFor=null; preparedNextKey=null; engine.setNext(null,null)
+    nativeChange()
+    invalidateState()
+    emit(null)
+  }
+
+  internal fun linkedSources(): Pair<MediaHub.Song?, MediaHub.Song?> {
+    if (radioLive || !playWhenReady || ended || error != null) return null to null
+    return queue.current?.song to upcoming()
+  }
+
+  /** A sync may complete after the user taps a row without a stream URL.
+   * Adopt the matching file immediately, even on a car with no phone UI. */
+  internal fun reconsiderLinked() {
+    val song = queue.current?.song ?: return
+    if (radioLive || !playWhenReady || waitingFor!=song.id || loadedKey!=null) return
+    val match=hubSource(song.id) ?: return
+    if (waitingSource==match) return
+    waitingSource=match
+    playFromSource(song.copy(source=match),++loadGeneration)
+  }
+
+  /** The foreground page and explicitly playing playlist keep their own order.
+   * For a background Discover session, include a playing selection even if the
+   * synced queue has moved on. Never open or restart the decoder here. */
+  internal fun linkedQueue(songs: List<MediaHub.Song>) {
+    if (radioLive || pageLive || queue.current?.let { it.mediaId != it.song.id } == true) return
+    MediaHub.rememberQueueFound(songs)
+    val rows = songs.map { Entry(MediaHub.sourced(it)) }
+    val current = queue.current
+    if (current == null || queue.staged) queue.stage(rows)
+    else {
+      val index = rows.indexOfFirst { it.song.id == current.song.id }
+      val matching = if (index < 0) listOf(current) + rows else rows
+      queue.restore(matching,queue.control().copy(index=index.coerceAtLeast(0)))
+    }
+    nativeChange()
+    invalidateState()
+    emit(null)
+  }
 
   /** NATIVE-COLD-STATE-001: the queue, its shuffle round and the native millisecond position, to save. */
   internal fun queueSnapshot() = NativeStateCodec.NativeQueue(
@@ -512,6 +618,7 @@ class EnginePlayer(
     queue.restore(q.entries.map { (m, s) -> Entry(s, m) }, q.control)
     // SESSION-PLAYED-001: a restore long after the audio stopped is a new session.
     val now = System.currentTimeMillis()
+    restoredAt=q.savedAtMs
     // A process that disappeared during playback never recorded a deliberate stop.
     // Keep its round and position, then start the normal idle timer on recovery.
     idleSince = if (q.wasPlaying) now else q.savedAtMs
@@ -520,7 +627,7 @@ class EnginePlayer(
     engine.setRepeatOne(queue.repeatsSong)
     // SESSION-RESET-001: a new session opens the song paused at its beginning, not where it stopped.
     playWhenReady = false
-    pendingStartMs = NativeStateCodec.restorePositionMs(idleSince, q.positionMs, now, autoClear)
+    pendingStartMs = NativeStateCodec.resumePosition(q.savedAtMs,q.positionMs,now,HubLink.automatic(context))
     ended = false
     error = null
     restored = true
@@ -632,7 +739,7 @@ class EnginePlayer(
       val elapsed = (ring - start).coerceAtLeast(0)
       return radioLengthMs?.let { elapsed.coerceAtMost(it) } ?: elapsed
     }
-    val position = if (snap.key == current.song.id) snap.positionFrames * 1000 / SAMPLE_RATE else pendingStartMs
+    val position = if (!restored && loadedKey == current.song.id && snap.key == current.song.id) snap.positionFrames * 1000 / SAMPLE_RATE else pendingStartMs
     previousPress.observe(current.song.id, position)
     return position
   }
@@ -808,6 +915,8 @@ class EnginePlayer(
     engine.setNext(null, null)
     nativeChange()
     if (next.isEmpty()) {
+      tookControl()
+      linkedStop?.invoke()
       ++loadGeneration // a decoder/stream lookup in flight must not resurrect the old song
       restored = false
       waitingFor = null
@@ -872,6 +981,7 @@ class EnginePlayer(
 
   override fun handleStop(): ListenableFuture<*> {
     pageTransport.clear()
+    if (!radioLive) { tookControl(); linkedStop?.invoke() }
     changePlayWhenReady(false)
     return Futures.immediateVoidFuture()
   }
@@ -983,6 +1093,7 @@ class EnginePlayer(
   /* -------------------------------------------------------------- transport */
 
   private fun changePlayWhenReady(play: Boolean, focusInterruption: Boolean = false) {
+    if (play && !playWhenReady && !focusInterruption) tookControl()
     // FOCUS-USER-001: a user's pause/stop/play is newer than the focus interruption and must win on gain.
     if (!focusInterruption) focusResume.userTransport()
     // AA-NEXT-DRY-001: a pause cancels a Next that was waiting for songs; nothing starts on its own later.
@@ -992,6 +1103,10 @@ class EnginePlayer(
     // SESSION-PLAYED-001: audio stopped longer than the session window ends the session; playing again starts a new one.
     if (!play) { if (idleSince == 0L) idleSince = System.currentTimeMillis() } // a repeated pause keeps the first stop time
     else {
+      if (!playWhenReady && !radioLive && NativeStateCodec.resumeExpired(idleSince,System.currentTimeMillis(),HubLink.automatic(context))) {
+        pendingStartMs=0
+        if (!restored && loadedKey!=null) engine.seekTo(0)
+      }
       if (NativeStateCodec.isNewSession(idleSince, System.currentTimeMillis()) && ListeningIdle.queueAutoClear(context)) queue.newSession()
       idleSince = 0L
     }
@@ -1166,6 +1281,7 @@ class EnginePlayer(
    * picked this song, so if its file is not here yet it waits; otherwise it is skipped.
    */
   private fun loadCurrent(startMs: Long, chosen: Boolean) {
+    if (playWhenReady && !radioLive) tookControl()
     if (queue.staged) queue.select(queue.index)
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
@@ -1232,7 +1348,7 @@ class EnginePlayer(
             val selected = queue.current?.song?.takeIf { it.id == song.id } ?: song
             // Car browse rows often carry only a track key. A cache match is
             // streamable immediately, without claiming the phone has a copy.
-            val latest = if (selected.source == null) selected.copy(source = hubSource(selected.id)) else selected
+            val latest = selected.withLinkedSource()
             waitingSource = latest.source
             playFromSource(latest, gen)
             invalidateState()
@@ -1269,6 +1385,11 @@ class EnginePlayer(
    * the end of the song, because moving to the file would restart it. A stream that cannot be had
    * leaves the song waiting for its file, as before.
    */
+  private fun MediaHub.Song.withLinkedSource(): MediaHub.Song {
+    val match = hubSource(id) ?: return this
+    return if (source == match) this else copy(source = match)
+  }
+
   private fun playFromSource(song: MediaHub.Song, gen: Int, tryHub: Boolean = true) {
     if (!Streams.streamable(song.source)) return
     // Lookup and opening both stay on the stream's own thread: opening over the network takes
@@ -1453,7 +1574,7 @@ class EnginePlayer(
   }
 
   private fun songFailed(key: String, cause: Throwable) {
-    val song = queue.current?.song?.takeIf { it.id == key } ?: return
+    val song = queue.current?.song?.takeIf { it.id == key }?.withLinkedSource() ?: return
     // A cache download may hold the same song in a different container. On a
     // network error reopen that file at the playhead, never advance the queue.
     if (song.source != null && streamingKey == key) {
@@ -1619,8 +1740,8 @@ class EnginePlayer(
       .put("blending", snap.blendingInto ?: JSONObject.NULL)
       // PLAYER-TRUTH-001: the song the deck is actually sounding. Until a chosen song's audio opens the
       // engine keeps playing the one before, and the page keeps showing that one.
-      .put("sounding", snap.key?.takeUnless { radioLive } ?: JSONObject.NULL)
-      .put("soundingPlaying", snap.playing)
+      .put("sounding", snap.key?.takeUnless { radioLive || restored } ?: JSONObject.NULL)
+      .put("soundingPlaying", !restored && snap.playing)
       .put("soundingMs", snap.positionFrames * 1000 / SAMPLE_RATE)
       .put("soundingDurMs", if (snap.durationFrames > 0) snap.durationFrames * 1000 / SAMPLE_RATE else -1)
       .put("at", SystemClock.elapsedRealtime())
