@@ -12,7 +12,7 @@ import { searchChoices } from './engine/quick-picks';
 import { AccountMenu, useDockerPreload, useHubSync } from './HubSettings';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
-import { pickedCount, requestedRun, withRequestedNext } from './engine/queue-context';
+import { cachedStart, pickedCount, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -318,6 +318,7 @@ export function App() {
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
   const [songPlaying, setSongPlaying] = useState(false);
+  const [unavailableSelection, setUnavailableSelection] = useState<Playing | null>(null);
   const [remoteLive,setRemoteLive]=useState(false);
   const [nativeHandoff,setNativeHandoff]=useState<Handoff|null>(null);
   const nativeUpdate=useRef(0);
@@ -1289,15 +1290,53 @@ export function App() {
     const head = pickedCount(queueRows);
     return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];
   }, [queueRows, visibleSeeds]);
-  const queuePlayRows = useMemo(() => withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
+  const queueOrder = useMemo(() => withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
     [queueBase, shuffle, playOrder, playingKey, requested]);
+  // A provider link is not proof that the song will play. While idle, show the
+  // first verified Docker file. Keep the missed rows next in line for preloading
+  // and freeze the start once playback begins, even as the cache fills.
+  const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
+  const discoverShuffle = shuffle && playingContext === null && !result?.sample;
+  const visibleOrder = discoverShuffle && showShuffleOrder ? queueOrder : queueBase;
+  const firstHeld = () => cachedStart(visibleOrder, t => queueAudio.isReady(t));
+  // Selecting a row sets playingKey before a source is known. A failed
+  // selection can remain on the deck indefinitely, including after a handoff.
+  // Never make that row the queue's start merely because it is selected.
+  const blocked = !!playing && playing === unavailableSelection && playingContext === null;
+  const canStartQueue = !playingKey || blocked || (!!playing?.restored && !songPlaying);
+  const idleStart = useSyncExternalStore(subscribeQueue, () => dockerStart && canStartQueue ? firstHeld() : null);
+  const [startedHead, setStartedHead] = useState<string | null>(null);
+  useEffect(() => {
+    if (!playingKey || !dockerStart || playingContext !== null) setStartedHead(null);
+  }, [playingKey, dockerStart, playingContext]);
+  const startKey = dockerStart ? (canStartQueue ? idleStart : startedHead) : null;
+  const queuePlayRows = useMemo(() => withQueueStart(queueOrder, startKey), [queueOrder, startKey]);
+  const visibleQueue = useMemo(() => visibleOrder === queueOrder ? queuePlayRows : withQueueStart(visibleOrder, startKey),
+    [visibleOrder, queueOrder, queuePlayRows, startKey]);
+  const playRow = (it: RecItem) => {
+    if (canStartQueue) setStartedHead(it.track.key === idleStart ? idleStart : null);
+    play(it);
+  };
   const playQueue = () => {
-    const found = new Set(queueRows.map((x) => x.track.key));
-    startList(queuePlayRows.map((x) => x.track), (t) => {
+    const select = (t: Track) => {
       const it = queueRows.find((x) => x.track.key === t.key);
-      if (it && found.has(t.key)) play(it);
+      if (it) play(it);
       else playDiscoverTrack(t);
-    });
+    };
+    if (!dockerStart || !canStartQueue) return startList(queuePlayRows.map(x => x.track), select);
+    const token = ++startTokenRef.current;
+    const begin = () => {
+      if (token !== startTokenRef.current) return;
+      const held = firstHeld();
+      const row = visibleOrder.find(x => x.track.key === held) ?? visibleOrder[0];
+      if (!row) return;
+      setStartedHead(held);
+      select(row.track);
+    };
+    // A cold tab may not yet have checked the server's file index. Never
+    // wait for a lookup when a confirmed row can already start.
+    if (firstHeld() || !queueAudio.look) return begin();
+    void settledWithin(queueAudio.look(visibleOrder.map(x => x.track)), LIST_LOOK_MS).then(begin);
   };
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
   const activeItems = useMemo(() => contextRows(playingContext, { queueRows: queuePlayRows, search: searchList, saved, lists }), [queuePlayRows, playingContext, searchList, saved, lists]);
@@ -1410,7 +1449,6 @@ export function App() {
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
   // SHUFFLE-ORDER-001: in the Discover queue playback walks a separate shuffle order.
-  const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   discoverShuffleRef.current = discoverShuffle;
   // ARTIST-RUN-001 (owner, 2026-11-24): the Discover queue's shuffle never plays one artist more than four times in a row
   // while another artist's song is there to play.
@@ -1521,6 +1559,7 @@ export function App() {
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
   }, [activeItems, playingKey, readySignature]);
   const changeShuffle = (on: boolean, fromCar = false) => {
+    setStartedHead(null);
     setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
     forgetShuffleNext();
@@ -1691,7 +1730,7 @@ export function App() {
     // Resolve aliases to the same queue row playPick will use when tapped.
     const byKey=new Map(items.map(x=>[x.track.key,x.track]));
     const match=(t:Track)=>byKey.get(t.key) ?? items.find(x=>sameRecording(x.track,t))?.track ?? t;
-    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match));
+    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match),true);
   },[autoPreload, result?.sample, loaded, items, queueTracks, quickRows, artistRows]);
   const savedPlan=useDockerSaved(saved,lists,admin,loaded&&autoPreload&&!result?.sample);
   const listedTracks = useMemo(() => preparationTracks(null, [],
@@ -2585,7 +2624,7 @@ export function App() {
   // prioritize upcoming tracks or include grid suggestions outside this list.
   const nativeExport = useMemo(() => window.AirwaveNative?.exportAudioAvailable?.() === true, []);
   const exportAudio = async (track?:Track) => {
-    const rows = discoverShuffle && showShuffleOrder ? queuePlayRows : queueBase;
+    const rows = visibleQueue;
     flash(track ? 'Preparing MP3…' : 'Preparing queue ZIP…');
     try { flash(await exportQueueAudio(track ? [track] : rows.map(row => row.track), !track)); }
     catch (error) { flash((error as Error).message); }
@@ -2979,12 +3018,12 @@ export function App() {
                       seeds={visibleSeeds}
                       onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
                       onEmphasis={(k, e) => saveSeeds(seeds.map((s) => (s.key === k ? { ...s, emphasis: e } : s)))}
-                      items={discoverShuffle && showShuffleOrder ? queuePlayRows : items}
+                      items={visibleQueue === queueBase ? items : visibleQueue}
                       focusKey={focusKey}
                       playingKey={playingKey}
                       flags={flags}
                       onFocus={setFocusKey}
-                      onPlay={play}
+                      onPlay={playRow}
                       onPlayTrack={playDiscoverTrack}
                       onFeedback={onFeedback}
                       onSimilar={sample ? undefined : (t) => void findSimilar(t)}
@@ -3018,12 +3057,12 @@ export function App() {
                     seeds={visibleSeeds}
                     onRemoveSeed={(k) => saveSeeds(seeds.filter((s) => s.key !== k))}
                     onEmphasis={(k, e) => saveSeeds(seeds.map((s) => (s.key === k ? { ...s, emphasis: e } : s)))}
-                    items={discoverShuffle && showShuffleOrder ? queuePlayRows : []}
+                    items={visibleQueue === queueBase ? [] : visibleQueue}
                     focusKey={focusKey}
                     playingKey={playingKey}
                     flags={flags}
                     onFocus={setFocusKey}
-                    onPlay={play}
+                    onPlay={playRow}
                     onPlayTrack={previewTrack}
                     onFeedback={onFeedback}
                     onSimilar={(t) => void findSimilar(t)}
@@ -3158,6 +3197,8 @@ export function App() {
           onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
+          onUnavailableChange={dockerStart ? setUnavailableSelection : undefined}
+          onPlayReady={blocked && idleStart && idleStart !== playingKey ? playQueue : undefined}
           playing={playing}
           upNext={upNext}
           docked={docked}

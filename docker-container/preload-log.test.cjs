@@ -43,6 +43,48 @@ test('preload logs redact raw source messages, preserve opaque IDs after restart
   assert.equal(db.size(),1);
 });
 
+test('background retry deadlines survive restarts and stay scoped to the failed source and library',t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const db=setup(t),log=db.log,scope=log.accountScope('one');
+  const url='https://example.test/source',other=url+'-other';
+  log.event('failed',scope,{url,error:'403'});
+  log.event('failed',scope,{url:other,error:'timeout'});
+  log.event('failed',scope,{url:'full',error:'ENOSPC'});
+  assert.equal(log.retryAt(scope,'full'),0);
+  assert.equal(log.retryAt(log.accountScope('two'),url),0);
+  assert.equal(log.retryAt(scope,other),now+120000);
+  for(let i=0;i<100;i++)log.event('failed',scope,{url:'test-'+i,error:'unavailable'});
+  const next=db.restart();
+  assert.equal(next.retryAt(scope,url),now+900000);
+  now+=120000;
+  assert.equal(next.retryAt(scope,other),0);
+  next.event('cached',scope,{url});
+  assert.equal(next.retryAt(scope,url),0);
+  next.event('failed',scope,{url:other,error:'429'});
+  const last=db.restart();
+  assert.equal(last.retryAt(scope,url),0);
+  assert.equal(last.retryAt(scope,other),now+900000);
+  now+=900000;
+  assert.equal(last.retryAt(scope,other),0);
+});
+
+test('worker defers duplicate background fill but allows manual Play and joining that job',t=>{
+  const {dir,log}=setup(t);
+  const url='https://music.youtube.com/watch?v=fixture0001';
+  const dl=createDownloads({toolsDir:dir,tempRoot:dir,cacheDir:path.join(dir,'Cache'),saveDir:path.join(dir,'Saved'),
+    cacheRetryAt:u=>log.retryAt('Shared',u),spawnImpl:()=>assert.fail('no provider calls')});
+  const req={op:'start',url,tool:'yt-dlp',format:'original',cache:true,background:true};
+  log.event('failed','Shared',{url,error:'403'});
+  try{
+    assert.throws(()=>dl.handle(req),{retryAt:log.retryAt('Shared',url)});
+    assert.equal(dl.handle({op:'jobs'}).jobs.length,0);
+    const manual=dl.handle({...req,background:false}).job;
+    assert.ok(manual.id);
+    assert.equal(dl.handle(req).job.id,manual.id);
+  }finally{dl.shutdown()}
+});
+
 test('real downloader reports restored, missing, deliberately removed and cleared cache entries',async t=>{
   const {log,dir}=setup(t);
   const cacheDir=path.join(dir,'Cache');

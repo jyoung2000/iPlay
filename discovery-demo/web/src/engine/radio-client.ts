@@ -1,20 +1,18 @@
 import { api, type Characteristics, type Track } from '../api';
 import { fold, parseTitle } from './identity';
+import { radioNative } from './radio-transport';
+export { radioNative, radioNativeTimeout } from './radio-transport';
 import { RadioDirectory, pickUnseenStation, parseBroadcast, freshBroadcast, heardCredit, radioItemClock, carRadioClock, icySongStart, songStartFromFingerprint, type Broadcast, type RadioStation } from './radio';
 import { publisherBroadcast, icecastBroadcast } from './radio-feeds';
-import { geocodePlace, type RadioPlace } from './radio-places';
+import { geocodePlace } from './radio-places';
+import { favouriteStations } from './radio-library';
+export { favouriteStations, saveFavouriteStations, shareRadioPlaces } from './radio-library';
 import { normaliseRadioArtist, radioArtistKey, radioSongFits } from './radio-artist';
 import { ListenMeter } from '../util';
 import { radioOutput } from '../audio-engine';
 import { songFromTrack, type NativeSong } from './media-native';
 
 export interface RadioSnapshot { id: string; stationId: string; station?: RadioStation; paused: boolean; position: number; received: number; oldest: number; heard: number; dropped: boolean; state: string; error: string | null; native: boolean; pcm?: string; /** RADIO-ICY-CLOCK-001: in-band title changes on the ring clock (native rings). */ icy?: { at: number; title: string }[] }
-/** RADIO-FIRST-START-001: the first start after an install waits while the phone unpacks its bundled decoder. */
-export const radioNativeTimeout = (op: unknown): number => (op === 'start' ? 60000 : op === 'metadata' || op === 'request' ? 20000 : 15000);
-export async function radioNative<T = RadioSnapshot>(q: Record<string, unknown>): Promise<T> {
-  const c = new AbortController(), timeout = setTimeout(() => c.abort(), radioNativeTimeout(q.op));
-  try { const r = await fetch('/radio-native?q=' + encodeURIComponent(JSON.stringify(q)), { cache: 'no-store', signal: c.signal }); const v = await r.json() as T & { error?: string }; if (!r.ok || v.error && !('state' in v)) throw Error(v.error || 'Radio request failed'); return v; } finally { clearTimeout(timeout); }
-}
 export const radioDirectory = new RadioDirectory(async u => (await radioNative<{ text: string }>({ op: 'request', url: u })).text);
 /** RADIO-PLACES-001: look up a typed city, address or region (OpenStreetMap), through the same native request path. */
 export const radioGeocode = (query: string) => geocodePlace(query, async u => (await radioNative<{ text: string }>({ op: 'request', url: u })).text);
@@ -39,7 +37,7 @@ export async function stationMetadata(s: RadioStation, force = false, maxAge = 2
     const get = async (url: string) => (await radioNative<{ text: string }>({ op: 'request', url })).text;
     try { const p = await publisherBroadcast(s, get); if (p?.state === 'current' && p.kind === 'song') b = p; else if (p?.state === 'current') programme = p; } catch { /* ICY remains independent */ }
     if (!b) {
-      try { const v = await radioNative<{ title: string | null; state: string; checkedAt: number; detail?: string }>({ op: 'metadata', url: s.url }); b = { ...parseBroadcast(v.title, v.detail || 'Broadcaster ICY', v.checkedAt), ...(v.state === 'failed' ? { state: 'failed' as const } : {}), detail: v.detail }; }
+      try { const v = await radioNative<{ title: string | null; state: string; checkedAt: number; detail?: string }>({ op: 'metadata', url: s.url, ...(window.AirwaveNative?.docker ? {stationId:s.id,iheartId:s.iheartId} : {}) }); b = { ...parseBroadcast(v.title, v.detail || 'Broadcaster ICY', v.checkedAt), ...(v.state === 'failed' ? { state: 'failed' as const } : {}), detail: v.detail }; }
       catch (e) { b = { ...parseBroadcast(null, 'Broadcaster'), state: 'failed', detail: e instanceof Error ? e.message : 'Station did not answer' }; }
     }
     if (b.state !== 'current' && programme) b = programme;
@@ -50,20 +48,6 @@ export async function stationMetadata(s: RadioStation, force = false, maxAge = 2
   })().finally(() => probing.delete(s.id)); probing.set(s.id, work); return work;
 }
 function floats(b64: string): Float32Array { const raw = atob(b64), out = new Float32Array(raw.length / 2); for (let i = 0; i < out.length; i++) { const n = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8; out[i] = (n >= 32768 ? n - 65536 : n) / 32768; } return out; }
-export async function favouriteStations(): Promise<RadioStation[]> {
-  try { const v = await radioNative<{ stations: RadioStation[] }>({ op: 'favourites' }); if (Array.isArray(v.stations)) { localStorage.setItem('airwave:radio-stations', JSON.stringify(v.stations)); return v.stations; } } catch { /* older shells retain local stations */ }
-  try { return JSON.parse(localStorage.getItem('airwave:radio-stations') || '[]'); } catch { return []; }
-}
-export async function saveFavouriteStations(stations: RadioStation[]): Promise<RadioStation[]> {
-  const v = await radioNative<{ stations: RadioStation[] }>({ op: 'favourites', stations });
-  if (!Array.isArray(v.stations)) throw Error('The station list could not be saved');
-  localStorage.setItem('airwave:radio-stations', JSON.stringify(v.stations)); window.dispatchEvent(new Event('airwave-radio-favourites')); return v.stations;
-}
-/** CAR-RADIO-FILTERS-001: the places saved in the Radio tab, so Android Auto can offer them as location presets.
- *  Best effort: a shell without the op (Windows, older Android) simply has no car to tell. */
-export async function shareRadioPlaces(places: readonly RadioPlace[]): Promise<void> {
-  try { await radioNative({ op: 'places', places: places.map(({ selected: _s, ...p }) => p) }); } catch { /* no car on this shell */ }
-}
 export function programmeTrack(s: RadioStation, b: Broadcast): Track {
   return { id: `radio:${s.id}:${b.title}`, key: `radio:${s.id}:${b.title}`, provider: 'radio', platform_id: s.id, title: b.title || s.name, artist: s.name, artists: [], album: 'Live programme bookmark — not a recording', url: s.url, artwork: b.artwork || s.image, kind: 'radio-programme', tags: [], radio_station: s };
 }

@@ -5,7 +5,8 @@ import { shellPlatform } from './shell';
 // Diagnostics are constructed from known events and numbers only. Never record free-form
 // provider messages, track names, searches, native arguments, URLs or exception text.
 const events = ['app', 'playback', 'downloads', 'discovery', 'queue', 'settings', 'api', 'runtime',
-  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history', 'sync'] as const;
+  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history', 'sync',
+  'radio', 'search', 'artist', 'feedback', 'mood', 'seeds', 'profile', 'genres', 'identify', 'model', 'status'] as const;
 const states = ['started', 'request', 'stop', 'playing', 'paused', 'active', 'failed', 'cancelled', 'done',
   'busy', 'queue-full', 'cooldown', 'auto-off', 'no-seeds', 'data-paused', 'stopped', 'resuming',
   'profiling', 'gathering', 'listening', 'enriching', 'progress', 'sources-failed', 'error', 'rejection',
@@ -144,9 +145,23 @@ export function logJob(job: JobStatus) {
   logEvent('discovery', state, ...counts);
 }
 
+// Only emit fixed labels. Neither nested IDs nor an unrecognized endpoint should
+// become part of a saved log, even when a request includes a query or fragment.
+const apiAreas = new Map<string, Area>([
+  ['embed-local', 'audio-cache'], ['preview-url', 'preview'], ['preview', 'preview'], ['full-song', 'full-song'],
+  ['last', 'queue'], ['queue', 'queue'], ['playlist', 'library'], ['playlists', 'library'], ['saved', 'library'],
+  ['album', 'album'], ['history', 'history'], ['settings', 'settings'],
+  ['jobs', 'discovery'], ['recommend', 'discovery'], ['similar', 'discovery'], ['discover', 'discovery'], ['rerank', 'discovery'],
+  ['radio', 'radio'], ['search', 'search'], ['artist', 'artist'], ['fav-artists', 'artist'],
+  ['feedback', 'feedback'], ['impressions', 'feedback'], ['mood', 'mood'], ['seeds', 'seeds'],
+  ['profile', 'profile'], ['algorithm-data', 'profile'], ['genres', 'genres'], ['identify', 'identify'],
+  ['model', 'model'], ['health', 'status'], ['status', 'status'],
+]);
+
 export function logFailure(path: string, error: unknown, status = 0) {
   if (error instanceof Error && error.name === 'AbortError') return;
-  if (path === '/api/hub/sync') {
+  const route = path.split(/[?#]/, 1)[0] ?? '';
+  if (route === '/api/hub/sync') {
     const reason = error instanceof Error ? error.message : '';
     const code = Number(/\bHTTP (\d{3})\b/.exec(reason)?.[1]) || status;
     const state = code === 401 || code === 403 || /pairing|link changed|connect a music server/i.test(reason) ? 'link-expired'
@@ -159,15 +174,8 @@ export function logFailure(path: string, error: unknown, status = 0) {
     logEvent('sync',state,code);
     return;
   }
-  const area = path === '/api/embed-local' ? 'audio-cache'
-    : path.startsWith('/api/preview-url/') ? 'preview'
-    : path === '/api/full-song' ? 'full-song'
-    : path === '/api/last' ? 'queue'
-    : path.startsWith('/api/playlist') ? 'library'
-    : path.startsWith('/api/album') ? 'album'
-    : path === '/api/history/track' ? 'history'
-    : /^\/api\/(jobs|recommend|similar|discover)/.test(path) ? 'discovery'
-    : path.startsWith('/api/queue') ? 'queue' : path.startsWith('/api/settings') ? 'settings' : 'api';
+  const resource = /^\/api\/([^/]+)/.exec(route)?.[1] ?? '';
+  const area = apiAreas.get(resource) ?? 'api';
   const message = error instanceof Error ? error.message : '';
   logEvent(area, status === 409 ? 'blocked' : /timed? ?out/i.test(message) ? 'timeout'
     : /network|fetch/i.test(message) ? 'network' : /storage|quota|disk/i.test(message) ? 'storage' : 'failed', status);

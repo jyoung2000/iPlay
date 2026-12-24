@@ -50,6 +50,7 @@ function allowedHost(host,configured){
 // Server paths, tool output and provider errors never need to leave Docker.
 // Retain the categories used for retries and cache-pressure handling.
 function message(value){
+  if(value==='Background retry deferred.')return value;
   if(/cache limit|cache full|larger than/i.test(value))return 'Queue cache limit reached.';
   if(/storage|free space|disk full|ENOSPC/i.test(value))return 'Storage unavailable.';
   if(/age.restricted|confirm your age/i.test(value))return 'Age-restricted source.';

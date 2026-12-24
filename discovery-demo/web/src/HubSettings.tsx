@@ -131,7 +131,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
   useEffect(()=>{
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
-    let workLibrary='', lastWork=0;
+    let workLibrary='', lastWork=0, registeredWork='';
     let work:Work|undefined;
     const refreshView=()=>{void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()})};
     const sync=async (choice?:Choice,manual=false)=>{
@@ -144,6 +144,17 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         if(!live||revision!==profileRevision)return;
         info=link;
         if(!info.connected){message='';conflicts=[];return}
+        // Register this browser independently of the potentially large library
+        // exchange. An old tab, a conflict or a failed sync can leave the server
+        // with no record of an otherwise active viewer's preload preference.
+        if(window.AirwaveNative?.docker && link.account && link.library){
+          const enabled=automatic(link.library), key=link.library+':'+enabled;
+          if(registeredWork!==key){
+            registeredWork=key;
+            void hubRequest('queue-work',{library:link.library,automatic:enabled,preload:enabled})
+              .catch(()=>{if(registeredWork===key)registeredWork=''});
+          }
+        }
         if(!manual&&!automatic()){message='Automatic sync is off.';return}
         // A server capability check must never hold up the first queue exchange.
         if(!link.web&&!link.work){

@@ -76,6 +76,7 @@ import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
 import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, CancelToken, type HttpPort, Meter } from './net';
 import { dl, downloadsAvailable, hubRequest, urlAllowedFor } from './downloads';
+import { dockerRadio } from './radio-transport';
 import type { PublicYouTubeSearch, PublicYouTubeVideo } from './public-youtube';
 export type { PublicYouTubeVideo } from './public-youtube';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
@@ -4856,7 +4857,9 @@ export class LocalApi {
     let raw = String(body['pcm'] ?? ''); const t = body['track'] as Dict | undefined;
     const sessionId = String(body['sessionId'] ?? '');
     if (/^[a-f0-9-]{36}$/i.test(sessionId)) {
-      const sample = await fetch('/radio-native?q=' + encodeURIComponent(JSON.stringify({ op: 'sample', id: sessionId }))).then(r => r.json()) as { pcm?: string };
+      const sample = typeof window !== 'undefined' && window.AirwaveNative?.docker
+        ? await dockerRadio<{ pcm?: string }>({ op: 'sample', id: sessionId })
+        : await fetch('/radio-native?q=' + encodeURIComponent(JSON.stringify({ op: 'sample', id: sessionId }))).then(r => r.json()) as { pcm?: string };
       raw = sample.pcm || '';
     }
     if (!t?.['key'] || !raw || raw.length > 600000 || !/^[A-Za-z0-9+/=]+$/.test(raw)) return fail(400, 'A recognised track and a bounded PCM sample are required.');

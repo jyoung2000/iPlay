@@ -1,7 +1,7 @@
 'use strict';
 // Read-only local operator report. Output contains counts, coarse statuses and timings only.
 // Match queue cache files, not permanent playlist files. The hint response is bounded at 1,000.
-const {queueSources,queueTracks}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
 const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const open=base=>new DatabaseSync(base+'/jplay.db',{readOnly:true,timeout:3000});
 const db=open('/data');
@@ -34,7 +34,8 @@ for(const row of [{},...users]){
  if(!fs.existsSync(base+'/jplay.db'))continue;
  const s=row.id?open(base):db;
  try{
- const tracks=queueTracks(JSON.parse(s.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null'));
+ const queue=JSON.parse(s.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null');
+ const tracks=queueTracks(queue);
  const cached=index(row.id?(row.cache?'Guests/'+row.cache:'Accounts/'+row.id+'/Audio'):'');
  const phone=db.prepare("SELECT max(s.seen) as seen,max(w.automatic) as automatic,max(w.preload) as preload FROM devices d JOIN sessions s ON d.id=s.id LEFT JOIN queue_work w ON w.device=d.id LEFT JOIN account_sessions a ON d.id=a.device WHERE (d.kind='phone' AND a.account=?) OR (d.kind='android' AND ?=1)").get(row.id||'',row.id?0:1);
  const r={conflicts:[]};
@@ -43,7 +44,25 @@ for(const row of [{},...users]){
  const flags=[...tracks.keys()].map(k=>keys.has(k));
  const browser=db.prepare("SELECT max(s.seen) AS seen FROM devices d JOIN sessions s ON s.id=d.id JOIN queue_work w ON w.device=d.id JOIN account_sessions a ON a.device=d.id WHERE d.kind IN ('account','viewer') AND a.account=? AND w.preload=1 AND w.automatic=1").get(row.id||'');
  const head=JSON.parse(get(s,'listening_handoff_v1')||'null');
- result.libraries.push({scope:row.id?'private':'main',queue:tracks.size,webGrant:!!browser.seen&&now-browser.seen<3600000,limited:keys.size===1000,cachedFiles:cached.size,cacheMiB:cached.mib,missing:cached.missing,readyMatches:flags.filter(Boolean).length,readyPast51:flags.slice(51).filter(Boolean).length,first:flags[0]??null,phoneSeenSec:phone.seen?Math.round((now-phone.seen)/1000):null,autoSync:phone.automatic,preload:phone.preload,positionAgeSec:head?.updatedAt?Math.round((now-head.updatedAt)/1000):null,playing:!!head?.playing&&now-head.updatedAt<25000});
+ const hints=new Map(JSON.parse(get(s,'cachedSources')||'[]'));
+ const urls=t=>[...new Set([hints.get(t.key),...directSources(t)].filter(Boolean))];
+ const first=tracks.values().next().value;
+ const probe={firstReadyRow:flags.indexOf(true)+1,knownSources:0,firstSources:0,events:[]};
+ if(first){
+   const label=(value,n)=>crypto.createHmac('sha256',get(db,'preload_log_key')).update(value).digest('hex').slice(0,n);
+   const scope=row.id?'Account '+label(row.id,6):'Shared';
+   const history=db.prepare('SELECT action,reason,count(*) n,max(at) last FROM preload_events WHERE scope=? AND track=? AND at>? GROUP BY action,reason ORDER BY last DESC LIMIT 8');
+   probe.firstSources=urls(first).length;
+   probe.firstSeed=!!queue.seeds?.some?.(t=>t?.key===first.key);
+   probe.firstPicked=!!queue.result?.items?.some?.(r=>r?.pickedFirst&&r.track?.key===first.key);
+   probe.firstIsHead=head?.key===first.key;
+   for(const t of tracks.values())if(urls(t).length)probe.knownSources++;
+   for(const url of urls(first))for(const e of history.all(scope,label(scope+'\n'+url,8),now-86400000)){
+     probe.events.push({action:e.action,reason:e.reason,n:e.n,ageSec:Math.floor((now-e.last)/1000)});
+   }
+   if(row.id)probe.devices=db.prepare("SELECT d.kind,round((?-max(s.seen))/1000) AS ageSec,w.automatic,w.preload,count(*) n FROM account_sessions a JOIN devices d ON a.device=d.id JOIN sessions s ON s.id=d.id LEFT JOIN queue_work w ON w.device=d.id WHERE a.account=? GROUP BY d.kind,w.automatic,w.preload LIMIT 12").all(now,row.id);
+ }
+ result.libraries.push({scope:row.id?'private':'main',queue:tracks.size,webGrant:!!browser.seen&&now-browser.seen<3600000,limited:keys.size===1000,cachedFiles:cached.size,cacheMiB:cached.mib,missing:cached.missing,readyMatches:flags.filter(Boolean).length,readyPast51:flags.slice(51).filter(Boolean).length,first:flags[0]??null,probe,phoneSeenSec:phone.seen?Math.round((now-phone.seen)/1000):null,autoSync:phone.automatic,preload:phone.preload,positionAgeSec:head?.updatedAt?Math.round((now-head.updatedAt)/1000):null,playing:!!head?.playing&&now-head.updatedAt<25000});
  } finally{if(row.id)s.close()}
 }
 result.pool=pool.size;

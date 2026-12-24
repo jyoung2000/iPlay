@@ -17,14 +17,15 @@ function publicAddress(ip) {
   const p = ip.split('.').map(Number);
   return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || p[0] === 169 && p[1] === 254 || p[0] === 172 && p[1] >= 16 && p[1] <= 31 || p[0] === 192 && (p[1] === 168 || p[1] === 0) || p[0] === 100 && p[1] >= 64 && p[1] <= 127 || p[0] === 198 && (p[1] === 18 || p[1] === 19));
 }
-async function openPublic(raw, headers = {}, hops = 0) {
+async function openPublic(raw, headers = {}, hops = 0, policy) {
   const u = new URL(raw);
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || !u.hostname || raw.length > 4096 || (u.port && !/^\d{1,5}$/.test(u.port))) throw Error('Not a public broadcast URL');
+  if (policy && !policy.allow(u)) throw Error('Radio address is not allowed');
   const ips = await dns.lookup(u.hostname, { all: true, family: 4 });
-  if (!ips.length || ips.some(x => !publicAddress(x.address))) throw Error('Private and local network addresses are not allowed');
+  if (!ips.length || ips.some(x => !publicAddress(x.address) || (policy && !policy.publicIP(x)))) throw Error('Private and local network addresses are not allowed');
   return new Promise((resolve, reject) => {
     const q = (u.protocol === 'https:' ? https : http).get(u, { headers: { 'user-agent': 'AirwaveDiscovery/1.0 (radio listener)', connection: 'close', ...headers }, agent: false, lookup: (_h, o, cb) => o.all ? cb(null, [{ address: ips[0].address, family: 4 }]) : cb(null, ips[0].address, 4), timeout: 10000 }, r => {
-      if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location) { r.destroy(); if (hops >= 5) return reject(Error('Too many redirects')); return openPublic(new URL(r.headers.location, u).href, headers, hops + 1).then(resolve, reject); }
+      if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location) { r.destroy(); if (hops >= 5) return reject(Error('Too many redirects')); let next; try { next = new URL(r.headers.location, u).href; } catch { return reject(Error('Invalid radio redirect')); } return openPublic(next, headers, hops + 1, policy).then(resolve, reject); }
       if (r.statusCode !== 200) { r.destroy(); return reject(Error(`Station answered HTTP ${r.statusCode}`)); }
       r.radioUrl = u.href; resolve(r);
     });
@@ -114,7 +115,7 @@ function latestIcyTitle(bytes, interval) {
   return title;
 }
 function titleFromIcy(text) { return /StreamTitle='([\s\S]*?)';/i.exec(text)?.[1]?.replace(/\u0000/g, '').trim() || null; }
-async function probe(url) {
+async function probe(url, openPublic) {
   const r = await openPublic(url, { 'icy-metadata': '1' });
   const interval = Number(r.headers['icy-metaint']);
   if (!(interval > 0 && interval <= 262144)) { r.destroy(); return { title: null, checkedAt: Date.now(), state: 'unavailable', detail: 'Broadcaster publishes no ICY now-playing information' }; }
@@ -148,14 +149,14 @@ async function firstThatPlays(urls, frames, open) {
   for (const u of urls.slice(0, 4)) { const mark = frames(); try { return await open(u); } catch (e) { if (frames() > mark) throw e; first ||= e; } }
   throw first;
 }
-function createRadio({ toolsDir, saveRecording }) {
+function createRadio({ toolsDir, saveRecording, open = openPublic, env }) {
   let session = null; const meta = new Map(), pending = new Map();
   let favourites = []; try { if (arguments[0].favouritesPath) favourites = JSON.parse(fs.readFileSync(arguments[0].favouritesPath, 'utf8')); } catch {}
   const favouritesPath = arguments[0].favouritesPath;
   function stop() { if (session) { session.stopped = true; session.response?.destroy(); session.proc?.kill(); } session = null; }
   async function pump(s, url, depth = 0) {
     if (depth > 4) throw Error('Too many nested station playlists');
-    const r = await openPublic(url, { 'icy-metadata': '1' }); if (s.stopped) { r.destroy(); return; } s.response = r;
+    const r = await open(url, { 'icy-metadata': '1' }); if (s.stopped) { r.destroy(); return; } s.response = r;
     const type = String(r.headers['content-type'] || '');
     if (/mpegurl|scpls/.test(type) || /\.(m3u8?|pls)(\?|$)/i.test(r.radioUrl)) {
       const bytes = []; let size = 0; for await (const c of r) { size += c.length; if (size > 1000000) { r.destroy(); throw Error('Station playlist too large'); } bytes.push(c); }
@@ -168,7 +169,7 @@ function createRadio({ toolsDir, saveRecording }) {
       const init = /#EXT-X-MAP:URI="([^"]+)"/.exec(text)?.[1];
       const lines = text.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith('#'));
       const list = init && !s.hlsInit ? [init, ...lines.slice(-3)] : lines.slice(-3);
-      for (const rel of list) { const u = new URL(rel, r.radioUrl).href; if (s.hlsSeen.has(u) || s.stopped) continue; s.hlsSeen.add(u); if (rel === init) s.hlsInit = true; const part = await openPublic(u); let n = 0; for await (const c of part) { n += c.length; if (n > 8000000 || s.stopped) { part.destroy(); break; } if (!s.proc.stdin.write(c)) await new Promise(ok => s.proc.stdin.once('drain', ok)); } }
+      for (const rel of list) { const u = new URL(rel, r.radioUrl).href; if (s.hlsSeen.has(u) || s.stopped) continue; s.hlsSeen.add(u); if (rel === init) s.hlsInit = true; const part = await open(u); let n = 0; for await (const c of part) { n += c.length; if (n > 8000000 || s.stopped) { part.destroy(); break; } if (!s.proc.stdin.write(c)) await new Promise(ok => s.proc.stdin.once('drain', ok)); } }
       if (s.hlsSeen.size > 1000) s.hlsSeen = new Set([...s.hlsSeen].slice(-100));
       if (!s.stopped && !/#EXT-X-ENDLIST/.test(text)) { await new Promise(ok => setTimeout(ok, 1500)); return r.radioUrl; }
       return;
@@ -187,8 +188,8 @@ function createRadio({ toolsDir, saveRecording }) {
   async function handle(cmd) {
     const op = cmd.op;
     if (op === 'favourites') { if (Array.isArray(cmd.stations)) { favourites = cmd.stations.slice(0, 500); if (favouritesPath) { const tmp = favouritesPath + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(favourites)); fs.renameSync(tmp, favouritesPath); } } return { stations: favourites }; }
-    if (op === 'request') { const r = await openPublic(String(cmd.url)); const chunks = []; let n = 0; const deadline = setTimeout(() => r.destroy(Error('Radio lookup timed out')), 10000); try { for await (const c of r) { n += c.length; if (n > 2000000) { r.destroy(); throw Error('Radio response too large'); } chunks.push(c); } return { text: Buffer.concat(chunks).toString('utf8') }; } finally { clearTimeout(deadline); r.destroy(); } }
-    if (op === 'metadata') { const u = String(cmd.url); const old = meta.get(u); if (old && Date.now() - old.checkedAt < 15000) return old; if (!pending.has(u)) pending.set(u, probe(u).catch(e => ({ title: null, checkedAt: Date.now(), state: 'failed', detail: e.message })).then(v => { meta.set(u, v); if (meta.size > 400) meta.delete(meta.keys().next().value); return v; }).finally(() => pending.delete(u))); return pending.get(u); }
+    if (op === 'request') { const r = await open(String(cmd.url)); const chunks = []; let n = 0; const deadline = setTimeout(() => r.destroy(Error('Radio lookup timed out')), 10000); try { for await (const c of r) { n += c.length; if (n > 2000000) { r.destroy(); throw Error('Radio response too large'); } chunks.push(c); } return { text: Buffer.concat(chunks).toString('utf8') }; } finally { clearTimeout(deadline); r.destroy(); } }
+    if (op === 'metadata') { const u = String(cmd.url); const old = meta.get(u); if (old && Date.now() - old.checkedAt < 15000) return old; if (!pending.has(u)) pending.set(u, probe(u, open).catch(e => ({ title: null, checkedAt: Date.now(), state: 'failed', detail: e.message })).then(v => { meta.set(u, v); if (meta.size > 400) meta.delete(meta.keys().next().value); return v; }).finally(() => pending.delete(u))); return pending.get(u); }
     if (op === 'stop') { stop(); return { stopped: true }; }
     if (op === 'start') {
       // The stream is opened once by pump; a preflight connection consumes a broadcaster's limited listener slots.
@@ -196,7 +197,7 @@ function createRadio({ toolsDir, saveRecording }) {
       const s = session = { id: randomUUID(), stationId: String(cmd.stationId).slice(0, 100), ring: new PcmRing(), paused: false, stopped: false, error: null };
       const ff = path.join(toolsDir, 'ffmpeg.exe');
       if (!fs.existsSync(ff)) { session = null; throw Error('The bundled radio audio decoder is missing. Repair the app installation.'); }
-      s.proc = spawn(ff, ['-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-vn', '-ac', '2', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      s.proc = spawn(ff, ['-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-vn', '-ac', '2', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
       let leftover = Buffer.alloc(0); s.proc.stdout.on('data', c => { const b = Buffer.concat([leftover, c]); const n = b.length - b.length % FRAME; s.ring.write(b.subarray(0, n)); leftover = b.subarray(n); });
       s.proc.stderr.on('data', c => { s.lastError = c.toString().slice(-500); });
       s.proc.stdin.on('error', () => {}); s.proc.on('error', e => { s.error ||= e.message; }); s.proc.on('exit', code => { if (!s.stopped) s.error ||= s.lastError || `Radio decoder stopped (${code})`; });

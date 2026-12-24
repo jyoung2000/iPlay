@@ -1,4 +1,4 @@
-# Building jPlay 0.20.132 for Android and Windows
+# Building jPlay 0.20.137 for Android and Windows
 
 The app lives in `discovery-demo/`. Both shells package the same web build. Start from the workspace root. Keep model weights, native tools, local SDK configuration and all signing material outside Git.
 
@@ -22,16 +22,16 @@ The `discovery-demo/web/` package is not a pnpm workspace member. The root insta
 
 ## Restore bundled models
 
-The release APK contains the model files that are intentionally omitted from this source archive. From the workspace root, with `jplay-0.20.132-vc192-universal.apk` beside it:
+The release APK contains the model files that are intentionally omitted from this source archive. From the workspace root, with `jplay-0.20.137-vc197-universal.apk` beside it:
 
 ```sh
 mkdir -p discovery-demo/.data/models/whisper-tiny.en
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/model_epoch_36.onnx > discovery-demo/.data/models/model_epoch_36.onnx
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/model_epoch_36.onnx.data > discovery-demo/.data/models/model_epoch_36.onnx.data
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/whisper-tiny.en/encoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/encoder_model_quantized.onnx
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/whisper-tiny.en/decoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/decoder_model_quantized.onnx
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/whisper-tiny.en/vocab.json > discovery-demo/.data/models/whisper-tiny.en/vocab.json
-unzip -p jplay-0.20.132-vc192-universal.apk assets/web/models/whisper-tiny.en/generation_config.json > discovery-demo/.data/models/whisper-tiny.en/generation_config.json
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/model_epoch_36.onnx > discovery-demo/.data/models/model_epoch_36.onnx
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/model_epoch_36.onnx.data > discovery-demo/.data/models/model_epoch_36.onnx.data
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/whisper-tiny.en/encoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/encoder_model_quantized.onnx
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/whisper-tiny.en/decoder_model_quantized.onnx > discovery-demo/.data/models/whisper-tiny.en/decoder_model_quantized.onnx
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/whisper-tiny.en/vocab.json > discovery-demo/.data/models/whisper-tiny.en/vocab.json
+unzip -p jplay-0.20.137-vc197-universal.apk assets/web/models/whisper-tiny.en/generation_config.json > discovery-demo/.data/models/whisper-tiny.en/generation_config.json
 ```
 
 | Model file | SHA-256 |
@@ -80,13 +80,13 @@ Configure the Android SDK through untracked `local.properties` or `ANDROID_HOME`
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 if ($LASTEXITCODE) { throw 'Universal build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.132-vc192-universal.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.137-vc197-universal.apk
 .\gradlew.bat -PjplayArm64Only=true :app:assembleRelease
 if ($LASTEXITCODE) { throw 'ARM64 build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.132-vc192-arm64.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.137-vc197-arm64.apk
 ```
 
-The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 187. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
+The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 197. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
 
 ## Signing
 

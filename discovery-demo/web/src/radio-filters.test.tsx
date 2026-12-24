@@ -58,6 +58,34 @@ async function mount() { await act(async () => root.render(<Radio onTune={f.tune
 async function pickGenre(name: string) { await click(byLabel('Genre filter')); await click(option(name)); await flush(); }
 
 describe('the on-air search obeys the filters the listener has applied (RADIO-FILTERS-001)', () => {
+  it('keeps call sign and frequency hits in the directory and starred views without ignoring a genre filter',async()=>{
+    const row=station('ihr-865','V103',{call:'WVAZ',frequency:'102.7',tags:['rock']});
+    f.playing.mockResolvedValue([]);
+    f.search.mockResolvedValue([row]);
+    await mount();
+    await type('WVAZ');await flush();
+    expect(names()).toEqual(['V103']);
+    f.stars.mockResolvedValue([row]);
+    await act(async()=>{window.dispatchEvent(new Event('airwave-radio-favourites'))});
+    await click([...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Starred stations')));
+    await type('102.7');await flush();
+    expect(names()).toEqual(['V103']);
+    await pickGenre('jazz');
+    expect(names()).toEqual([]);
+  });
+  it('restores saved browse filters on reopen and updates the open tab after a sync',async()=>{
+    await mount();
+    await pickGenre('jazz');
+    const key='airwave:radio-filters';
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({tag:'jazz'});
+    await act(async()=>root.render(null));
+    await mount();
+    expect(byLabel('Genre filter')?.textContent?.toLowerCase()).toContain('jazz');
+    localStorage.setItem(key,JSON.stringify({tag:'rock',language:'english',country:''}));
+    await act(async()=>{window.dispatchEvent(new Event('jplay-radio-view'))});
+    expect(byLabel('Genre filter')?.textContent?.toLowerCase()).toContain('rock');
+    expect(byLabel('Language filter')?.textContent?.toLowerCase()).toContain('english');
+  });
   it('a genre filter drops the found stations that are not of that genre', async () => {
     await mount();
     await pickGenre('jazz');

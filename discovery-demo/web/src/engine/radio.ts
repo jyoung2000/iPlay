@@ -4,10 +4,11 @@ import { iheartFits, iheartIdsUrl, iheartNearUrl, iheartSearchUrl, mergeStations
 // RADIO-001. A station is a broadcast, not a song. Only broadcaster metadata or audio recognition
 // may identify its current item. Directory genre labels never become song or preference evidence.
 export interface RadioStation { id: string; name: string; url: string; homepage: string; image: string; country: string; countryCode: string; region: string; language: string; tags: string[]; codec: string; bitrate: number; latitude: number | null; longitude: number | null;
+  call?: string; frequency?: string;
   /** RADIO-IHEART-META-001: the iHeart station this directory row was merged with (its stream and song feed). */
   iheartId?: string }
 export interface Broadcast { state: 'current' | 'stale' | 'unavailable' | 'failed'; kind: 'song' | 'programme'; title: string; artist: string | null; source: string; checkedAt: number; detail?: string; startedAt?: number | null; duration?: number | null; validUntil?: number | null; artwork?: string | null }
-export const DIRECTORY_SERVERS = ['https://de1.api.radio-browser.info', 'https://nl1.api.radio-browser.info', 'https://at1.api.radio-browser.info'];
+export const DIRECTORY_SERVERS = ['https://de1.api.radio-browser.info', 'https://fi1.api.radio-browser.info', 'https://at1.api.radio-browser.info'];
 export function publicUrl(raw: string): boolean {
   try { const u = new URL(raw); return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password && !/^(localhost|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[|.*\.local$)/i.test(u.hostname); } catch { return false; }
 }
@@ -161,8 +162,13 @@ export class RadioDirectory {
     if (opts.places?.length) return this.placesPage(opts, opts.places);
     const typed = opts.query?.trim() || '';
     if (!typed || (opts.offset || 0) > 0 || (opts.country && opts.country.toUpperCase() !== 'US')) return this.directoryPage(opts);
-    const [found, extra] = await Promise.all([this.directoryPage(opts), this.iheartSearch(typed)]);
-    return { stations: mergeStations(found.stations, extra.filter((s) => iheartFits(s, opts))), nextOffset: found.nextOffset };
+    const [found, extra] = await Promise.allSettled([this.directoryPage(opts), this.iheartSearch(typed)]);
+    const matches = extra.status === 'fulfilled' ? extra.value.filter(s => iheartFits(s, opts)) : [];
+    if (found.status === 'rejected') {
+      if (!matches.length) throw found.reason;
+      return { stations: matches, nextOffset: null };
+    }
+    return { stations: mergeStations(found.value.stations, matches), nextOffset: found.value.nextOffset };
   }
   private async directoryPage(opts: RadioSearch): Promise<{ stations: RadioStation[]; nextOffset: number | null }> {
     const letter = opts.letter || '';

@@ -117,6 +117,8 @@ interface Props {
   onOpenArtist?: ((t: ArtistTarget) => void) | undefined;
   /** TASTE-SPIN-001: play/pause for the taste line's spinner. */
   onPausedChange?: (paused: boolean) => void;
+  onUnavailableChange?: (selection: Playing | null) => void;
+  onPlayReady?: () => void;
   onMoodListen?: (key: string, seconds: number) => void;
 }
 
@@ -172,7 +174,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onMoodListen }: Props) {
+export function Player({ playing, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -632,6 +634,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // decks. YouTube's and SoundCloud's own players stop at their 100%.
   const canBoost = native || (mode !== 'full' && mode !== 'embed');
   const pending = lookingUp || ((askingLocal || fetchingLocal) && !streaming);
+  const unavailable = !native && canLocal && !deferRestored && !pending && !hasSound && !embed && !loading;
+  useEffect(() => { onUnavailableChange?.(unavailable ? playing : null); }, [unavailable, playing, onUnavailableChange]);
+  // Offer an explicit fallback after a terminal lookup miss. A normal pause,
+  // pending request or recoverable download keeps its original action.
+  const playReady = unavailable && !localSource ? onPlayReady : undefined;
 
   useEffect(() => {
     if (!playing || !needsLookup) return;
@@ -1271,12 +1278,12 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     <button
       className="tbtn tbtn--main"
       type="button"
-      onClick={toggle}
-      disabled={deferRestored ? false : native ? !playing : heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
-      aria-label={!native && !heldShown && canLocal && localSource && localStatus === 'missing' ? 'Retry full-song download' : shownPaused ? 'Play' : 'Pause'}
-      title={deferRestored ? 'Resume playback' : hasSound ? undefined : localError ?? (lookingUp ? 'Finding the full song…' : 'Waiting for a local full song')}
+      onClick={playReady ?? toggle}
+      disabled={playReady || deferRestored ? false : native ? !playing : heldShown ? false : mode === 'full' ? !ytReady : !src && !(canLocal && localSource && localStatus === 'missing')}
+      aria-label={playReady ? 'Play first ready song' : !native && !heldShown && canLocal && localSource && localStatus === 'missing' ? 'Retry full-song download' : shownPaused ? 'Play' : 'Pause'}
+      title={playReady ? 'Play first ready song' : deferRestored ? 'Resume playback' : hasSound ? undefined : localError ?? (lookingUp ? 'Finding the full song…' : 'Waiting for a local full song')}
     >
-      <Glyph name={shownPaused ? 'play' : 'pause'} size={18} />
+      <Glyph name={playReady || shownPaused ? 'play' : 'pause'} size={18} />
     </button>
   );
   const nextBtn = (
@@ -1419,7 +1426,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     <p className="np__note vh">No player here for this song. Open it in its app.</p>
   ) : canLocal ? (
     <p className="np__note np__note--bad">
-      <Glyph name="warning" size={12} /> {localSource ? `Could not load the full song${localError ? `: ${localError}` : '.'} Press play to retry.` : 'No downloadable full recording was found for this song.'}
+      <Glyph name="warning" size={12} /> {playReady ? 'This song is unavailable. Press Play to start the first ready song.' : localSource ? `Could not load the full song${localError ? `: ${localError}` : '.'} Press play to retry.` : 'No downloadable full recording was found for this song.'}
     </p>
   ) : (
     <p className="np__note np__note--bad">

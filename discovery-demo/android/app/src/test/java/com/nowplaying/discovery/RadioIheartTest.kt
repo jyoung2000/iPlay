@@ -80,6 +80,14 @@ class RadioIheartTest {
     assertEquals(listOf("ihr-849"), kiss.map { it.id }) // found by call letters
   }
 
+  @Test fun dialSearchSurvivesANameWithoutNumbers() {
+    val found = RadioIheart.search("102.7") { u ->
+      if (u.contains("search")) """{"results":{"stations":[{"id":849}]}}"""
+      else JSONObject().put("hits", JSONArray().put(hit(849, "Lake Radio", "WKSC-FM"))).toString()
+    }
+    assertEquals(listOf("ihr-849"), found.map { it.id })
+  }
+
   @Test fun anIheartSearchThatFailsOrFindsNothingIsEmpty() {
     assertTrue(RadioIheart.search("V103") { error("offline") }.isEmpty())
     assertTrue(RadioIheart.search("V103") { "{\"results\":{\"stations\":[]}}" }.isEmpty())
@@ -93,6 +101,8 @@ class RadioIheartTest {
     assertEquals("103.5 KISS FM WKSC Chicago", out[0].name)
     assertEquals("https://stream.revma.ihrhls.com/zc849", out[0].url)
     assertEquals("849", out[0].json().getString("iheartId"))
+    assertEquals("102.7", out[0].json().getString("frequency"))
+    assertEquals("WKSC", out[0].json().getString("call"))
     assertEquals("pop", out[0].json().getJSONArray("tags").getString(0))
   }
 

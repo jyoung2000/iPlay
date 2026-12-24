@@ -33,6 +33,51 @@ function directSources(track){
   return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
     track?.links?.soundcloud?.url,track?.url].filter(shareable);
 }
+// Match an existing copy from this library when a provider gives a recording
+// a different key. A title alone is never sufficient to identify a song.
+const fold=v=>typeof v==='string'?v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '):'';
+function recording(t){
+  if(!t||t.provider==='imported'||t.kind==='radio-programme'||!validKey(t.key))return;
+  const code=fold(t.isrc).replace(/[- ]/g,'');
+  const artist=fold(t.artist)||fold(t.artists?.[0]);
+  const title=fold(t.title);
+  const seconds=Number.isFinite(t.duration)&&t.duration>0?t.duration:0;
+  const isrc=/^[a-z]{2}[a-z0-9]{3}\d{7}$/.test(code)?code:'';
+  if(!isrc&&!(artist&&title&&seconds))return;
+  const version=[fold(t.version),...(Array.isArray(t.versions)?t.versions.map(fold):[])].filter(Boolean).sort();
+  return {isrc,name:artist&&title&&seconds?JSON.stringify([artist,title,version]):'',seconds,explicit:t.explicit};
+}
+function libraryAlternates(db,tracks,hints,saved,held){
+  const list=parse(db.prepare("SELECT body FROM records WHERE id='list_tracks'").get()?.body||'{}',{});
+  const byCode=new Map(),byName=new Map();
+  const index=(map,key,row)=>{
+    if(!key)return;
+    if(!map.has(key))map.set(key,[]);
+    if(map.get(key).length<8)map.get(key).push(row);
+  };
+  function add(t){
+    const info=recording(t);
+    if(!info)return;
+    const urls=[saved.get(t.key),hints.get(t.key),...directSources(t)].filter(shareable);
+    if(!urls.length)return;
+    const row={...info,key:t.key,urls};
+    index(byCode,info.isrc,row);index(byName,info.name,row);
+  }
+  for(const t of Object.values(list||{}))add(t);
+  for(const t of tracks.values())add(t);
+  return t=>{
+    const info=recording(t);
+    if(!info)return;
+    const candidates=byCode.get(info.isrc)||byName.get(info.name)||[];
+    for(const row of candidates){
+      if(row.key===t.key||info.isrc&&row.isrc&&row.isrc!==info.isrc)continue;
+      if(info.explicit!=null&&row.explicit!=null&&info.explicit!==row.explicit)continue;
+      if(row.seconds&&info.seconds&&Math.abs(row.seconds-info.seconds)>3)continue;
+      const url=row.urls.find(held);
+      if(url)return url;
+    }
+  };
+}
 function queueSources(state,request,reply,held,matched=[]) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
   const db=state.db;
@@ -68,7 +113,8 @@ function queueSources(state,request,reply,held,matched=[]) {
     const queue=parse(db.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null',null);
     const head=parse(db.prepare("SELECT value FROM meta WHERE id='listening_handoff_v1'").get()?.value||'null',null);
     const tracks=queueTracks(queue),ready=new Map(),matches=new Map();
-    for(const [key,url] of matched)if(validKey(key)&&!matches.has(key))matches.set(key,url);
+    for(const [key,url] of matched)if(validKey(key)&&(!matches.has(key)||!available(matches.get(key))))matches.set(key,url);
+    let alternate;
     const heard=new Set(Array.isArray(head?.heard)?head.heard:[]);
     const order=Array.isArray(head?.order)?head.order:[];
     const keys=new Set([head?.key,...order.filter(k=>!heard.has(k)),...[...tracks.keys()].filter(k=>!heard.has(k)),
@@ -77,7 +123,11 @@ function queueSources(state,request,reply,held,matched=[]) {
       if(ready.size===MAX_HINTS)break;
       const t=tracks.get(key);
       if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
-      const candidate=[cache.get(key),...directSources(t),matches.get(key)].find(available);
+      let candidate=[cache.get(key),...directSources(t),matches.get(key)].find(available);
+      if(!candidate&&t){
+        alternate??=libraryAlternates(db,tracks,cache,matches,available);
+        candidate=alternate(t);
+      }
       if(candidate)ready.set(key,candidate);
     }
     const version=hash(JSON.stringify([...ready]));
@@ -88,4 +138,4 @@ function queueSources(state,request,reply,held,matched=[]) {
   }
   return reply;
 }
-module.exports={queueSources,queueTracks,directSources};
+module.exports={queueSources,queueTracks,directSources,libraryAlternates};

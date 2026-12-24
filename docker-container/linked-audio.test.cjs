@@ -16,19 +16,23 @@ function createDownloads({cacheDir}){
   const health=()=>({tools:[],cache_limit_bytes:limitBytes});
   const sources=new Set();
   return {localFile,knownUrls:()=>sources.keys(),hasLocal:url=>!!localFile(url),busy:()=>false,pump(){},shutdown(){},health,
-    handle({op,url,urls,limitGb}){
+    handle({op,url,urls,limitGb,background}){
       if(op==='health')return health();
       if(op==='cache-config'){
         limitBytes=limitGb*1024**3;
         return {bytes:0,limitBytes};
       }
       if(op==='start'){
+        if(background&&url.endsWith('cooldown001'))throw Object.assign(new Error('private'),{retryAt:Date.now()+90000});
         sources.add(url);
         fs.writeFileSync(file(url),'fixture:0123456789');
         return {ok:true,job:{id:'fixture-job'}};
       }
-      if(op==='local-batch')return {items:Object.fromEntries(urls.map(u=>[u,{cached:!!localFile(u)}]))};
-      if(op==='local')return {ok:true,cached:!!localFile(url)};
+      if(op==='local-batch')return {items:Object.fromEntries(urls.map(u=>[u,{cached:!!localFile(u),kept:false}]))};
+      if(op==='local'){
+        const name=localFile(url);
+        return {ok:true,cached:!!name,kept:false,running:false,file:name?{name:path.basename(name),bytes:fs.statSync(name).size}:null};
+      }
       return {ok:true,tools:[],jobs:[]};
     }};
 }
@@ -50,7 +54,7 @@ async function fixture(t,webDir,lifecycle={}){
     await stop();
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
-  for(const name of ['zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
+  for(const name of ['radio','zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
     copy(path.join(__dirname,'../discovery-demo/windows'),name+'.cjs');
   for(const file of fs.readdirSync(__dirname))
     if(file==='hub.js'||(file.endsWith('.cjs')&&!file.endsWith('.test.cjs')&&file!=='engine.dist.cjs'))copy(__dirname,file);
@@ -68,7 +72,7 @@ async function fixture(t,webDir,lifecycle={}){
   assert.ok(original.includes(root)&&original.includes(listen),'Check the disposable server paths and binding before starting');
   const offline=`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;
     require('./bridge.cjs').request=async()=>{throw Error('Offline fixture')};`;
-  const mock=lifecycle.youtube?'global.fetch=('+lifecycle.youtube.toString()+');':'';
+  const mock=lifecycle.youtube?"require('./google-http.cjs').googleRequest=("+lifecycle.youtube.toString()+");":'';
   fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)
     .replace(listen,"server.listen(0,'127.0.0.1',()=>process.send(server.address().port));"));
@@ -133,6 +137,24 @@ function cookie(reply){
   assert.ok(value?.startsWith('jp='));
   return value;
 }
+
+if(require.main===module)test('background cooldown reaches the browser without reloading the current session',async t=>{
+  const base=await fixture(t),headers=await browser(base);
+  const window={};
+  let reloads=0;
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'hub.js'),'utf8'),{
+    window,AbortSignal,location:{reload:()=>reloads++},
+    document:{currentScript:{dataset:{mode:'guest'}},documentElement:{classList:{add(){}}}},
+    fetch:(route,options)=>fetch(base+route,{...options,headers:{...options.headers,...headers}}),
+  });
+  const start=background=>new Promise(resolve=>{
+    window.__awDl=(_,json)=>resolve(JSON.parse(json));
+    window.AirwaveNative.downloads(1,JSON.stringify({op:'start',url:url.replace('fixture0001','cooldown001'),tool:'yt-dlp',cache:true,background}));
+  });
+  assert.deepEqual(await start(true),{job:null,error:'Background retry deferred.'});
+  assert.ok((await start(false)).job.id);
+  assert.equal(reloads,0);
+});
 
 if(require.main===module)test('guest queue audio survives a restart until the guest actually expires',async t=>{
   const lifecycle={};

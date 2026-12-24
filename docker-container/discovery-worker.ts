@@ -22,7 +22,7 @@ async function publicYouTube(query:string,limit:number){
   return new Promise<PublicYouTubeVideo[]>(resolve=>{
     const catalogId=++nextQuery;
     const finish=(items:PublicYouTubeVideo[])=>{clearTimeout(timer);pendingQueries.delete(catalogId);resolve(items)};
-    const timer=setTimeout(()=>finish([]),10000);
+    const timer=setTimeout(()=>finish([]),workerData.catalogWaitMs);
     pendingQueries.set(catalogId,finish);
     parentPort!.postMessage({catalogId,query,limit});
   });

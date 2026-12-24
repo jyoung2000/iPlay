@@ -96,6 +96,23 @@ export function pickedCount(items: RecItem[]): number {
   return count;
 }
 
+/** Borrow just one cached row for the start. Never rewrite the synced queue
+ * or move a queued-after request ahead of the song it belongs to. */
+export function cachedStart(rows: RecItem[], ready: (track: Track) => boolean): string | null {
+  if (rows[0]?.pickedFirst) return null;
+  return rows.find(row => !row.queuedAfter && ready(row.track))?.track.key ?? null;
+}
+
+export function withQueueStart(rows: RecItem[], key: string | null): RecItem[] {
+  if (!key || rows[0]?.pickedFirst) return rows;
+  const index = rows.findIndex(row => row.track.key === key);
+  if (index <= 0) return rows;
+  const lead = rows[index]!;
+  const run = requestedRun(rows, key);
+  const moved = new Set([lead, ...run]);
+  return [lead, ...run, ...rows.filter(row => !moved.has(row))];
+}
+
 /** A tap sequence can span a track transition, including one while a write is pending. */
 export function requestedRun(items: RecItem[], anchor: string | null, consumed?: ReadonlySet<string>): RecItem[] {
   if (!anchor) return [];

@@ -27,6 +27,30 @@ function createPreloadLog(db){
   const trim=db.prepare('DELETE FROM preload_events WHERE at<=?');
   const read=db.prepare('SELECT * FROM preload_events WHERE at>? AND id<? ORDER BY id DESC LIMIT ?');
   const day=86400000;
+  // A browser, phone and server fill pass can request the same cache entry.
+  // Remember recent source failures across all three, even after the worker's
+  // 50-job history rolls over. Reuse only the existing anonymized log IDs.
+  const delays=new Map(), maximum=15*60000;
+  function remember(at,action,scope,track,reason){
+    if(!track||(action!=='failed'&&action!=='cached'))return;
+    const id=scope+'\n'+track;
+    delays.delete(id);
+    if(action==='cached')return;
+    const ms=reason==='Source denied access'||reason==='Source rate limit'?maximum:
+      reason==='Source unavailable'||reason==='Network timeout'?120000:0;
+    if(ms)delays.set(id,at+ms);
+    if(delays.size>10000)delays.delete(delays.keys().next().value);
+  }
+  const recent=db.prepare("SELECT at,action,scope,track,reason FROM preload_events WHERE at>? AND action IN ('failed','cached') ORDER BY id DESC LIMIT 10000");
+  for(const row of recent.all(Date.now()-maximum).reverse())remember(row.at,row.action,row.scope,row.track,row.reason);
+  function retryAt(scope,url){
+    if(!delays.size)return 0;
+    const id=scope+'\n'+label(scope+'\n'+url,8);
+    const until=delays.get(id);
+    if(until>Date.now())return until;
+    if(until)delays.delete(id);
+    return 0;
+  }
   let lastTrim=0;
   function event(action,scope,details={}){
     if(!actions.has(action)||!/^(Shared|Discovery pool|(?:Guest|Account) [a-f0-9]{6})$/.test(scope))return;
@@ -35,11 +59,12 @@ function createPreloadLog(db){
       const reason=action==='failed'?failure(details.error):reasons.has(details.reason)?details.reason:null;
       const bytes=Number.isSafeInteger(details.bytes)&&details.bytes>=0?details.bytes:null;
       const now=Date.now();
+      remember(now,action,scope,track,reason);
       if(now-lastTrim>=60000){trim.run(now-day);lastTrim=now}
       save.run(now,action,scope,track,reason,bytes);
     }catch{ /* A full diagnostics database must never interrupt playback or a cache write. */ }
   }
-  return {event,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),
+  return {event,retryAt,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),
     guestScope:id=>'Guest '+label(id,6),accountScope:id=>'Account '+label(id,6)};
 }
 module.exports={createPreloadLog};

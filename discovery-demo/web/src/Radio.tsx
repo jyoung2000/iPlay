@@ -1,8 +1,10 @@
 import { usePageBack } from './navigation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { STATION_LETTERS, STATION_NUMBERS, compareStations, stationMatchesInitial, stationMatchesQuery, MetadataPoller, BackgroundRetry, freshBroadcast, stationLocation, type RadioStation, type Broadcast } from './engine/radio';
+import { STATION_LETTERS, STATION_NUMBERS, compareStations, MetadataPoller, BackgroundRetry, freshBroadcast, stationLocation, type RadioStation, type Broadcast } from './engine/radio';
+import { iheartMatches, iheartMatchesInitial } from './engine/radio-iheart';
 import { favouriteStations, saveFavouriteStations, matchSongBroadcast, radioDirectory, radioSession, stationMetadata, radioGeocode, shareRadioPlaces } from './engine/radio-client';
 import { readPlaces, savePlaces, stationInPlace, PLACES_MAX, type RadioPlace } from './engine/radio-places';
+import { readRadioStars, readRadioFilters, saveRadioFilters, radioViewChanged, radioStorageChanged } from './engine/radio-library';
 import type { Track } from './api';
 import { genreIdentity } from './engine/genre-identity';
 import { GenreBubbleView } from './Results';
@@ -47,7 +49,6 @@ const genreTone = (word: string) => genreIdentity(word)?.color ?? topicTone(word
 const RADIO_LIVE_MAX_AGE = 15000;
 /** RADIO-AZ-ALL-001: directory pages a lone initial may walk through by itself before it asks the listener to go on. */
 const AUTO_PAGES = 24;
-function readStars(): RadioStation[] { try { return JSON.parse(localStorage.getItem('airwave:radio-stations') || '[]') as RadioStation[]; } catch { return []; } }
 export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioStation) => void; onOpenArtist?: (t: RadioArtistTarget) => void; onPlaySong?: (t: Track) => void }) {
   const activeStation = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().station);
   // TAGS-SAME-001: the playing station's row uses the same live state as the radio player.
@@ -60,11 +61,28 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
   const [letter, setLetter] = useState(''), [numericMode, setNumericMode] = useState(false);
   const indexRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { if (indexRef.current) indexRef.current.scrollLeft = 0; }, [numericMode]);
-  const [query, setQuery] = useState(''), [country, setCountry] = useState(''), [language, setLanguage] = useState(''), [tag, setTag] = useState('');
-  const [draft, setDraft] = useState(''), [menu, setMenu] = useState<'' | 'genre' | 'country' | 'language'>(''), [langDraft, setLangDraft] = useState(''), [stars, setStars] = useState(readStars), [saved, setSaved] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(''), [hasMore, setHasMore] = useState(true), [nextOffset, setNextOffset] = useState<number | null>(0);
+  const [initialFilters] = useState(readRadioFilters);
+  const [query, setQuery] = useState(''), [country, setCountry] = useState(initialFilters.country), [language, setLanguage] = useState(initialFilters.language), [tag, setTag] = useState(initialFilters.tag);
+  const [draft, setDraft] = useState(''), [menu, setMenu] = useState<'' | 'genre' | 'country' | 'language'>(''), [langDraft, setLangDraft] = useState(''), [stars, setStars] = useState(readRadioStars), [saved, setSaved] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(''), [hasMore, setHasMore] = useState(true), [nextOffset, setNextOffset] = useState<number | null>(0);
   // RADIO-PLACES-001: the listener's saved places, and which are chosen; both survive closing the app.
   const [places, setPlacesState] = useState<RadioPlace[]>(readPlaces), [placeDraft, setPlaceDraft] = useState(''), [placeNote, setPlaceNote] = useState(''), [placeBusy, setPlaceBusy] = useState(false);
-  const setPlaces = (next: RadioPlace[]) => setPlacesState(savePlaces(next));
+  const setPlaces = (next: RadioPlace[]) => {
+    setPlacesState(savePlaces(next));
+    window.dispatchEvent(new Event('jplay-settings-saved'));
+  };
+  useEffect(()=>saveRadioFilters({country,tag,language}),[country,tag,language]);
+  useEffect(()=>{
+    const update=()=>{
+      const f=readRadioFilters();
+      setCountry(f.country);setLanguage(f.language);setTag(f.tag);setPlacesState(readPlaces());
+    };
+    window.addEventListener(radioViewChanged,update);
+    window.addEventListener('storage',radioStorageChanged);
+    return ()=>{
+      window.removeEventListener(radioViewChanged,update);
+      window.removeEventListener('storage',radioStorageChanged);
+    };
+  },[]);
   // CAR-RADIO-FILTERS-001: Android Auto offers the same saved places as location presets.
   const placesKey = places.map(p => p.id).join('|');
   useEffect(() => { void shareRadioPlaces(places); }, [placesKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -136,8 +154,10 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
     return !songNow || playingMatches({ artist: b!.artist!, title: b!.title }, query);
   }).map(r => r.station) : [])] : []).filter(matchesFilters);
   const onAirIds = new Set(onAir.map(s => s.id));
-  const matchingStars = stars.filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query) && matchesFilters(s));
-  const listed = (saved ? matchingStars : [...new Map([...matchingStars, ...stations].map(s => [s.id, s])).values()]).filter(s => stationMatchesInitial(s.name, letter) && stationMatchesQuery(s.name, query) && matchesFilters(s));
+  // A directory match may be a call sign or frequency absent from the on-air brand.
+  const matchesBrowse = (s: RadioStation) => iheartMatchesInitial(s, letter) && iheartMatches(s, query) && matchesFilters(s);
+  const matchingStars = stars.filter(matchesBrowse);
+  const listed = saved ? matchingStars : [...new Map([...matchingStars, ...stations.filter(matchesBrowse)].map(s => [s.id, s])).values()];
   if (letter) listed.sort(compareStations); // RADIO-AZ-ALL-001: one worldwide order, accents and case folded, id breaks ties
   const shown = onAir.length ? [...onAir, ...listed.filter(s => !onAirIds.has(s.id))] : listed;
   useEffect(() => { let live = true; const read = () => { void favouriteStations().then(v => { if (live) setStars(v); }); }; read(); window.addEventListener('airwave-radio-favourites', read); return () => { live = false; window.removeEventListener('airwave-radio-favourites', read); }; }, []);

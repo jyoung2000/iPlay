@@ -66,11 +66,13 @@ export function parseIheartSearch(raw: string): string[] {
 }
 
 /** A typed search matches the brand name, the call letters or the dial number. */
-export function iheartMatches(s: IheartStation, query: string): boolean {
-  if (!query.trim()) return true;
-  return [s.name, `${s.call} ${s.frequency}`, `${s.frequency} ${s.call}`].some((n) => stationMatchesQuery(n, query));
+export function iheartMatches(s: RadioStation, query: string): boolean {
+  if (stationMatchesQuery(s.name, query)) return true;
+  const call = s.call || '', frequency = s.frequency || '';
+  return !!(call || frequency) && [`${call} ${frequency}`, `${frequency} ${call}`].some(n => stationMatchesQuery(n, query));
 }
-export const iheartMatchesInitial = (s: IheartStation, letter: string) => !letter || stationMatchesInitial(s.name, letter) || stationMatchesInitial(s.call, letter);
+export const iheartMatchesInitial = (s: RadioStation, letter: string) => !letter || stationMatchesInitial(s.name, letter) ||
+  (!!s.call && stationMatchesInitial(s.call, letter)) || (/^[0-9]$/.test(letter) && !!s.frequency?.startsWith(letter));
 
 /** Directory filters applied here, because iHeart's list is not filtered by the server. */
 export function iheartFits(s: IheartStation, f: { query?: string; letter?: string; language?: string; tag?: string }): boolean {
@@ -99,7 +101,8 @@ export function mergeStations(directory: RadioStation[], iheart: IheartStation[]
     // RADIO-IHEART-META-001: iHeart's stream is the one the broadcaster keeps working for iHeart's app; the volunteer
     // directory's link can go stale (WXRT). The row keeps its id (starred stations), name and tags.
     if (out[at]!.id === s.id) continue;
-    out[at] = { ...out[at]!, url: s.url, iheartId: s.id.replace(/^ihr-/, ''), image: out[at]!.image || s.image };
+    out[at] = { ...out[at]!, url: s.url, iheartId: s.id.replace(/^ihr-/, ''), image: out[at]!.image || s.image,
+      call: s.call || out[at]!.call, frequency: s.frequency || out[at]!.frequency };
   }
   return out;
 }

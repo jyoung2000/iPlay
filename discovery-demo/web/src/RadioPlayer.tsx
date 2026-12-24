@@ -135,7 +135,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
     </div>
     <div className="radio-player__side">
       <PlayingArtistHeart artists={heartArtists} variant="icon" />
-      <div className="radio-player__actions"><button type="button" className="btn radio-player__playlist" aria-label="Add song to playlist" title="Add song to playlist" disabled={!t || !r.broadcast?.title} aria-expanded={menu} onClick={() => { setMenu(!menu); void api.playlists().then(v => setLists(v.lists)).catch(() => setMessage('Playlists could not be loaded')); }}><Glyph name="heart" size={16} /><span className="radio-player__playlist-label">Add song to playlist</span></button><button type="button" className="iconbtn radio-player__download" aria-busy={downloading} aria-label={r.identified && t && onDownloadSong ? 'Download current song' : 'Download radio recording'} disabled={downloading || !snap || snap.received <= snap.oldest} title={r.identified && onDownloadSong ? 'Download the full catalogue song to the folder chosen in Settings' : 'Save the retained audio for this item so far — a recording excerpt, not a complete programme'} onClick={async () => {
+      <div className="radio-player__actions"><button type="button" className="btn radio-player__playlist" aria-label="Add song to playlist" title="Add song to playlist" disabled={!t || !r.broadcast?.title} aria-expanded={menu} onClick={() => { setMenu(!menu); void api.playlists().then(v => setLists(v.lists)).catch(() => setMessage('Playlists could not be loaded')); }}><Glyph name="heart" size={16} /><span className="radio-player__playlist-label">Add song to playlist</span></button>{(!window.AirwaveNative?.docker || (r.identified && t && onDownloadSong)) && <button type="button" className="iconbtn radio-player__download" aria-busy={downloading} aria-label={r.identified && t && onDownloadSong ? 'Download current song' : 'Download radio recording'} disabled={downloading || !snap || snap.received <= snap.oldest} title={r.identified && onDownloadSong ? 'Download the full catalogue song to the folder chosen in Settings' : 'Save the retained audio for this item so far — a recording excerpt, not a complete programme'} onClick={async () => {
         setDownloading(true); setMessage('');
         const sessionId = snap?.id;
         try {
@@ -143,7 +143,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
           else { const v = await radioSession.downloadRecording(); if (radioSession.get().snapshot?.id === sessionId) setMessage(`Recording excerpt saved to ${v.saved_to}`); }
         } catch (e) { if (radioSession.get().snapshot?.id === sessionId) setMessage((e as Error).message || 'Download failed'); }
         finally { setDownloading(false); }
-      }}><Glyph name="download" size={18} /></button></div>
+      }}><Glyph name="download" size={18} /></button>}</div>
     </div>
     </div>
     <div className="radio-player__status" role="status">{r.error ? <>{radioErrorText(r.error)} <button type="button" className="linkbtn" onClick={() => void radioSession.start(s)}>Reconnect</button></> : message}{snap?.dropped && <span> · Older paused audio has left the retained buffer.</span>}</div>

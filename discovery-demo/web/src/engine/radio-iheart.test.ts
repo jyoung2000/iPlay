@@ -129,6 +129,24 @@ describe('the directory with places', () => {
 });
 
 describe('a typed search', () => {
+  it('keeps filtered call and frequency hits when every Radio Browser mirror is unavailable',async()=>{
+    const {dir}=fake(u=>{
+      if(u.includes('/api/v3/search/all'))return {results:{stations:[{id:865}]}};
+      if(u.includes('/api/v2/content/liveStations'))return {hits:[V103]};
+      return new Error('directory offline');
+    });
+    const rows=await dir.page({query:'WVAZ 102.7',letter:'W',language:'english'});
+    expect(rows.nextOffset).toBeNull();
+    expect(rows.stations).toMatchObject([{id:'ihr-865',name:'V103'}]);
+    await expect(dir.page({query:'WVAZ',language:'spanish'})).rejects.toThrow('directory offline');
+  });
+  it('preserves both aliases when a broadcaster merges with a directory brand',()=>{
+    const station=stationFromIheart(V103)!;
+    const [merged]=mergeStations([{...station,id:'rb-original',name:'Chicago Hits',call:'',frequency:''}],[station]);
+    expect(merged).toMatchObject({id:'rb-original',name:'Chicago Hits',call:'WVAZ',frequency:'102.7'});
+    expect(iheartMatches(merged!,'WVAZ')).toBe(true);
+    expect(iheartMatches(merged!,'102.7')).toBe(true);
+  });
   it('“V103” finds V103 in Chicago although Radio Browser has no row for it', async () => {
     const { dir } = fake((u) => {
       if (u.startsWith('https://api.iheart.com/api/v3/search/all')) return { results: { stations: [{ id: 865 }, { id: 6342 }] } };

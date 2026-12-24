@@ -1,4 +1,12 @@
-# jPlay 0.20.132 for Docker
+# jPlay 0.20.137 for Docker
+
+Background preloads share a retry timer for each source in a cache. Docker waits 2 minutes after timeouts or unavailable sources and 15 minutes after access denials or rate limits. Restarting preserves these timers. Manual Play bypasses the wait.
+
+## Radio
+
+Open Radio to search stations by name, call letters, frequency or a song currently on air. Listings and track identification depend on the broadcasters. The server rechecks saved stations against public directories after restart. Each listening tab has its own controls and rewind buffer. Idle players close after 90 seconds without contact. Docker supports up to two active players per session and eight on the server.
+
+Guests keep starred stations and filters in their browser. Link devices to the same library and enable automatic sync or use Sync now. Saved stations, locations, genre, country and language sync with 0.20.137 clients. Radio recording export is unavailable in Docker.
 
 ## Check the queue
 
@@ -13,21 +21,21 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.132\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.137\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-132, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.130 with the existing data directory. It keeps the previous container stopped as jplay-before-132 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-137, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.136 with the existing data directory. It keeps the previous container stopped as jplay-before-137 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.132.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-132 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.137.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-137 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-132 &&
+cd /mnt/user/appdata/jplay-install-137 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.132.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.137.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
@@ -72,6 +80,12 @@ In Admin → Network and storage, allow guests and non-admins to save playlists 
 
 The default preparation plan covers the whole queue. Lower preparation counts limit background work. Songs start in queue order when their sources are ready. Slow matches and retries may finish later. New downloads wait at capacity instead of evicting unheard songs. Played and skipped files become eligible for removal under storage pressure. Removing a song explicitly releases its queue copy. A separate saved file and another user's share are preserved. Expired guest sessions are still cleaned up.
 
+On an idle Discover queue, the first confirmed cached song is displayed at the top and is the starting point for Play. The underlying synced order is preserved. The unavailable song remains a priority for matching. An explicit pick, a saved list or playback in progress keeps its place. If every source is unavailable, jPlay waits for a real file before showing a ready indicator.
+
+A paired browser registers its preload setting when it connects, even if the library exchange is delayed. After the browser goes idle the server can finish preparing the already approved queue revision, including after a container restart. Later edits require an active device. Disabling automatic sync or preloading on that device, unlinking it, and the server-wide switch still apply.
+
+Run `docker exec jplay node --no-warnings queue-report.cjs` to inspect counters without exporting song names. The `first` value refers to the original first row of the stored queue. `probe.firstReadyRow` is the first matched queue-cache position before the browser moves it to the front. Zero means no matching queue file was found. Saved playlist files are outside these counts.
+
 ### Preload activity
 
 Open Admin → Preload activity to see the latest 60 events, including starts, completions, compression savings, cancellations, missing files and evictions. The view refreshes every four seconds while visible. Pause it to inspect an event or export the displayed entries as text. Use Last 24 hours and Show older events for the complete rolling day across restarts. Settings → Live logs retains a separate day on each device and exports the full day. The log uses installation-specific codes in place of account names, track names, paths and URLs. Live totals reflect loaded cache workers.
@@ -84,9 +98,17 @@ Use the download button in the Now playing header to get a ZIP of up to 10,000 s
 
 ### Shared YouTube discovery and personal sign-in
 
-To allow guests and account holders to discover public versions, enter a restricted YouTube Data API v3 key in **Admin → YouTube metadata**, select **Allow public YouTube searches for everyone, including guests**, and choose **Save credentials**. Listeners can then enable remixes, mashups and other versions under **Settings → Discovery**. Sharing starts off. The server caps shared searches at eight per minute and 90 per day. The API key stays on the server. An individual Google sign-in never becomes a shared account.
+Open **Admin → YouTube sign-in** over HTTPS. Google sign-in works without an API key. Each self-hosted server needs a [Google web OAuth client](https://developers.google.com/identity/protocols/oauth2/web-server) once.
 
-Under Admin → YouTube metadata, save a restricted YouTube Data API v3 key for public metadata, a Google web OAuth client for personal sign-in, or both. For Google sign-in, register the exact redirect URI displayed on the HTTPS site, such as `https://jplay.jymedia.cc/hub/youtube/return`. Sign in to a jPlay account, choose **Settings → YouTube → Sign in to YouTube** and link Android to that same library. Keep preloading from Docker enabled in the APK.
+1. Enable [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) and create a [Web application client](https://console.cloud.google.com/auth/clients). Add the exact authorized redirect URI shown by jPlay, such as `https://jplay.jymedia.cc/hub/youtube/return`. If your Google project is in testing, add your Google account as a test user.
+2. Download the client JSON and choose **Import Google client JSON**. jPlay reads the file in your browser and saves only the client ID and secret on Docker. Keep this file private.
+3. Choose **Sign in with Google** in Admin and select the Google account to use for public searches. Completing consent enables public YouTube search for everyone, including guests. If the popup is blocked, Google opens in the current tab.
+
+Listeners can enable remixes, mashups and other versions under **Settings → Discovery**. The server returns only public results and caps shared searches at eight per minute and 90 per day. To pause sharing, clear **Allow public YouTube searches for everyone, including guests** and choose **Save access**. **Disconnect YouTube** removes the server's stored token. A restricted API key is still available as an alternative under **Advanced**.
+
+To investigate slow searches, run `docker logs --since 15m --tail 300 jplay 2>&1 | grep JPLAY_YOUTUBE` on the server. Each entry shows the step (connect, refresh, search, videos or match), status and elapsed milliseconds. On a new connection, dnsMs, tlsMs and headersMs are measured from request start. Reused connections skip DNS and TLS. Logs omit search text and credentials. The worker waits for the combined refresh, search and details budget. A failed search never triggers a second quota charge through an automatic retry.
+
+For personal matching, sign in to a jPlay account, choose **Settings → YouTube → Sign in with Google** and link Android to that same library. Keep preloading from Docker enabled in the APK. Personal connections never authorize guest searches.
 
 When a linked APK requests cached sources, Docker checks metadata for YouTube IDs already held in the selected library. It matches by artist, title and duration, skips ambiguous matches, and sends local source references on subsequent syncs. Docker requests metadata in batches of up to 50 IDs. The queue sync continues if Google is unavailable. This feature does not authorize the Android app directly with Google or grant new media access.
 
@@ -113,11 +135,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-132 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-137 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
 
 ```powershell
-docker run -d --rm --name jplay-check-132 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.132
+docker run -d --rm --name jplay-check-137 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.137
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-132
+docker stop jplay-check-137
 ```

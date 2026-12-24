@@ -43,7 +43,7 @@ internal object RadioIheart {
       .put("country", if (cc == "US") "The United States Of America" else "").put("countryCode", cc)
       .put("region", listOf(m.optString("city"), m.optString("stateAbbreviation")).filter { it.isNotBlank() }.joinToString(", "))
       .put("language", if (tags.any { SPANISH.containsMatchIn(it) }) "spanish" else if (cc == "US") "english" else "")
-      .put("tags", JSONArray(tags)).put("codec", "AAC").put("bitrate", 0).put("call", call)
+      .put("tags", JSONArray(tags)).put("codec", "AAC").put("bitrate", 0).put("call", call).put("frequency", o.optString("freq").take(8))
     return RadioCatalog.normalize(data)
   }
 
@@ -69,6 +69,13 @@ internal object RadioIheart {
   private fun host(u: String) = runCatching { java.net.URI(u).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.") }.getOrDefault("")
   private fun calls(name: String) = Regex("(?:^|[^A-Z])([WK][A-Z]{2,3})(?=$|[^A-Z])").findAll(name.uppercase(Locale.ROOT)).map { it.groupValues[1] }.toSet()
 
+  private fun matchesStation(s: RadioCatalog.Station, query: String): Boolean {
+    val row = s.json()
+    return listOf(s.name, row.optString("call"), row.optString("frequency")).any {
+      it.isNotBlank() && RadioNames.matchesQuery(it, query)
+    }
+  }
+
   /** CAR-RADIO-IHEART-001: iHeart stations matching a typed name, call letters or dial number (V103, WKSC, 102.7).
    *  A failure or no match is an empty list: Radio Browser still answers the search. */
   fun search(query: String, fetch: (String) -> String): List<RadioCatalog.Station> = runCatching {
@@ -77,8 +84,7 @@ internal object RadioIheart {
     val ids = (0 until st.length()).mapNotNull { st.optJSONObject(it)?.optLong("id", -1)?.takeIf { n -> n > 0 }?.toString() }.distinct().take(12)
     if (ids.isEmpty()) return emptyList()
     parse(fetch(idsUrl(ids))).filter { s ->
-      val j = s.json(); val call = j.optString("call")
-      RadioNames.matchesQuery(s.name, query) || (call.isNotBlank() && RadioNames.matchesQuery(call, query))
+      matchesStation(s, query)
     }
   }.getOrDefault(emptyList())
 
@@ -94,8 +100,7 @@ internal object RadioIheart {
   fun searchNear(query: String, places: List<CarRadioFilters.Place>, fetch: (String) -> String): List<RadioCatalog.Station> =
     if (query.isBlank()) emptyList() else places.take(2).flatMap { p ->
       runCatching { near(fetch(nearUrl(p.lat, p.lon)), p) }.getOrDefault(emptyList()).filter { s ->
-        val call = s.json().optString("call")
-        RadioNames.matchesQuery(s.name, query) || (call.isNotBlank() && RadioNames.matchesQuery(call, query))
+        matchesStation(s, query)
       }
     }.distinctBy { it.id }
 
@@ -109,6 +114,7 @@ internal object RadioIheart {
       if (at < 0) { out += s; continue }
       if (out[at].id == s.id) continue
       val old = out[at].json().put("url", s.url).put("iheartId", s.id.removePrefix("ihr-"))
+      for (field in listOf("call", "frequency")) if (j.optString(field).isNotBlank()) old.put(field, j.optString(field))
       if (old.optString("image").isBlank() && j.optString("image").isNotBlank()) old.put("image", j.getString("image"))
       out[at] = RadioCatalog.normalize(old) ?: out[at]
     }

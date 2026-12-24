@@ -7,7 +7,7 @@
  * the first song, at once, as before (the owner's choice). A tapped row is still that row.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Track, RecItem, RecResult } from './api';
 import { api } from './api';
 import { App } from './App';
@@ -16,10 +16,10 @@ import { LIST_LOOK_MS, listStart, resetShuffleNextForTests } from './util';
 const tracks = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase(), artists: ['Test'], provider: 'deezer', platform_id: key, preview: `/fixture/${key}`, tags: [] } as unknown as Track));
 const rows = tracks.map((track, i) => ({ track, rank: i + 1, reasons: [], playback: { preview: track.preview, embed: null, open: [] }, characteristics: {} } as unknown as RecItem));
 const lists = ['p', 'q'].map(id => ({ id, name: id, items: tracks.map(track => ({ key: track.key, track, played: false })), count: tracks.length, unplayed: tracks.length }));
-const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>(), prioritised: [] as string[], look: null as null | ((list: readonly { key: string }[]) => Promise<void>) }));
+const shell = vi.hoisted(() => ({ on: false, ready: new Set<string>(), listeners: new Set<() => void>(), prioritised: [] as string[], look: null as null | ((list: readonly { key: string }[]) => Promise<void>) }));
 vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./engine/downloads')>(), downloadsAvailable: () => shell.on }));
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
-  subscribe: () => () => {}, expiredKeys: () => new Set<string>(),
+  subscribe: (notify: () => void) => { shell.listeners.add(notify); return () => shell.listeners.delete(notify); }, expiredKeys: () => new Set<string>(),
   // As the real loader: every song has a card, and one not on hand is just queued.
   cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => shell.ready.has(t.key), readyUrl: (t: Track) => shell.ready.has(t.key) ? `/fixture/${t.key}` : null,
@@ -42,9 +42,11 @@ vi.mock('./api', async orig => {
   } };
 });
 // Keep the real App queue/round/history decisions; replace only audio and list-view boundaries.
-vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
+vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onUnavailableChange?: (v:{track:Track}|null)=>void; onPlayReady?:()=>void; onNext: (manual?: boolean) => void; onPrev: () => void; onShuffle: () => void; canNext: boolean; upNext: { key: string }[] }) => <div>
   <output data-testid="current">{p.playing?.track.key ?? '-'}</output>
   <output data-testid="upnext">{p.upNext.map(x => x.key).join(',')}</output>
+  <button onClick={() => p.onUnavailableChange?.(p.playing)}>Fixture failed</button>
+  {p.onPlayReady && <button onClick={p.onPlayReady}>Play first ready song</button>}
   <button onClick={() => p.onNext(true)} disabled={!p.canNext}>Fixture Next</button>
   <button onClick={p.onPrev}>Fixture Previous</button>
   <button onClick={p.onShuffle}>Fixture Shuffle</button>
@@ -52,7 +54,7 @@ vi.mock('./Player', () => ({ Player: (p: { playing: { track: Track } | null; onN
 vi.mock('./SavedView', () => ({ SavedView: (p: { onPreview: (t: Track, id?: string) => void; onPlayAll?: (list: Track[], id: string) => void; onUseAsQueue?: (id: string) => void }) => <div><button onClick={() => p.onPlayAll?.(tracks, 'p')}>Saved p play all</button><button onClick={() => p.onUseAsQueue?.('p')}>Saved p as queue</button>{['p', 'q'].flatMap(id => tracks.map(t => <button key={id + t.key} onClick={() => p.onPreview(t, id)}>Saved {id} {t.key}</button>))}</div> }));
 vi.mock('./Artists', async orig => ({ ...await orig<typeof import('./Artists')>(), ArtistView: (p: { onPlayAll?: (list: Track[]) => void; onPreview: (t: Track, list: Track[]) => void }) => <div><button onClick={() => p.onPlayAll?.(tracks)}>Artist play all</button><button onClick={() => p.onPreview(tracks[0]!, tracks)}>Artist row a</button><button onClick={() => p.onPreview(tracks[1]!, tracks)}>Artist row b</button></div> }));
 vi.mock('./Albums', async orig => ({ ...await orig<typeof import('./Albums')>(), AlbumView: (p: { onPlayAll?: (list: Track[]) => void }) => <div><button onClick={() => p.onPlayAll?.(tracks)}>Album play all</button></div> }));
-vi.mock('./Results', async orig => ({ ...await orig<typeof import('./Results')>(), Results: (p: { onPlay: (r: RecItem) => void }) => <div>{rows.map(r => <button key={r.track.key} onClick={() => p.onPlay(r)}>Queue {r.track.key}</button>)}</div> }));
+vi.mock('./Results', async orig => ({ ...await orig<typeof import('./Results')>(), Results: (p: { items: RecItem[]; onPlay: (r: RecItem) => void }) => <div>{p.items.map(r => <button key={r.track.key} onClick={() => p.onPlay(r)}>Queue {r.track.key}</button>)}</div> }));
 vi.mock('./Search', async orig => ({ ...await orig<typeof import('./Search')>(), Search: (p: { onPreview: (t: Track, list: Track[]) => void; onOpenArtist?: (t: { name: string }) => void; onOpenAlbumTarget?: (t: { id: string }) => void }) => <div><button onClick={() => p.onOpenArtist?.({ name: 'Test' })}>Open artist</button><button onClick={() => p.onOpenAlbumTarget?.({ id: 'dz:1' })}>Open album</button>{tracks.map(t => <button key={t.key} onClick={() => p.onPreview(t, tracks)}>Search {t.key}</button>)}</div> }));
 const current = () => screen.getByTestId('current').textContent;
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -73,6 +75,94 @@ beforeEach(() => {
   vi.mocked(api.saved).mockResolvedValue({ items: tracks.map(track => ({ track })) } as never);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+
+describe('Docker Discover queue start', () => {
+  const order = () => screen.getAllByRole('button', {name:/^Queue [a-d]$/}).map(el=>el.textContent!.slice(-1)).join('');
+  const update = (...keys: string[]) => act(async () => {
+    shell.ready = new Set(keys);
+    shell.listeners.forEach(notify=>notify());
+  });
+  beforeEach(() => {
+    vi.stubGlobal('AirwaveNative', {docker:true});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', {status:503})));
+    localStorage.setItem('airwave.shuffle', 'off');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('moves only the first cached track to the front as files arrive and pins that start during playback',async()=>{
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(order()).toBe('abcd');
+    await update('c','d');
+    await waitFor(()=>expect(order()).toBe('cabd'));
+    await update('b','c','d');
+    await waitFor(()=>expect(order()).toBe('bacd'));
+    const look=vi.fn();
+    shell.look=look;
+    click('Play now playing queue');
+    expect(current()).toBe('b');
+    expect(look).not.toHaveBeenCalled();
+    await update('a','b','c','d');
+    expect(order()).toBe('bacd');
+    click('Fixture Next');
+    expect(current()).toBe('a');
+    expect(order()).toBe('bacd');
+  });
+  it.each(['Play first ready song','Play now playing queue'])('offers a cached start through %s after a failed selection without autoplay',async name=>{
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    click('Queue a');
+    expect(current()).toBe('a');
+    click('Fixture failed');
+    await update('b','d');
+    await waitFor(()=>expect(order()).toBe('bacd'));
+    expect(current()).toBe('a');
+    click(name);
+    expect(current()).toBe('b');
+    expect(order()).toBe('bacd');
+  });
+  it('rechecks a cold queue before starting without shuffle',async()=>{
+    shell.look=async()=>{shell.ready.add('d');};
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    click('Play now playing queue');
+    await waitFor(()=>expect(current()).toBe('d'));
+    expect(order()).toBe('dabc');
+  });
+  it('starts on the first shown cached song without a second random draw when shuffle is on',async()=>{
+    localStorage.setItem('airwave.shuffle', 'on');
+    vi.mocked(Math.random).mockReturnValue(0.999);
+    shell.ready.add('b');
+    shell.ready.add('d');
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(order()).toBe('bacd');
+    click('Play now playing queue');
+    expect(current()).toBe('b');
+    expect(order()).toBe('bacd');
+  });
+  it('recovers the original order when row one becomes available before Play',async()=>{
+    shell.ready.add('b');
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(order()).toBe('bacd');
+    await update('a','b');
+    await waitFor(()=>expect(order()).toBe('abcd'));
+    click('Play now playing queue');
+    expect(current()).toBe('a');
+  });
+  it('leaves an explicit song tap alone while the queue check is pending',async()=>{
+    let finish!:()=>void;
+    shell.look=()=>new Promise<void>(resolve=>{finish=resolve;});
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    click('Play now playing queue');
+    click('Queue c');
+    await act(async()=>{shell.ready.add('b'); finish();});
+    expect(current()).toBe('c');
+    expect(order()).toBe('abcd');
+  });
+});
 
 describe('SHUFFLE-START-001: which song a whole list starts on', () => {
   const ready = (keys: string[]) => (t: Track) => keys.includes(t.key);

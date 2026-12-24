@@ -7,6 +7,7 @@ import { clampPlayThrough, clampSlider } from './crossfade';
 import { parseEq } from './eq';
 import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile';
 import { isSimilarityPercent } from './similar-sound';
+import { beginRadioSync, type RadioReply } from './radio-library';
 
 type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
@@ -205,9 +206,11 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+    let radio=await beginRadioSync(info.library,!!phone);
     const status=await exchange(store,info.library,async delta=>{
       const avatar=phone ? phoneProfile(info.library) : undefined;
-      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile}>('sync',{
+      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply}>('sync',{
+        ...(radio?{radio:radio.delta}:{}),
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:2,
         queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
@@ -217,6 +220,10 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
       });
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
+      if(radio){
+        await radio.receive(reply.radio);
+        radio=undefined;
+      }
       return reply;
     },resolve);
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};

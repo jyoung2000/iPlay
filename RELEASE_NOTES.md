@@ -1,3 +1,13 @@
+# jPlay 0.20.137 for Android, Windows and Docker
+
+- Radio on Docker uses your existing jPlay session to browse and search the station directory. Guests can browse without creating an account.
+- Starred stations, saved places and radio filters sync between devices linked to the same library. Update both the Docker server and your apps to use radio sync.
+- Radio keeps matching call signs and dial frequencies when a station uses a different display name. Matching iHeart stations can still appear if the main directory is unavailable.
+- The queue keeps overlapping Quick Picks and favorite-artist selections in their original positions. Docker can match another provider’s copy already held in your library. A missing source stays eligible for retry.
+- Live logs now identify which part of the app reported an error while leaving out personal search terms.
+- Docker gives Google sign-in refresh, YouTube search and video details separate time limits to prevent slow sign-in from cutting searches short.
+- When Discover is idle, Docker can start with a song already in its cache. Background preloads share a retry timer for unavailable sources, so other songs get a turn. Press Play to retry a song immediately.
+
 # jPlay 0.20.132 for Android, Windows and Docker
 
 - Use the download button in the Now playing header to save a ZIP of available MP3s in queue order. The button on a song saves one MP3. If tracks are missing, the export reports the gaps and keeps the original numbering.

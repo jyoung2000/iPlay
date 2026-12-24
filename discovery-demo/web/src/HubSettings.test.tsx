@@ -98,6 +98,20 @@ it('syncs every minute on Android, reports the actual song and stops both when d
   expect(sync).toHaveBeenCalledTimes(4);
 });
 
+it.each([true,false])('registers a linked browser before library exchange, automatic=%s',async enabled=>{
+  (window as {AirwaveNative?:unknown}).AirwaveNative={docker:true,account:true,downloads:()=>undefined};
+  const library='legacy-viewer-'+enabled;
+  localStorage.setItem('jplay.auto-sync.'+library,enabled?'on':'off');
+  hubRequest.mockImplementation(async action=>action==='info'
+    ? {connected:true,web:true,account:'Linked',viewer:true,library} : {});
+  const sync=vi.spyOn(api,'hubSync').mockRejectedValue(Error('Interrupted sync'));
+  function Linked(){useHubSync(async()=>{},[],()=>false);return null}
+  render(<Linked/>);
+  await waitFor(()=>expect(hubRequest).toHaveBeenCalledWith('queue-work',{library,automatic:enabled,preload:enabled}));
+  expect(sync).toHaveBeenCalledTimes(enabled?1:0);
+  localStorage.removeItem('jplay.auto-sync.'+library);
+});
+
 it('reports a successful exchange even when refreshing the library view fails',async()=>{
   (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true,downloads:()=>undefined};
   hubRequest.mockResolvedValue({connected:true,library:'refresh-test',work:{enabled:false}});

@@ -16,9 +16,11 @@ const lookup=require('./city.cjs').cityDatabase();
 const usage=require('./account-usage.cjs').accountUsage(db,{tunnel,lookup});
 const listening=require('./listening-status.cjs').listeningStatus(db);
 const admin=require('./admin.cjs').admin(state);
-const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root);
+const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root,undefined,Date.now,
+  event=>console.info('JPLAY_YOUTUBE '+JSON.stringify(event)));
 const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
 const preloadLog=require('./preload-log.cjs').createPreloadLog(db);
+const radio=require('./radio-service.cjs').radioService(require('./radio.cjs'));
 const {accountScope,guestScope}=preloadLog;
 const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR,
   paused=>preloadLog.event(paused?'paused':'resumed','Shared',{reason:'Adaptive network'}));
@@ -32,6 +34,7 @@ for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recurs
 function downloader(dir,scope='Shared',onEvent){
   const options={
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
+    cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
       preloadLog.event(action,options.cacheScope,details);
       onEvent?.(action,details);
@@ -252,7 +255,13 @@ async function downloads(p,worker=dl,user=null){
     // shared server's queue. Keep client cache sizing separate from Docker.
     return background.prioritize(p);
   }
-  const answer=await worker.handle(p);
+  let answer;
+  try{answer=await worker.handle(p)}catch(error){
+    // Report this like a failed job, not an HTTP session conflict (which
+    // reloads the browser). A phone batch can continue with the next URL.
+    if(error.retryAt)return {job:null,error:'Background retry deferred.'};
+    throw error;
+  }
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
   if(p.op==='local-batch')for(const [url,row] of Object.entries(answer.items)){
     if(!row.kept&&worker.savedFile(url))row.kept=true;
@@ -288,7 +297,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.132',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.137',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -311,7 +320,8 @@ const server=http.createServer(async(req,res)=>{
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
       // cookie binds Google's return to the browser that initiated consent.
       const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
-      const valid=(session,id)=>!!db.prepare("SELECT 1 FROM devices d JOIN account_sessions a ON d.id=a.device JOIN accounts u ON a.account=u.id WHERE d.id=? AND d.kind='account' AND u.id=? AND u.disabled=0").get(session,id);
+      const valid=(session,id,serverConsent)=>serverConsent?admin.hasDevice(session):
+        !!db.prepare("SELECT 1 FROM devices d JOIN account_sessions a ON d.id=a.device JOIN accounts u ON a.account=u.id WHERE d.id=? AND d.kind='account' AND u.id=? AND u.disabled=0").get(session,id);
       await youtube.callback(url.searchParams,binding,req.headers.host,valid);
       res.setHeader('Set-Cookie','jpyt=; Path=/hub/youtube/return; Max-Age=0; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
       // A same-site navigation sends the normal login cookie again. Avoid
@@ -429,6 +439,12 @@ const server=http.createServer(async(req,res)=>{
       else if(input.action!=='status'){
         if(!admin.has(secret))fail(403);
         if(input.action==='youtube')return json(res,youtube.configure(input));
+        if(input.action==='youtube-signin'){
+          if(input.operation==='connect')throttle('google:'+address,8);
+          const {binding,...result}=youtube.catalogAccount(input.operation,new URL(origin).origin,hash(secret));
+          if(binding)res.setHeader('Set-Cookie','jpyt='+binding+'; Path=/hub/youtube/return; Max-Age=600; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+          return json(res,result);
+        }
         if(input.action==='preload-log'){
           const workers=[dl,...Array.from(guests.values(),item=>item.dl),discoveryStorage.active()].filter(Boolean);
           return json(res,{admin:true,events:preloadLog.latest(Number.isSafeInteger(input.before)&&input.before>0?input.before:undefined,input.history===true?500:60),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
@@ -461,6 +477,26 @@ const server=http.createServer(async(req,res)=>{
         return json(res,{ok:true});
       }
       return json(res,{admin:admin.has(secret),configured:admin.enabled()});
+    }
+    if(route==='/hub/radio'&&req.method==='POST'){
+      if(native||!browser)fail(403);
+      const input=await body(req,16384);
+      if(state.device(secret)!==device)fail(401);
+      const owner=hash(secret);
+      if(input.op==='start')throttle('tune:'+owner,30);
+      const control=['state','pull','pause','live','shuffle','rewind','stop'].includes(input.op);
+      throttle((control?'radio-control:':'radio-directory:')+owner,control?1200:360);
+      try{
+        const result=await radio.handle(owner,input);
+        if(state.device(secret)!==device)fail(401);
+        return json(res,result);
+      }catch(error){
+        if(error.code===401)fail(401);
+        const message=input.op==='request'?'The radio directory is unavailable. Try again.':
+          input.op==='start'?'This station is unavailable. Refresh the directory or choose another station.':
+          'Radio session unavailable.';
+        return json(res,{error:message},400);
+      }
     }
     if(route==='/hub/playhead'&&req.method==='POST'){
       if(!user&&device!=='android'&&device!=='web')fail(403);
@@ -622,7 +658,7 @@ const server=http.createServer(async(req,res)=>{
         const {records,feedback}=s.sync({since:0,library:s.library,changes:{},events:[]});
         const photo=user.avatar?.startsWith('photo-')?accounts.photo(user.avatar):null;
         return {name:user.name,displayName:user.displayName,avatar:photo?'data:image/png;base64,'+Buffer.from(photo).toString('base64'):user.avatar,
-          ...(device==='account'?{email:user.email}:{}),records,feedback};
+          ...(device==='account'?{email:user.email}:{}),records,feedback,radio:s.radio()};
       }));
     }
     if(!native && (route==='/hub/mp3'||route==='/hub/queue-zip')){
@@ -738,4 +774,4 @@ server.once('listening',tunnel.start);
 server.once('close',tunnel.close);
 server.once('close',exportsQueue.close);
 server.listen(4546,'0.0.0.0');
-process.once('SIGTERM',()=>{server.close();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});
+process.once('SIGTERM',()=>{server.close();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

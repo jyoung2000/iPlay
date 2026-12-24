@@ -75,6 +75,20 @@ it('counts returned matches independently of queue size and identifies audio loo
   ]);
 });
 
+it('distinguishes route families without saving IDs, queries or unrecognized paths', () => {
+  for (const path of ['radio/analyse', 'radio/genres', 'search/artists?q=PRIVATE', 'artist/PRIVATE',
+    'feedback/state', 'saved', 'mood/manual', 'seeds', 'profile', 'genres', 'identify/audio', 'model/selftest',
+    'health', 'jobs/PRIVATE', 'queue/restore', 'history/queue', 'playlists/mix', 'hub/sync?token=PRIVATE',
+    'radio-PRIVATE', '__proto__', 'PRIVATE']) {
+    logFailure('/api/' + path, new Error('PRIVATE'), 500);
+  }
+  logFailure('/api/radio/genres', new DOMException('PRIVATE', 'AbortError'), 500);
+  expect(report().events.map(line => line.slice(25))).toEqual([
+    'radio', 'radio', 'search', 'artist', 'feedback', 'library', 'mood', 'seeds', 'profile', 'genres',
+    'identify', 'model', 'status', 'discovery', 'queue', 'history', 'library', 'sync', 'api', 'api', 'api',
+  ].map(area => area + ' failed 500'));
+});
+
 it('keeps more than 200 events and omits provider messages, search terms and identifiers', () => {
   for (let n = 0; n < 240; n++) logEvent('downloads', 'active', n);
   logFailure('/api/search?q=PRIVATE', new Error('https://PRIVATE'), 500);
@@ -84,7 +98,7 @@ it('keeps more than 200 events and omits provider messages, search terms and ide
   logJob(job);
   expect(report().events).toHaveLength(242);
   expect(report().events.at(-1)).toContain('discovery gathering 0 0 0 1');
-  expect(report().events.at(-2)).toContain('api failed 500');
+  expect(report().events.at(-2)).toContain('search failed 500');
   expect(JSON.stringify(report())).not.toContain('PRIVATE');
 });
 

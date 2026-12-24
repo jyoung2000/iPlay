@@ -12,6 +12,26 @@ function fixture(t){
 }
 const direct='https://music.youtube.com/watch?v=fixture0001';
 const saved='https://soundcloud.com/fixture/saved';
+test('a linked queue uses another provider’s existing library copy without mixing edits, previews or accounts',t=>{
+  const state=fixture(t);
+  const track={key:'album:1',artist:'Fixture',title:'One',duration:181,explicit:true,isrc:'US-ABC-23-12345'};
+  const list={'album:1':track};
+  const queue=[
+    {...track,key:'a',title:'Localized name',isrc:'USABC2312345'},
+    {...track,key:'b',isrc:null,duration:179},
+    {...track,key:'c',isrc:'USABC2312346'},
+    {...track,key:'d',duration:30},
+    {...track,key:'e',explicit:false},
+    {...track,key:'f',version:'remix',isrc:null},
+    {...track,key:'g',artist:'Different',isrc:null},
+  ];
+  const save=state.db.prepare('INSERT INTO records VALUES(?,?)');
+  save.run('queue',JSON.stringify({result:{items:queue.map(track=>({track}))}}));
+  save.run('list_tracks',JSON.stringify(list));
+  const ask=held=>queueSources(state,{wantSources:true},{conflicts:[]},held,[[track.key,saved]]).cachedSources;
+  assert.deepEqual(ask(u=>u===saved),[['a',saved],['b',saved],[track.key,saved]]);
+  assert.deepEqual(ask(()=>false),[]);
+});
 test('a cold linked client sees its own ready queue and saved files and loses evictions without an unrelated queue edit',t=>{
   const state=fixture(t);
   const items=[{track:{key:'song',provider:'ytmusic',platform_id:'fixture0001'}},

@@ -22,6 +22,31 @@ test('older apps can edit discovery sliders without erasing v2 audio and queue s
   assert.deepEqual(older.records.preferences,{popularity:0.9,...set});
   assert.deepEqual(write(older.rev,{popularity:0.1},2).records.preferences,{popularity:0.1});
 });
+test('radio survives replacement, merges edits by id and never enters another library or a legacy queue reply',t=>{
+  const db=fixture(t),other=fixture(t).state;
+  const sync=radio=>db.state.sync({since:0,events:[],changes:{},library:db.state.library,radio});
+  const row=id=>({id,name:id,url:'https://radio.example/'+id,tags:['rock'],call:'WVAZ',frequency:'102.7',token:'not synced'});
+  const place={id:'US',label:'United States',kind:'country',countryCode:'US',lat:40,lon:-75,selected:true};
+  const first=sync({stations:[row('a'),row('b'),{...row('c'),url:'http://127.0.0.1/private'}],places:[place],filters:{tag:'rock',secret:'hidden'}}).radio;
+  assert.deepEqual(first.stations.map(x=>x.id),['a','b']);
+  assert.equal(first.stations[0].frequency,'102.7');
+  assert.equal(first.stations[0].call,'WVAZ');
+  assert.doesNotMatch(JSON.stringify(first),/not synced|127\.0|secret|hidden/);
+  assert.deepEqual(sync({version:first.version}).radio,{version:first.version});
+  assert.deepEqual(sync().records,{});
+  assert.equal(sync().radio,undefined);
+  assert.deepEqual(other.radio(),{stations:[],places:[],filters:{}});
+  db.restart();
+  assert.deepEqual(sync({}).radio,first);
+  sync({version:first.version,stations:[row('d')],removedStations:['a'],filters:{language:'english'}});
+  const after=sync({version:first.version,stations:[row('e')],removedStations:['b'],removedPlaces:['US'],filters:{tag:''}}).radio;
+  assert.deepEqual(after.stations.map(x=>x.id),['d','e']);
+  assert.deepEqual(after.filters,{tag:'',language:'english'});
+  assert.deepEqual(after.places,[]);
+  const expected=db.state.radio();
+  db.restart();
+  assert.deepEqual(db.state.radio(),expected);
+});
 test('Tower applies fast settings once, preserves saved quota and distinguishes an unlinked queue',t=>{
   const {background}=require('./background.cjs');
   const db=fixture(t);

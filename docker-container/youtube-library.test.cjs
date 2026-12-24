@@ -6,7 +6,8 @@ const {DatabaseSync}=require('node:sqlite');
 const fs=require('node:fs');
 const path=require('node:path');
 const {tmpdir}=require('node:os');
-const {youtubeLibrary}=require('./youtube-library.cjs');
+const {youtubeLibrary,catalogWaitMs}=require('./youtube-library.cjs');
+const {googleLookup,googleRequest}=require('./google-http.cjs');
 const {fixture}=require('./linked-audio.test.cjs');
 const {createMatching}=require('./youtube-matches.cjs');
 const key=()=>randomBytes(32).toString('base64url');
@@ -14,18 +15,98 @@ const url='https://music.youtube.com/watch?v=fixture0001';
 const item={track:{key:'example',artist:'Studio',title:'Quiet',duration:120}};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-function catalogFixture(t,request,now){
+function catalogFixture(t,request,now,report){
   const root=fs.mkdtempSync(path.join(tmpdir(),'jplay-youtube-'));
   let db;
   t.after(()=>{db?.close();fs.rmSync(root,{recursive:true,force:true})});
   return ()=>{
     db?.close();
     db=new DatabaseSync(path.join(root,'test.db'));
-    return youtubeLibrary(db,root,request,now);
+    return youtubeLibrary(db,root,request,now,report);
   };
 }
 
-test('public search uses only the admin key and returns sanitized, verified public music to every session',async t=>{
+test('Google DNS shares only simultaneous lookups and refuses non-public or redirected destinations',async()=>{
+  let calls=0;
+  const lookup=googleLookup({resolve4:async()=>++calls===1?['1.1.1.1']:['1.1.1.1','127.0.0.1']});
+  const run=all=>new Promise((resolve,reject)=>lookup('youtube.googleapis.com',{all},
+    (err,value)=>err?reject(err):resolve(value)));
+  assert.deepEqual(await Promise.all([run(true),run(false)]),[[{address:'1.1.1.1',family:4}],'1.1.1.1']);
+  assert.equal(calls,1);
+  await assert.rejects(run(true),/public address/);
+  const v6=googleLookup({resolve4:async()=>[],resolve6:async()=>['2606:4700:4700::1111']});
+  assert.equal(await new Promise((resolve,reject)=>v6('oauth2.googleapis.com',{},
+    (err,_,family)=>err?reject(err):resolve(family))),6);
+  for(const address of ['https://example.org/token','http://youtube.googleapis.com/youtube/v3/search',
+    'https://youtube.googleapis.com:444/youtube/v3/search','https://oauth2.googleapis.com/token']){
+    await assert.rejects(googleRequest(address,{}),/Unexpected Google endpoint/);
+  }
+});
+
+test('a cold catalog shares one refresh, then gives search and details independent deadlines',async t=>{
+  const deadlines=new Map(),logs=[];
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const controller=new AbortController();
+    deadlines.set(controller.signal,{controller,ms});
+    return controller.signal;
+  });
+  const signals=[];
+  let refreshed=0,finish;
+  const open=catalogFixture(t,async(address,{signal,body})=>{
+    if(body?.get('code')){
+      return Response.json({access_token:key(),refresh_token:key(),scope:'https://www.googleapis.com/auth/youtube.readonly',expires_in:3600});
+    }
+    signals.push(signal);
+    if(body){
+      refreshed++;
+      await new Promise(resolve=>{finish=resolve});
+      return Response.json({access_token:key(),expires_in:3600});
+    }
+    if(address.includes('/search?')){
+      // Model a completed search whose original deadline expires before details arrive.
+      deadlines.get(signal).controller.abort();
+      return Response.json({items:[{id:{videoId:'fixture0001'}}]});
+    }
+    signal.throwIfAborted();
+    return Response.json({items:[{id:'fixture0001',status:{privacyStatus:'public',uploadStatus:'processed'},
+      snippet:{title:'Example',channelTitle:'Studio',channelId:'UC'+'1'.repeat(22)},contentDetails:{duration:'PT2M'}}]});
+  },undefined,event=>logs.push(event));
+  const admin=open();
+  admin.configure({clientId:'test.apps.googleusercontent.com',clientSecret:key()});
+  const {url,binding}=admin.catalogAccount('connect','https://fixture.test','session');
+  const params=new URL(url).searchParams;
+  params.set('code','fixture');
+  await admin.callback(params,binding,'fixture.test',()=>true);
+  const service=open();
+  const pending=Promise.all([service.search('query one'),service.search('query two')]);
+  await tick();
+  assert.equal(refreshed,1);
+  finish();
+  const results=await pending;
+  assert.deepEqual(results.map(rows=>rows.length),[1,1]);
+  assert.equal(new Set(signals).size,5);
+  const budgets=signals.map(signal=>deadlines.get(signal).ms);
+  assert.ok(catalogWaitMs>budgets[0]+budgets[1]+budgets[3]);
+  assert.equal(logs.filter(e=>e.stage==='refresh'&&e.status===200).length,1);
+  for(const event of logs)assert.deepEqual(Object.keys(event).sort(),['ms','stage','status']);
+});
+
+test('timeouts and provider denials get safe diagnostics without automatic quota retries',async t=>{
+  const events=[];
+  let n=0;
+  const lib=catalogFixture(t,async()=>{
+    if(++n===1)throw new DOMException('private input','TimeoutError');
+    return Response.json({error:'private input'},{status:403});
+  },undefined,e=>events.push(e))();
+  lib.configure({apiKey:key(),publicCatalog:true});
+  assert.deepEqual(await lib.search('private input'),[]);
+  assert.deepEqual(await lib.search('private input'),[]);
+  assert.equal(n,2);
+  assert.deepEqual(events.map(e=>e.status),['timeout',403]);
+  assert.doesNotMatch(JSON.stringify(events),/private input/);
+});
+
+test('key-only public search returns sanitized, verified public music to every session',async t=>{
   const calls=[],apiKey=key();
   const ids=['fixture0001','fixture0002','fixture0003','fixture0004','fixture0005','fixture0006'];
   const open=catalogFixture(t,async(address,options)=>{
@@ -130,6 +211,63 @@ test('YouTube matching is nonblocking, library-scoped, exact, and checks disk ag
   assert.deepEqual(match.find('public',state,worker),[],'ambiguous duplicate matches never win');
 });
 
+test('admin Google account picker authorizes only public catalog results, without an API key or personal grant',async t=>{
+  const lifecycle={admin:key(),youtube:async(address,options)=>{
+    if(address==='https://oauth2.googleapis.com/token'){
+      const refresh=options.body.get('refresh_token');
+      if(refresh?refresh!=='server-refresh':!options.body.get('code_verifier'))throw Error('Unexpected exchange');
+      return Response.json({scope:'https://www.googleapis.com/auth/youtube.readonly',access_token:'server-access',refresh_token:'server-refresh',expires_in:3600});
+    }
+    if(options.headers.Authorization!=='Bearer server-access'||options.headers['X-Goog-Api-Key'])throw Error('Unexpected credential');
+    const ids=['fixture0001','fixture0002'];
+    if(new URL(address).pathname.endsWith('/search'))return Response.json({items:ids.map(videoId=>({id:{videoId}}))});
+    return Response.json({items:ids.map((id,i)=>({id,status:{privacyStatus:i?'private':'public',uploadStatus:'processed'},
+      snippet:{title:'Fixture',channelTitle:'Studio',channelId:'UC'+'1'.repeat(22)},contentDetails:{duration:'PT2M'}}))});
+  }};
+  let base=await fixture(t,null,lifecycle);
+  const guest=async()=>({'X-jPlay':'guest',cookie:(await fetch(base)).headers.get('set-cookie').split(';')[0]});
+  const a=await guest(),b=await guest();
+  const post=async(h,data,status=200,route='admin')=>{
+    const r=await fetch(base+'/hub/'+route,{method:'POST',headers:{...h,origin:base},body:JSON.stringify(data)});
+    assert.equal(r.status,status);
+    const reply=await r.json();
+    if(reply.url)reply.cookie=r.headers.get('set-cookie').split(';')[0];
+    return reply;
+  };
+  const unlock=()=>post(a,{action:'unlock',password:lifecycle.admin});
+  const connect={action:'youtube-signin',operation:'connect'};
+  const finish=({cookie,url})=>fetch(base+'/hub/youtube/return?code=fixture&state='+new URL(url).searchParams.get('state'),{headers:{cookie}});
+  await unlock();
+  const client={clientId:'picker.apps.googleusercontent.com',clientSecret:key()};
+  await post(a,{action:'youtube',...client});
+  await post(b,connect,403);
+  const cancelled=await post(a,connect);
+  await post(a,{action:'lock'});
+  assert.equal((await finish(cancelled)).status,400,'admin lost access during consent');
+  await unlock();
+  const attempt=await post(a,connect);
+  assert.equal(new URL(attempt.url).searchParams.get('prompt'),'select_account consent');
+  assert.ok(!attempt.url.includes(client.clientSecret));
+  assert.equal((await finish(attempt)).status,200);
+  assert.equal((await finish(attempt)).status,400,'single use callback');
+  const status=()=>post(a,{action:'youtube'});
+  const discover=()=>post(b,{query:'Example remix',limit:10},200,'youtube-public');
+  assert.deepEqual(await status(),{key:false,oauth:true,catalogConnected:true,publicCatalog:true});
+  for(const iteration of [1,2]){
+    if(iteration===2)base=await lifecycle.restart();
+    const result=await discover();
+    assert.deepEqual(result.items.map(x=>x.id),['fixture0001']);
+    assert.doesNotMatch(JSON.stringify(result),/server-access|server-refresh/);
+  }
+  await post(a,{action:'youtube',publicCatalog:false});
+  assert.deepEqual(await discover(),{items:[]});
+  await post(a,{action:'youtube',publicCatalog:true});
+  assert.equal((await discover()).items.length,1);
+  await post(a,{action:'youtube-signin',operation:'disconnect'});
+  assert.deepEqual(await discover(),{items:[]});
+  assert.deepEqual(await status(),{key:false,oauth:true,publicCatalog:false});
+});
+
 test('only an owner can authorize server-side metadata for a linked APK, only verified local sources reach sync',async t=>{
   // No Google, music or external requests. Exercise the real HTTP and SQLite boundaries.
   const lifecycle={admin:key(),youtube: async (address,options)=>{
@@ -163,6 +301,7 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   await post(other,'youtube',{action:'connect'},403);
   const connect=await post(owner,'youtube',{action:'connect'});
   const page=new URL(connect.url);
+  assert.equal(page.searchParams.get('prompt'),'select_account consent');
   assert.equal(page.searchParams.get('code_challenge_method'),'S256');
   assert.equal(page.searchParams.get('redirect_uri'),base+'/hub/youtube/return');
   assert.ok(!connect.url.includes(cfg.clientSecret));
@@ -197,4 +336,49 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   base=await lifecycle.restart();owner.origin=base;
   assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:false,oauth:true,publicCatalog:false});
   assert.deepEqual(await post(owner,'youtube',{action:'status'}),{enabled:true,connected:false});
+});
+
+if(process.env.JPLAY_GOOGLE_UI==='1')test('Chromium opens an account chooser and confirms admin sign-in through Docker',async t=>{
+  const web=fs.mkdtempSync(path.join(tmpdir(),'jplay-picker-'));
+  t.after(()=>fs.rmSync(web,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(web,'index.html'),'<html><head></head><body><main></main><script src="/app.js"></script></body></html>');
+  require('esbuild').buildSync({bundle:true,jsx:'automatic',outfile:path.join(web,'app.js'),
+    define:{'process.env.NODE_ENV':'"production"'},
+    stdin:{resolveDir:path.join(__dirname,'../discovery-demo/web/src'),loader:'tsx',contents:
+      "import {createRoot} from 'react-dom/client';import {DockerYouTubeAdmin} from './DockerYouTube';createRoot(document.querySelector('main')).render(<DockerYouTubeAdmin/>);"}});
+  const lifecycle={admin:key(),youtube:async(address,options)=>{
+    if(address!=='https://oauth2.googleapis.com/token'||options.body.get('code')!=='confirmed')throw Error('Offline test');
+    return Response.json({scope:'https://www.googleapis.com/auth/youtube.readonly',access_token:'test',refresh_token:'fixture',expires_in:3600});
+  }};
+  const base=await fixture(t,web,lifecycle);
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath:chromium.executablePath()});
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  await context.route('**/*',async route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===base)return route.continue();
+    if(u.origin==='https://accounts.google.com'&&u.searchParams.get('prompt')==='select_account consent'&&
+       u.searchParams.get('redirect_uri')===base+'/hub/youtube/return'){
+      const back=base+'/hub/youtube/return?code=confirmed&state='+encodeURIComponent(u.searchParams.get('state'));
+      return route.fulfill({contentType:'text/html',body:'<a href="'+back+'">Choose fixture</a>'});
+    }
+    return route.abort();
+  });
+  await page.goto(base);
+  assert.equal(await page.evaluate(async password=>(await fetch('/hub/admin',{method:'POST',
+    headers:{'X-jPlay':'guest'},body:JSON.stringify({action:'unlock',password})})).status,lifecycle.admin),200);
+  await page.getByText('YouTube sign-in',{exact:true}).click();
+  await page.getByText(/Public YouTube search is off/).waitFor();
+  const webClient={client_id:'fixture.apps.googleusercontent.com',client_secret:key(),redirect_uris:[base+'/hub/youtube/return']};
+  await page.getByLabel('Import Google client JSON').setInputFiles({name:'web.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({web:webClient}))});
+  const popup=context.waitForEvent('page',{timeout:8000});
+  await page.getByRole('button',{name:'Sign in with Google'}).click();
+  const chooser=await popup;
+  await chooser.getByText('Choose fixture').click({timeout:8000});
+  await page.getByText(/Public YouTube search is on/).waitFor();
+  await page.getByRole('button',{name:'Disconnect YouTube'}).click();
+  await page.getByText(/Public YouTube search is off/).waitFor();
 });

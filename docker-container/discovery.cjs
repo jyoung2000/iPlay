@@ -1,11 +1,12 @@
 'use strict';
 const {Worker}=require('node:worker_threads');
+const {catalogWaitMs}=require('./youtube-library.cjs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 
 // No cookies, pairing codes or database handles cross the worker boundary.
 function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
-  workerData:{...input,gate},resourceLimits:{maxOldGenerationSizeMb:192}
+  workerData:{...input,gate,catalogWaitMs},resourceLimits:{maxOldGenerationSizeMb:192}
 }),now=Date.now}={}){
   const jobs=new Map();
   function end(job,error){

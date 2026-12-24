@@ -101,7 +101,7 @@ object RadioCatalog {
     val url = if (playlist && publicUrl(text("url"))) text("url") else text("url_resolved").ifBlank { text("url") }
     if (id.isBlank() || name.isBlank() || !publicUrl(url)) return null
     val data = JSONObject().put("id", id).put("name", name).put("url", url)
-    for ((key, source) in listOf("homepage" to "homepage", "image" to "favicon", "country" to "country", "countryCode" to "countrycode", "region" to "state", "language" to "language", "codec" to "codec", "call" to "call", "iheartId" to "iheartId")) {
+    for ((key, source) in listOf("homepage" to "homepage", "image" to "favicon", "country" to "country", "countryCode" to "countrycode", "region" to "state", "language" to "language", "codec" to "codec", "call" to "call", "frequency" to "frequency", "iheartId" to "iheartId")) {
       val value = text(key).ifBlank { text(source) }
       data.put(key, if (key in listOf("homepage", "image") && !publicUrl(value)) "" else value)
     }
@@ -404,7 +404,7 @@ internal class RadioFavouritesStore(private val read: () -> String, private val 
 
 /** Bounded server-side A-Z pages; no eager crawl or directory work on the service thread. */
 internal class RadioDirectory(private val fetch: (String) -> String) {
-  private val mirrors = listOf("https://de1.api.radio-browser.info", "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info")
+  private val mirrors = listOf("https://de1.api.radio-browser.info", "https://fi1.api.radio-browser.info", "https://at1.api.radio-browser.info")
   private val cache = LinkedHashMap<String, Pair<Long, JSONArray>>()
   @Synchronized private fun readRaw(path: String): JSONArray {
     cache[path]?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(5) }?.let { return it.second }

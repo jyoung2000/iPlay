@@ -33,7 +33,10 @@ function admin(state,env=process.env){
     return current;
   }
   configured();
-  const has=secret=>!!configured()&&!!db.prepare('SELECT 1 FROM admin_grants WHERE device=?').get(hash(secret));
+  // OAuth returns with a separate SameSite cookie. Revalidate the grant
+  // bound to the original session, including any password change.
+  const hasDevice=id=>!!configured()&&!!db.prepare('SELECT 1 FROM admin_grants WHERE device=?').get(id);
+  const has=secret=>hasDevice(hash(secret));
   function matches(input){
     if(!configured()||typeof input!=='string'||input.length>256)return false;
     const row=db.prepare('SELECT * FROM admin_override WHERE id=1').get()||db.prepare('SELECT * FROM admin_config WHERE id=1').get();
@@ -54,6 +57,6 @@ function admin(state,env=process.env){
     db.prepare('INSERT OR IGNORE INTO admin_grants VALUES(?)').run(hash(secret));
     return true;
   }
-  return {has,unlock,change,enabled:()=>!!configured(),lock:secret=>db.prepare('DELETE FROM admin_grants WHERE device=?').run(hash(secret))};
+  return {has,hasDevice,unlock,change,enabled:()=>!!configured(),lock:secret=>db.prepare('DELETE FROM admin_grants WHERE device=?').run(hash(secret))};
 }
 module.exports={admin};

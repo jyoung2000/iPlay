@@ -66,6 +66,47 @@ function setup(t){
   return {state,dl,opts,gate,phone,open,jobs,resolvers,users,owned};
 }
 
+test('an owned full recording satisfies the first missing provider key before later rows in original order',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open();
+  const saved={key:'local:1',title:'Example',artist:'Example artist',duration:186};
+  const first={track:{...saved,key:'other:1',provider:'deezer'}};
+  a.library(s=>write(s,{queue:from([first,song(2),song(3),song(4)]),list_tracks:{[saved.key]:saved},preferences:{discover_while_listening:false}}));
+  a.dl.savedSources=()=>[[saved.key,media(1)]];
+  a.dl.local.add(media(1));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(resolvers.length,0);
+  assert.deepEqual(a.dl.starts,[media(2),media(3),media(4)]);
+  a.dl.local.delete(media(1));
+  await service.tick();
+  assert.equal(resolvers[0].input.resolveTracks[0].track.key,first.track.key);
+});
+
+test('a prefix on cooldown from another client does not consume this pass or its download slots',async t=>{
+  const {phone,open,opts}=setup(t),a=phone();
+  a.library(s=>write(s,{queue:from(Array.from({length:10},(_,i)=>song(i))),preferences:{discover_while_listening:false}}));
+  const service=open(),run=a.dl.handle,blocked=new Set(Array.from({length:7},(_,i)=>media(i)));
+  let denied=0;
+  a.dl.handle=p=>{
+    if(p.op==='start'&&blocked.has(p.url)){
+      denied++;
+      throw Object.assign(new Error('deferred'),{retryAt:opts.now+120000});
+    }
+    return run(p);
+  };
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(denied,7);
+  assert.deepEqual(a.dl.starts,[media(7),media(8),media(9)]);
+  opts.now+=90000;
+  await service.tick();
+  assert.equal(denied,7);
+  blocked.clear();
+  opts.now+=30000;
+  await service.tick();
+  assert.deepEqual(a.dl.starts.slice(3),[media(0),media(1),media(2)]);
+});
+
 test('phone policy, global switch, network backoff and unlink gate each private library across restarts',async t=>{
   const {state,phone,open,gate,opts}=setup(t);
   const a=phone(),b=phone();
@@ -206,6 +247,90 @@ test('a starting song with only metadata resolves and retries even before a disc
   assert.deepEqual(a.dl.starts,[media(4)]);
   assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources),[['seed',media(4)]]);
   assert.equal(jobs.length,0);
+});
+
+test('an idle linked browser finishes the admitted revision across a restart without authorizing later edits',async t=>{
+  const {state,users,open,opts,owned,jobs}=setup(t);
+  const code=token();
+  users.privatePhone(code,'phone');
+  const web=users.pair(code,null,'browser'),user=users.profile(web.secret);
+  const id=hash(web.secret);
+  const update=rows=>users.library(user,s=>write(s,{queue:from(rows)}));
+  update([1,2,3,4,5,6,7].map(song));
+  const service=open();
+  service.control(user,id,enabled);
+  await service.tick();
+  const dl=owned.get(user.id);
+  assert.deepEqual(dl.starts,[1,2,3].map(media));
+  service.stop();
+  opts.now+=3700000;
+  const resumed=open();
+  await resumed.tick();
+  await resumed.tick();
+  assert.deepEqual(dl.starts,[1,2,3,4,5,6,7].map(media));
+  assert.equal(jobs.length,0);
+  update([song(8)]);
+  await resumed.tick();
+  assert.equal(dl.starts.length,7);
+  assert.equal(state.db.prepare('SELECT count(*) n FROM queue_fills').get().n,0);
+});
+
+test('a sleeping client cannot continue work after unlink or a phone veto',async t=>{
+  for(const unlink of [false,true]){
+    const {state,users,open,opts,owned}=setup(t);
+    const code=token(),phone=users.privatePhone(code,'phone');
+    const web=users.pair(code,null,'browser'),user=users.profile(web.secret);
+    users.library(user,s=>write(s,{queue:from([1,2,3,4,5].map(song))}));
+    const service=open();
+    service.control(user,hash(web.secret),enabled);
+    await service.tick();
+    opts.now+=3700000;
+    if(unlink)state.revoke(web.secret);
+    else service.control(user,hash(phone.secret),{automatic:true,preload:false});
+    await service.tick();
+    assert.deepEqual(owned.get(user.id).starts,[1,2,3].map(media));
+  }
+});
+
+test('an immediately rejected first URL triggers a lookup while the following row is available',async t=>{
+  const {phone,open,resolvers}=setup(t);
+  const a=phone(),service=open(),original=a.dl.handle;
+  a.dl.handle=p=>{
+    if(p.op==='start'&&p.url===media(1))throw Error('Source unavailable');
+    return original(p);
+  };
+  a.library(s=>write(s,{queue:from([song(1),song(2)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  assert.deepEqual(resolvers[0].input.resolveTracks,[{track:song(1).track,exclude:[media(1)]}]);
+  resolvers[0].task.emit('message',{key:'test-1',url:media(3)});
+  resolvers[0].task.emit('message',{done:true});
+  await service.tick();await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2),media(3)]);
+  const ready=a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal));
+  assert.deepEqual(ready.cachedSources,[['test-1',media(3)],['test-2',media(2)]]);
+});
+
+test('an unanswered metadata-only first row gets a due retry while untouched rows keep advancing',async t=>{
+  const {phone,open,resolvers,opts}=setup(t);
+  const a=phone(),service=open();
+  opts.songs=10000;
+  const rows=Array.from({length:260},(_,n)=>n===1?song(2):{track:{key:'meta-'+n,provider:'catalog'}});
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  resolvers[0].task.emit('message',{done:true});
+  opts.now+=61000;
+  await service.tick();
+  const next=resolvers[1].input.resolveTracks;
+  assert.equal(next[0].track.key,'meta-0');
+  assert.equal(next[1].track.key,'meta-10');
+  resolvers[1].task.emit('message',{key:'meta-0',url:media(1)});
+  resolvers[1].task.emit('message',{done:true});
+  await service.tick();await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2),media(1)]);
 });
 
 test('playhead order, skips, taste, artists and mood drive append-only discovery without overwriting manual edits',async t=>{
@@ -421,4 +546,47 @@ test('real private sync activates Docker preloading without a browser and native
   await post(a.secret,'queue-work',{...enabled,automatic:false});
   assert.equal((await post(a.secret,'work',{})).enabled,false);
   assert.equal((await post(a.secret,'preload',{urls:[media(4)]})).count,0);
+});
+
+// Build web/dist first. The test server stubs every provider and writes only
+// inert test bytes. Do not mock the browser bridge, the sync API or its database.
+if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser registers work and displays the first cached track even with an unresolved first row',{timeout:40000},async t=>{
+  const lifecycle={},base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'),lifecycle);
+  const syncKey=token();
+  const post=async (route,body,secret)=>{
+    const res=await fetch(base+'/hub/'+route,{method:'POST',headers:{'X-jPlay':'1',...(secret?{authorization:'Bearer '+secret}:{})},body:JSON.stringify(body)});
+    assert.equal(res.status,200,route);
+    return res.json();
+  };
+  const phone=await post('pair',{code:'new-private-library',syncKey});
+  const rows=[1,2,3].map(i=>({
+    track:{key:'test-'+i,title:'Fixture '+i,artists:['Test'],tags:[],provider:'deezer',platform_id:String(i),
+      ...(i===2?{links:{ytmusic:{id:'fixture0002'}}}:{})},
+    rank:i,reasons:[],playback:{preview:null,embed:null,open:[]},characteristics:{}
+  }));
+  await post('sync',{library:phone.library,since:0,events:[],changes:{
+    queue:from(rows),preferences:{discover_while_listening:false,queue_auto_clear:false}}},phone.secret);
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath:chromium.executablePath()});
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const pair=await context.request.post(base+'/hub/pair',{headers:{Origin:base,'X-jPlay':'guest'},data:{code:syncKey}});
+  assert.equal(pair.status(),200);
+  const page=await context.newPage();
+  await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  const registered=page.waitForResponse(r=>r.url()===base+'/hub/queue-work',{timeout:10000});
+  await page.goto(base);
+  assert.equal((await registered).status(),200);
+  const queue=page.locator('ol[aria-label="Now playing queue"]');
+  await queue.getByText('Fixture 2',{exact:true}).first().waitFor({timeout:12000});
+  await page.waitForFunction(()=>document.querySelector('ol.recs li')?.textContent?.includes('Fixture 2'),null,{timeout:12000});
+  assert.match(await queue.innerText(),/Fixture 1/);
+  await queue.getByRole('button',{name:'Play Fixture 1',exact:true}).first().click({timeout:5000});
+  const fallback=page.getByRole('button',{name:'Play first ready song',exact:true});
+  await fallback.waitFor({timeout:12000});
+  assert.equal(await fallback.isEnabled(),true);
+  assert.match(await queue.locator('li').first().innerText(),/Fixture 2/);
+  const sync=await post('sync',{library:phone.library,since:0,changes:{},events:[],wantSources:true},phone.secret);
+  assert.equal(sync.records.queue.result.items[0].track.title,'Fixture 1','the original queue is preserved');
+  assert.deepEqual(sync.cachedSources,[['test-2',media(2)]]);
 });

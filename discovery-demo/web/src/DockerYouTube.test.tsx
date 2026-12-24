@@ -21,14 +21,20 @@ afterEach(() => {
 async function openCredentials() {
   render(<DockerYouTubeAdmin/>);
   expect(hubRequest).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('YouTube metadata (optional)'));
+  fireEvent.click(screen.getByText('YouTube sign-in'));
   await screen.findByRole('status');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'youtube'});
 }
 
+async function openManualSetup() {
+  await openCredentials();
+  fireEvent.click(screen.getByText(/Advanced · Manual credentials/));
+  await screen.findByRole('button',{name:'Save credentials'});
+}
+
 it('uses masked write-only fields, accepts keys independently and never sends empty fields on save', async () => {
   hubRequest.mockResolvedValue({key:false,oauth:true,clientSecret:'ignored-response-value'});
-  await openCredentials();
+  await openManualSetup();
   expect(screen.getByText(location.origin + '/hub/youtube/return')).toBeTruthy();
   const inputs = ['API key','Client ID','Client secret'].map(name => screen.getByLabelText(name) as HTMLInputElement);
   expect(inputs.every(input => input.type === 'password' && input.value === '')).toBe(true);
@@ -54,7 +60,7 @@ it('uses masked write-only fields, accepts keys independently and never sends em
 
 it('requires confirmation for clearing credentials and keeps the other integration intact', async () => {
   hubRequest.mockResolvedValue({key:true,oauth:true});
-  await openCredentials();
+  await openManualSetup();
   vi.stubGlobal('confirm',vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
   fireEvent.click(screen.getByRole('button',{name:'Remove API key'}));
   expect(hubRequest).toHaveBeenCalledTimes(1);
@@ -73,7 +79,7 @@ it('keeps connection actions hidden if OAuth is unavailable, and makes no reques
   hubRequest.mockClear();
   vi.stubGlobal('AirwaveNative',{});
   render(<><DockerYouTubeAdmin/><DockerYouTubeAccount/></>);
-  expect(screen.queryByText('YouTube metadata (optional)')).toBeNull();
+  expect(screen.queryByText('YouTube sign-in')).toBeNull();
   cleanup();
   vi.stubGlobal('AirwaveNative',{docker:true});
   vi.stubGlobal('isSecureContext',false);
@@ -89,7 +95,7 @@ it('uses same-tab Google consent when popups are blocked and never echoes the re
     .mockResolvedValueOnce({url:'https://accounts.google.com.invalid/o/oauth2/v2/auth?state=example'})
     .mockResolvedValueOnce({url});
   render(<DockerYouTubeAccount/>);
-  const button = await screen.findByRole('button',{name:'Connect YouTube'});
+  const button = await screen.findByRole('button',{name:'Sign in with Google'});
   fireEvent.click(button);
   await screen.findByRole('alert');
   expect(assign).not.toHaveBeenCalled();
@@ -112,7 +118,7 @@ it('routes the actual Docker Settings button to account OAuth, opens before the 
     }).mockResolvedValueOnce({enabled:true,connected:true});
   const preference=vi.fn();
   render(<YouTubeSignIn onPreferExplicit={preference}/>);
-  const connect=await screen.findByRole('button',{name:'Connect YouTube'});
+  const connect=await screen.findByRole('button',{name:'Sign in with Google'});
   expect(screen.queryByText(/exported cookies/)).toBeNull();
   fireEvent.click(screen.getByRole('checkbox'));
   expect(preference).toHaveBeenCalledWith(true);
@@ -147,12 +153,12 @@ it('explains missing Docker access and setup without exposing native sign-in or 
 
 it('lets an admin enable public discovery and disable it later without resending the key', async()=>{
   hubRequest.mockResolvedValueOnce({key:false,oauth:false,publicCatalog:false});
-  await openCredentials();
+  await openManualSetup();
   const toggle=screen.getByRole('checkbox',{name:/public YouTube searches for everyone/});
   const save=screen.getByRole('button',{name:'Save credentials'});
   fireEvent.click(toggle);
   fireEvent.click(save);
-  expect(screen.getByRole('alert').textContent).toContain('Enter a YouTube Data API key');
+  expect(screen.getByRole('alert').textContent).toContain('Sign in with Google first');
   expect(hubRequest).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByLabelText('API key'),{target:{value:'test-public-fixture'}});
   hubRequest.mockResolvedValueOnce({key:true,oauth:false,publicCatalog:true});
@@ -165,6 +171,43 @@ it('lets an admin enable public discovery and disable it later without resending
   fireEvent.click(save);
   await screen.findByText(/Public YouTube search is off/);
   expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube',publicCatalog:false});
+});
+
+it('imports only Google web client fields, opens the server picker synchronously and updates guest access', async()=>{
+  const popup={opener:window,closed:false,document:{title:'',body:{textContent:''}},location:{replace:vi.fn()},close:vi.fn()};
+  const open=vi.spyOn(window,'open').mockReturnValue(popup as unknown as Window);
+  const url='https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
+  hubRequest.mockResolvedValueOnce({key:false,oauth:false,publicCatalog:false})
+    .mockResolvedValueOnce({key:false,oauth:true,publicCatalog:false})
+    .mockImplementationOnce(async()=>{
+      expect(open).toHaveBeenCalledOnce();
+      expect(popup.opener).toBeNull();
+      return {url};
+    }).mockResolvedValueOnce({enabled:true,connected:true})
+    .mockResolvedValueOnce({enabled:true,connected:false});
+  await openCredentials();
+  const input=screen.getByLabelText('Import Google client JSON');
+  const select=(redirect:string)=>fireEvent.change(input,{target:{files:[new File([JSON.stringify({web:{
+    client_id:'fixture.apps.googleusercontent.com',client_secret:'fixture-secret',redirect_uris:[redirect],
+    token_uri:'https://example.invalid'
+  }})],'web.json',{type:'application/json'})]}});
+  select('https://example.invalid/callback');
+  await screen.findByText(/Add the redirect URI/);
+  expect(hubRequest).toHaveBeenCalledTimes(1);
+  select(location.origin+'/hub/youtube/return');
+  const button=await screen.findByRole('button',{name:'Sign in with Google'});
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube',clientId:'fixture.apps.googleusercontent.com',clientSecret:'fixture-secret'});
+  expect(document.body.innerHTML).not.toContain('fixture-secret');
+  fireEvent.click(button);
+  await screen.findByText(/Finish signing in/);
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube-signin',operation:'connect'});
+  expect(popup.location.replace).toHaveBeenCalledWith(url);
+  await act(async()=>{window.dispatchEvent(new Event('focus'))});
+  await screen.findByText(/Public YouTube search is on/);
+  expect(popup.close).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:'Disconnect YouTube'}));
+  await screen.findByText(/Public YouTube search is off/);
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube-signin',operation:'disconnect'});
 });
 
 it.each(['guest','viewer','owner'])('shows shared public YouTube discovery to a %s without personal sign-in',async role=>{
@@ -182,7 +225,7 @@ it('disconnects the current account and restores its connect action', async () =
   hubRequest.mockResolvedValueOnce({enabled:true,connected:true}).mockResolvedValueOnce({enabled:true,connected:false});
   render(<DockerYouTubeAccount/>);
   fireEvent.click(await screen.findByRole('button',{name:'Disconnect YouTube'}));
-  await screen.findByRole('button',{name:'Connect YouTube'});
+  await screen.findByRole('button',{name:'Sign in with Google'});
   expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'disconnect'});
 });
 
@@ -196,14 +239,16 @@ it('updates an open profile after saving OAuth credentials and never redisplays 
     return {enabled:configured,connected:false};
   });
   render(<><DockerYouTubeAdmin/><DockerYouTubeAccount/></>);
-  const open=screen.getByText('YouTube metadata (optional)');
+  const open=screen.getByText('YouTube sign-in');
   fireEvent.click(open);
   await screen.findByRole('status');
-  expect(screen.queryByRole('button',{name:'Connect YouTube'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'Sign in with Google'})).toBeNull();
+  fireEvent.click(screen.getByText(/Advanced · Manual credentials/));
+  await screen.findByRole('button',{name:'Save credentials'});
   fireEvent.change(screen.getByLabelText('Client ID'),{target:{value:'fixture.apps.googleusercontent.com'}});
   fireEvent.change(screen.getByLabelText('Client secret'),{target:{value:'fixture-only'}});
   fireEvent.click(screen.getByRole('button',{name:'Save credentials'}));
-  await screen.findByRole('button',{name:'Connect YouTube'});
+  await waitFor(()=>expect(screen.getAllByRole('button',{name:'Sign in with Google'})).toHaveLength(2));
   fireEvent.click(open);
   await waitFor(()=>expect(screen.queryByLabelText('Client secret')).toBeNull());
   fireEvent.click(open);

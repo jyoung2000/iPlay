@@ -1,24 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { hubRequest } from './engine/downloads';
 
 type Credentials = {apiKey?: string; clientId?: string; clientSecret?: string; publicCatalog?: boolean};
-type Configuration = {key: boolean; oauth: boolean; publicCatalog: boolean};
+type Configuration = {key: boolean; oauth: boolean; publicCatalog: boolean; catalogConnected?: boolean};
 type Connection = {enabled: boolean; connected: boolean; url?: string};
 
 const configure = (settings: Credentials = {}) =>
   hubRequest<Configuration>('admin', {action:'youtube', ...settings});
 const changed = 'jplay-youtube-settings-saved';
+const redirect = () => location.origin + '/hub/youtube/return';
+const connect = (server: boolean, action: 'status' | 'connect' | 'disconnect') => server
+  ? hubRequest<Connection>('admin', {action:'youtube-signin',operation:action})
+  : hubRequest<Connection>('youtube', {action});
+const flags = (result: Configuration) => ({key:!!result.key,oauth:!!result.oauth,
+  publicCatalog:!!result.publicCatalog,catalogConnected:!!result.catalogConnected});
 
 function CredentialForm() {
   const [config, setConfig] = useState<Configuration>();
   const [share, setShare] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
     void configure().then(result => {
       if (live) {
-        setConfig({key:result.key, oauth:result.oauth,publicCatalog:!!result.publicCatalog});
+        setConfig(flags(result));
         setShare(!!result.publicCatalog);
       }
     }, () => {
@@ -32,7 +39,7 @@ function CredentialForm() {
     setBusy(true);
     try {
       const result = await configure(settings);
-      setConfig({key:result.key, oauth:result.oauth,publicCatalog:!!result.publicCatalog});
+      setConfig(flags(result));
       setShare(!!result.publicCatalog);
       window.dispatchEvent(new Event(changed));
     } catch {
@@ -41,7 +48,47 @@ function CredentialForm() {
       setBusy(false);
     }
   }
-  return <form aria-label="YouTube credentials" autoComplete="off" onSubmit={e => {
+  const updateConnection = useCallback((connected: boolean) => {
+    setConfig(value => value && {...value,catalogConnected:connected,publicCatalog:connected});
+    setShare(connected);
+    window.dispatchEvent(new Event(changed));
+  }, []);
+  async function importClient(file: File) {
+    if (file.size > 32768) return setError('Choose the small JSON file from your Google web client.');
+    setError('');
+    setBusy(true);
+    try {
+      const web = JSON.parse(await file.text())?.web;
+      if (typeof web?.client_id !== 'string' || typeof web.client_secret !== 'string') throw Error();
+      if (!Array.isArray(web.redirect_uris) || !web.redirect_uris.includes(redirect())) {
+        return setError('Add the redirect URI shown here to this Google web client, then download its JSON file again.');
+      }
+      if (config?.oauth && !confirm('Replace the Google web client? Changing it disconnects all linked YouTube accounts.')) return;
+      // Never upload the file, trust endpoints from it or store it in browser storage.
+      await save({clientId:web.client_id,clientSecret:web.client_secret});
+    } catch {
+      setError('Choose the JSON file for a Google Web application client.');
+    } finally { setBusy(false) }
+  }
+  return <>
+    {config?.oauth && <DockerYouTubeAccount serverConnected={!!config.catalogConnected} onConnection={updateConnection}/>}
+    <details open={!config?.oauth}>
+      <summary>{config?.oauth ? 'Google sign-in setup' : 'Set up Google sign-in once'}</summary>
+      <ol>
+        <li>Enable <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3</a> in Google Cloud.</li>
+        <li>Create a <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Web application client</a>. Add this authorized redirect URI
+          <p><code style={{overflowWrap:'anywhere'}}>{redirect()}</code></p></li>
+        <li>Download the client JSON, import it here and choose <strong>Sign in with Google</strong>.</li>
+      </ol>
+      <label>Import Google client JSON
+        <input type="file" accept=".json,application/json" disabled={!config || busy} onChange={e=>{
+          const file=e.currentTarget.files?.[0];
+          e.currentTarget.value='';
+          if(file)void importClient(file);
+        }}/>
+      </label>
+    </details>
+    <form aria-label="YouTube credentials" autoComplete="off" onSubmit={e => {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
     const apiKey = String(fields.get('apiKey') ?? '').trim();
@@ -49,30 +96,23 @@ function CredentialForm() {
     const clientSecret = String(fields.get('clientSecret') ?? '').trim();
     if (!!clientId !== !!clientSecret) return setError('Enter both the client ID and the client secret.');
     const sharingChanged = share !== config?.publicCatalog;
-    if (share && !apiKey && !config?.key) return setError('Enter a YouTube Data API key to enable public searches.');
+    if (share && !apiKey && !config?.key && !config?.catalogConnected) return setError('Sign in with Google first, or add a key under Advanced.');
     if (!apiKey && !clientId && !sharingChanged) return setError('Enter an API key or a Google OAuth client, or change public access.');
     if (config?.oauth && clientId && !confirm('Replace the Google OAuth client? Changing it disconnects all linked YouTube accounts.')) return;
     // A blank field means keep the saved value. Only the explicit removal buttons send empty strings.
     e.currentTarget.reset();
     void save({...(apiKey && {apiKey}), ...(clientId && {clientId,clientSecret}), ...(sharingChanged && {publicCatalog:share})});
   }}>
-    <p>Use a YouTube Data API key for public music searches and song matching. A Google OAuth client is optional for listeners who want to connect their own accounts.</p>
-    <p>Google redirect URI <code>{location.origin}/hub/youtube/return</code></p>
-    {config && <p role="status">API key {config.key ? 'saved' : 'not set'} · OAuth client {config.oauth ? 'saved' : 'not set'}</p>}
+    {config && <p role="status">Public YouTube search is {config.publicCatalog ? 'on' : 'off'} for this server.</p>}
+    <details onToggle={e=>setAdvanced(e.currentTarget.open)}>
+    <summary>Advanced · Manual credentials</summary>
+    {config && <p>API key {config.key ? 'saved' : 'not set'} · OAuth client {config.oauth ? 'saved' : 'not set'}</p>}
     <div className="admin-limits">
       <label>API key<input name="apiKey" type="password" maxLength={200} autoComplete="new-password" disabled={!config || busy}/></label>
       <label>Client ID<input name="clientId" type="password" maxLength={227} autoComplete="new-password" disabled={!config || busy}/></label>
       <label>Client secret<input name="clientSecret" type="password" maxLength={256} autoComplete="new-password" disabled={!config || busy}/></label>
     </div>
-    <label className="chk">
-      <input type="checkbox" checked={share} disabled={!config || busy} onChange={e => setShare(e.target.checked)}/>
-      <span className="box" aria-hidden="true"/>
-      <span>Allow public YouTube searches for everyone, including guests</span>
-    </label>
-    <p>Listeners can discover public remixes, mashups and other versions without signing in. Searches use this server’s API quota, up to 8 per minute and 90 per day. Personal YouTube accounts stay private.</p>
-    {config && <p>Public YouTube search is {config.publicCatalog ? 'on' : 'off'} for this server.</p>}
     <p>Credentials stay encrypted in Docker’s data folder across restarts. Leave fields blank to keep saved values.</p>
-    <button className="btn--primary" type="submit" disabled={!config || busy}>Save credentials</button>
     {config?.key && <button type="button" disabled={busy} onClick={() => {
       if (confirm('Remove the saved YouTube API key?')) void save({apiKey:''});
     }}>Remove API key</button>}
@@ -81,8 +121,19 @@ function CredentialForm() {
         void save({clientId:'', clientSecret:''});
       }
     }}>Remove OAuth client</button>}
+    </details>
+    {(advanced || config?.key || config?.catalogConnected) && <>
+    <label className="chk">
+      <input type="checkbox" checked={share} disabled={!config || busy} onChange={e => setShare(e.target.checked)}/>
+      <span className="box" aria-hidden="true"/>
+      <span>Allow public YouTube searches for everyone, including guests</span>
+    </label>
+    <p>Listeners can discover public remixes and mashups. The server allows up to 8 searches per minute and 90 per day.</p>
+    <button className="push" type="submit" disabled={!config || busy}>{advanced?'Save credentials':'Save access'}</button>
+    </>}
     {error && <p role="alert">{error}</p>}
-  </form>;
+    </form>
+  </>;
 }
 
 // The parent admin panel controls access. Closing the section drops all unsaved fields.
@@ -90,7 +141,7 @@ export function DockerYouTubeAdmin() {
   const [expanded, setExpanded] = useState(false);
   if (!window.AirwaveNative?.docker || !window.isSecureContext) return null;
   return <details className="hub-panel" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary><strong>YouTube metadata (optional)</strong></summary>
+    <summary><strong>YouTube sign-in</strong></summary>
     {expanded && <CredentialForm/>}
   </details>;
 }
@@ -142,9 +193,13 @@ function openConsent() {
   }
 }
 
-// Mounted only for the signed-in owner. OAuth and token storage stay on Docker.
-export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boolean} = {}) {
-  const [connection, setConnection] = useState<Connection>();
+// Personal and server consent use separate routes, grants and token storage.
+export function DockerYouTubeAccount({publicAccess = false,serverConnected,onConnection}: {
+  publicAccess?: boolean;serverConnected?: boolean;onConnection?:(connected:boolean)=>void;
+} = {}) {
+  const server = serverConnected !== undefined;
+  const [connection, setConnection] = useState<Connection | undefined>(
+    server ? {enabled:true,connected:serverConnected} : undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -156,11 +211,11 @@ export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boo
   }
   useEffect(() => closePopup, []);
   useEffect(() => {
-    if (!window.AirwaveNative?.docker || !window.isSecureContext) return;
+    if (server || !window.AirwaveNative?.docker || !window.isSecureContext) return;
     let revision = 0;
     const refresh = () => {
       const current = ++revision;
-      void hubRequest<Connection>('youtube', {action:'status'}).then(({enabled,connected}) => {
+      void connect(false,'status').then(({enabled,connected}) => {
         if (current !== revision) return;
         setError('');
         setConnection({enabled,connected});
@@ -171,7 +226,7 @@ export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boo
     refresh();
     window.addEventListener(changed,refresh);
     return () => { revision++; window.removeEventListener(changed,refresh) };
-  }, [retry]);
+  }, [retry,server]);
 
   useEffect(() => {
     if (!pending) return;
@@ -182,11 +237,12 @@ export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boo
       if (checking) return;
       checking = true;
       try {
-        const {enabled,connected} = await hubRequest<Connection>('youtube',{action:'status'});
+        const {enabled,connected} = await connect(server,'status');
         if (live && (connected || !enabled)) {
           setConnection({enabled,connected});
           setPending(false);
           closePopup();
+          onConnection?.(connected);
         }
       } catch { /* Retry transient failures until the server's authorization expires. */ }
       finally { checking = false }
@@ -204,20 +260,21 @@ export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boo
       window.clearTimeout(expiry);
       window.removeEventListener('focus',check);
     };
-  }, [pending]);
+  }, [pending,server,onConnection]);
   if (!connection) return error ? <p role="alert">{error} <button type="button" className="push" onClick={() => setRetry(n => n + 1)}>Retry</button></p> :
     <p role="status">Checking YouTube sign-in…</p>;
   if (!connection.enabled && !connection.connected) return publicAccess ? null :
-    <p>To enable personal Google sign-in, ask the server admin to add an OAuth client under Admin → YouTube metadata.</p>;
+    <p>To enable personal Google sign-in, ask the server admin to add an OAuth client under Admin → YouTube sign-in.</p>;
 
   async function change(button: HTMLButtonElement, action:'connect'|'disconnect') {
     setBusy(true);
     setError('');
     if (action === 'connect') popup.current = openConsent();
     try {
-      const {url, enabled, connected} = await hubRequest<Connection>('youtube', {action});
+      const {url, enabled, connected} = await connect(server,action);
       if (action === 'disconnect') {
         setConnection({enabled,connected});
+        onConnection?.(connected);
         return;
       }
       const target = new URL(url ?? '');
@@ -235,15 +292,18 @@ export function DockerYouTubeAccount({publicAccess = false}: {publicAccess?: boo
       setBusy(false);
     }
   }
-  return <section className="acct-block" aria-labelledby="acct-youtube-h">
+  const heading=server?'admin-youtube-h':'acct-youtube-h';
+  return <section className="acct-block" aria-labelledby={heading}>
     <div className="acct-row">
       <div>
-        <h4 id="acct-youtube-h">YouTube song matching</h4>
-        <p>{connection.connected ? 'YouTube is connected to your library.' : 'Grant read-only YouTube access to match songs on your linked Android devices.'} Google sign-in tokens stay on the server.</p>
+        <h4 id={heading}>{server?'YouTube for everyone':'YouTube song matching'}</h4>
+        {server ? <p>{connection.connected ? 'Google is connected to this server.' :
+          'Choose a Google account to enable public YouTube searches for all listeners, including guests.'} jPlay uses read-only access. Listeners see only public results.</p> :
+          <p>{connection.connected ? 'YouTube is connected to your library.' : 'Grant read-only YouTube access to match songs on your linked Android devices.'} Google sign-in tokens stay on the server.</p>}
       </div>
       <button className="push ytsign__btn" type="button" disabled={busy || pending}
         onClick={e => void change(e.currentTarget, connection.connected ? 'disconnect' : 'connect')}>
-        {connection.connected ? 'Disconnect YouTube' : 'Connect YouTube'}
+        {connection.connected ? 'Disconnect YouTube' : 'Sign in with Google'}
       </button>
     </div>
     {pending && <div className="ytsign__actions">

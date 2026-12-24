@@ -3,7 +3,7 @@ const {Worker}=require('node:worker_threads');
 const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
-const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,directSources,libraryAlternates}=require('./queue-sources.cjs');
 
 const array=value=>Array.isArray(value)?value:[];
 const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.value;
@@ -44,21 +44,31 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   })}){
   const db=state.db;
   db.exec(`CREATE TABLE IF NOT EXISTS queue_work(device TEXT PRIMARY KEY,automatic INTEGER,preload INTEGER);
+    CREATE TABLE IF NOT EXISTS queue_fills(device TEXT PRIMARY KEY,rev INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS drop_queue_fill AFTER DELETE ON devices BEGIN DELETE FROM queue_fills WHERE device=OLD.id; END;
     CREATE TRIGGER IF NOT EXISTS drop_queue_work AFTER DELETE ON devices BEGIN DELETE FROM queue_work WHERE device=OLD.id; END;`);
   const policy=db.prepare('SELECT automatic,preload FROM queue_work WHERE device=?');
   const set=db.prepare('INSERT OR REPLACE INTO queue_work VALUES(?,?,?)');
   const owner=db.prepare("SELECT id FROM devices WHERE kind='android'");
+  // Only a recently active, consenting client can admit a new revision.
+  // A long queue can finish after the browser sleeps, even across a restart.
+  // The device grant, account checks and phone veto still apply on every tick.
+  const admit=db.prepare('INSERT OR REPLACE INTO queue_fills(device,rev) VALUES(?,?)');
+  const forget=db.prepare('DELETE FROM queue_fills WHERE device=?');
+  const finishFill=accounts&&db.prepare('DELETE FROM queue_fills WHERE device IN (SELECT device FROM account_sessions WHERE account=?)');
   const users=accounts&&db.prepare(`SELECT a.id,c.directory AS cacheId,max(s.seen) AS seen,
-    max(d.kind='phone') AS phoneActive
+    max(d.kind='phone' AND s.seen>$cutoff) AS phoneActive,
+    max(CASE WHEN s.seen>$cutoff THEN d.id END) AS activeDevice,max(f.rev) AS admittedRev
     FROM queue_work w JOIN devices d ON d.id=w.device JOIN sessions s ON s.id=d.id
     JOIN account_sessions l ON l.device=d.id JOIN accounts a ON a.id=l.account
-    LEFT JOIN account_cache c ON c.account=a.id
-    WHERE d.kind IN ('phone','account','viewer') AND a.disabled=0 AND w.automatic=1 AND w.preload=1 AND s.seen>?
+    LEFT JOIN account_cache c ON c.account=a.id LEFT JOIN queue_fills f ON f.device=d.id
+    WHERE d.kind IN ('phone','account','viewer') AND a.disabled=0 AND w.automatic=1 AND w.preload=1
+      AND (s.seen>$cutoff OR f.rev IS NOT NULL)
       AND (d.kind='phone' OR NOT EXISTS (
         SELECT 1 FROM account_sessions p JOIN devices pd ON pd.id=p.device JOIN queue_work pw ON pw.device=pd.id
         WHERE p.account=a.id AND pd.kind='phone' AND (pw.automatic=0 OR pw.preload=0)))
     GROUP BY a.id ORDER BY phoneActive DESC,seen DESC LIMIT 8`);
-  const activeUsers=()=>users?.all(now()-3600000)??[];
+  const activeUsers=()=>users?.all({$cutoff:now()-3600000})??[];
   function permitted(id){
     const row=policy.get(id);
     return automatic()&&(!row||!!(row.automatic&&row.preload));
@@ -86,6 +96,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     if(previous?.automatic===Number(input.automatic)&&previous?.preload===Number(input.preload))return;
     set.run(device,Number(input.automatic),Number(input.preload));
     if(!input.automatic||!input.preload){
+      forget.run(device);
       const scope=scopes.get(user?.id||'');
       if(scope&&(!user||!activeUsers().some(u=>u.id===user.id)))stop(scope);
     }
@@ -122,6 +133,8 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     r.worker=worker;
     r.discover=!user||!!user.phoneActive;
+    r.activeDevice=user?.activeDevice;
+    r.admittedRev=user?.admittedRev;
     r.held=user?url=>worker.hasLocal(url):held;
     return r;
   }
@@ -134,8 +147,11 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     if(resolver||!tracks.length)return;
     const parallel=limits().parallel;
     // Do not let a batch of bad links repeatedly take every resolver slot.
-    const batch=tracks.filter(t=>!r.lookup.has(t.key)).slice(0,parallel*3);
-    if(batch.length<parallel*3)batch.push(...tracks.filter(t=>r.lookup.has(t.key)).slice(0,parallel*3-batch.length));
+    // A due head retry cannot wait behind hundreds of untouched metadata
+    // rows. Reserve one slot, then sweep the remaining queue before retries.
+    const rest=tracks.slice(1);
+    const batch=[tracks[0],...rest.filter(t=>!r.lookup.has(t.key)).slice(0,parallel*3-1)];
+    if(batch.length<parallel*3)batch.push(...rest.filter(t=>r.lookup.has(t.key)).slice(0,parallel*3-batch.length));
     const pending=new Set(batch.map(t=>t.key));
     function retry(key){
       const attempt=Math.min(2,(r.lookup.get(key)?.attempt??-1)+1);
@@ -221,23 +237,32 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       }
     }
     if(!automatic()||network.gate[0]||scopes.get(r.id)!==r)return;
+    let unresolved=false;
     function needLookup(track){
+      unresolved=true;
       if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
     }
     const settings=r.library(s=>{
       const plan=queuePlan(s.db,now());
+      if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
+        finishFill.run(r.id);
+        return null;
+      }
+      if(r.activeDevice&&plan.rev&&r.admittedRev!==plan.rev)admit.run(r.activeDevice,plan.rev);
       find(r,s,plan);
       const saved=new Map(array(r.worker.savedSources?.()));
       const hints=new Map(array(JSON.parse(read(s.db,'cachedSources')||'[]')));
+      let alternate;
       function choose(track){
         const key=track.key, bad=excluded(r,key);
         const links=[...new Set([r.resolved.get(key),hints.get(key),saved.get(key),...directSources(track)])]
           .filter(u=>publicSource(u)&&allowed(u));
         // A failed catalogue lookup only delays the next lookup. A newly
         // synced direct link or a file already on disk can be used now.
-        const ready=links.length>1||bad.length?links.find(r.held):null;
-        return ready||links.find(u=>!bad.includes(u)&&!(r.retry.get(u)>now()))||
-          links.find(u=>!bad.includes(u));
+        const ready=links.find(r.held);
+        if(ready)return ready;
+        alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
+        return alternate(track)||links.find(u=>!bad.includes(u)&&!(r.retry.get(u)>now()));
       }
       const ahead=new Set(plan.ahead.map(t=>t.key));
       for(const track of plan.tracks.values()){
@@ -258,6 +283,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       }
       return plan.settings;
     });
+    if(!settings){stop(r);return}
     const wanted=[...candidates.keys()].slice(0,songs);
     if(!r.id)prioritize(wanted);
     for(const url of r.released)if(!played.has(url)||candidates.has(url)){
@@ -272,6 +298,11 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     for(const [key,url] of r.resolved)if(r.held(url))ready.push([key,url]);
     if(ready.length)r.library(s=>queueSources(s,{cachedSources:ready},{conflicts:[]},r.held));
     for(const [key] of ready)r.resolved.delete(key);
+    if(r.id&&!r.activeDevice&&!unresolved&&!r.jobs.size&&!behind.length&&wanted.every(r.held)){
+      finishFill.run(r.id);
+      stop(r);
+      return;
+    }
     const health=r.id?await r.worker.handle({op:'health'}):r.worker.health?.();
     if(health?.cache_limit_bytes>0&&health.cache_bytes-(health.cache_reclaimable_bytes||0)>=health.cache_limit_bytes)return;
     // All songs also covers earlier rows, after upcoming songs. Never evict
@@ -302,8 +333,15 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         if(answer.job?.id)r.jobs.set(url,{id:answer.job.id,key:candidates.get(url)});
       }catch(error){
         if([429,507].includes(error.code)||/too many downloads/i.test(error.message))break;
+        // A different client already tried this source. No slot was used.
+        if(error.retryAt)attempts--;
         // A single rejected provider URL must not block every later queue row.
-        r.retry.set(url,now()+60000);
+        const until=error.retryAt||now()+60000,key=candidates.get(url);
+        r.retry.set(url,until);
+        if(key){
+          r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until});
+          r.resolved.delete(key);
+        }
       }
     }
     for(const map of [r.failed,r.resolved,r.retry,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);

@@ -584,6 +584,10 @@ function createDownloads(cfg) {
       queueMicrotask(pump);
       return view(existing);
     }
+    // Docker shares a source cooldown across background callers. A manual
+    // request can still start immediately or promote a job already running.
+    const retryAt = cache && background && cfg.cacheRetryAt?.(url);
+    if (retryAt) throw Object.assign(new Error('Background retry deferred.'), { retryAt });
     const running = [...jobs.values()].filter((x) => x.state === 'queued' || x.state === 'running').length;
     if (cfg.retainQueue && cache && cacheBytes() >= limitBytes &&
         ![...cached].some(([key, entry]) => entry.released && !protectedUrls.has(key))) {
