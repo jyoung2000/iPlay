@@ -314,7 +314,16 @@ async function downloads(p,worker=dl,user=null,starter=null){
 const background=require('./background.cjs').background({state,accounts,dl,held:dl.hasLocal,allowed,network,searches,
   privateDownloads:user=>personalWorker(null,user).dl,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
 prune();setInterval(prune,300000).unref();
-const page=fs.readFileSync(path.join(web,'index.html'),'utf8').replace('<head>','<head><script src="/hub.js"></script>');
+const page=fs.readFileSync(path.join(web,'index.html'),'utf8');
+const build=createHash('sha256').update(page).update(fs.readFileSync(path.join(__dirname,'hub.js')))
+  .update(fs.readFileSync(path.join(__dirname,'page-guard.js'))).update(fs.readFileSync(__filename))
+  .digest('hex').slice(0,16);
+function freshPage(res){
+  res.setHeader('Cache-Control','private, no-store, no-cache, max-age=0, must-revalidate');
+  res.setHeader('CDN-Cache-Control','no-store');
+  res.setHeader('Cloudflare-CDN-Cache-Control','no-store');
+  res.setHeader('Expires','0');
+}
 function cookie(res,secret,secure){
   res.setHeader('Set-Cookie','jp='+secret+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':''));
 }
@@ -340,6 +349,9 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
+    if(read&&['/','/index.html','/page-revision','/page-guard.js','/hub.js'].includes(route))freshPage(res);
+    if(read&&route==='/page-revision')return json(res,{build});
+    if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
     if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route))
       return send(req,res,path.join(__dirname,route==='/apple-check'?'apple-check.html':route.slice(1)));
     if(read&&route.startsWith('/apple-check/')){
@@ -387,7 +399,14 @@ const server=http.createServer(async(req,res)=>{
         cookie(res,state.pair(null,'guest',req.headers['user-agent']).secret,secure);
       }
       const {parallel,songs}=background.plan();
-      return res.end(page.replace('src="/hub.js"','src="/hub.js" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'"'));
+      const retry=url.searchParams.get('jp_recover');
+      const bypass=/^\d{12,16}$/.test(retry||'');
+      const revision=build+(bypass?'-'+retry:'');
+      const bridge='<script src="/page-guard.js?v='+revision+'" data-build="'+build+'"></script>'+
+        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'"></script>';
+      // Retry with a new module base so even relative imports miss a damaged cache.
+      const html=bypass?page.replaceAll('"/assets/','"/fresh-'+retry+'/assets/'):page;
+      return res.end(html.replace('<head>','<head>'+bridge));
     }
     if(req.method==='POST'&&route==='/hub/account'){
       if(!origin||device!=='guest'||req.headers['x-jplay']!=='guest')fail(403);
@@ -479,6 +498,11 @@ const server=http.createServer(async(req,res)=>{
         return await pipeResponse(res,await hlsAudio().resource({signal:ctrl.signal},url.searchParams.get('t')||'',url.searchParams.get('i')||''));
       }
       if(route==='/hub.js')return await send(req,res,path.join(__dirname,'hub.js'));
+      const recovery=route.match(/^\/fresh-\d{12,16}\/assets\/([\w.-]+\.(?:js|mjs|css|woff2?|wasm|svg|png))$/);
+      if(recovery){
+        freshPage(res);
+        return send(req,res,path.join(web,'assets',recovery[1]));
+      }
       const file=path.resolve(web,'.'+decodeURIComponent(route));
       if(!file.startsWith(web+path.sep))fail(404);
       // Only fingerprinted build assets are reusable across app updates.
