@@ -53,6 +53,9 @@ function persist(batch: string[], clear = false) {
   } catch { /* Private browsing and quota restrictions must never block playback. */ }
 }
 export function restoreDiagnostics() {
+  // A private window can share this origin's IndexedDB with another tab.
+  // Keep guest errors on this page only. Admin retains its own event log.
+  if (window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') return Promise.resolve();
   return opening ??= new Promise<void>(resolve => {
     try {
       const request = indexedDB.open('jplay-diagnostics-' + (window.AirwaveNative?.hubMode ?? 'device'),1);

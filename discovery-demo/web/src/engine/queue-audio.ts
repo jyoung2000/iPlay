@@ -91,13 +91,9 @@ export async function resolveQueueSource(track: Track, retry = false, exclude: r
 }
 
 function localQueue(): QueuePreloader {
-  const storage = (() => {
-    try { return typeof window !== 'undefined' ? window.localStorage : undefined; }
-    catch { return undefined; }
-  })();
   // READY-FIRST-001: the same memory the rows read, so a link learned here colours the row next launch.
   const sources = readySources;
-  const unavailable = new DiscoveryExpiryMap(storage);
+  const unavailable = DiscoveryExpiryMap.forQueue(docker() && window.AirwaveNative?.hubMode === 'guest');
   return new QueuePreloader({
     library: localLibrary,
     ...(docker() ? {heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),

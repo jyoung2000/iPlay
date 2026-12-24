@@ -2182,6 +2182,7 @@ export function App() {
   useEffect(() => {
     if (!browserMediaAvailable()) return;
     applyBrowserMediaState({
+      trackKey: playing?.track.key,
       hasTrack: Boolean(playing),
       title: playing?.track.title ?? 'jPlay',
       artist: playing ? artistOf(playing.track) : '',

@@ -66,6 +66,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
   const active = useRef(false);
   const before = history.at(-1);
   const live = !before && !paused && !busy;
+  const appleChecks = search.trim().toLowerCase() === 'apple-check';
   useEffect(() => {
     active.current = true;
     const update = () => setVisible(!document.hidden);
@@ -158,6 +159,12 @@ export function AdminLogs({read}:{read:ReadLogs}) {
           else setPaused(!paused);
         }}>{before?'Back to latest':paused?'Resume live':'Pause live'}</button>
         <button type="button" disabled={busy} onClick={()=>{changePage(history);setRevision(n=>n+1);}}>Refresh logs</button>
+        <button type="button" disabled={busy} title={appleChecks?'Clear the Apple check filter':'Show Apple checks for all users and guests'}
+          onClick={()=>{
+            if (!appleChecks) setScope('');
+            setSearch(appleChecks?'':'apple-check');
+            changePage([]);
+          }}>{appleChecks?'Clear Apple checks filter':'Apple checks'}</button>
         <button type="button" className="admin-logs__copy" title="Copy all matching log events" disabled={busy || !entries.length || error}
           onClick={()=>void share('copy')}><Glyph name="copy" size={16}/> {action==='copy'?'Copying…':'Copy to clipboard'}</button>
         <button type="button" className="btn--primary" disabled={busy || !entries.length || error}
@@ -181,6 +188,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
       <input type="search" aria-label="Search log events" placeholder="Search events or error codes" maxLength={80}
         autoComplete="off" disabled={busy} value={search} onChange={e=>{setSearch(e.target.value); changePage([]);}}/>
     </div>
+    {appleChecks && <p role="status">Apple checks show time hidden (ms), playback advance (ms), transitions out of 2 and media error code (0 means none).</p>}
     {message && <p role="status">{message}</p>}
     {manual && <textarea readOnly aria-label="Filtered logs to copy" rows={5} value={manual} onFocus={e=>e.currentTarget.select()}/>}
     {error && <p role="status">{live ? 'Could not refresh user logs. Retrying automatically.' : 'Could not load user logs. Try Refresh logs.'}</p>}
@@ -195,7 +203,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
               <td><time dateTime={iso} title={iso}>{iso.slice(11,23)}</time></td>
               <td>{name || entry.scope}{name && name!==entry.scope && <small>{entry.scope}</small>}</td>
               <td>{sourceNames[entry.source]}</td>
-              <td data-issue={/\b(failed|error|blocked|timeout|rejection)\b/.test(entry.event)}>{entry.event}</td>
+              <td data-issue={/\b(failed|error|blocked|timeout|rejection|stalled|interrupted)\b/.test(entry.event)}>{entry.event}</td>
             </tr>;
           })}</tbody>
         </table>

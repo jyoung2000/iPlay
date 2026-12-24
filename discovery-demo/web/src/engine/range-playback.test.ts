@@ -15,6 +15,20 @@ function stalledDeck() {
 }
 afterEach(() => { liveLog.clear(); vi.useRealTimers(); });
 
+it('retries a failed Safari range with a new request URL without changing the library key', () => {
+  const {deck,playback} = stalledDeck();
+  const src='/local-audio?u=local%3A%23track%26part%3D1&apple=1';
+  const element=Object.assign(deck,{src,getAttribute:()=>element.src as string});
+  playback.play();
+  vi.advanceTimersByTime(11500);
+  const retry=element.src;
+  expect(retry).toMatch(/&jp_retry=\d+&apple=1$/);
+  vi.advanceTimersByTime(13000);
+  expect(element.src).not.toEqual(retry);
+  expect(element.src.replace(/&jp_retry=\d+/,'')).toBe(src);
+  playback.cancel();
+});
+
 it('recovers a stalled playhead, keeping its position and stopping retries after progress', () => {
   const {deck,ui,playback} = stalledDeck();
   playback.play();

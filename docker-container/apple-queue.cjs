@@ -34,16 +34,16 @@ function same(a,b){
 function playlist(s){
   const rows=['#EXTM3U','#EXT-X-VERSION:6','#EXT-X-TARGETDURATION:5','#EXT-X-MEDIA-SEQUENCE:0',
     '#EXT-X-PLAYLIST-TYPE:EVENT','#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'];
-  s.tracks.forEach((track,n)=>{
+  (s.prefix?[s.prefix]:s.tracks).forEach((track,n)=>{
     if(n)rows.push('#EXT-X-DISCONTINUITY');
     for(const part of track.parts)rows.push('#EXTINF:'+part.duration+',',part.name);
   });
   if(s.tracks.length===s.sources.length||s.error)rows.push('#EXT-X-ENDLIST');
   return rows.join('\n')+'\n';
 }
-function readTrack(dir,n,index){
+function readTrack(dir,n,index,previous,partial=false){
   const lines=fs.readFileSync(index,'utf8').split(/\r?\n/);
-  if(!lines.includes('#EXT-X-ENDLIST'))throw failure(422);
+  if(!partial&&!lines.includes('#EXT-X-ENDLIST'))throw failure(422);
   const parts=[];
   let duration=0,bytes=0;
   for(let i=0;i<lines.length;i++){
@@ -52,11 +52,12 @@ function readTrack(dir,n,index){
     if(!(length>0&&length<=5)||lines[++i]!==name)throw failure(422);
     const info=fs.lstatSync(path.join(dir,name));
     if(!info.isFile()||!info.size)throw failure(422);
+    const old=previous?.parts[parts.length];
+    if(old&&(old.duration!==length||old.size!==info.size))throw failure(422);
     parts.push({name,duration:length,size:info.size});
     duration+=length;bytes+=info.size;
   }
-  // Never advertise an empty or truncated track.
-  if(!parts.length||duration>maxSeconds||bytes>maxTrackBytes)throw failure(422);
+  if(!parts.length||parts.length<(previous?.parts.length||0)||duration>maxSeconds||bytes>maxTrackBytes)throw failure(422);
   return {duration,parts,bytes};
 }
 
@@ -76,6 +77,7 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
     if(queued!==-1)jobs.splice(queued,1);
     used-=s.bytes;
     s.expired=true;
+    clearTimeout(s.poll);
     s.child?.kill('SIGKILL');
     if(!s.child)clean(s);
     s.finish?.();
@@ -85,19 +87,35 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
   }
   const timer=setInterval(sweep,60000);
   timer.unref();
+  // FFmpeg atomically renames each finished segment before publishing its
+  // playlist. Give Safari six complete segments while the first song is still
+  // encoding. Only the final validated track belongs in timeline.json.
+  function preview(s,index){
+    if(s.expired)return;
+    try{
+      const prefix=readTrack(s.dir,0,index,s.prefix,true);
+      if(prefix.parts.length>=6){
+        s.prefix=prefix;
+        s.ready();
+      }
+    }catch{ /* No complete snapshot yet. Validate strictly when FFmpeg exits. */ }
+    s.poll=setTimeout(()=>preview(s,index),s.prefix?2000:150);
+  }
   async function convert(s){
     const n=s.tracks.length, input=s.sources[n],index=path.join(s.dir,n+'.m3u8');
     const task=encode('/usr/bin/ffmpeg',['-v','error','-nostdin','-y','-filter_threads','1',
       '-protocol_whitelist','file','-threads','1','-f',input.format,'-i',input.file,
       '-map','0:a:0','-vn','-sn','-dn','-map_metadata','-1','-t',String(maxSeconds+1),
       '-ar','48000','-ac','2','-c:a','aac','-b:a','160k','-threads','1','-f','hls',
-      '-hls_time','4','-hls_list_size','0','-hls_segment_type','mpegts',
+      '-hls_time','4','-hls_list_size','0','-hls_segment_type','mpegts','-hls_flags','temp_file',
       '-hls_segment_filename',path.join(s.dir,n+'-%d.ts'),index],
       {timeout:75000,killSignal:'SIGKILL',maxBuffer:32000});
     s.child=task.child;
-    await task;
+    if(n===0)s.poll=setTimeout(()=>preview(s,index),150);
+    try{await task}finally{clearTimeout(s.poll)}
     if(s.expired)return;
-    const track=readTrack(s.dir,n,index);
+    const track=readTrack(s.dir,n,index,s.prefix);
+    s.prefix=null;
     s.tracks.push(track);
     used+=track.bytes;s.bytes+=track.bytes;
   }
@@ -108,23 +126,34 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
       if(used+(active+1)*maxTrackBytes>maxBytes){s.error=429;s.finish();continue}
       active++;
       convert(s).catch(()=>{
-        s.error=422;
+        if(s.expired)return;
+        s.error=422;s.prefix=null;
         // Discard partial output only, keeping the playable prefix intact.
-        if(!s.expired)try{
+        try{
           for(const name of fs.readdirSync(s.dir))
             if(name.startsWith(s.tracks.length+'-'))fs.rmSync(path.join(s.dir,name),{force:true});
         }catch{ /* Retried at session expiry. */ }
       }).finally(()=>{
         active--;s.child=null;s.finish();
         if(s.expired)clean(s);
+        else if(s.lookahead&&!s.error)prepareNext(s,s.lookahead);
+        s.lookahead=null;
         pump();
       });
     }
   }
   function prepare(s){
     if(s.pending||s.error||s.expired||s.tracks.length===s.sources.length)return;
-    s.pending=new Promise(resolve=>{s.finish=()=>{s.pending=null;resolve()}});
+    s.pending=new Promise(resolve=>{s.finish=()=>{s.pending=null;s.ready();resolve()}});
     jobs.push(s);pump();
+  }
+  function prepareNext(s,locate){
+    const next=s.sources[s.tracks.length];
+    if(!next)return;
+    try{
+      if(!same(next,source(next.url,locate)))throw failure(404);
+      prepare(s);
+    }catch{s.error=404}
   }
   async function register(owner,id,urls,locate,{allowPrefix=false}={}){
     const key=identity(owner,id);
@@ -158,6 +187,7 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
       const dir=path.join(root,'hls-'+randomBytes(16).toString('hex'));
       try{fs.mkdirSync(dir,{mode:0o700})}catch{throw failure(507)}
       s={owner,key,dir,sources,tracks:[],touched:now(),bytes:0,readers:0};
+      s.initial=new Promise(resolve=>{s.ready=resolve});
       sessions.set(key,s);
       prepare(s);
       for(const w of waiting)if(w.key===key)w.finish(s);
@@ -187,24 +217,26 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
     s.touched=now();
     res.setHeader('Cache-Control','private, no-store');
     if(!segment){
-      if(!s.tracks.length&&s.pending){
+      const manifest=file==='queue.m3u8';
+      if(!s.tracks.length&&s.pending&&!(manifest&&s.prefix)){
         if(s.readers>=16)throw failure(429);
         s.readers++;
         let timeout;
         try{
-          await Promise.race([s.pending,new Promise((_,reject)=>{
+          await Promise.race([manifest?s.initial:s.pending,new Promise((_,reject)=>{
             timeout=setTimeout(()=>reject(failure(503)),20000);
           })]);
         }finally{s.readers--;clearTimeout(timeout)}
       }
       if(res.destroyed)return;
-      if(s.expired||!s.tracks.length)throw failure(s.error||404);
-      const text=file==='queue.m3u8'?playlist(s):JSON.stringify({durations:s.tracks.map(t=>t.duration)});
+      if(s.expired||(!s.tracks.length&&!(manifest&&s.prefix)))throw failure(s.error||404);
+      const text=manifest?playlist(s):JSON.stringify({durations:s.tracks.map(t=>t.duration)});
       res.writeHead(200,{'Content-Type':file==='queue.m3u8'?'application/vnd.apple.mpegurl':'application/json',
         'Content-Length':Buffer.byteLength(text)});
       return res.end(req.method==='HEAD'?undefined:text);
     }
-    const n=Number(segment[1]),part=s.tracks[n]?.parts[Number(segment[2])],input=s.sources[n];
+    const n=Number(segment[1]),track=n===0&&s.prefix?s.prefix:s.tracks[n];
+    const part=track?.parts[Number(segment[2])],input=s.sources[n];
     if(!part||part.name!==file||!same(input,source(input.url,locate)))throw failure(404);
     let start=0,end=part.size-1;
     const range=req.headers.range;
@@ -217,12 +249,9 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
       res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+part.size);
     }
     // One song of lookahead only. Polling a manifest never starts the rest.
-    if(req.method==='GET'&&n+1===s.tracks.length&&s.sources[n+1]&&!s.pending&&!s.error){
-      const next=s.sources[n+1];
-      try{
-        if(!same(next,source(next.url,locate)))throw failure(404);
-        prepare(s);
-      }catch{s.error=404}
+    if(req.method==='GET'&&s.sources[n+1]&&!s.error){
+      if(s.prefix)s.lookahead=locate;
+      else if(n+1===s.tracks.length&&!s.pending)prepareNext(s,locate);
     }
     res.writeHead(range?206:200,{'Content-Type':'video/mp2t','Accept-Ranges':'bytes','Content-Length':end-start+1});
     if(req.method==='HEAD')return res.end();

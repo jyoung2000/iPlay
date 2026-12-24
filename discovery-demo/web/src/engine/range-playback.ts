@@ -90,6 +90,13 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
     if (reopen) {
       // load() invalidates the failed range request. The element and its
       // gesture permission survive. Keep a partial track's playhead, too.
+      // A fresh same-origin URL also bypasses a failed media resource held
+      // by WebKit. Leave the encoded library URL and session checks intact.
+      const src=audio.getAttribute?.('src');
+      if (src?.startsWith('/local-audio?') && src.endsWith('&apple=1')) {
+        const base=src.replace(/&jp_retry=\d+(?=&apple=1$)/,'');
+        audio.src=base.replace(/&apple=1$/, '&jp_retry='+Date.now()+'&apple=1');
+      }
       audio.load();
       if (position > 0) {
         seek = () => {

@@ -19,6 +19,18 @@ function setup(t){
   return {db,preload,log,line:event=>new Date(now).toISOString()+' '+event,advance:ms=>now+=ms};
 }
 
+test('Apple measurements have server time, bounded counts and a 24 hour lifetime',t=>{
+  const {log,advance}=setup(t);
+  const sample={stage:'passed',hiddenMs:25000,advancedMs:24000,transitions:2,mediaError:0};
+  for(const bad of [{stage:'other'},{advancedMs:'24000'},{mediaError:5},{transitions:1},{hiddenMs:-1},{advancedMs:0}]){
+    assert.equal(log.appleCheck('Guest 123456',{...sample,...bad}),false);
+  }
+  assert.equal(log.appleCheck('Guest 123456',{...sample,at:0}),true);
+  assert.equal(log.latest({}).events[0].event,'apple-check passed 25000 24000 2 0');
+  advance(86400001);log.prune();
+  assert.deepEqual(log.latest({}).events,[]);
+});
+
 test('diagnostics accept only the client vocabulary and fixed non-negative counts',t=>{
   const {log,line,preload}=setup(t);
   const src=fs.readFileSync(path.join(__dirname,'../discovery-demo/web/src/engine/diagnostics.ts'),'utf8');
@@ -171,6 +183,21 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   await post(account,'account',{action:'register',name:'Listener',email:'hidden@example.test',password:key()});
   await post(account,'admin',query,403);
   await post(account,'diagnostics',{events:[event('discovery gathering 9 10 1 2')]});
+  const sample={stage:'started',hiddenMs:0,advancedMs:0,transitions:0,mediaError:0,scope:'Shared'};
+  const check=(who, data=sample, session, origin=base)=>fetch(base+'/apple-check/report',{
+    method:'POST',headers:{...who,origin,'X-jPlay':'apple-check',...(session?{'X-jPlay-Page':session}:{})},
+    body:JSON.stringify(data)
+  });
+  assert.equal((await check(visitor,sample,null,'https://unrelated.test')).status,403);
+  const direct=await check({});
+  assert.equal(direct.status,200);
+  assert.match(direct.headers.get('set-cookie'),/^jp=/);
+  const {session}=await (await check(visitor)).json();
+  assert.match(session,/^[a-f0-9]{32}$/);
+  const passed={...sample,stage:'passed',hiddenMs:26000,advancedMs:25990,transitions:2};
+  assert.equal((await check(account,passed,session)).status,409);
+  assert.equal((await check(visitor,passed,session)).status,200);
+  assert.equal((await check(account)).status,200);
   const {code}=await post(account,'ticket',{});
   const syncKey=key();
   const {secret,library}=await post({'X-jPlay':'1'},'pair',{code,syncKey});
@@ -185,19 +212,22 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   const read=await post(admin,'admin',query);
   const guestScope=read.events.find(e=>e.event==='playback blocked').scope;
   assert.match(guestScope,/^Guest [a-f0-9]{6}$/);
+  assert.ok(read.events.some(e=>e.scope===guestScope&&e.event==='apple-check passed 26000 25990 2 0'));
   assert.ok(read.events.some(e=>e.scope===guestScope&&e.source==='server'&&e.event==='audio-cache failed 404'));
   for(const event of ['apple-queue failed 400','apple-segment failed 404'])
     assert.ok(read.events.some(e=>e.scope===guestScope&&e.source==='server'&&e.event===event));
   const personal=read.scopes.find(e=>e.name==='Listener').scope;
   assert.match(personal,/^Account [a-f0-9]{6}$/);
   const entries=read.events.filter(e=>e.scope===personal);
+  assert.ok(entries.some(e=>e.event==='apple-check started 0 0 0 0'));
+  assert.equal(entries.some(e=>e.event.includes('passed')),false);
   assert.ok(entries.some(e=>e.source==='android'&&e.event==='playback docker-streaming'));
   assert.ok(entries.some(e=>e.source==='windows'&&e.event==='queue ready 88'));
   assert.ok(entries.some(e=>e.source==='web'&&e.event==='discovery gathering 9 10 1 2'));
   assert.doesNotMatch(JSON.stringify(read.events),/secret|Listener|https|hidden|fixture/);
   for(const value of [secret,life.admin,syncKey,library,queueId])assert.ok(!JSON.stringify(read).includes(value));
   base=await life.restart();
-  assert.equal((await post(admin,'admin',{...query,scope:guestScope})).events.length,4);
+  assert.equal((await post(admin,'admin',{...query,scope:guestScope})).events.length,6);
   await post(admin,'admin',{action:'lock'});
   await post(admin,'admin',{...query,before:read.events[0].id},403);
 });

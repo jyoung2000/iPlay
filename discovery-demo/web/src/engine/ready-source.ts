@@ -27,7 +27,7 @@ export class ReadySourceMap {
   private urls: Map<string, string> | null = null;
   /** The stored record the map was built from, so a record written after the first read is still seen. */
   private raw: string | null = null;
-  constructor(private readonly storage?: StoragePort) {}
+  constructor(private storage?: StoragePort) {}
   /**
    * READY-FIRST-001: read on first use rather than at construction. The app and the rows share one instance,
    * and a page's stored links must be there when the first row asks, not only when the module was imported.
@@ -36,7 +36,13 @@ export class ReadySourceMap {
     // No storage at all (a page without localStorage): the set in memory is the whole record.
     if (!this.storage) return (this.urls ??= new Map());
     let raw = '[]';
-    try { raw = this.storage?.getItem(KEY) ?? '[]'; } catch { raw = '[]'; }
+    try { raw = this.storage.getItem(KEY) ?? '[]'; }
+    catch {
+      // A private tab can lose access after startup. Keep the links learned
+      // on this page and never overwrite an existing map we couldn't read.
+      this.storage = undefined;
+      return (this.urls ??= new Map());
+    }
     if (this.urls && raw === this.raw) return this.urls;
     const urls = new Map<string, string>();
     try {
@@ -74,11 +80,11 @@ export class ReadySourceMap {
   }
   private persist(): void {
     const text = JSON.stringify([...this.read()]);
-    try { this.storage?.setItem(KEY, text); this.raw = text; } catch { /* safe in private mode */ }
+    try { this.storage?.setItem(KEY, text); this.raw = text; } catch { this.storage = undefined; }
   }
 }
 
-const storageOf = (): StoragePort | undefined => {
+const storageOf = (): Storage | undefined => {
   try { return typeof window === 'undefined' ? undefined : window.localStorage; } catch { return undefined; }
 };
 
@@ -93,6 +99,15 @@ export class DiscoveryExpiryMap {
   private readonly entries = new Map<string, number>();
   private static readonly KEY = 'airwave.discovery-expired.v1';
   private static readonly TTL = 24 * 60 * 60_000;
+  static forQueue(guest: boolean): DiscoveryExpiryMap {
+    const storage = storageOf();
+    if (!guest) return new DiscoveryExpiryMap(storage);
+    // A Docker guest can receive different file grants on every load.
+    // Keep the retry limit within this page and retire old suppressions
+    // without touching the library, listening history or source hints.
+    try { storage?.removeItem(DiscoveryExpiryMap.KEY); } catch { /* read-only private storage */ }
+    return new DiscoveryExpiryMap();
+  }
   constructor(private readonly storage?: StoragePort) {
     try {
       const rows: unknown = JSON.parse(storage?.getItem(DiscoveryExpiryMap.KEY) ?? '[]');

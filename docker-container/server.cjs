@@ -359,8 +359,10 @@ const server=http.createServer(async(req,res)=>{
     }
     if(read&&['/','/index.html','/page-revision','/page-guard.js','/hub.js'].includes(route))freshPage(res);
     if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
-    if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route))
+    if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route)){
+      freshPage(res);
       return send(req,res,path.join(__dirname,route==='/apple-check'?'apple-check.html':route.slice(1)));
+    }
     if(read&&route.startsWith('/apple-check/')){
       const file=route.slice('/apple-check/'.length),id='0'.repeat(32);
       const silent=()=>path.join(__dirname,'silent-check.wav');
@@ -392,6 +394,25 @@ const server=http.createServer(async(req,res)=>{
     const secure=req.headers['x-forwarded-proto']==='https'||origin?.startsWith('https:');
     const address=usage.clientIp(req);
     if(!read&&(!req.headers['x-jplay']||(origin&&new URL(origin).host!==req.headers.host)))fail(403);
+    if(req.method==='POST'&&route==='/apple-check/report'){
+      if(!origin||native||req.headers.authorization||req.headers['x-jplay']!=='apple-check')fail(403);
+      throttle('check:'+address,120);
+      const input=await body(req,512);
+      if(input.stage!=='started'&&!req.headers['x-jplay-page'])fail(409);
+      if(state.device(secret)!==device)fail(401);
+      // A direct visit can arrive before the guest has opened jPlay. Establish
+      // a guest only on Run, never on a cross-site navigation or media probe.
+      let session=secret;
+      if(!device){
+        if(input.stage!=='started')fail(401);
+        throttle('new:'+address,30);
+        session=state.pair(null,'guest',req.headers['user-agent']).secret;
+        cookie(res,session,secure);
+      }
+      const scope=user?accountScope(user.id):!device||device==='guest'?guestScope(hash(session)):'Shared';
+      if(!userLog.appleCheck(scope,input))fail();
+      return json(res,{session:pageSession(session,device||'guest',mode||'guest')});
+    }
     if(req.method==='GET'&&route==='/hub/youtube/return'){
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
       // cookie binds Google's return to the browser that initiated consent.

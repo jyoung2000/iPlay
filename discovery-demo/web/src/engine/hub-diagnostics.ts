@@ -42,7 +42,7 @@ export function relayDiagnostics(linkedLibrary: string) {
       await fetch('/hub/diagnostics', {
         method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
         headers: { 'Content-Type':'application/json', 'X-jPlay':mode },
-        body: JSON.stringify({events:pending.splice(0)}), keepalive:true,
+        body: JSON.stringify({events:pending.splice(0)}), keepalive:document.hidden,
         signal: controller.signal,
       });
     } catch { /* Best effort. The full local log remains available. */ }

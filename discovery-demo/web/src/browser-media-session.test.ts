@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete win.AirwaveNative;
   delete (navigator as unknown as Record<string, unknown>).mediaSession;
   resetBrowserMediaForTests();
@@ -94,6 +95,56 @@ describe('browser media session (Windows and other browsers)', () => {
     applyBrowserMediaState({ hasTrack: false, playing: false });
     expect(session.metadata).toBeNull();
     expect(session.playbackState).toBe('none');
+  });
+
+  it('discards the previous song clock even when both Safari playlist rows have identical labels', () => {
+    const seek = vi.fn(), prev = vi.fn();
+    setBrowserMediaHandlers({ seek, prev });
+    applyBrowserMediaState({ ...song, trackKey: 'one', positionMs: 170_000 });
+    applyBrowserMediaState({ hasTrack: true, trackKey: 'two', title: song.title, durationMs: 120_000 });
+    expect(session.setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 0, playbackRate: 1 });
+    actions.previoustrack?.();
+    expect(prev).toHaveBeenCalledOnce();
+    expect(seek).not.toHaveBeenCalled();
+    applyBrowserMediaState({ trackKey: 'two', positionMs: 24_000 });
+    applyBrowserMediaState({ trackKey: 'two', artist: 'New credit' });
+    expect(session.setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 24, playbackRate: 1 });
+  });
+
+  it('clears a published lock-screen clock on stop or an unknown duration without publishing Infinity', () => {
+    applyBrowserMediaState(song);
+    applyBrowserMediaState({ durationMs: Infinity });
+    expect(session.setPositionState).toHaveBeenLastCalledWith();
+    applyBrowserMediaState(song);
+    applyBrowserMediaState({ hasTrack: false });
+    expect(session.setPositionState).toHaveBeenLastCalledWith();
+    applyBrowserMediaState({ hasTrack: true, title: 'Paused on restore', durationMs: 90_000 });
+    expect(session.playbackState).toBe('paused');
+    expect(session.setPositionState).toHaveBeenLastCalledWith({ duration: 90, position: 0, playbackRate: 1 });
+  });
+
+  it.each(['iPhone', 'Macintosh'])('refreshes the suspended Safari section before each OS action on %s', userAgent => {
+    const audioSession = { type: 'auto' };
+    vi.stubGlobal('navigator', { userAgent, maxTouchPoints: 5, audioSession, mediaSession: session });
+    win.AirwaveNative = { docker: true, hubMode: 'guest' };
+    const play = vi.fn(), pause = vi.fn(), next = vi.fn(), prev = vi.fn(), seek = vi.fn();
+    const old = vi.fn();
+    const beforeAction = vi.fn(() => {
+      applyBrowserMediaState({ hasTrack: true, trackKey: 'current', durationMs: 12_000, positionMs: 500 });
+      setBrowserMediaHandlers({ play, pause, seek, next, prev, getPositionMs: () => 500 });
+    });
+    applyBrowserMediaState({ ...song, trackKey: 'stale' });
+    setBrowserMediaHandlers({ play: old, pause: old, seek: old, next: old, prev: old, beforeAction });
+    actions.play?.();
+    actions.pause?.();
+    actions.nexttrack?.();
+    actions.previoustrack?.();
+    actions.seekto?.({ seekTime: 180 });
+    expect(old).not.toHaveBeenCalled();
+    expect(beforeAction).toHaveBeenCalledTimes(5);
+    for (const callback of [play, pause, next, prev]) expect(callback).toHaveBeenCalledOnce();
+    expect(seek).toHaveBeenCalledWith(12_000);
+    expect(audioSession.type).toBe('playback');
   });
 
   it('routes play, pause, seek, next and previous to the playback callbacks', () => {

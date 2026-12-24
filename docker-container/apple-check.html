@@ -47,7 +47,8 @@
     <h2>What counts as a pass?</h2>
     <p>The playback clock must advance at least 20 seconds and cross both 12 and 24 seconds in one hidden interval, without a pause, seek or error.</p>
     <p>Safari may suspend page updates. In that case we compare the clock before and after hiding the page. Switching tabs can also hide it. This cannot confirm an actual screen lock, audible sound or playback of your own songs.</p>
-    <p>The measurements stay on this page. Copy counts includes only counters, times and error codes.</p>
+    <p>When you tap Run, jPlay sends test stages, timings, transition counts and media error codes to the server’s Admin logs for up to 24 hours. These appear under your account or guest session. No audio is recorded.</p>
+    <p id="report" role="status"></p>
     <a href="/apple-check/queue.m3u8">Open the silent playlist directly</a>
   </main>
 </body>

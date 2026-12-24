@@ -19,6 +19,8 @@ type MetadataCtor = new (init: { title: string; artist: string; album: string; a
 
 export interface BrowserMediaState {
   hasTrack?: boolean;
+  /** Local identity only. Multiple items can share a title and artist. */
+  trackKey?: string;
   playing?: boolean;
   title?: string;
   artist?: string;
@@ -29,6 +31,8 @@ export interface BrowserMediaState {
 }
 
 export interface BrowserMediaHandlers {
+  /** Adopt any native queue section reached while the page was suspended. */
+  beforeAction?: () => void;
   play?: () => void;
   pause?: () => void;
   seek?: (ms: number) => void;
@@ -45,6 +49,7 @@ let state: BrowserMediaState = {};
 let handlers: BrowserMediaHandlers = {};
 let installed: SessionLike | undefined;
 let metadataKey = '';
+let positioned: SessionLike | undefined;
 
 const session = (): SessionLike | undefined =>
   typeof navigator === 'undefined' ? undefined : (navigator as unknown as { mediaSession?: SessionLike }).mediaSession;
@@ -58,11 +63,24 @@ export const browserMediaAvailable = (): boolean => !androidBridge() && Boolean(
 
 /** Merge the latest track and playback facts (App and Player each send their own part) and publish them. */
 export function applyBrowserMediaState(partial: BrowserMediaState): void {
-  state = { ...state, ...partial };
+  // The queue may advance inside one native playlist before the next timeupdate.
+  // Keep a clock only when it belongs to the current item.
+  if (partial.trackKey !== undefined && partial.trackKey !== state.trackKey) {
+    state = { playing: state.playing };
+  }
+  state = partial.hasTrack === false ? {} : { ...state, ...partial };
   const s = browserMediaAvailable() ? session() : undefined;
   if (!s) return;
   try { s.playbackState = !state.hasTrack ? 'none' : state.playing ? 'playing' : 'paused'; }
   catch { /* Some platforms expose a read-only state. */ }
+  const duration = (state.durationMs ?? -1) / 1000;
+  const timed = state.hasTrack && Number.isFinite(duration) && duration > 0;
+  if (!timed && positioned === s) {
+    // Leaving the old position in Media Session lets the OS extrapolate a
+    // stale progress bar through a stop or unbounded live media duration.
+    try { s.setPositionState?.(); } catch { /* unsupported reset */ }
+    positioned = undefined;
+  }
   if (!state.hasTrack) {
     metadataKey = '';
     try { s.metadata = null; } catch { /* no metadata support */ }
@@ -82,10 +100,11 @@ export function applyBrowserMediaState(partial: BrowserMediaState): void {
     }
   }
   try {
-    const duration = (state.durationMs ?? -1) / 1000;
-    if (duration > 0 && s.setPositionState) {
-      const position = Math.min(Math.max((state.positionMs ?? 0) / 1000, 0), duration);
+    if (timed && s.setPositionState) {
+      const seconds = (state.positionMs ?? 0) / 1000;
+      const position = Number.isFinite(seconds) ? Math.min(Math.max(seconds, 0), duration) : 0;
       s.setPositionState({ duration, position, playbackRate: 1 });
+      positioned = s;
     }
   } catch {
     /* a platform that rejects one field keeps the rest */
@@ -99,24 +118,32 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
   if (!s || s === installed) return;
   installed = s;
   const on: Record<Action, (details?: { seekTime?: number }) => void> = {
-    play: () => mediaAction(() => handlers.play?.()),
-    pause: () => mediaAction(() => handlers.pause?.()),
+    play: () => handlers.play?.(),
+    pause: () => handlers.pause?.(),
     // BROWSER-MEDIA-PREV-001: as the Android engine does (EnginePlayer RESTART_THRESHOLD_MS), more than 3 s into a
     // song the OS Previous key restarts it; earlier it goes back a song.
     previoustrack: () => {
       const ms = handlers.getPositionMs?.() ?? state.positionMs ?? 0;
       if (ms > RESTART_THRESHOLD_MS && handlers.seek) handlers.seek(0);
-      else mediaAction(() => handlers.prev?.());
+      else handlers.prev?.();
     },
-    nexttrack: () => mediaAction(() => handlers.next?.()),
+    nexttrack: () => handlers.next?.(),
     seekto: (details) => {
       const t = details?.seekTime;
-      if (typeof t === 'number' && Number.isFinite(t)) handlers.seek?.(Math.max(0, t) * 1000);
+      if (typeof t !== 'number' || !Number.isFinite(t)) return;
+      const limit = state.durationMs ?? -1;
+      const ms = Math.max(0, t * 1000);
+      handlers.seek?.(limit > 0 && Number.isFinite(limit) ? Math.min(ms, limit) : ms);
     },
   };
   for (const action of ACTIONS) {
     try {
-      s.setActionHandler(action, on[action]);
+      s.setActionHandler(action, details => {
+        // Reconcile first, outside the action's flushSync. It may synchronously
+        // replace both the displayed song and the callbacks used below.
+        handlers.beforeAction?.();
+        mediaAction(() => on[action](details));
+      });
     } catch {
       /* this platform does not offer that control */
     }
@@ -129,4 +156,5 @@ export function resetBrowserMediaForTests(): void {
   handlers = {};
   installed = undefined;
   metadataKey = '';
+  positioned = undefined;
 }

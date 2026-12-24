@@ -47,6 +47,7 @@ import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { recordingLinks } from './engine/recording-links';
 import { contiguous, nativePlaylist, openQueue, queueTicket, section } from './engine/apple-queue';
+import { appleTouch } from './engine/apple-touch';
 import { lookupRecording } from './engine/recording-lookup';
 import { logEvent } from './engine/diagnostics';
 import { hubStream } from './engine/hub-sources';
@@ -356,6 +357,12 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   const continuous = useRef<ReturnType<typeof openQueue> | null>(null);
   const [deckRevision, reviseDeck] = useState(0);
   const retryFile = useRef<{ key: string; paused:boolean; direct:boolean } | null>(null);
+  // The user's retry must stay on the fallback file. Recreating the failed
+  // playlist on every tap can use up each new Safari play gesture.
+  const fallbackKey = useRef<string|null>(null);
+  const reportedClock = useRef(false);
+  useLayoutEffect(()=>{reportedClock.current=false;},[key]);
+  useLayoutEffect(()=>{fallbackKey.current=null;},[key]);
   const reconcile = useRef<() => boolean>(() => false);
   const seconds = (a: HTMLMediaElement) => Math.max(0, a.currentTime - (continuous.current?.offset ?? 0));
   const lengthOf = (a: HTMLMediaElement) => {
@@ -366,6 +373,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   resetQueue.current = direct => {
     const q=continuous.current, a=audio.current;
     if(!q || !a || !key)return;
+    if(direct)fallbackKey.current=key;
     retryFile.current={key,paused:q.paused || (!direct && a.paused && !a.error),direct};
     if(a.currentTime>0)resumeAtRef.current=seconds(a);
     q.close();
@@ -377,6 +385,9 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   useLayoutEffect(() => {
     if (!readyTap || !window.AirwaveNative?.docker) return;
     readyTap.current = track => {
+      // The native stream has already crossed this boundary. The same
+      // selection handler also runs when Safari wakes without a fresh tap.
+      if (continuous.current?.adopting===track.key) return;
       if (!directAudio()) { resumeEngine(); return; }
       const a = audio.current;
       if (!a || track.key === key || String(track.provider) === 'imported') return;
@@ -856,7 +867,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   // first Play, include any tracks that became ready while it was paused.
   // Never swap the source under a running or already continuous player.
   const resumeAsQueue = (a: HTMLAudioElement) => {
-    if (!key || continuous.current || !a.paused || safariRows(a).length < 2) return false;
+    if (!key || fallbackKey.current===key || continuous.current || !a.paused || safariRows(a).length < 2) return false;
     if (a.currentTime > 0) resumeAtRef.current = a.currentTime;
     rangePlayer.current?.cancel();
     reviseDeck(n=>n+1);
@@ -882,6 +893,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       const a=audio.current;
       setCur(seconds(a)); setDur(lengthOf(a)); setPaused(a.paused); setLoading(false);
       meter.current.seeked(seconds(a));
+      syncPlayback();
       if(!a.paused)logSound();
       return;
     }
@@ -967,7 +979,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       // moved past must not take over the element, hence the live check.
       let live = true;
       const tap=tapped?.key===key && tapped.src===src ? tapped : null;
-      const rows = !retry?.direct && !holdRestored() ? safariRows(a) : [];
+      const rows = !retry?.direct && fallbackKey.current!==key && !holdRestored() ? safariRows(a) : [];
       if(rows.length>1){
         const q=openQueue(rows,()=>{
           if(continuous.current!==q)return;
@@ -1027,6 +1039,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             resetQueue.current(true); return;
           }
           queue?.pause();
+          if (queue) resetQueue.current(true);
           // If a cold file arrived after Safari's activation expired, explain
           // the next action and let either the row or Play resume the deck.
           if (directAudio() && (error as Error)?.name === 'NotAllowedError') {
@@ -1694,7 +1707,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     playbackActive(playingNow, playing?.track.title);
     // MEDIA-NATIVE-001: keep the native session's play/pause + playhead in step with the deck.
     if (mediaNativeAvailable()) {
-      const el = active ?? deckA.current ?? deckB.current;
+      const el = active ?? audio.current;
       pushMediaState({
         playing: playingNow,
         positionMs: Math.round(((el ? seconds(el) : clock.read()) || 0) * 1000),
@@ -1703,8 +1716,9 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     }
     // BROWSER-MEDIA-001: the OS controls' play state and position, on Windows and other browsers.
     if (browserMediaAvailable()) {
-      const el = active ?? deckA.current ?? deckB.current;
+      const el = active ?? audio.current;
       applyBrowserMediaState({
+        trackKey: key ?? undefined,
         hasTrack: Boolean(playing),
         playing: playingNow,
         positionMs: Math.round(((el ? seconds(el) : clock.read()) || 0) * 1000),
@@ -1785,6 +1799,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     if (!browserMediaAvailable()) return;
     const isPlayingNow = () => native ? !paused : mode === 'full' ? yt.current?.getPlayerState() === 1 : Boolean(audio.current && !audio.current.paused);
     setBrowserMediaHandlers({
+      beforeAction: () => { reconcile.current(); },
       play: () => { if (!isPlayingNow()) toggle(); },
       pause: () => { if (isPlayingNow()) toggle(); },
       seek: (ms) => seek(Math.max(0, ms) / 1000),
@@ -1920,7 +1935,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           ref={id === 'a' ? deckA : deckB}
           playsInline
           preload="none"
-          crossOrigin="anonymous"
+          crossOrigin={directAudio() && appleTouch() ? undefined : 'anonymous'}
           data-deck={id}
           onPlay={e => { if (id === deck) {
             playbackSession();
@@ -1961,6 +1976,10 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             if (id !== deck) return;
             if(reconcile.current())return;
             const position=seconds(a),length=lengthOf(a);
+            if (!reportedClock.current && directAudio() && !a.paused && !a.seeking && position>=0.25) {
+              reportedClock.current=true;
+              logEvent('playback','progress',Math.round(position*1000),continuous.current?2:1,Number(document.hidden));
+            }
             measureListen(position, !a.paused && !a.seeking);
             setCur(position);
             // BROWSER-MEDIA-POS-001: the OS sessions need the playhead as it moves, not only on play/pause/ended
@@ -1971,14 +1990,19 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
               if(!a.paused)publishProgress(a);
               const positionMs = Math.round((position || 0) * 1000);
               const durationMs = length > 0 ? Math.round(length * 1000) : (dur > 0 ? Math.round(dur * 1000) : -1);
-              if (browserMediaAvailable()) applyBrowserMediaState({ hasTrack: Boolean(playing), playing: !a.paused, positionMs, durationMs });
+              if (browserMediaAvailable()) applyBrowserMediaState({ trackKey:key ?? undefined, hasTrack: Boolean(playing), playing: !a.paused, positionMs, durationMs });
               if (mediaNativeAvailable()) pushMediaState({ positionMs, durationMs, playing: !a.paused });
             }
             noteResume(position, length || 0);
             // The blend has to begin before this song ends, so it is driven from the playhead.
             void mixer.current?.tick(mix, playThrough() / 100);
           }}
-          onSeeked={(e) => { if(id===deck){meter.current.seeked(seconds(e.currentTarget));publishProgress(e.currentTarget,true)} }}
+          onSeeked={(e) => { if(id===deck){
+            if(reconcile.current())return;
+            meter.current.seeked(seconds(e.currentTarget));
+            publishProgress(e.currentTarget,true);
+            syncPlayback();
+          } }}
           onEnded={() => {
             if (id !== deck) return;
             reconcile.current();

@@ -3,7 +3,11 @@ import { DiscoveryExpiryMap, ReadySourceMap } from './ready-source';
 
 function storage() {
   const saved = new Map<string, string>();
-  return { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); } };
+  return {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value); },
+    removeItem: (key: string) => { saved.delete(key); },
+  };
 }
 
 it('restores a verified source link on a cold launch instead of repeating a network search', () => {
@@ -13,6 +17,53 @@ it('restores a verified source link on a cold launch instead of repeating a netw
   one.remember('deezer:123', link);
   expect(new ReadySourceMap(s).get('deezer:123')).toBe(link);
   expect(new ReadySourceMap(s).get('deezer:other')).toBeNull();
+});
+
+it('keeps the current page’s confirmed links in memory if Safari revokes storage access', () => {
+  const s = storage();
+  const sources = new ReadySourceMap(s);
+  const url = 'https://soundcloud.com/test/held';
+  sources.remember('first',url);
+  vi.spyOn(s,'getItem').mockImplementation(() => { throw new Error('Denied'); });
+  const write = vi.spyOn(s,'setItem');
+  sources.remember('second',url);
+  expect(sources.get('first')).toBe(url);
+  expect(sources.get('second')).toBe(url);
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('a Docker guest starts fresh after a reload without losing resume, taste or positive hints', () => {
+  const s = storage();
+  const url = 'https://soundcloud.com/test/held';
+  new ReadySourceMap(s).remember('held',url);
+  new DiscoveryExpiryMap(s).remember('held',true);
+  s.setItem('airwave.resume','position');
+  s.setItem('taste','preferences');
+  vi.stubGlobal('window',{localStorage:s});
+  try {
+    const page = DiscoveryExpiryMap.forQueue(true);
+    expect(page.keys()).toEqual([]);
+    page.remember('another',true);
+    expect(page.keys()).toEqual(['another']);
+    expect(DiscoveryExpiryMap.forQueue(true).keys()).toEqual([]);
+    expect(new DiscoveryExpiryMap(s).keys()).toEqual([]);
+    expect(new ReadySourceMap(s).get('held')).toBe(url);
+    expect(s.getItem('airwave.resume')).toBe('position');
+    expect(s.getItem('taste')).toBe('preferences');
+    DiscoveryExpiryMap.forQueue(false).remember('desktop',true);
+    expect(DiscoveryExpiryMap.forQueue(false).keys()).toEqual(['desktop']);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('keeps negative results page-local if private storage is inaccessible or read-only', () => {
+  const s = storage();
+  new DiscoveryExpiryMap(s).remember('stale',true);
+  vi.stubGlobal('window',{localStorage:{...s,removeItem:()=>{throw new Error('Denied');}}});
+  try {
+    expect(DiscoveryExpiryMap.forQueue(true).keys()).toEqual([]);
+    vi.stubGlobal('window',{get localStorage(){throw new Error('Disabled');}});
+    expect(DiscoveryExpiryMap.forQueue(true).keys()).toEqual([]);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it('keeps a missing discovery song out across relaunch, but not forever or after a manual retry', () => {

@@ -191,6 +191,42 @@ it('filters user logs and exports all matching pages with short IDs and no priva
   });
 });
 
+it('switches from one account to Apple checks across guests and users, copies and exports matching results, then clears',async()=>{
+  const scope='Account 123abc';
+  const entries=[
+    {id:2,at:1730000001000,scope:'Guest 524abc',source:'web',event:'apple-check passed 25200 25100 2 0'},
+    {id:1,at:1730000000000,scope,source:'web',event:'apple-check stalled 21000 0 0 0'},
+  ];
+  userLog=()=>({admin:true,events:entries,scopes:[{scope,name:'Listener'}],more:false});
+  const createURL=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:logs');
+  vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  const writeText=vi.fn().mockResolvedValue(undefined);
+  const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+  try {
+    await openAdmin();
+    await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
+    fireEvent.click(screen.getByRole('button',{name:'Apple checks'}));
+    await advance(350);
+    const filters={action:'user-log',scope:'',minutes:1440,search:'apple-check',before:undefined};
+    expect(hubRequest).toHaveBeenCalledWith('admin',filters);
+    expect(screen.getByText(/playback advance \(ms\)/)).toBeTruthy();
+    expect(screen.getByText(entries[1]!.event).getAttribute('data-issue')).toBe('true');
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}))});
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Guest 524abc  web  apple-check passed'));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Export JSON'}))});
+    expect(hubRequest.mock.calls.filter(([,p])=>p.history&&p.search==='apple-check'&&p.scope==='')).toHaveLength(2);
+    expect(JSON.parse(await (createURL.mock.calls[0]![0] as Blob).text()).events).toHaveLength(2);
+    hubRequest.mockClear();
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Clear Apple checks filter'}))});
+    expect(hubRequest).toHaveBeenCalledWith('admin',{...filters,search:''});
+    expect(screen.queryByText(/playback advance \(ms\)/)).toBeNull();
+  } finally {
+    if(prior) Object.defineProperty(navigator,'clipboard',prior);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});
+
 it('starts a gesture-bound clipboard write before fetching every filtered page and copies only log fields',async()=>{
   const scope='Account 123abc';
   let finish!:()=>void;

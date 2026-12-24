@@ -27,7 +27,19 @@ function fixture(t,encoder){
     assert.ok(options.timeout<=75000);
     let done,fail;
     const promise=new Promise((resolve,reject)=>{done=resolve;fail=reject});
-    const job={input,finish(){
+    const job={input,publish(lengths,complete=false){
+      assert.equal(arg('-hls_flags'),'temp_file');
+      const out=['#EXTM3U'];
+      for(const [i,length] of lengths.entries()){
+        const name=arg('-hls_segment_filename').replace('%d',String(i));
+        if(!fs.existsSync(name))fs.writeFileSync(name,'test segment '+i);
+        out.push('#EXTINF:'+length+',',path.basename(name));
+      }
+      if(complete)out.push('#EXT-X-ENDLIST');
+      fs.writeFileSync(index+'.tmp',out.join('\n')+'\n');
+      fs.renameSync(index+'.tmp',index);
+      if(complete)done();
+    },finish(){
       const pattern=arg('-hls_segment_filename');
       const out=['#EXTM3U'];
       for(const [i,length] of [4.01,1.03].entries()){
@@ -56,6 +68,82 @@ function fixture(t,encoder){
   }
   return {register,get,jobs,files,work,service,advance:ms=>{now+=ms}};
 }
+
+test('an atomic first-track prefix starts playback before conversion, without ending the track or advancing the timeline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {get,register,jobs,files,work}=fixture(t);
+  await register(['one','two']);
+  const first=get();
+  let complete=false;
+  const timeline=get('timeline.json').then(r=>{complete=true;return JSON.parse(r.text)});
+  const lengths=[4,4,4,4,4,4];
+  jobs[0].publish(lengths.slice(0,5));
+  t.mock.timers.tick(150);
+  await assert.rejects(get('0-0.ts'),{code:404});
+  jobs[0].publish(lengths);
+  const dir=path.join(work,fs.readdirSync(work)[0]);
+  fs.writeFileSync(path.join(dir,'0-6.ts.tmp'),'incomplete');
+  t.mock.timers.tick(150);
+  const initial=await first;
+  assert.match(initial.text,/0-5\.ts/);
+  assert.doesNotMatch(initial.text,/0-6|ENDLIST/);
+  assert.equal(complete,false);
+  await assert.rejects(get('0-0.ts',{who:'another'}),{code:404});
+  await assert.rejects(get('0-6.ts'),{code:404});
+  const original=files.get('one');
+  files.delete('one');
+  await assert.rejects(get('0-0.ts'),{code:404});
+  files.set('one',original);
+  assert.equal((await get('0-0.ts',{range:'bytes=1-3'})).text,'est');
+  assert.equal(jobs.length,1);
+  assert.equal(complete,false);
+  jobs[0].publish([...lengths,1.5],true);
+  await tick();
+  assert.deepEqual(await timeline,{durations:[25.5]});
+  assert.equal(jobs.length,2);
+  assert.equal(jobs[1].input,files.get('two'));
+  const middle=(await get()).text;
+  assert.ok(middle.startsWith(initial.text+'#EXTINF:1.5,\n0-6.ts\n'));
+  assert.doesNotMatch(middle,/ENDLIST/);
+  jobs[1].finish();await tick();
+  const final=(await get()).text;
+  assert.ok(final.startsWith(middle+'#EXT-X-DISCONTINUITY'));
+  assert.match(final,/#EXT-X-ENDLIST\n$/);
+  assert.equal((await get('1-0.ts')).code,200);
+});
+
+test('failed or inconsistent first encodes invalidate their provisional segments, without starting lookahead',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {get,register,jobs}=fixture(t);
+  for(const [i,key] of [id,'b'.repeat(32)].entries()){
+    await register(['one','two'],owner,key);
+    jobs[i].publish([4,4,4,4,4,4]);
+    t.mock.timers.tick(150);
+    assert.equal((await get('0-0.ts',{key})).code,200);
+    if(i)jobs[i].publish([3,4,4,4,4,4,1],true);
+    else jobs[i].fail(Error('stopped'));
+    await tick();
+    await assert.rejects(get('queue.m3u8',{key}),{code:422});
+    await assert.rejects(get('timeline.json',{key}),{code:422});
+    await assert.rejects(get('0-0.ts',{key}),{code:404});
+    assert.equal(jobs.length,i+1);
+  }
+});
+
+test('shutting down an initial encode releases readers and cancels polling and work',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {get,register,jobs,service,work}=fixture(t);
+  await register();
+  const manifest=assert.rejects(get(),{code:404});
+  jobs[0].publish([4,4,4,4,4,4]);
+  service.shutdown();
+  await manifest;
+  await tick();
+  t.mock.timers.tick(20000);
+  assert.ok(jobs[0].killed);
+  assert.equal(fs.readdirSync(work).length,0);
+  assert.equal(jobs.length,1);
+});
 
 test('a manifest requested on tap waits for the grant, appends one song per new segment group, and reports actual durations',async t=>{
   const {get,register,jobs,files}=fixture(t);

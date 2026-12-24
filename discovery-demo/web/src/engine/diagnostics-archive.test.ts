@@ -1,6 +1,22 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto';
 import {expect,it,vi} from 'vitest';
+it('keeps guest errors out of persistent storage even if the browser shares IndexedDB between private tabs',async()=>{
+  vi.stubGlobal('AirwaveNative',{docker:true,hubMode:'guest'});
+  const open=vi.spyOn(indexedDB,'open');
+  try{
+    vi.resetModules();
+    const guest=await import('./diagnostics');
+    await guest.restoreDiagnostics();
+    guest.logEvent('playback','blocked');
+    expect(guest.report().events.at(-1)).toMatch(/playback blocked$/);
+    vi.resetModules();
+    const reopened=await import('./diagnostics');
+    await reopened.restoreDiagnostics();
+    expect(reopened.report().events).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+  }finally{open.mockRestore();vi.unstubAllGlobals()}
+});
 it('retains the past 24 hours across reopens and honors clear while opening',async()=>{
   const fresh=async()=>{vi.resetModules();return import('./diagnostics')};
   const clock=vi.spyOn(Date,'now');

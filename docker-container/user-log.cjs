@@ -69,6 +69,16 @@ function createUserLog(db,accountScope,clock=Date.now){
     if(batch.some(row=>!row))return false;
     return save(scope,source,batch);
   }
+  // Only the fixed counters from the silent check, stamped by this server.
+  // Browser time, account labels and arbitrary messages never enter the log.
+  function appleCheck(scope,{stage,hiddenMs,advancedMs,transitions,mediaError}){
+    const counters=[hiddenMs,advancedMs,transitions,mediaError];
+    const limits=[86400000,37000,2,4];
+    if(!['started','playing','hidden','passed','failed','stopped','interrupted','inconclusive','blocked','stalled'].includes(stage)
+        ||counters.some((n,i)=>!Number.isSafeInteger(n)||n<0||n>limits[i]))return false;
+    if(stage==='passed'&&(hiddenMs<20000||advancedMs<20000||advancedMs>hiddenMs+1000||transitions!==2||mediaError))return false;
+    return save(scope,'web',[{at:clock(),event:['apple-check',stage,...counters].join(' ')}]);
+  }
   // The server skips HEAD probes. Count a native playlist and each song's
   // first segment once, even if Safari repeats GETs with different ranges.
   // Keep only bounded, in-memory fingerprints. No path or ID enters SQLite.
@@ -135,7 +145,7 @@ function createUserLog(db,accountScope,clock=Date.now){
     }
     return result;
   }
-  return {prune,receive,observe,preload,latest};
+  return {prune,receive,appleCheck,observe,preload,latest};
 }
 
 module.exports={createUserLog};

@@ -174,10 +174,12 @@ it('advances across a suspended iPad page on one native source, preserving the r
   const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:3});
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
   const adopted=vi.fn();
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
   function Queue(){
     const [index,select]=useState(0);
     const upNext=list.slice(index+1).map(({track})=>({key:track.key,title:track.title,artist:'test',track}));
-    return createElement(Player,{...props,playing:list[index]!,upNext,onPickUpNext:(k:string)=>{
+    return createElement(Player,{...props,readyTap,playing:list[index]!,upNext,onPickUpNext:(k:string)=>{
+      readyTap.current?.(list.find(x=>x.track.key===k)!.track);
       adopted(k); select(list.findIndex(x=>x.track.key===k));
     }});
   }
@@ -319,6 +321,43 @@ it.each(['pause','progress','replace'])('never reopens an obsolete or advancing 
   expect(a.src).toBe(src);
   expect(play).not.toHaveBeenCalled();
   expect(a.paused).toBe(action==='pause');
+});
+
+it.each(['transport','row'])('keeps a guest on the direct file when Safari requires a second %s tap after a playlist failure',async action=>{
+  const {list,upNext,register}=ipadQueue();
+  register.mockRejectedValue(Error('busy'));
+  const proto=HTMLMediaElement.prototype;
+  const play=vi.spyOn(proto,'play').mockResolvedValueOnce()
+    .mockRejectedValueOnce(new DOMException('Tap required','NotAllowedError'));
+  const view=render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.paused).toBe(true);
+  expect(a.src).toContain('/local-audio?');
+  if(action==='row')view.rerender(createElement(Player,{...props,playing:{...list[0]!},upNext}));
+  else act(()=>document.querySelector<HTMLButtonElement>('.tbtn--main')!.click());
+  await settle();
+  expect(register).toHaveBeenCalledOnce();
+  expect(a.src).toContain('/local-audio?');
+  expect(a.paused).toBe(false);
+  expect(play).toHaveBeenCalledTimes(3);
+});
+
+it('uses a fresh direct file on the next tap after the native queue needs a new gesture',async()=>{
+  const list=appleGuest();
+  const register=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:2});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13]})})));
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockRejectedValueOnce(new DOMException('Blocked','NotAllowedError'));
+  const track=list[1]!.track;
+  render(createElement(Player,{...props,playing:list[0]!,upNext:[{key:track.key,track,title:'next',artist:'test'}]}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.paused).toBe(true);
+  act(()=>document.querySelector<HTMLButtonElement>('.tbtn--main')!.click());
+  await settle();
+  expect(register).toHaveBeenCalledOnce();
+  expect(a.src).toContain('/local-audio?');
+  expect(a.paused).toBe(false);
 });
 
 it('falls back to the held range file on refused iOS playlist registration',async()=>{
