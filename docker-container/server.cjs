@@ -318,6 +318,10 @@ const page=fs.readFileSync(path.join(web,'index.html'),'utf8');
 const build=createHash('sha256').update(page).update(fs.readFileSync(path.join(__dirname,'hub.js')))
   .update(fs.readFileSync(path.join(__dirname,'page-guard.js'))).update(fs.readFileSync(__filename))
   .digest('hex').slice(0,16);
+// A document can tell if its HttpOnly session changed without learning the cookie.
+function pageSession(secret,device,mode){
+  return device?createHash('sha256').update('page-session:'+device+':'+mode+':'+secret).digest('hex').slice(0,32):null;
+}
 function freshPage(res){
   res.setHeader('Cache-Control','private, no-store, no-cache, max-age=0, must-revalidate');
   res.setHeader('CDN-Cache-Control','no-store');
@@ -338,6 +342,10 @@ setInterval(()=>buckets.clear(),60000).unref();
 let attempts=0,interval=0;
 const server=http.createServer(async(req,res)=>{
   securityHeaders(res);
+  // User-specific GETs include covers, session state, audio ranges and manifests.
+  // Never let a shared proxy cache a response for the next browser.
+  res.setHeader('CDN-Cache-Control','no-store');
+  res.setHeader('Cloudflare-CDN-Cache-Control','no-store');
   try{
     if(!allowedHost(req.headers.host,process.env.JPLAY_ALLOWED_HOSTS))fail(421);
     if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>12288)fail(400);
@@ -350,7 +358,6 @@ const server=http.createServer(async(req,res)=>{
       return json(res,receipt);
     }
     if(read&&['/','/index.html','/page-revision','/page-guard.js','/hub.js'].includes(route))freshPage(res);
-    if(read&&route==='/page-revision')return json(res,{build});
     if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
     if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route))
       return send(req,res,path.join(__dirname,route==='/apple-check'?'apple-check.html':route.slice(1)));
@@ -360,15 +367,21 @@ const server=http.createServer(async(req,res)=>{
       if(file==='queue.m3u8')await appleSessions.register('test',id,['1','2','3'],silent);
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.143',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.144',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
     const privateDevice=['account','viewer','phone'].includes(device);
     const user=privateDevice?accounts.profile(secret):null;
+    const mode=user?'account-'+user.id:device;
+    if(read&&route==='/page-revision')
+      return json(res,{build,session:privateDevice&&!user?null:pageSession(secret,device,mode)});
     if(privateDevice&&!user)fail(401);
     if(user)usage.track(req,res,user.id);
-    const mode=user?'account-'+user.id:device;
+    if(!read&&req.headers['x-jplay-page']&&req.headers['x-jplay-page']!==pageSession(secret,device,mode)){
+      res.setHeader('X-jPlay-Refresh','session');
+      fail(409);
+    }
     const personal=device==='guest'||privateDevice;
     let selectedWorker;
     const libraryWorker=()=>selectedWorker??=(personal?personalWorker(secret,user).dl:dl);
@@ -394,16 +407,19 @@ const server=http.createServer(async(req,res)=>{
     }
     if(read&&(route==='/'||route==='/index.html')){
       res.setHeader('Content-Type','text/html; charset=utf-8');
+      let pageSecret=secret;
       if(!device){
         throttle('new:'+address,30);
-        cookie(res,state.pair(null,'guest',req.headers['user-agent']).secret,secure);
+        pageSecret=state.pair(null,'guest',req.headers['user-agent']).secret;
+        cookie(res,pageSecret,secure);
       }
       const {parallel,songs}=background.plan();
       const retry=url.searchParams.get('jp_recover');
       const bypass=/^\d{12,16}$/.test(retry||'');
       const revision=build+(bypass?'-'+retry:'');
-      const bridge='<script src="/page-guard.js?v='+revision+'" data-build="'+build+'"></script>'+
-        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'"></script>';
+      const stamp=pageSession(pageSecret,device||'guest',mode||'guest');
+      const bridge='<script src="/page-guard.js?v='+revision+'" data-build="'+build+'" data-session="'+stamp+'"></script>'+
+        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'" data-session="'+stamp+'"></script>';
       // Retry with a new module base so even relative imports miss a damaged cache.
       const html=bypass?page.replaceAll('"/assets/','"/fresh-'+retry+'/assets/'):page;
       return res.end(html.replace('<head>','<head>'+bridge));
@@ -441,7 +457,10 @@ const server=http.createServer(async(req,res)=>{
     }
     if(!device)fail(401);
     if(native&&(browser||!req.headers.authorization))fail(403);
-    if(!native&&!read&&mode!==req.headers['x-jplay']&&!(device==='viewer'&&req.headers['x-jplay']==='web'))fail(409);
+    if(!native&&!read&&mode!==req.headers['x-jplay']&&!(device==='viewer'&&req.headers['x-jplay']==='web')){
+      res.setHeader('X-jPlay-Refresh','session');
+      fail(409);
+    }
     const scope=user?accountScope(user.id):device==='guest'?guestScope(hash(secret)):'Shared';
     if(req.method!=='HEAD')userLog.observe(scope,route,res);
     const locate=u=>personal?libraryWorker().localFile(u):held(u);
@@ -475,13 +494,14 @@ const server=http.createServer(async(req,res)=>{
         if(res.destroyed)return;
         if(state.device(secret)!==device)fail(401);
         if(shared&&guestStart.lookup(hash(secret))(u)?.file!==file)fail(404);
-        await send(req,res,media);
-        if(native && req.method==='GET' && res.writableFinished && [200,206].includes(res.statusCode)){
+        // Log at response completion. Waiting for file-stream teardown can
+        // lose the last served range when the container immediately restarts.
+        if(native && req.method==='GET')res.once('finish',()=>{
           const bytes=Number(res.getHeader('Content-Length'));
-          if(bytes>0)preloadLog.event(res.statusCode===206?'android-range':'android-file',
+          if(bytes>0&&[200,206].includes(res.statusCode))preloadLog.event(res.statusCode===206?'android-range':'android-file',
             user?accountScope(user.id):'Shared',{url:u,bytes});
-        }
-        return;
+        });
+        return await send(req,res,media);
       }
       if(route==='/stream-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
@@ -506,8 +526,11 @@ const server=http.createServer(async(req,res)=>{
       const file=path.resolve(web,'.'+decodeURIComponent(route));
       if(!file.startsWith(web+path.sep))fail(404);
       // Only fingerprinted build assets are reusable across app updates.
-      if(path.dirname(file)===path.join(web,'assets') && /-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(file) && fs.existsSync(file))
+      if(path.dirname(file)===path.join(web,'assets') && /-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(file) && fs.existsSync(file)){
+        res.removeHeader('CDN-Cache-Control');
+        res.removeHeader('Cloudflare-CDN-Cache-Control');
         res.setHeader('Cache-Control','public, max-age=31536000, immutable');
+      }
       return await send(req,res,file);
     }
     if(route==='/hub/diagnostics'&&req.method==='POST'){
@@ -948,6 +971,7 @@ const server=http.createServer(async(req,res)=>{
     fail(404);
   }catch(e){
     if(res.headersSent)return res.destroy();
+    freshPage(res);
     const status=Number.isInteger(e.code)?e.code:400;
     if(status===429&&req.url==='/hub/request'){
       res.setHeader('Retry-After',Math.ceil((60000-Date.now()%60000)/1000));

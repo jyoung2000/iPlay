@@ -15,9 +15,18 @@ export async function openIdbBackend(name = 'airwave-discovery'): Promise<Backen
   const loadTables = async (tables: Table[]) => {
     const out: Partial<Record<Table, [string, unknown][]>> = {};
     await Promise.all(tables.map(async (t) => {
-      const [keys, vals] = await Promise.all([db.getAllKeys(t), db.getAll(t)]);
-      out[t] = keys.map((k, i) => [String(k), vals[i]]);
-      bootMark(`${t}(${keys.length})`);
+      try {
+        // Read both lists from one snapshot, even when another tab is updating.
+        const tx = db.transaction(t, 'readonly');
+        const [keys, vals] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll(), tx.done]);
+        out[t] = keys.map((k, i) => [String(k), vals[i]]);
+        bootMark(`${t}(${keys.length})`);
+      } catch (e) {
+        if (t !== 'cache' && t !== 'vectors') throw e;
+        // Corrupt disposable data should never prevent a saved library opening.
+        out[t] = [];
+        bootMark(`${t}(unavailable)`);
+      }
     }));
     return out;
   };

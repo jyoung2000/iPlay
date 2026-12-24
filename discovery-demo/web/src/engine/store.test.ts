@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
+import { cached } from './deezer';
 import { openIdbBackend } from './idb';
 import { DiskFull, MemoryBackend, Store } from './store';
 
@@ -40,6 +41,53 @@ describe('Store (port of test_store_net.py)', () => {
     expect(s.cacheGet('bad')).toBeNull();
     await s.flush();
     expect(be.data.cache.has('bad')).toBe(false);
+  });
+
+  it.each([false,true])('rejects damaged and incompatible derived data while keeping user records (defer=%s)', async deferCache=>{
+    const be = new MemoryBackend();
+    const original = await Store.open(be,{now:tick});
+    await original.put('playlists',[{name:'Keep'}]);
+    await original.put('settings',{volume:0.7});
+    await original.cachePut('good','search',[{title:'ok'}],100);
+    await original.vectorPut('keep','model','v1',[0,1],'test');
+    await original.flush();
+    const row=be.data.cache.get('good') as Record<string,unknown>;
+    be.data.cache.set('corrupt',null);
+    be.data.cache.set('legacy',{...row,format:undefined});
+    be.data.cache.set('expired-clock',{...row,expires:NaN});
+    be.data.cache.set('http-error',{...row,v:{error:'unavailable',status:503}});
+    be.data.vectors.set('bad',{dim:2,v:[NaN,null],source:'broken'});
+    const s=await Store.open(be,{now:tick,deferCache});
+    await s.whenLoaded;
+    await s.flush();
+    expect([...be.data.cache.keys()]).toEqual(['good']);
+    expect(s.vectorCount()).toBe(1);
+    expect(be.data.vectors.size).toBe(1);
+    expect(s.get('playlists')).toEqual([{name:'Keep'}]);
+    expect(s.get('settings')).toEqual({volume:0.7});
+    expect(s.cacheGet('good')?.value).toEqual([{title:'ok'}]);
+  });
+
+  it('a failed deferred cache read does not disable the library or discard edits', async()=>{
+    const be=new MemoryBackend();
+    const load=be.loadTables.bind(be);
+    vi.spyOn(be,'loadTables').mockImplementation(tables=>tables.includes('cache')?Promise.reject(Error('cache unavailable')):load(tables));
+    const s=await Store.open(be,{deferCache:true});
+    await s.whenLoaded;
+    expect(s.loadedAll).toBe(true);
+    await s.put('settings',{level:2});
+    await s.flush();
+    expect(be.data.kv.get('settings')).toEqual({level:2});
+  });
+
+  it('keeps expired pages and error responses out of catalog results',async()=>{
+    const s=await mk();
+    await s.cachePut('bad','search',{status:503,error:'busy'},300);
+    expect(s.cacheGet('bad')).toBeNull();
+    await s.cachePut('page','search',[1],-1);
+    await expect(cached(s,'page','search',60,async()=>{throw Error('unavailable');})).rejects.toThrow('unavailable');
+    expect(await cached(s,'page','search',60,async()=>[2])).toEqual([2]);
+    expect(s.cacheGet('page')?.value).toEqual([2]);
   });
 
   it('deduplicates feedback by event id and removes by key and kind', async () => {

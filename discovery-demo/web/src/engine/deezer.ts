@@ -7,7 +7,7 @@ import type { CancelToken, Http, Meter } from './net';
 import * as G from './genres';
 import { fold, matchRecordings } from './identity';
 import { makeTrack, release, previewExpiry, type Track } from './track';
-import type { Store } from './store';
+import { cachedView, type Store } from './store';
 
 export const DZ = 'https://api.deezer.com';
 
@@ -29,7 +29,7 @@ export interface Ctx {
 const H = 3600;
 const DAY = 86400;
 
-/** Cache hit, else compute and store; a stale entry answers when the fetch fails (Provider.cached). */
+/** Only durable metadata may be reused after a failed refresh. */
 export async function cached<T>(store: Store | undefined, key: string, kind: string, ttl: number, fn: () => Promise<T>): Promise<T> {
   const hit = store?.cacheGet(key);
   // A provider can return an empty page while recovering. Recheck short-lived
@@ -41,6 +41,7 @@ export async function cached<T>(store: Store | undefined, key: string, kind: str
     await store?.cachePut(key, kind, value, missed(value) ? Math.min(ttl, 60) : ttl);
     return value;
   } catch (e) {
+    if (cachedView(kind)) throw e;
     const stale = store?.cacheGet(key, true);
     if (stale && !missed(stale.value)) return stale.value as T;
     throw e;

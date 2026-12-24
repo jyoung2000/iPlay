@@ -563,31 +563,25 @@ export class Artists {
     const key = `artistview5:${dzId ?? ''}:${ytId ?? ''}:${fold(name)}`;
     const hit = store?.cacheGet(key);
     if (hit) return hit.value as ArtistView;
-    try {
-      const built = await this.build(id, name, dzId, ytId, c);
-      // OPEN-FLOW-001: a page a service was too slow for, or did not answer for, is kept only a couple
-      // of minutes, so the next visit asks that service again instead of repeating the gap for hours.
-      await store?.cachePut(key, 'artist', built.view, built.whole ? 6 * 3600 : PARTIAL_KEEP_S);
-      // OPEN-HEAL-001: what the page did not wait for is still on its way. When it lands the whole
-      // page takes the short-lived one's place, so the page can mend itself a few seconds later
-      // instead of saying "busy" until the listener leaves and comes back.
-      const healKey = `${key}:${c.refreshToken ?? ''}`;
-      if (built.carry && !this.healing.has(healKey)) {
-        const heal = this.build(id, name, dzId, ytId, c, built.carry)
-          .then(async (b) => {
-            if (b.view.sources['ytmusic']?.state === 'failed') return;
-            await store?.cachePut(key, 'artist', b.view, b.whole ? 6 * 3600 : PARTIAL_KEEP_S);
-          })
-          .catch(() => undefined)
-          .finally(() => { this.healing.delete(healKey); });
-        this.healing.set(healKey, heal);
-      }
-      return built.view;
-    } catch (e) {
-      const stale = store?.cacheGet(key, true);
-      if (stale) return stale.value as ArtistView;
-      throw e;
+    const built = await this.build(id, name, dzId, ytId, c);
+    // OPEN-FLOW-001: a page a service was too slow for, or did not answer for, is kept only a couple
+    // of minutes, so the next visit asks that service again instead of repeating the gap for hours.
+    await store?.cachePut(key, 'artist', built.view, built.whole ? 6 * 3600 : PARTIAL_KEEP_S);
+    // OPEN-HEAL-001: what the page did not wait for is still on its way. When it lands the whole
+    // page takes the short-lived one's place, so the page can mend itself a few seconds later
+    // instead of saying "busy" until the listener leaves and comes back.
+    const healKey = `${key}:${c.refreshToken ?? ''}`;
+    if (built.carry && !this.healing.has(healKey)) {
+      const heal = this.build(id, name, dzId, ytId, c, built.carry)
+        .then(async (b) => {
+          if (b.view.sources['ytmusic']?.state === 'failed') return;
+          await store?.cachePut(key, 'artist', b.view, b.whole ? 6 * 3600 : PARTIAL_KEEP_S);
+        })
+        .catch(() => undefined)
+        .finally(() => { this.healing.delete(healKey); });
+      this.healing.set(healKey, heal);
     }
+    return built.view;
   }
 
   /** OPEN-HEAL-001: pages being finished after they opened, by cache key. */

@@ -95,7 +95,13 @@ interface SeedRow {
   emphasis: number;
   added: number;
 }
+// Only generated views depend on the app's serialized page format. Library
+// records, listening events, settings, and downloaded audio are separate.
+const viewKinds = new Set(['search', 'related', 'recent', 'album', 'artist']);
+export const cachedView = (kind: string) => viewKinds.has(kind);
+const viewFormat = 1;
 interface CacheRow {
+  format?: number;
   kind: string;
   v: unknown;
   size: number;
@@ -109,6 +115,23 @@ interface VectorRow {
   source: string;
   created: number;
   accessed: number;
+}
+
+function validCache(value: unknown): value is CacheRow {
+  const r = value as Partial<CacheRow> | null;
+  if (!r || typeof r.kind !== 'string' || !r.kind || r.v === undefined ||
+      !Number.isSafeInteger(r.size) || r.size! < 0 || !Number.isFinite(r.created) ||
+      !Number.isFinite(r.expires) || !Number.isFinite(r.accessed)) return false;
+  if (!cachedView(r.kind)) return true;
+  if (r.format !== viewFormat) return false;
+  const data = r.v as { error?: unknown; status?: unknown } | null;
+  return !data?.error && !(typeof data?.status === 'number' && data.status >= 400);
+}
+function validVector(value: unknown): value is VectorRow {
+  const r = value as Partial<VectorRow> | null;
+  return !!r && Array.isArray(r.v) && r.v.length > 0 && r.v.length === r.dim &&
+    r.v.every(Number.isFinite) && Number.isFinite(r.created) && Number.isFinite(r.accessed) &&
+    typeof r.source === 'string';
 }
 
 const vkey = (rec: string, model: string, pre: string) => `${rec}\u0000${model}\u0000${pre}`;
@@ -171,16 +194,36 @@ export class Store {
     if (opts.deferCache && backend.loadTables) {
       s.fill(await backend.loadTables(['kv', 'seeds', 'feedback', 'impressions', 'transfer']));
       s.loadedAll = false;
-      s.whenLoaded = backend.loadTables(['cache', 'vectors']).then((heavy) => {
-        // A row written while the read ran is newer than anything the read carries; a cleared table stays cleared.
-        if (!s.clearedWhileLoading.has('cache')) for (const [k, v] of heavy.cache ?? []) if (!s.cache.has(k)) s.cache.set(k, v as CacheRow);
-        if (!s.clearedWhileLoading.has('vectors')) for (const [k, v] of heavy.vectors ?? []) if (!s.vectors.has(k)) s.vectors.set(k, v as VectorRow);
-        s.loadedAll = true;
-      });
+      // A failed read of disposable data must never reject every subsequent
+      // library request. Leave the disk intact for a later successful open.
+      s.whenLoaded = backend.loadTables(['cache', 'vectors'])
+        .then(heavy => s.restoreDerived(heavy), () => undefined)
+        .finally(() => { s.loadedAll = true; });
       return s;
     }
     s.fill(await backend.load());
     return s;
+  }
+
+  private restoreDerived(d: Partial<Record<Table, [string, unknown][]>>): void {
+    const restore = <T>(table: 'cache' | 'vectors', target: Map<string,T>, valid: (value: unknown) => value is T) => {
+      if (this.clearedWhileLoading.has(table)) return;
+      const rejected: string[] = [];
+      for (const [key,value] of d[table] ?? []) {
+        if (target.has(key)) continue; // a new write won the deferred read
+        if (valid(value)) target.set(key,value);
+        else rejected.push(key);
+      }
+      if (rejected.length) this.write(async () => {
+        // Cleanup is best effort. Never block the next playlist or settings write.
+        try {
+          if (this.be.delMany) await this.be.delMany(table,rejected);
+          else for (const key of rejected) await this.be.del(table,key);
+        } catch { /* invalid entries remain excluded from this session */ }
+      });
+    };
+    restore('cache', this.cache, validCache);
+    restore('vectors', this.vectors, validVector);
   }
 
   private fill(d: Partial<Record<Table, [string, unknown][]>>): void {
@@ -199,8 +242,7 @@ export class Store {
       s.imp.push(r);
       s.nextImp = Math.max(s.nextImp, r.id + 1);
     }
-    for (const [k, v] of d.cache ?? []) s.cache.set(k, v as CacheRow);
-    for (const [k, v] of d.vectors ?? []) s.vectors.set(k, v as VectorRow);
+    s.restoreDerived(d);
     for (const [k, v] of d.transfer ?? []) s.transfer.set(k, v as number);
   }
 
@@ -453,19 +495,21 @@ export class Store {
     // Older builds kept empty provider pages for up to a day. Do not serve
     // these as stale fallback after a provider has had time to recover.
     const missed = ['search','related','recent'].includes(row.kind) && Array.isArray(row.v) && !row.v.length;
-    if ((row.expires < now && !allowStale) || (missed && now - row.created >= 60)) {
+    if ((row.expires <= now && !allowStale) || (missed && now - row.created >= 60)) {
       this.cacheMisses++;
       return null;
     }
     row.accessed = now;
     this.cacheHits++;
-    return { value: structuredClone(row.v), created: row.created, stale: row.expires < now };
+    return { value: structuredClone(row.v), created: row.created, stale: row.expires <= now };
   }
   async cachePut(k: string, kind: string, value: unknown, ttl: number): Promise<void> {
+    if (value === undefined || !Number.isFinite(ttl)) return;
     const size = JSON.stringify(value).length;
     await this.guard(size);
     const now = this.now();
-    const row: CacheRow = { kind, v: structuredClone(value), size, created: now, expires: now + ttl, accessed: now };
+    const row: CacheRow = { kind, format: viewFormat, v: structuredClone(value), size, created: now, expires: now + ttl, accessed: now };
+    if (!validCache(row)) return;
     this.cache.set(k, row);
     this.write(() => this.be.put('cache', k, row));
     this.evict();
@@ -555,6 +599,7 @@ export class Store {
     const t = this.now();
     const row: VectorRow = { dim: v.length, v: Array.from(v), source, created: t, accessed: t };
     const k = vkey(rec, model, pre);
+    if (!validVector(row)) return;
     this.vectors.set(k, row);
     this.write(() => this.be.put('vectors', k, row));
     this.evict();

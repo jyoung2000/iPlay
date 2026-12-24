@@ -1,3 +1,10 @@
+# jPlay 0.20.144 for Android, Windows and Docker
+
+- Android, Android Auto and Windows now open the app files for the installed version. They bypass old page caches and retry failed startup files once.
+- Docker browsers check the app build and active session when returning to a tab. A broken page can retry using fresh asset URLs. Playback and open forms are protected during ordinary updates. Signing in or out invalidates the previous session in other tabs.
+- Damaged catalog entries and analysis vectors are ignored. A failed cache read no longer prevents a saved library from opening. Expired search and artist pages are no longer shown when a refresh fails.
+- No reset of playlists, taste settings, listening history or downloaded music is required.
+
 # jPlay 0.20.143 for Android, Windows and Docker
 
 - On iPhone and iPad, Docker can send up to 24 consecutive ready songs through one native Safari playlist. The player uses each song's encoded duration to track position. If the playlist cannot open, jPlay retries the individual local file.

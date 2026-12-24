@@ -102,3 +102,15 @@ test('a malformed rate limit response still backs off briefly and never blocks l
     assert.deepEqual(await recovered,answer);
   }
 });
+
+test('a late successful response is discarded after replacing the session',async()=>{
+  const {send,calls}=fixture();
+  const old=send();
+  const link=send({op:'hub',action:'ticket'},'downloads');
+  calls[1].finish({upgraded:true,mode:'account-example'});
+  await link;
+  calls[0].finish({status:200,body:'previous-user response'});
+  const result=await old;
+  assert.ok(result.error);
+  assert.equal(result.body,undefined);
+});

@@ -1,6 +1,8 @@
 'use strict';
 (() => {
   let mode=document.currentScript.dataset.mode;
+  let stamp=document.currentScript.dataset.session;
+  let changed=false;
   const account=mode.startsWith('account-');
   const linked=mode==='web'||account;
   if(linked){
@@ -39,7 +41,8 @@
   async function request(route,body,started){
     const plan=route==='guest-start'?[2400,3200]:
       route==='downloads'&&['local','local-batch','cache-config'].includes(body.op)?[6000,10000]:[60000];
-    const options={method:'POST',headers:{'Content-Type':'application/json','X-jPlay':started},
+    const options={method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-jPlay':started,
+      ...(stamp?{'X-jPlay-Page':stamp}:{})},
       body:JSON.stringify(body),priority:plan.length>1?'high':'auto'};
     for(let attempt=0;;attempt++){
       const ms=plan[attempt];
@@ -52,7 +55,12 @@
           return controller.signal;
         })();
         const result=await fetch('/hub/'+route,{...options,signal});
-        if(!switching&&started===mode&&((result.status===401&&!['pair','account'].includes(route))||(result.status===409&&route!=='apple-queue')))location.reload();
+        if(started!==mode)throw Error('Session changed');
+        if(!switching&&((result.status===401&&!['pair','account'].includes(route))||
+          (result.status===409&&result.headers.get('X-jPlay-Refresh')==='session'))){
+          if(window.jplayPageExpired)window.jplayPageExpired();
+          else location.reload();
+        }
         // Only the server's own per-session catalogue lane is exhausted.
         // Provider errors arrive inside a successful bridge envelope. Never
         // delay playback, downloads, sync or explicit YouTube metadata calls.
@@ -64,7 +72,19 @@
           return {status:429,error:data?.error||'Catalog is busy. Try again shortly.'};
         }
         const data=await result.json();
+        if(started!==mode)throw Error('Session changed');
         if([502,503,504].includes(result.status)&&attempt+1<plan.length)throw Error('Busy');
+        if(result.ok&&(['account','pair','unlink'].includes(route)||(route==='ticket'&&data.upgraded))){
+          // Registration may still be importing the guest queue. Don't refresh
+          // this tab during that handoff. Other tabs must recheck their cookies.
+          stamp=undefined;
+          changed=true;
+          try{
+            const channel=new BroadcastChannel('jplay-session');
+            channel.postMessage('recheck');
+            channel.close();
+          }catch{}
+        }
         if((route==='account'||(route==='ticket'&&data.upgraded))&&result.ok){
           catalogReads.clear();
           catalogUntil=0;
@@ -88,8 +108,8 @@
   }
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
-    docker:true,linked,account,
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.143',
+    docker:true,linked,account,get changingSession(){return switching||changed;},
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.144',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

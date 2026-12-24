@@ -29,7 +29,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
@@ -61,6 +60,7 @@ class MainActivity : Activity() {
   private lateinit var root: FrameLayout
   @Volatile private var web: WebView? = null
   private var pageReady = false
+  private val phonePage = AppPage("index.html")
   private var recovering = false
   private var recoveryPanel: View? = null
   private var bridge: Bridge? = null
@@ -124,6 +124,7 @@ class MainActivity : Activity() {
     if (!recovering || isFinishing || isDestroyed || web != null) return
     mainHandler.removeCallbacks(openWeb)
     restartBudget.reset()
+    phonePage.reset()
     ServiceApi.retryCatalog?.invoke()
     showRecovery(false)
     openWeb.run()
@@ -365,6 +366,9 @@ class MainActivity : Activity() {
     val view = WebView(this).apply {
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
+      // Always read packaged app files from the installed APK. Keep this
+      // origin's cookies, IndexedDB, preferences and native library intact.
+      settings.cacheMode = WebSettings.LOAD_NO_CACHE
       settings.mediaPlaybackRequiresUserGesture = false
       settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
       settings.allowFileAccess = false
@@ -417,10 +421,23 @@ class MainActivity : Activity() {
           }
         }
       }
-      webViewClient = object : WebViewClient() {
+      webViewClient = object : AppPageClient(phonePage) {
+        override fun startupFailed(view: WebView) {
+          mainHandler.post {
+            if (web !== view || pageReady || isFinishing || isDestroyed) return@post
+            Log.w("AirwaveWeb", "Packaged player file failed to load")
+            reopenPage(view, if (phonePage.retryOnce()) 250L else null)
+          }
+        }
+
         override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
           if (web !== v) return true
           Log.w("AirwaveWeb", "Renderer lost, crashed=${detail.didCrash()}")
+          reopenPage(v, restartBudget.nextDelay(detail.didCrash()))
+          return true
+        }
+
+        private fun reopenPage(v: WebView, delay: Long?) {
           web = null
           pageReady = false
           webAudioPlaying = false
@@ -437,12 +454,10 @@ class MainActivity : Activity() {
           v.destroy()
           recovering = true
           mainHandler.removeCallbacks(openWeb)
-          val delay = restartBudget.nextDelay(detail.didCrash())
           showRecovery(delay == null)
           // Rebuilding the hidden React tree while Android is reclaiming
           // memory evicts the service's new renderer too. Wait for resume.
           if (!activityPaused && delay != null) mainHandler.postDelayed(openWeb, delay)
-          return true
         }
 
         override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -453,7 +468,7 @@ class MainActivity : Activity() {
             // Audio (a cross-origin element without CORS is silent there). Range requests, because an
             // <audio> element seeks with them and reports no duration without them.
             if (u.path == "/local-audio") return AppAssets.localAudio(this@MainActivity, u)
-            return asset(u.path ?: "/")
+            return packaged(v, request, this@MainActivity, "index.html")
           }
           return null
         }
@@ -470,14 +485,11 @@ class MainActivity : Activity() {
           return false
         }
       }
-      loadUrl("https://$APP_HOST/index.html")
+      loadUrl(phonePage.url)
     }
     web = view
     root.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
   }
-
-  /** Serve /path from the APK's assets with the right MIME type (wasm and ES modules need them). */
-  private fun asset(rawPath: String): WebResourceResponse = AppAssets.serve(this, rawPath)
 
   /** Native operations exposed to the bundled, top-level app page. */
   inner class Bridge(private val view: WebView) {
@@ -540,6 +552,7 @@ class MainActivity : Activity() {
         mainHandler.post {
           if (web !== view) return@post
           pageReady = true
+          phonePage.reset()
           recovering = false
           recoveryPanel?.let { root.removeView(it) }
           recoveryPanel = null

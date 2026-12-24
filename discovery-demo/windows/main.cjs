@@ -19,7 +19,7 @@ const { createCookieStore } = require('./yt-cookies.cjs');
 const { createYtdlp, jsRuntime } = require('./ytdlp-tools.cjs');
 const { openSignIn, clearSignInWindow } = require('./yt-sign-in.cjs');
 
-const APP_HOST = 'appassets.androidplatform.net';
+const { APP_HOST, appProtocol, openPage } = require('./app-page.cjs');
 const ROOT = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'web', 'dist');
 const MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '.data', 'models');
 
@@ -295,12 +295,15 @@ function createWindow() {
     if (!quitting) { event.preventDefault(); win.hide(); }
   });
   const window = win;
+  const launch = () => openPage(window, app.getVersion(), () => quitting, () => {
+    dialog.showErrorBox('jPlay could not open', 'Restart jPlay. If this continues, reinstall the app to restore its files. Your library and settings are kept.');
+  });
   let restarts = 0;
   win.webContents.on('render-process-gone', (_, details) => {
     console.warn('[renderer] gone:', details.reason);
     if (!quitting && restarts < 3) {
       setTimeout(() => {
-        if (!quitting && !window.isDestroyed()) void window.loadURL('https://' + APP_HOST + '/index.html');
+        if (!quitting && !window.isDestroyed()) void launch();
       }, 500 * 2 ** restarts++);
     }
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
@@ -324,7 +327,7 @@ function createWindow() {
       if (/^https:\/\//i.test(url)) void shell.openExternal(url);
     }
   });
-  void win.loadURL(`https://${APP_HOST}/index.html`);
+  void launch();
 }
 
 function showWindow() {
@@ -381,16 +384,13 @@ async function serveLocalAudio(req, sourceUrl) {
       'accept-ranges': 'bytes',
       'content-length': String(end - start + 1),
       ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
-      'cache-control': 'no-cache',
     },
   });
 }
 
 app.whenReady().then(() => {
   // Serve the app (and the bundled audio model) for the app origin; every other https request passes through.
-  protocol.handle('https', async (req) => {
-    const url = new URL(req.url);
-    if (url.host !== APP_HOST) return net.fetch(req, { bypassCustomProtocolHandlers: true });
+  protocol.handle('https', appProtocol(async (req, url) => {
     if (url.pathname === '/radio-native') {
       try { const q = url.searchParams.get('q') || '{}'; if (q.length > 1000000) throw Error('Radio request too large'); const value = await radio.handle(JSON.parse(q)); return Response.json(value, { headers: { 'Cache-Control': 'no-store' } }); }
       catch (e) { return Response.json({ error: e.message }, { status: 400 }); }
@@ -415,18 +415,18 @@ app.whenReady().then(() => {
     // Model availability probes need only the headers, even for large model files.
     if (req.method === 'HEAD') return new Response(null, { headers: {
       'content-type': MIME[ext] || 'application/octet-stream',
-      'content-length': String(info.size), 'cache-control': 'no-cache',
+      'content-length': String(info.size),
     } });
     // Avoid a second Chromium request per small startup module. Large assets
     // (models and WASM) keep the streaming path to bound main-process memory.
     if (info.size <= 1024 * 1024 && ['html', 'css', 'js', 'mjs'].includes(ext)) {
       return new Response(await fs.promises.readFile(file), { headers: {
-        'content-type': MIME[ext], 'cache-control': 'no-cache',
+        'content-type': MIME[ext],
       } });
     }
-    const r = await net.fetch(pathToFileURL(file).toString(), { bypassCustomProtocolHandlers: true });
-    return new Response(r.body, { status: 200, headers: { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': 'no-cache' } });
-  });
+    const r = await net.fetch(pathToFileURL(file).toString(), { bypassCustomProtocolHandlers: true, cache: 'no-store' });
+    return new Response(r.body, { status: r.status, headers: { 'content-type': MIME[ext] || 'application/octet-stream' } });
+  }, req => net.fetch(req, { bypassCustomProtocolHandlers: true })));
   // Fullscreen for YouTube's embed; the microphone for the search bar's Mic (song identification), and only for
   // the app's own page and never the camera. Every other permission is denied. Windows' own microphone privacy
   // switch still applies; when it is off the page gets NotAllowedError and says where to turn it on.

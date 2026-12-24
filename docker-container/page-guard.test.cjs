@@ -21,6 +21,15 @@ test('boot documents and recovery files bypass cache, fingerprinted assets keep 
   const cookie=index.headers.get('set-cookie').split(';')[0],html=await index.text();
   const headers={cookie},revision=await (await fetch(base+'/page-revision')).json();
   assert.match(revision.build,/^[a-f0-9]{16}$/);
+  assert.equal(revision.session,null);
+  const current=await (await fetch(base+'/page-revision',{headers})).json();
+  assert.match(current.session,/^[a-f0-9]{32}$/);
+  assert.ok(html.includes('data-session="'+current.session+'"'));
+  assert.ok(!html.includes(cookie.slice(3)));
+  const different=(await fetch(base+'/')).headers.get('set-cookie').split(';')[0];
+  const stale=await fetch(base+'/hub/info',{method:'POST',headers:{cookie:different,origin:base,'X-jPlay':'guest','X-jPlay-Page':current.session},body:'{}'});
+  assert.equal(stale.status,409);
+  assert.equal(stale.headers.get('X-jPlay-Refresh'),'session');
   assert.ok(html.includes('src="/page-guard.js?v='+revision.build+'"'));
   assert.ok(html.includes('src="/hub.js?v='+revision.build+'" data-mode="guest"'));
   assert.ok(html.indexOf('page-guard.js')<html.indexOf('/hub.js'));
@@ -39,6 +48,13 @@ test('boot documents and recovery files bypass cache, fingerprinted assets keep 
   assert.equal((await fetch(base+'/fresh-'+nonce+'/assets/main-aaaaaaaa.js')).status,401);
   const miss=await fetch(base+'/assets/bad-cccccccc.js',{headers});
   assert.equal(miss.status,404);
+  const invalid=await fetch(base+'/assets/main-aaaaaaaa.js',{headers:{cookie,range:'bytes=999999-'}});
+  assert.equal(invalid.status,416);
+  assert.match(invalid.headers.get('cache-control'),/no-store/);
+  assert.equal(invalid.headers.get('cloudflare-cdn-cache-control'),'no-store');
+  const info=await fetch(base+'/hub/info',{method:'POST',headers:{cookie,origin:base,'X-jPlay':'guest','X-jPlay-Page':current.session},body:'{}'});
+  assert.equal(info.status,200);
+  assert.equal(info.headers.get('cdn-cache-control'),'no-store');
   assert.match(miss.headers.get('cache-control'),/no-store/);
 });
 if(process.env.JPLAY_SAFARI_SMOKE==='1'){
@@ -55,7 +71,10 @@ if(process.env.JPLAY_SAFARI_SMOKE==='1'){
       if(url.pathname==='/')pages++;
       if(url.pathname==='/page-revision'){
         if(offline)return r.fulfill({status:530,body:'offline'});
-        if(changed)return r.fulfill({json:{build:'0123456789abcdef'}});
+        if(changed){
+          const real=await r.fetch();
+          return r.fulfill({json:{...await real.json(),build:'0123456789abcdef'}});
+        }
       }
       if(url.pathname.endsWith('main-aaaaaaaa.js')&&(breakAll||!broken)){
         broken=true;
@@ -87,12 +106,23 @@ if(process.env.JPLAY_SAFARI_SMOKE==='1'){
     await page.waitForSelector('#main',{timeout:4000});
     assert.equal(pages,3);
     assert.equal(await page.evaluate(()=>localStorage.getItem('example')),'preserve');
+    // Same build, new cookie. The old document must never survive a
+    // session switch, even if a user has a dialog open in that tab.
+    await page.evaluate(()=>{
+      const dialog=document.createElement('dialog');document.body.append(dialog);dialog.showModal();
+    });
+    await page.context().clearCookies();
+    await page.context().request.get(base+'/');
+    await Promise.all([page.waitForEvent('framenavigated',{timeout:4000}),restore()]);
+    await page.waitForSelector('#main',{timeout:4000});
+    assert.equal(pages,4);
+    assert.equal(await page.locator('dialog').count(),0);
     breakAll=true;
     await page.evaluate(()=>sessionStorage.removeItem('jplay.page-retry'));
     await page.goto(base+'/',{waitUntil:'commit'});
     await page.waitForSelector('[role=alert] a',{timeout:5000});
     await page.waitForTimeout(500);
-    assert.equal(pages,5);
+    assert.equal(pages,6);
     assert.match(await page.locator('[role=alert]').innerText(),/Reload jPlay/);
   });
 }

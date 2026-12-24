@@ -14,7 +14,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.media3.common.util.UnstableApi
 import com.nowplaying.discovery.engine.EngineHub
 import org.json.JSONArray
@@ -50,11 +49,14 @@ class CatalogEngine(private val context: Context) {
   }
   private var stopped = false
   private val restarts = RendererRestarts()
+  private val carPage = AppPage("car.html")
+  private var catalogReady = false
   private val reopen = Runnable { start() }
   private val retry: () -> Unit = {
     if (!stopped && web == null) {
       main.removeCallbacks(reopen)
       restarts.reset()
+      carPage.reset()
       start()
     }
   }
@@ -93,9 +95,11 @@ class CatalogEngine(private val context: Context) {
     if (stopped || web != null) return
     val c = NativeClock(NativeClock.mainLooper()).also { clock = it }
     val view = WebView(context)
+    catalogReady = false
     view.settings.apply {
       javaScriptEnabled = true
       domStorageEnabled = true
+      cacheMode = WebSettings.LOAD_NO_CACHE
       mediaPlaybackRequiresUserGesture = true
       mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
       allowFileAccess = false
@@ -108,14 +112,24 @@ class CatalogEngine(private val context: Context) {
         return true
       }
     }
-    view.webViewClient = object : WebViewClient() {
+    view.webViewClient = object : AppPageClient(carPage) {
+      override fun startupFailed(view: WebView) {
+        main.post {
+          if (web !== view || stopped || claimed || catalogReady) return@post
+          Log.w(TAG, "Packaged catalogue file failed to load")
+          val retry = carPage.retryOnce()
+          teardown(keepPending = retry)
+          if (retry) main.postDelayed(reopen, 250L)
+        }
+      }
+
       override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse {
         val u = request.url
         // Only the app's own files; everything else goes through the guarded bridge or nowhere.
         if (u.scheme == "https" && u.host == AppAssets.HOST) {
           if (u.path == "/radio-native") return RadioNative.serve(context, u)
           if (u.path == "/local-audio") return AppAssets.localAudio(context, u)
-          return AppAssets.serve(context, u.path ?: "/", null)
+          return packaged(v, request, context, null)
         }
         return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
       }
@@ -138,7 +152,7 @@ class CatalogEngine(private val context: Context) {
     MediaHub.setCatalogSink(sink)
     // A page that found the UI holding the database runs metadata-only; reload it once the UI lets go.
     ServiceApi.onUiReleased = { main.post { if (!stopped && web != null && !claimed) { teardown(); start() } } }
-    view.loadUrl("https://${AppAssets.HOST}/car.html")
+    view.loadUrl(carPage.url)
   }
 
   fun destroy() {
@@ -151,8 +165,8 @@ class CatalogEngine(private val context: Context) {
     workers.shutdownNow()
   }
 
-  private fun teardown(rendererGone: Boolean = false) {
-    MediaHub.clearCatalogSink(sink)
+  private fun teardown(rendererGone: Boolean = false, keepPending: Boolean = false) {
+    if (!keepPending) MediaHub.clearCatalogSink(sink)
     EngineHub.removeObserver(stateObserver)
     if (claimed) {
       claimed = false
@@ -315,7 +329,14 @@ class CatalogEngine(private val context: Context) {
     /** Sent by car-main once its engine and handlers are installed. */
     @JavascriptInterface
     fun catalogReady() {
-      main.post { if (web === view) { Log.i(TAG, "ready"); MediaHub.markCatalogReady(sink) } }
+      main.post {
+        if (web === view) {
+          catalogReady = true
+          carPage.reset()
+          Log.i(TAG, "ready")
+          MediaHub.markCatalogReady(sink)
+        }
+      }
     }
   }
 

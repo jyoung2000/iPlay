@@ -3,6 +3,7 @@
 // unchanged: request(id, json) -> window.__awHttp, downloads(id, json) -> window.__awDl.
 // Nothing else is exposed.
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
+if (process.isMainFrame) require('./app-page.cjs').watchPage(window);
 
 const reply = (fn, id, out) => void webFrame.executeJavaScript(`window.${fn}(${id}, ${JSON.stringify(JSON.stringify(out))})`);
 
