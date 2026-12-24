@@ -38,6 +38,16 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('only polls for an external native radio session outside Docker', async () => {
+  await radioSession.restore();
+  await vi.advanceTimersByTimeAsync(5000);
+  await radioSession.restore();
+  expect(ops()).toEqual([]);
+  vi.stubGlobal('AirwaveNative',{docker:false});
+  await radioSession.restore();
+  expect(ops()).toEqual(['state']);
+});
+
 it('shows a missing browser output without opening a silent station or polling it', async () => {
   await radioSession.start(station);
   expect(radioSession.get().error).toMatch(/Web Audio/);

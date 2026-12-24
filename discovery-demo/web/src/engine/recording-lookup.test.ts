@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Track } from '../api';
+
+const search = vi.fn(), hub = vi.fn();
+vi.mock('../api', () => ({ api:{ search } }));
+vi.mock('./downloads', () => ({ hubRequest:hub }));
+
+const song: Track = { id:'dz:1', key:'dz:1', provider:'deezer', platform_id:'1',
+  title:'Downstream', artist:'River', duration:149 };
+const target = { ...song, title:'#FreePretti', artist:'prettifun' };
+const video = { id:'abcdefghijk', channelId:'UC' + 'a'.repeat(22), channelTitle:'River - Topic',
+  title:'River - Downstream (Official Audio)', duration:149 };
+let lookup: typeof import('./recording-lookup').lookupRecording;
+const shell = { docker:true, hubMode:'guest' };
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  vi.stubGlobal('window', { AirwaveNative:shell });
+  shell.hubMode = 'guest';
+  shell.docker = true;
+  search.mockReset().mockResolvedValue({results:[]});
+  hub.mockReset().mockResolvedValue({items:[]});
+  lookup = (await import('./recording-lookup')).lookupRecording;
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it('checks both catalogs even for a known ID and rejects a different upload', async () => {
+  search.mockResolvedValue({results:[{ ...target, provider:'ytmusic', platform_id:'abcdefghijk' }]});
+  const result = await lookup(target);
+  expect(search).toHaveBeenCalledWith('prettifun #FreePretti', expect.any(AbortSignal), ['ytmusic']);
+  expect(hub).toHaveBeenCalledWith('youtube-public', {query:'prettifun #FreePretti',limit:8});
+  expect(result).toEqual({ matched:false, music:'https://music.youtube.com/watch?v=dH7sgGK9gdM',
+    youtube:'https://www.youtube.com/watch?v=dH7sgGK9gdM' });
+  hub.mockResolvedValue({items:[{ ...video, id:'dH7sgGK9gdM', title:target.title, channelTitle:'prettifun' }]});
+  shell.hubMode = 'web';
+  expect(await lookup(target)).toEqual({ ...result, matched:true });
+});
+
+it('uses verified public metadata when Music times out, and never returns a supplied URL', async () => {
+  search.mockReturnValue(new Promise(() => {}));
+  hub.mockResolvedValue({items:[{ ...video, url:'https://invalid.example/file' }]});
+  expect(await lookup(song)).toEqual({ matched:true, music:'https://music.youtube.com/watch?v=abcdefghijk',
+    youtube:'https://www.youtube.com/watch?v=abcdefghijk' });
+  expect(search.mock.calls[0]![1].aborted).toBe(true);
+});
+
+it('keeps searching Music when public access fails, ignores different versions, durations and artists', async () => {
+  hub.mockRejectedValue(Error('disabled'));
+  const row = { ...song, provider:'ytmusic', platform_id:'abcdefghijk', url:'https://invalid.example/file' };
+  search.mockResolvedValue({results:[{ ...row, title:'Downstream (Remix)' }, { ...row, duration:127 },
+    { ...row, artist:'Other' }, { ...row, platform_id:'not-an-id' }, { ...row, platform_id:'01234567890' }]});
+  expect(await lookup(song)).toEqual({ matched:true, music:'https://music.youtube.com/watch?v=01234567890',
+    youtube:'https://www.youtube.com/watch?v=01234567890' });
+});
+
+it('coalesces concurrent misses, bounds skips, and retries when cache expires', async () => {
+  await Promise.all([lookup(song),lookup(song)]);
+  expect((await lookup(song)).matched).toBe(false);
+  expect(hub).toHaveBeenCalledTimes(1);
+  for (let i=0;i<15;i++) await lookup({ ...song, title:'Other '+i });
+  expect(search).toHaveBeenCalledTimes(6);
+  expect(hub).toHaveBeenCalledTimes(6);
+  await vi.advanceTimersByTimeAsync(15*60_000);
+  await lookup(song);
+  expect(hub).toHaveBeenCalledTimes(7);
+});
+
+it('abandons stale and hung lookups, and leaves private and non-Docker tracks alone', async () => {
+  await lookup({ ...song, provider:'radio' });
+  await lookup({ ...song, title:'https://example.com/test' });
+  shell.docker = false;
+  await lookup(song);
+  expect(search).not.toHaveBeenCalled();
+  expect(hub).not.toHaveBeenCalled();
+  shell.docker = true;
+  hub.mockResolvedValueOnce({items:[video]});
+  const stale = lookup(song);
+  shell.hubMode = 'web';
+  expect((await stale).matched).toBe(false);
+  hub.mockReturnValue(new Promise(() => {}));
+  search.mockReturnValue(new Promise(() => {}));
+  const pending = lookup(song);
+  await vi.advanceTimersByTimeAsync(8000);
+  expect((await pending).matched).toBe(false);
+  expect(hub).toHaveBeenCalledTimes(2);
+});

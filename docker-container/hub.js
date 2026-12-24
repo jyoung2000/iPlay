@@ -15,6 +15,24 @@
     }});
   }
   let switching=false;
+  const catalogReads=new Map();
+  let catalogUntil=0;
+  // Share only identical in-flight reads, including the complete headers and
+  // limits. Never share a mutation or reuse a response from another session.
+  async function catalog(json){
+    const body=JSON.parse(json);
+    const read=body.url&&!body.body&&['GET','HEAD'].includes(body.method||'GET');
+    if(read&&catalogReads.has(json)){
+      const result=await catalogReads.get(json);
+      return result.error?result:{...result,wire:0};
+    }
+    if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
+    const result=post('request',body);
+    if(!read||json.length>16384||catalogReads.size>=128)return result;
+    catalogReads.set(json,result);
+    try{return await result}
+    finally{if(catalogReads.get(json)===result)catalogReads.delete(json)}
+  }
   // Safari can leave a request suspended when the tablet goes to sleep.
   // Only repeat reads and the idempotent cache plan, inside the UI's own
   // deadlines (6s for the guest offer, 30s for downloader commands).
@@ -35,9 +53,23 @@
         })();
         const result=await fetch('/hub/'+route,{...options,signal});
         if(!switching&&started===mode&&((result.status===401&&!['pair','account'].includes(route))||result.status===409))location.reload();
+        // Only the server's own per-session catalogue lane is exhausted.
+        // Provider errors arrive inside a successful bridge envelope. Never
+        // delay playback, downloads, sync or explicit YouTube metadata calls.
+        if(route==='request'&&result.status===429){
+          const seconds=Number(result.headers.get('Retry-After'));
+          const wait=seconds>0&&Number.isFinite(seconds)?Math.min(60,seconds):5;
+          if(started===mode)catalogUntil=Math.max(catalogUntil,Date.now()+wait*1000);
+          const data=await result.json().catch(()=>null);
+          return {status:429,error:data?.error||'Catalog is busy. Try again shortly.'};
+        }
         const data=await result.json();
         if([502,503,504].includes(result.status)&&attempt+1<plan.length)throw Error('Busy');
-        if((route==='account'||(route==='ticket'&&data.upgraded))&&result.ok)mode=data.mode;
+        if((route==='account'||(route==='ticket'&&data.upgraded))&&result.ok){
+          catalogReads.clear();
+          catalogUntil=0;
+          mode=data.mode;
+        }
         return data;
       }catch(error){
         if(switching||mode!==started||attempt+1>=plan.length)throw error;
@@ -57,8 +89,8 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.141',
-    request(id,json){send(id,'__awHttp',post('request',JSON.parse(json)))},
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.142',
+    request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);
       if(p.op==='export-json'){

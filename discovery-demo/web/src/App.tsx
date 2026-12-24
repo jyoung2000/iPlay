@@ -84,6 +84,7 @@ import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, re
 import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
 import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
+import { lookupRecording } from './engine/recording-lookup';
 import { setPreferExplicit } from './engine/explicit-pref';
 import { CarCatalog } from './engine/car-catalog';
 import { BrandLogo } from './BrandLogo';
@@ -325,11 +326,15 @@ export function App() {
   const [runErr, setRunErr] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
+  const readyTap = useRef<((track: Track) => void) | null>(null);
   // Commit a touch selection while Safari still grants playback to the tap.
   // Passive restoration, handoff and native state updates stay asynchronous.
   const selectForPlayback = (choice: Playing) => {
     if (navigator.userActivation?.isActive === false) setPlaying(choice);
-    else mediaAction(() => setPlaying(choice));
+    else {
+      readyTap.current?.(choice.track);
+      mediaAction(() => setPlaying(choice));
+    }
   };
   const [songPlaying, setSongPlaying] = useState(false);
   const [unavailableSelection, setUnavailableSelection] = useState<Playing | null>(null);
@@ -1100,7 +1105,10 @@ export function App() {
   };
   const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number; pick?: boolean }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
-    if (radioSession.get().station) { void radioSession.stop().then(() => play(it, o)); return; }
+    if (radioSession.get().station) {
+      if (!window.AirwaveNative?.docker) { void radioSession.stop().then(() => play(it, o)); return; }
+      void radioSession.stop();
+    }
     // A transport press should not wait for React to render every visible row.
     // Send a held file or a validated stream source before repainting the queue.
     const sent = startSelection(it.track);
@@ -1203,7 +1211,10 @@ export function App() {
   };
   const previewTrack = (t: Track) => {
     if (t.provider === 'radio' && t.radio_station) { tune(t.radio_station); return; }
-    if (radioSession.get().station) { void radioSession.stop().then(() => previewTrack(t)); return; }
+    if (radioSession.get().station) {
+      if (!window.AirwaveNative?.docker) { void radioSession.stop().then(() => previewTrack(t)); return; }
+      void radioSession.stop();
+    }
     resumeChosenNative(t.key);
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key);
@@ -1223,7 +1234,9 @@ export function App() {
   /** A radio song or artist name was clicked: leave the live stream and play the real catalogue song. */
   const playFromRadio = (t: Track) => {
     const go = () => playFromSearch(t, [t]);
-    if (radioSession.get().station) { void radioSession.stop().then(go); } else { go(); }
+    if (radioSession.get().station && !window.AirwaveNative?.docker) { void radioSession.stop().then(go); return; }
+    if (radioSession.get().station) void radioSession.stop();
+    go();
   };
   /** ONE-QUEUE-001: ordinary song picks join Discover; album playback keeps its own order. */
   const playFromSearch = (t: Track, list: Track[], o?: { album?: boolean; carList?: boolean }) => {
@@ -1290,7 +1303,10 @@ export function App() {
   };
   const playAllSaved = (list: Track[], listId: string) => startList(list, (t) => playFromSaved(t, listId));
   const playPick = (t: Track) => {
-    if (radioSession.get().station) { void radioSession.stop().then(() => playPick(t)); return; }
+    if (radioSession.get().station) {
+      if (!window.AirwaveNative?.docker) { void radioSession.stop().then(() => playPick(t)); return; }
+      void radioSession.stop();
+    }
     const row = items.find(x => x.track.key === t.key) ?? items.find(x => sameRecording(x.track, t)) ?? addedRow(t);
     const active = activeQueueKey();
     if (active) {
@@ -1785,6 +1801,16 @@ export function App() {
   // While idle, check the actual first row even if the UI can already
   // offer a playable fallback or another device restored a paused song.
   const prepareHead = !!window.AirwaveNative?.docker && canStartQueue;
+  // Give startup hydration a chance to finish. Search only the idle head,
+  // never every row or the changing playback order during a shuffle.
+  const catalogHead = prepareHead && loaded && autoPreload && !result?.sample ? queueOrder[0]?.track : undefined;
+  useEffect(() => {
+    if (!catalogHead) return;
+    const timer = window.setTimeout(() => {
+      if (!queueAudio.isReady(catalogHead)) void lookupRecording(catalogHead).catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [catalogHead]);
   const queueTracks = useMemo(() => preloadOrder((prepareHead ? queueOrder : queuePlayRows).map(row => row.track),
     (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:true }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
@@ -3265,6 +3291,7 @@ export function App() {
           cacheGb={settings?.cache_gb ?? 1}
           preload={{ target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
+          readyTap={readyTap}
           onOpenArtist={openArtist}
           allowPreload={autoPreload}
           onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}

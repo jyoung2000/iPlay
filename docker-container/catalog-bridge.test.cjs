@@ -1,0 +1,104 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'), path=require('node:path'), vm=require('node:vm');
+const script=fs.readFileSync(path.join(__dirname,'hub.js'),'utf8');
+const item={url:'https://example.invalid/song',method:'GET',headers:{accept:'application/json'}};
+const answer={status:200,body:'e30=',wire:2,headers:{}};
+
+function fixture(){
+  let time=2000, next=0;
+  const window={}, calls=[], callbacks=new Map();
+  vm.runInNewContext(script,{
+    window, AbortSignal, Date:{now:()=>time},
+    document:{currentScript:{dataset:{mode:'guest'}},documentElement:{classList:{add(){}}}},
+    fetch:(route,opts)=>new Promise(resolve=>calls.push({
+      route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
+    })),
+  });
+  window.__awDl=window.__awHttp=(id,json)=>{
+    callbacks.get(id)(JSON.parse(json));
+    callbacks.delete(id);
+  };
+  function send(body=item,method='request'){
+    return new Promise(resolve=>{
+      callbacks.set(++next,resolve);
+      window.AirwaveNative[method](next,JSON.stringify(body));
+    });
+  }
+  return {calls,send,advance:ms=>{time+=ms}};
+}
+
+test('simultaneous identical catalogue reads share one request and one charge, with no persistent response cache',async()=>{
+  const {send,calls}=fixture();
+  const first=send(), second=send();
+  assert.equal(calls.length,1);
+  calls[0].finish();
+  assert.deepEqual(await first,answer);
+  assert.deepEqual(await second,{...answer,wire:0});
+  const distinct=[send(),send({...item,headers:{accept:'text/plain'}}),send({...item,method:'HEAD'}),
+    send({...item,timeoutMs:2000}),send({...item,method:'POST'}),send({...item,method:'POST'})];
+  assert.equal(calls.length,7);
+  calls.slice(1).forEach(call=>call.finish());
+  for(const result of await Promise.all(distinct))assert.deepEqual(result,answer);
+});
+
+test('only the outer catalogue 429 pauses calls, without delaying controls, retrying writes or queueing a burst',async()=>{
+  const {send,calls,advance}=fixture();
+  const upstream=send();
+  calls[0].finish({...answer,status:429});
+  assert.equal((await upstream).status,429);
+  const first=send();
+  calls[1].finish({error:'Slow down.'},{status:429,headers:{'Retry-After':'12'}});
+  assert.equal((await first).error,'Slow down.');
+  advance(11999);
+  const blocked=Array.from({length:100},(_,i)=>send({...item,url:item.url+i}));
+  assert.equal(calls.length,2);
+  for(const result of await Promise.all(blocked))assert.equal(result.status,429);
+  const sync=send({op:'hub',action:'sync'},'downloads'), audio=send({op:'local'},'downloads');
+  assert.deepEqual(calls.slice(2).map(c=>c.route),['/hub/sync','/hub/downloads']);
+  calls.slice(2).forEach(c=>c.finish({ok:true}));
+  assert.ok((await sync).ok&&(await audio).ok);
+  advance(1);
+  const again=send();
+  assert.equal(calls.length,5);
+  calls[4].finish();
+  assert.deepEqual(await again,answer);
+});
+
+test('a stale guest request and a stale cooldown never reach the new account',async()=>{
+  const {send,calls}=fixture();
+  const old=send(), rate=send({...item,url:item.url+'1'});
+  calls[1].finish({error:'busy'},{status:429});
+  await rate;
+  const link=send({op:'hub',action:'ticket'},'downloads');
+  calls[2].finish({upgraded:true,mode:'account-example'});
+  await link;
+  const current=send();
+  assert.equal(calls[3].mode,'account-example');
+  calls[0].finish({error:'guest busy'},{status:429});
+  await old;
+  calls[3].finish();
+  assert.deepEqual(await current,answer);
+  const more=send();
+  assert.equal(calls[4].mode,'account-example');
+  calls[4].finish();
+  await more;
+});
+
+test('a malformed rate limit response still backs off briefly and never blocks longer than a minute',async()=>{
+  for(const header of [null,'-1','invalid','99999']){
+    const {send,calls,advance}=fixture();
+    const busy=send();
+    calls[0].finish({},{status:429,headers:header?{'Retry-After':header}:{}});
+    assert.equal((await busy).status,429);
+    const again=send();
+    assert.equal(calls.length,1);
+    assert.equal((await again).status,429);
+    advance(60000);
+    const recovered=send();
+    assert.equal(calls.length,2);
+    calls[1].finish();
+    assert.deepEqual(await recovered,answer);
+  }
+});

@@ -98,6 +98,7 @@ if(process.env.JPLAY_GUEST_SMOKE==='1')test('guest HTTP startup, range playback 
   owner.mode='account-'+owner.id;
   const guest={...state.pair(null,'guest'),mode:'guest'};
   const other={...state.pair(null,'guest'),mode:'guest'};
+  const visitors=Array.from({length:11},()=>({...state.pair(null,'guest'),mode:'guest'}));
   const cache='/data/Guests/'+hash(guest.secret)+'/Cache';
   fs.mkdirSync(cache,{recursive:true});
   const urls=Array.from({length:53},(_,i)=>source(i+10));
@@ -168,7 +169,20 @@ if(process.env.JPLAY_GUEST_SMOKE==='1')test('guest HTTP startup, range playback 
     assert.equal(result.status,206);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()),Buffer.alloc(8,n));
   }
+  // Three workers already exist. Occupy all nine remaining slots with
+  // distinct sessions, then play as a new guest without a downloader.
+  for(const visitor of visitors.slice(0,9))await post(visitor,'downloads',{op:'local',url:source(4)});
+  const fresh=visitors.at(-1);
+  await post(fresh,'downloads',{op:'local',url:source(4)},429);
+  assert.equal((await post(fresh,action)).sources.length,3);
+  const batch=await post(fresh,'downloads',{op:'local-batch',urls:[source(1),source(2)]});
+  assert.equal(batch.items[source(1)].cached,true);
+  assert.equal((await post(fresh,'downloads',{op:'local',url:source(2)})).file.bytes,128);
+  const chunk=await range(fresh,1);
+  assert.equal(chunk.status,206);
+  assert.deepEqual(Buffer.from(await chunk.arrayBuffer()),Buffer.alloc(8,1));
   await post(owner,'admin',{action,enabled:false});
+  assert.notEqual((await range(fresh,1)).status,206);
   assert.equal((await range(guest,1)).status,404);
   assert.equal((await range(guest,62)).status,206);
   assert.equal((await range(owner,1)).status,206);

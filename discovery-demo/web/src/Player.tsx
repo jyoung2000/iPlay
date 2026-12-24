@@ -1,7 +1,7 @@
 import { historyChanged, recordPlayback } from './engine/listening-history';
 import { makePlayhead, Playhead } from './Playhead';
 import { markPlay, markSound } from './engine/perf-marks';
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { OpenLinkCycle } from './OpenLinkCycle';
 import { usePlayerSwipe } from './usePlayerSwipe';
@@ -46,6 +46,8 @@ import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { recordingLinks } from './engine/recording-links';
+import { lookupRecording } from './engine/recording-lookup';
+import { logEvent } from './engine/diagnostics';
 import { hubStream } from './engine/hub-sources';
 import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
@@ -57,7 +59,16 @@ import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel,
 function RecordingSearch({ track }: { track: Track }) {
   const artist = track.artist?.trim() || (track.artists ?? []).join(', ');
   const query = [artist, track.title].filter(Boolean).join(' ').trim();
-  const links = recordingLinks(track);
+  const [answer, setAnswer] = useState<{key:string;music:string;youtube:string}|null>(null);
+  useEffect(() => {
+    if (!window.AirwaveNative?.docker) return;
+    let current = true;
+    void lookupRecording(track).then(result => {
+      if (current && result.matched) setAnswer({key:track.key,...result});
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [track]);
+  const links = answer?.key === track.key ? {...answer,direct:true} : recordingLinks(track);
   const label = (service: string) => links.direct ? `Open ${query} on ${service}` : `Search ${service} for ${query}`;
   return <div className="np__search" role="group" aria-label={links.direct ? 'Open this recording' : 'Search for this song'}>
     <a href={links.music} target="_blank" rel="noopener noreferrer" aria-label={label('YouTube Music')}>YouTube Music <span aria-hidden="true">↗</span></a>
@@ -99,6 +110,8 @@ export interface UpNext {
 }
 
 interface Props {
+  /** Start an already held browser file in the actual tap handler. */
+  readyTap?: {current: ((track: Track) => void) | null};
   playing: Playing | null;
   upNext: UpNext[];
   allowPreload?: boolean;
@@ -190,7 +203,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
+export function Player({ playing, readyTap, upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -319,7 +332,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     if (key && audible) onMoodListen?.(key, meter.current.listened);
   };
   // A new song is a fresh play request: a pause left waiting on the previous one must not hold it back.
-  useEffect(() => { transportIntent.current = null; }, [key]);
+  useLayoutEffect(() => { transportIntent.current = null; }, [key]);
   const keyRef = useRef(key);
   keyRef.current = key;
   /**
@@ -333,6 +346,27 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // `audio` is the deck playing now, so every existing use of it still means "the current element".
   // The mixer owns which deck that is: after a blend the incoming deck becomes the current one.
   const audio = deck === 'a' ? deckA : deckB;
+  const tappedFile = useRef<{key:string;src:string;play:Promise<void>} | null>(null);
+  useLayoutEffect(() => {
+    if (!readyTap || !window.AirwaveNative?.docker) return;
+    readyTap.current = track => {
+      if (!directAudio()) { resumeEngine(); return; }
+      const a = audio.current;
+      if (!a || track.key === key || String(track.provider) === 'imported') return;
+      const url = readyLocalUrl(track);
+      const source = url && localLibrary.src(url);
+      if (!source?.startsWith('/local-audio?')) return;
+      // iOS can withdraw activation during a queue render. Use the permanent
+      // deck now and adopt this play promise at commit without reopening it.
+      playbackSession();
+      rangePlayer.current?.cancel();
+      a.src = source;
+      const play = a.play();
+      void play.catch(() => undefined); // also handled by rangePlayback after commit
+      tappedFile.current = {key:track.key,src:source,play};
+    };
+    return () => { readyTap.current = null; };
+  }, [readyTap, audio, key]);
   const mixer = useRef<PreviewMixer | null>(null);
   if (!mixer.current)
     mixer.current = new PreviewMixer(
@@ -487,7 +521,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // FULL-SONG-ONLY-001: a shell that can hold the whole recording (Docker, Windows, Android) must
   // play the full song and never substitute a 30-second catalogue preview; the queue and player
   // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
-  const localSource = deferRestored || checkingRecording ? null : replacement?.key === key ? replacement.url : originalSource;
+  // A fresh cache hit supersedes a failed recovery left over from an older selection.
+  const browserReady = window.AirwaveNative?.docker ? readySource : null;
+  const localSource = deferRestored || checkingRecording ? null : browserReady ?? (replacement?.key === key ? replacement.url : originalSource);
   const linkedStream = native && !!key && !!localSource && !readySource && hubStream(key)===localSource;
   const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
@@ -507,11 +543,14 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const embeddedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!canLocal || !localSrc || !localSource || !playing) return;
+    // On Docker this is another full transfer over the network, not a disk read.
+    // Keep mobile on the playback request alone and defer desktop analysis.
+    if (window.AirwaveNative?.docker && (directAudio() || paused || loading || holdRestored())) return;
     const k = playing.track.key;
     if (!k || embeddedRef.current.has(k)) return;
     embeddedRef.current.add(k);
     void api.embedLocal(playing.track, localSource).catch(() => embeddedRef.current.delete(k));
-  }, [canLocal, localSrc, localSource, playing]);
+  }, [canLocal, localSrc, localSource, playing, paused, loading]);
 
   // QUEUE-SKIP-WARM-001: the first Next may already be ready, but a second or third quick press used to pay for
   // source lookup and yt-dlp after the tap. Name up to three unheld upcoming songs while this one plays; the shared
@@ -776,7 +815,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     };
   }, [ytVideoId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     meter.current = new ListenMeter();
     ended.current = false;
     instance.current = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -839,6 +878,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       open();
       return;
     }
+    const tapped = tappedFile.current;
+    tappedFile.current = null;
     const prepared = !directAudio() && key && localSrc && src === localSrc && promoted.current !== key && !holdRestored()
       ? mixer.current?.takePrepared(key, localSrc) : null;
     const a = prepared ? (prepared === 'a' ? deckA : deckB).current : audio.current;
@@ -869,8 +910,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         }) : null;
       rangePlayer.current = recovery;
       const begin = (url: string) => {
+        const started = recovery && tapped?.key === key && tapped.src === url && a.getAttribute('src') === url ? tapped.play : undefined;
         // A prepared local deck starts synchronously and already has the right source.
-        if (!prepared) {
+        if (!prepared && !started) {
           if (!live || audio.current !== a) return;
           a.src = url;
         }
@@ -899,7 +941,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         playbackSession();
-        if (recovery) { recovery.play(); return; }
+        if (recovery) {
+          logEvent('playback','request',started ? 1 : 0);
+          recovery.play(started);
+          return;
+        }
         a.play().catch((error: unknown) => {
           if (!live) return;
           // If a cold file arrived after Safari's activation expired, explain
@@ -942,7 +988,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // deck (and its playhead) rather than waiting for a source change that
   // will never happen. A passive render or handoff must never start audio.
   const lastSelection = useRef({playing,src});
-  useEffect(() => {
+  useLayoutEffect(() => {
     const before = lastSelection.current;
     lastSelection.current = {playing,src};
     if (!playing || playing.restored || before.playing === playing || !src ||
@@ -1161,7 +1207,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       retryPreviewForFullSong();
       return;
     }
-    if (canLocal && !streamSrc && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
+    if (canLocal && !streamSrc && !browserReady && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
       recoverSelected(localError ?? 'Source failed', true);
       return;
     }

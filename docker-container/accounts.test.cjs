@@ -39,7 +39,7 @@ test('personal taste, mood and playlists survive restart, stay private and survi
 });
 
 test('responsive Settings history and account registration, sign out and sign in',{skip:process.env.JPLAY_SMOKE!=='1',timeout:65000},async t=>{
-  const name='jplay-check-141';
+  const name='jplay-check-142';
   assert.ok(JSON.parse(execFileSync('docker',['inspect','--format','{{json .HostConfig.Tmpfs}}',name]))['/data']);
   assert.equal(execFileSync('docker',['port',name,'4546/tcp']).toString().trim(),'127.0.0.1:14546');
   const browser=await chromium.launch({executablePath:chromium.executablePath()});

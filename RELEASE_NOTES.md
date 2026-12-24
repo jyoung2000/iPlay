@@ -1,3 +1,10 @@
+# jPlay 0.20.142 for Android, Windows and Docker
+
+- On a phone or tablet, tapping a ready song starts the player directly. A previous failed lookup no longer hides a newly available file. The player checks that playback actually advances and retries a stalled start.
+- Docker guests can play shared starter songs even when the private download workers are busy. Idle browser tabs release capacity sooner.
+- When a selected recording or the first idle queue entry is missing, jPlay checks YouTube Music and the configured public YouTube catalog for official links. Search results stay separate from playable files in your library.
+- Browsers pause catalog requests when the server asks them to slow down. Radio stops polling for an Android Auto session in idle browser tabs.
+
 # jPlay 0.20.141 for Android, Windows and Docker
 
 - On Android browsers, iPhone, iPad and desktop, the player retries a stalled or busy queue file. Docker checks the first row before the rotating cache scan and gives playback priority over background preparation.

@@ -112,6 +112,9 @@ class RadioSession {
   private listeners = new Set<() => void>(); private generation = 0; private markers: Marker[] = []; private icySeen = new Set<string>(); private hasIcy = false; private credited = new Map<string, { kind: 'qualified' | 'complete'; coverage: number }>(); private timer: ReturnType<typeof setTimeout> | null = null; private metaTimer: ReturnType<typeof setInterval> | null = null;
   async restore() {
     if (this.value.station) return;
+    // Only native players can start elsewhere (e.g. Android Auto). Each
+    // Docker tab owns its decoder and has no session before its first Start.
+    if (dockerRadioOutput()) return;
     try { const snap = await radioNative({ op: 'state' }); if (snap.native && snap.station) this.adopt(snap); } catch { /* no active native session */ }
   }
   private adopt(snap: RadioSnapshot) {
@@ -209,7 +212,20 @@ class RadioSession {
   private clear() { if (this.timer) clearTimeout(this.timer); if (this.metaTimer) clearInterval(this.metaTimer); this.timer = null; this.metaTimer = null; this.pulling = undefined; this.flushAudio(); this.graph?.dispose(); this.graph = null; }
   private flushAudio() { for (const s of this.sources) { try { s.stop(); s.disconnect(); } catch {} } this.sources.clear(); this.nextAt = 0; }
   volume(v: number) { this.graph?.volume(v); }
-  async stop() { void this.credit(true); ++this.generation; this.clear(); await radioNative({ op: 'stop' }).catch(() => {}); this.put({ station: null, snapshot: null, broadcast: null, track: null, error: null, songStart: null }); }
+  async stop() {
+    void this.credit(true);
+    const gen = ++this.generation;
+    this.clear();
+    const clearStation = () => {
+      if (gen === this.generation) this.put({ station: null, snapshot: null, broadcast: null, track: null, error: null, songStart: null });
+    };
+    // The local browser graph is already stopped. Release the player in the
+    // same gesture, before waiting for Docker to acknowledge the old session.
+    const docker = !!window.AirwaveNative?.docker;
+    if (docker) clearStation();
+    await radioNative({ op: 'stop' }).catch(() => {});
+    if (!docker) clearStation();
+  }
   private transportRevision = 0;
   private pulling?: Promise<RadioSnapshot>;
   private moving?: number;

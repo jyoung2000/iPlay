@@ -157,6 +157,28 @@ it('checks the exact authorized recording before using a stale hint or asking th
   expect(ensure).not.toHaveBeenCalled();
 });
 
+it('starts a blue iPad row before rendering its selection and adopts the one play request', async () => {
+  vi.stubGlobal('navigator',{userAgent:'iPad',maxTouchPoints:5});
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const next=song('first-touch');
+  const source='https://soundcloud.com/fixture/touch';
+  held.add(source);readyUrls.set(next.track.key,source);localLibrary.markReady(source);
+  const view=render(createElement(Player,{...props,readyTap,playing:null}));
+  const a=document.querySelector('audio')!;
+  const play=vi.spyOn(a,'play');
+  readyTap.current!(next.track);
+  expect(play).toHaveBeenCalledOnce();
+  expect(a.src).toContain('&apple=1');
+  const original=a.src;
+  view.rerender(createElement(Player,{...props,readyTap,playing:next}));
+  await settle();
+  expect(a.src).toBe(original);
+  expect(play).toHaveBeenCalledOnce();
+  expect(a.paused).toBe(false);
+  expect(lookedUp).toHaveLength(0);
+});
+
 it('reopens the second range when Safari reports failure without pausing, and cancels work on a new selection', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('navigator',{userAgent:'iPad',maxTouchPoints:5});

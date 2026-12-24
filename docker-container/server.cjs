@@ -88,6 +88,13 @@ function personalWorker(secret,user){
   // in that account must see the same files, including after a token rotation.
   const id=user?user.cacheId||'account:'+user.id:hash(secret);
   if(!guests.has(id)){
+    // An inactive tab should not reserve a downloader for half an hour while
+    // a new listener waits. Keep active work and all on-disk data intact.
+    if(guests.size>=12){
+      const idle=[...guests].filter(([,item])=>!item.account && Date.now()-item.used>=15000 && !item.dl.busy())
+        .sort((a,b)=>a[1].used-b[1].used)[0];
+      if(idle){idle[1].dl.shutdown();guests.delete(idle[0])}
+    }
     if(guests.size>=12)fail(429);
     const dir=user&&!user.cacheId?join('Accounts',user.id,'Audio'):path.join(guestRoot,id);
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -332,7 +339,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.141',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.142',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -426,12 +433,14 @@ const server=http.createServer(async(req,res)=>{
       }
       if(route==='/local-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
-        const own=locate(u);
-        const file=own||(device==='guest'&&guestStart.lookup(hash(secret))(u)?.file);
+        // A guest already granted this exact snapshot needs no private
+        // downloader slot to play it. Check the grant again after conversion.
+        const shared=device==='guest'&&guestStart.lookup(hash(secret))(u)?.file;
+        const file=shared||locate(u);
         const media=url.searchParams.get('apple')==='1'?await compatible(file,{warm:req.method==='HEAD',response:res}):file;
         if(res.destroyed)return;
         if(state.device(secret)!==device)fail(401);
-        if(!own&&file&&guestStart.lookup(hash(secret))(u)?.file!==file)fail(404);
+        if(shared&&guestStart.lookup(hash(secret))(u)?.file!==file)fail(404);
         await send(req,res,media);
         if(native && req.method==='GET' && res.writableFinished && [200,206].includes(res.statusCode)){
           const bytes=Number(res.getHeader('Content-Length'));
@@ -863,6 +872,14 @@ const server=http.createServer(async(req,res)=>{
         if(p.op==='start')p.cache=true;
       }
       const starter=device==='guest'&&['local','start','local-batch'].includes(p.op)?guestStart.lookup(hash(secret)):null;
+      if(starter){
+        if(p.op==='local-batch'&&Array.isArray(p.urls)&&p.urls.length<=100&&p.urls.every(u=>starter(u))){
+          return json(res,{items:Object.fromEntries(p.urls.map(u=>[u,{kept:false,cached:true}]))});
+        }
+        const ready=p.op!=='local-batch'&&starter(p.url);
+        if(ready)return json(res,{ok:true,kept:false,cached:true,running:false,
+          file:{name:'audio'+path.extname(ready.file),bytes:ready.size},job:null});
+      }
       return json(res,publicDownloads(await downloads(p,libraryWorker(),user,starter)));
     }
     if(route==='/hub/preload'){
@@ -889,6 +906,9 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     if(res.headersSent)return res.destroy();
     const status=Number.isInteger(e.code)?e.code:400;
+    if(status===429&&req.url==='/hub/request'){
+      res.setHeader('Retry-After',Math.ceil((60000-Date.now()%60000)/1000));
+    }
     json(res,{error:status===507?(e.message==='Queue cache limit reached.'?e.message:'Saved music limit reached. Increase it in Settings to save more songs.'):status===401?'Pair this device again.':'Could not complete the jPlay request.'},status);
   }
 });

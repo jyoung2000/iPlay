@@ -91,7 +91,7 @@ export function startEngine(): AudioBus | null {
 /** A suspended context (tab was hidden, or it was created before the gesture) needs waking. */
 export function resumeEngine(): void {
   const ctx = state.ctx;
-  if (ctx && ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+  if (ctx && (ctx.state === 'suspended' || String(ctx.state) === 'interrupted')) void ctx.resume().catch(() => undefined);
 }
 
 /**
