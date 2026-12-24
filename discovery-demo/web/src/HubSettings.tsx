@@ -10,11 +10,13 @@ import { RefreshGlyph } from './icons';
 import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
 import { ProfileIcon } from './ProfileIcon';
 import { phoneProfile, forgetPhoneProfile, receiveProfile, type PhoneProfile } from './engine/phone-profile';
-import { requestSources } from './engine/hub-sources';
+import { hubSource, requestSources, shareable } from './engine/hub-sources';
+import { readySources } from './engine/ready-source';
+import { savedCopy } from './engine/saved-copy';
 import { createPortal } from 'react-dom';
 import './hub.css';
 
-type Work = {personal?:boolean;enabled:boolean};
+type Work = {personal?:boolean;enabled:boolean;savedCopy?:boolean;allowSaved?:boolean};
 type Status = AccountDetails & {
   plan?:{parallel:number; songs:number}; connected:boolean; web?:boolean; url?:string; library?:string;
   viewer?:boolean; canSetPassword?:boolean;
@@ -73,6 +75,7 @@ function setAutomatic(enabled:boolean){
   if(enabled)void syncNow?.();
 }
 const notify=()=>{
+  savedCopy.linkChanged(info.connected ? info.library : undefined);
   folderSaves.setDestination(info.folders && info.library ? info.library : '');
   window.dispatchEvent(new Event(signal));
 };
@@ -132,7 +135,6 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
     let workLibrary='', lastWork=0, registeredWork='';
-    let work:Work|undefined;
     const refreshView=()=>{void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()})};
     const sync=async (choice?:Choice,manual=false)=>{
       if(!live)return;
@@ -142,6 +144,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         const revision=profileRevision;
         const link=await hubRequest<Status>('info');
         if(!live||revision!==profileRevision)return;
+        if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
         info=link;
         if(!info.connected){message='';conflicts=[];return}
         // Register this browser independently of the potentially large library
@@ -157,14 +160,11 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         }
         if(!manual&&!automatic()){message='Automatic sync is off.';return}
         // A server capability check must never hold up the first queue exchange.
-        if(!link.web&&!link.work){
-          if(workLibrary!==link.library){workLibrary=link.library??'';work=undefined;previous=''}
-          link.work=work;
-          if(!work||Date.now()-lastWork>60000){
+        if(!link.web){
+          if(workLibrary!==link.library){workLibrary=link.library??'';lastWork=0;previous=''}
+          if(!link.work||Date.now()-lastWork>=60000){
             lastWork=Date.now();
-            void hubRequest<Work>('work').then(value=>{
-              if(live&&info.library===link.library){info.work=work=value;notify()}
-            }).catch(()=>undefined);
+            void refreshWork(link.library,()=>live);
           }
         }
         const current=latest.current;
@@ -258,11 +258,9 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
   const [open, setOpen] = useState(false);
   const current = useSyncExternalStore(subscribeAccount, () => info);
   const shell=window.AirwaveNative;
-  const phone=!shell?.docker && !shell?.desktopHub && !!shell?.hubAvailable?.();
-  if (!shell?.docker && !phone) return null;
-  const linked = phone ? current.connected : shell?.linked;
-  const profile=phone && linked ? phoneProfile(current.library) : undefined;
-  const displayName = linked ? profile?.name || current.account || 'Linked library' : 'Guest';
+  if (!shell?.docker) return null;
+  const linked = shell.linked;
+  const displayName = linked ? current.account || 'Linked library' : 'Guest';
   function settings(devices=false) {
     setOpen(false);
     openSettings();
@@ -273,9 +271,9 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
     });
   }
   return <>
-    <button type="button" className="account-icon" aria-label={linked ? 'My account' : phone ? 'Link to Docker' : 'Sign in'} title={displayName} onClick={()=>setOpen(true)}>
+    <button type="button" className="account-icon" aria-label={linked ? 'My account' : 'Sign in'} title={displayName} onClick={()=>setOpen(true)}>
       <span className="account-avatar" aria-hidden="true">
-        {linked && (current.account || profile) ? <ProfileIcon avatar={profile?.avatar ?? current.avatar} png={profile?.png} name={displayName} size={32}/> :
+        {linked && current.account ? <ProfileIcon avatar={current.avatar} name={displayName} size={32}/> :
         <svg width="32" height="32" viewBox="0 0 32 32" fill="currentColor">
           <circle cx="16" cy="11.5" r="5.6"/>
           <path d="M4 29c.6-6.2 5.4-10 12-10s11.4 3.8 12 10a17 17 0 0 1-24 0Z"/>
@@ -283,7 +281,7 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
       </span>
       <span className="account-name">{displayName}</span>
     </button>
-    {open && createPortal(linked || phone ?
+    {open && createPortal(linked ?
       <ProfileDialog profile={current} settings={()=>settings(!!linked)} close={()=>setOpen(false)}/> :
       <AccountDialog close={() => setOpen(false)}/>,document.body)}
   </>;
@@ -331,7 +329,7 @@ function OwnerAccess({claim}:{claim:boolean}) {
   </div>;
 }
 
-function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>void; close:()=>void}) {
+function ProfileDialog({profile,settings,close,preloadLabel}:{profile:Status; settings:()=>void; close:()=>void; preloadLabel?:string}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const mobile=!window.AirwaveNative?.docker;
   const phone=mobile && profile.connected ? phoneProfile(profile.library) : undefined;
@@ -359,7 +357,11 @@ function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>vo
     <div className="hub-panel acct">
       <header className="acct-block acct-head">
         <ProfileIcon name={details.account??'Guest'} avatar={details.avatar} png={phone?.png} size={48}/>
-        <div><h3>Profile</h3><p>{details.account || (profile.connected?'Linked library':'Guest')}</p></div>
+        <div>
+          <h3>Profile</h3>
+          <p>{details.account || (profile.connected?'Linked library':'Guest')}</p>
+          {preloadLabel && <span className="profile-preload" aria-live="polite">{preloadLabel}</span>}
+        </div>
       </header>
       {editable ? <AccountEditor profile={details} displayOnly={limited} save={limited?linkedProfile:saveProfile}/> :
         <div className="acct-block"><p>{!profile.connected ? 'Link this phone to your jPlay library to set your name and icon.' :
@@ -456,7 +458,42 @@ function SyncCode({code, persistent, hide}:{code:string; persistent:boolean; hid
   </div>;
 }
 
-export function HubSettings() {
+let workCheck=0;
+async function refreshWork(library:string|undefined,active=()=>true){
+  const id=++workCheck;
+  const work=await hubRequest<Work>('work').catch(()=>undefined);
+  if(active() && id===workCheck && info.connected && info.library===library){
+    info={...info,work};
+    notify();
+  }
+}
+
+function CopySavedMusic({library}:{library:string}){
+  const state=useSyncExternalStore(savedCopy.subscribe,savedCopy.snapshot);
+  const copy=state?.library===library ? state : null;
+  function start(){
+    void savedCopy.start(library,{
+      tracks:async()=> (await api.saved()).items.map(item=>item.track),
+      matches:()=>hubRequest('saved-matches',{library}),
+      source:t=>[queueAudio.readyUrl(t),hubSource(t.key),readySources.get(t.key),queueAudio.sourceHint(t),
+        sourceUrlFor(ownVideoId(t)),t.url].find(shareable),
+      send:pairs=>hubRequest('copy-saved',{library,pairs}),
+    });
+  }
+  return <>
+    <p>Uses copies already on Docker first. Sending files from your phone can use mobile data.</p>
+    <button type="button" disabled={!!copy?.running} onClick={start}>
+      {copy?.running?'Copying…':copy?.error||copy?.missing?'Retry copy':'Copy saved music to Docker'}
+    </button>
+    {copy && <p role={copy.error?'alert':'status'}>
+      {copy.total>0 ? `${copy.saved} of ${copy.total} saved on Docker. ` : copy.running?'Checking saved songs… ':''}
+      {copy.missing>0 && `${copy.missing} unavailable on both devices. `}
+      {copy.error}
+    </p>}
+  </>;
+}
+
+export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
   const [, draw] = useState(0);
   const [url, setUrl] = useState('https://jplay.jymedia.cc');
   const [code, setCode] = useState('');
@@ -476,6 +513,10 @@ export function HubSettings() {
 
   useEffect(() => folderSaves.subscribe(() => draw(v => v + 1)), []);
   useEffect(() => subscribeAccount(() => draw(v => v + 1)), []);
+  const phoneLibrary=!web && info.connected ? info.library : undefined;
+  useEffect(()=>{
+    if(phoneLibrary)void refreshWork(phoneLibrary);
+  },[phoneLibrary]);
   useEffect(() => {
     if (!key) return;
     const timer = setTimeout(() => setKey(''), web ? 300000 : 60000);
@@ -561,6 +602,7 @@ export function HubSettings() {
           requestSources('');
           void hubRequest('queue-work',{automatic:automatic(),preload:false,library:info.library}).catch(()=>{});
         }
+        if(!web && action==='config')void refreshWork(info.library);
         notify();
         await syncNow?.(undefined,action!=='config');
       }
@@ -581,8 +623,14 @@ export function HubSettings() {
   const account = docker && !!info.account;
   const phone=!web && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
-  const title = desktop ? info.connected ? 'Synced with Android' : 'Link to Android' : 'Profile';
   const displayName = phone?.name || info.account || (info.connected ? 'Linked library' : 'Guest');
+  const identity = <>
+    <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} size={42}/>
+    <span>
+      {owner ? 'Signed in as ' : info.connected ? 'Linked as ' : ''}<strong>{displayName}</strong>
+      {preloadLabel && <span className="profile-preload" aria-live="polite">{preloadLabel}</span>}
+    </span>
+  </>;
   const issueTicket = <section className="acct-block" aria-labelledby="acct-link-h">
     <div className="acct-row">
       <div>
@@ -603,12 +651,13 @@ export function HubSettings() {
     <section id="music-server" className="hub-panel acct" tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
       <header className="acct-block acct-head">
         <div>
-          <h3 id="acct-title">{title}</h3>
-          {!desktop && <button type="button" className="profile-open" data-profile-open="" aria-haspopup="dialog"
-            aria-label={'Open profile for '+displayName} onClick={()=>docker && !info.connected ? setSignIn(true) : setEditProfile(true)}>
-            <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} size={42}/>
-            <span>{owner ? 'Signed in as ' : info.connected ? 'Linked as ' : ''}<strong>{displayName}</strong></span>
-          </button>}
+          <h3 id="acct-title">Profile</h3>
+          {desktop ? <div className="profile-identity">{identity}</div> :
+            <button type="button" className="profile-open" data-profile-open="" aria-haspopup="dialog"
+              aria-label={'Open profile for '+displayName} onClick={()=>docker && !info.connected ? setSignIn(true) : setEditProfile(true)}>
+              {identity}
+            </button>}
+          {desktop && info.connected && <p>Synced with Android</p>}
           {account ? <>
             {info.viewer && <p>Open your profile to edit the shared name and icon. Only the owner can manage account details.</p>}
             {owner && info.email && <p>Email · {info.email}</p>}
@@ -620,7 +669,7 @@ export function HubSettings() {
         {docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
         {signIn && <AccountDialog close={() => setSignIn(false)}/>}
       </header>
-      {editProfile && createPortal(<ProfileDialog profile={info} close={()=>setEditProfile(false)} settings={()=>{
+      {editProfile && createPortal(<ProfileDialog profile={info} preloadLabel={preloadLabel} close={()=>setEditProfile(false)} settings={()=>{
         setEditProfile(false);
         const target=document.getElementById('acct-sync') || document.getElementById('acct-link-form');
         target?.focus();
@@ -682,9 +731,18 @@ export function HubSettings() {
             <h4 id="acct-audio-h">Music on Docker</h4>
             <label><input type="checkbox" checked={!!info.preload} disabled={working} onChange={e => void run('config',{preload:e.target.checked})}/> Preload upcoming music and find new songs on Docker</label>
             <p>Play from Docker’s cache first. With automatic sync on, Docker can also search using your queue and listening history. Your phone takes over when the server is unavailable.</p>
-            {!info.work?.personal && <>
+            {info.work?.savedCopy && info.work.allowSaved && info.work.personal && info.library &&
+              <CopySavedMusic library={info.library}/>}
+            {(!info.work || info.work.allowSaved===false || (info.work.personal && !info.work.savedCopy)) && <>
+              <p>{!info.work ? 'Docker has yet to confirm saving permission. Check the connection and retry if this persists.' :
+                info.work.allowSaved===false ? 'Saving is off for this library. Ask the admin to enable it under Users → Details.' :
+                'Update jPlay on Docker to copy saved music to this library.'}</p>
+              <button type="button" disabled={working} onClick={()=>void refreshWork(info.library)}>Check saving permission</button>
+            </>}
+            {info.work && ((!info.work.personal && info.work.allowSaved!==false) ||
+              (info.work.personal && info.work.savedCopy && info.work.allowSaved) || info.folders) && <>
               <label><input type="checkbox" checked={!!info.folders} disabled={working} onChange={e => void run('config',{folders:e.target.checked})}/> Save playlist and album folders on Docker</label>
-              {info.folders && <>
+              {info.folders && !info.work.personal && info.work.allowSaved!==false && <>
                 <p>Use Save folder on a playlist or copy your saved songs now. Sending audio to Docker can use mobile data.</p>
                 <button disabled={working || progress.phase === 'running'} onClick={async () => {
                   try {

@@ -1,3 +1,12 @@
+# jPlay 0.20.138 for Android, Windows and Docker
+
+- Android and Windows now show your name, icon and live preload count in Settings → Profile. Docker keeps its existing layout.
+- Android can copy saved music to a private linked Docker library. Go to Settings → Profile → Music on Docker. The copy uses files already on Docker first and sends supported files held on the phone. You can retry after an interruption. Automatic sync and preloading can stay off.
+- Docker admins can open Admin → Users → Details and allow one library to save music while keeping the global switch off. Existing saved files stay in place when access is turned off.
+- Android handles discovery, sync and long copies on separate workers. Live logs separate copy progress and engine timeouts from server errors.
+
+Update both Android and Docker for private library copying. Unavailable tracks and imported local files are excluded from the copy.
+
 # jPlay 0.20.137 for Android, Windows and Docker
 
 - Radio on Docker uses your existing jPlay session to browse and search the station directory. Guests can browse without creating an account.

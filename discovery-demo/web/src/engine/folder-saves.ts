@@ -13,7 +13,7 @@ export const folderSaves = new FolderSaves({
   readyUrl: (t) => queueAudio.readyUrl(t),
   snapshot: (tracks) => queueAudio.snapshotFor(tracks),
   subscribe: (fn) => queueAudio.subscribe(fn),
-  save: (kind, name, songs, total) => dl.saveList(kind, name, songs, total),
+  save: (kind, name, songs, total, library) => dl.saveList(kind, name, songs, total, library),
   open: (kind, name) => dl.openSaved(kind, name),
   storage,
 });

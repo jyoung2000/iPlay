@@ -15,11 +15,12 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import javax.net.ssl.HttpsURLConnection
 
+internal val hubPublicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
+
 /** Only public, server-confirmed track pages, never tokens or filesystem paths.
  * Keep these in memory for Android Auto when the UI WebView isn't running. */
 internal class HubSources {
   @Volatile private var links: Map<String,String> = emptyMap()
-  private val publicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
   fun get(key: String): String? = links[key]
   fun holds(url: String): Boolean = links.containsValue(url)
   fun encode(): String = JSONArray().apply { links.forEach { (key,url) -> put(JSONArray().put(key).put(url)) } }.toString()
@@ -35,7 +36,7 @@ internal class HubSources {
         val row = rows.optJSONArray(i) ?: continue
         val key = row.opt(0) as? String ?: continue
         val url = row.opt(1) as? String ?: continue
-        if (key.length in 1..512 && url.length <= 500 && publicPage.matches(url)) put(key,url)
+        if (key.length in 1..512 && url.length <= 500 && hubPublicPage.matches(url)) put(key,url)
       }
     }
   }
@@ -246,6 +247,8 @@ internal object HubLink {
         return reply
       }
       "show" -> return JSONObject().put("code",p.getString("sync",""))
+      "copy-saved" -> return copySaved(data, { p.all }, localAudio(context))
+      "saved-matches" -> return copySaved(data, { p.all }, { null }, matchesOnly = true)
       "config" -> {
         val edit = p.edit()
         for (flag in listOf("folders","preload")) if (data.has(flag)) edit.putBoolean(flag,data.getBoolean(flag))
@@ -432,45 +435,35 @@ internal object HubLink {
     }.getOrDefault(false)
   }
 
-  fun saveList(context: Context, req: JSONObject): JSONObject {
-    val p = prefs(context)
-    val songs = req.getJSONArray("songs")
-    val urls = (0 until songs.length()).map { songs.getJSONObject(it).getString("url") }.distinct()
-    for (batch in urls.chunked(100)) {
-      val manifest = JSONObject().put("op","local-batch").put("urls",org.json.JSONArray(batch))
-      val items = post(open(p,"/hub/downloads"),manifest).getJSONObject("items")
-      uploadMissing(context,p,batch,items)
+  private fun localAudio(context: Context): (String) -> HubMusicCopy.Audio? = { url ->
+    if (!Downloads.urlAllowed(url)) null else Downloads.localFile(context,url)?.let { (uri,size,mime) ->
+      HubMusicCopy.Audio(size, mime, uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()) {
+        context.contentResolver.openInputStream(uri)
+      }
     }
-    return post(open(p,"/hub/downloads"),req)
   }
 
-  private fun uploadMissing(context: Context, p: SharedPreferences, urls: List<String>, items: JSONObject) {
-    for (url in urls) {
-      val row = items.optJSONObject(url)
-      if (row?.optBoolean("kept") == true || row?.optBoolean("cached") == true || !Downloads.urlAllowed(url)) continue
-      val (uri,size,mime) = Downloads.localFile(context,url) ?: continue
-      val ext = when (mime) {
-        "audio/mp4","audio/x-m4a" -> "m4a"
-        "audio/mpeg" -> "mp3"
-        "audio/ogg" -> "ogg"
-        else -> uri.lastPathSegment?.substringAfterLast('.')?.lowercase() ?: mime.substringAfter('/')
-      }
-      if (size !in 1..MAX_AUDIO || ext !in formats) continue
-      MusicPause.shared.awaitDownload { !folders(context) }
-      check(folders(context)) { "Docker saving disabled." }
-      val c = open(p,"/hub/audio"+query(url)+"&ext="+ext)
-      val work = MusicPause.shared.begin { c.disconnect() } ?: error("Music transfers paused.")
-      try {
-        c.requestMethod = "PUT"
-        c.doOutput = true
-        c.setFixedLengthStreamingMode(size)
-        c.setRequestProperty("Content-Type",mime)
-        checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-          c.outputStream.use { output -> input.copyTo(output,65536) }
-        }
-        if (c.responseCode == 507) error("Saved music limit reached. Increase it in Settings to save more songs.")
-        check(c.responseCode == 200) { "Song upload failed. Retry Save folder." }
-      } finally { c.disconnect(); MusicPause.shared.end(work) }
+  fun saveList(context: Context, req: JSONObject) =
+    copySaved(req, { prefs(context).all }, localAudio(context), folder = true)
+
+  internal fun copySaved(
+    data: JSONObject, settings: () -> Map<String,*>, local: (String) -> HubMusicCopy.Audio?,
+    folder: Boolean = false, matchesOnly: Boolean = false,
+    openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+  ): JSONObject {
+    // Capture the URL and token once. A re-pair must never redirect an in-flight upload.
+    val original = settings()
+    val base = original["url"] as? String
+    val secret = original["secret"] as? String
+    val library = (data.opt("library") ?: if (folder) original["library"] else null) as? String
+    check(!base.isNullOrBlank() && !secret.isNullOrBlank() && !library.isNullOrBlank()) {
+      "Connect to the music server before copying."
     }
+    val operation = HubMusicCopy(local, current = {
+      val active = settings()
+      active["library"] == library && active["url"] == base && active["secret"] == secret &&
+        (!folder || active["folders"] == true)
+    }, open = { path -> connect(base, path, secret, openConnection) })
+    return if (matchesOnly) operation.matches() else operation.copy(data, folder)
   }
 }

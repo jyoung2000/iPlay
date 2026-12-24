@@ -21,7 +21,7 @@ vi.mock('./engine/downloads', async orig => ({ ...await orig<typeof import('./en
 vi.mock('./engine/queue-audio', () => ({ queueAudio: {
   subscribe: (notify: () => void) => { shell.listeners.add(notify); return () => shell.listeners.delete(notify); }, expiredKeys: () => new Set<string>(),
   // As the real loader: every song has a card, and one not on hand is just queued.
-  cardOf: () => ({ state: 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
+  cardOf: (key: string) => ({ state: shell.ready.has(key) ? 'ready' : 'queued', glyph: '', text: 'Queued', keptText: null, kept: false, progress: 0, indeterminate: false }),
   isReady: (t: Track) => shell.ready.has(t.key), readyUrl: (t: Track) => shell.ready.has(t.key) ? `/fixture/${t.key}` : null,
   sourceHint: () => null,
   // DL-FAST-002: a press orders that song first in the queue cache.
@@ -75,6 +75,39 @@ beforeEach(() => {
   vi.mocked(api.saved).mockResolvedValue({ items: tracks.map(track => ({ track })) } as never);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+
+describe('Profile and queue preload placement', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([
+    ['Android', { hubAvailable: () => true }],
+    ['Windows', { desktopHub: true }],
+  ] as const)('keeps the %s navigation clear and shows the count in Settings › Profile', async (_, bridge) => {
+    vi.stubGlobal('AirwaveNative', { ...bridge, version: () => 'test' });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('{}', {status:503})));
+    const { container } = render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    expect(container.querySelector('.side__count, .phonebrand__count, .account-icon')).toBeNull();
+    expect(container.querySelector('.phonebrand .brand-home')).toBeTruthy();
+    shell.ready.add('a');
+    click('Settings');
+    const profile = await screen.findByRole('region', {name:'Profile'});
+    expect(profile.querySelector('.profile-preload')?.textContent).toBe('1 song preloaded');
+    await act(async () => {
+      shell.ready.add('b');
+      shell.listeners.forEach(notify => notify());
+    });
+    expect(profile.querySelector('.profile-preload')?.textContent).toBe('2 songs preloaded');
+    expect(container.querySelector('.side__count, .phonebrand__count, .account-icon')).toBeNull();
+  });
+  it('retains the Docker account and preload count in both layouts', async () => {
+    vi.stubGlobal('AirwaveNative', {docker:true});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', {status:503})));
+    const { container } = render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    expect(container.querySelectorAll('.side .account-icon, .phonebrand .account-icon')).toHaveLength(2);
+    expect(container.querySelectorAll('.side__count, .phonebrand__count')).toHaveLength(2);
+  });
+});
 
 describe('Docker Discover queue start', () => {
   const order = () => screen.getAllByRole('button', {name:/^Queue [a-d]$/}).map(el=>el.textContent!.slice(-1)).join('');

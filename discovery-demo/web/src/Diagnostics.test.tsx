@@ -10,6 +10,13 @@ vi.mock('./engine/save-json', () => ({ saveJsonFile: vi.fn(async () => true) }))
 beforeEach(() => { liveLog.clear(); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('separates Android engine timeouts from a real server 503',()=>{
+  logFailure('/api/queue/genres',new Error('The engine did not answer in time.'),503);
+  logFailure('/api/hub/sync',new Error('The engine did not answer in time.'),503);
+  logFailure('/api/hub/sync',new Error('Music server returned HTTP 503'),503);
+  expect(report().events.map(e=>e.slice(25))).toEqual(['queue timeout','sync timeout','sync failed 503']);
+});
+
 it('distinguishes Docker playback from full-file transfers without recording a URL or song', () => {
   const s = {id:'private',playWhenReady:true,playing:true,streaming:true,fromHub:true,hubStats:[1,0,0,2]};
   logNativePlayback(s as never);

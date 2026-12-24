@@ -5,7 +5,7 @@ import { shellPlatform } from './shell';
 // Diagnostics are constructed from known events and numbers only. Never record free-form
 // provider messages, track names, searches, native arguments, URLs or exception text.
 const events = ['app', 'playback', 'downloads', 'discovery', 'queue', 'settings', 'api', 'runtime',
-  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history', 'sync',
+  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history', 'sync', 'saved-copy',
   'radio', 'search', 'artist', 'feedback', 'mood', 'seeds', 'profile', 'genres', 'identify', 'model', 'status'] as const;
 const states = ['started', 'request', 'stop', 'playing', 'paused', 'active', 'failed', 'cancelled', 'done',
   'busy', 'queue-full', 'cooldown', 'auto-off', 'no-seeds', 'data-paused', 'stopped', 'resuming',
@@ -161,6 +161,11 @@ const apiAreas = new Map<string, Area>([
 export function logFailure(path: string, error: unknown, status = 0) {
   if (error instanceof Error && error.name === 'AbortError') return;
   const route = path.split(/[?#]/, 1)[0] ?? '';
+  if (error instanceof Error && error.message === 'The engine did not answer in time.') {
+    const resource = /^\/api\/([^/]+)/.exec(route)?.[1] ?? '';
+    logEvent(route === '/api/hub/sync' ? 'sync' : apiAreas.get(resource) ?? 'api', 'timeout');
+    return;
+  }
   if (route === '/api/hub/sync') {
     const reason = error instanceof Error ? error.message : '';
     const code = Number(/\bHTTP (\d{3})\b/.exec(reason)?.[1]) || status;

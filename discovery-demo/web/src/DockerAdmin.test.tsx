@@ -80,6 +80,15 @@ it('starts with admin-only playlist storage and reflects the server permission a
   }
 });
 
+it('grants saved storage to one library without enabling it for guests',async()=>{
+  users=()=>[user];
+  await openAdmin();
+  fireEvent.click(screen.getByRole('button',{name:/Show details/}));
+  await act(async()=>{fireEvent.click(screen.getByLabelText(/Allow this library to save music/))});
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'saved-access',id:user.id,enabled:true});
+  expect(allowSaved).toBe(false);
+});
+
 it('controls the shared discovery pool separately from default and individual limits',async()=>{
   users=()=>[{...user,queueGb:8}];
   await openAdmin();

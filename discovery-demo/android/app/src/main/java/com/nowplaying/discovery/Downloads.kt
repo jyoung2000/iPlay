@@ -543,7 +543,7 @@ object Downloads {
     "reveal" -> JSONObject().put("ok", reveal(context, req.optString("id")))
     "open-list" -> ListFolder.open(context, req)
     "hub" -> HubLink.handle(context, req)
-    "save-list" -> if (HubLink.folders(context)) HubLink.saveList(context, req) else ListSave.save(context, req)
+    "save-list" -> if (HubLink.folders(context) || req.optString("library").isNotEmpty()) HubLink.saveList(context, req) else ListSave.save(context, req)
     "open-saved" -> if (HubLink.folders(context)) JSONObject().put("ok",false).put("folder","Docker Music") else ListSave.open(context, req)
     "local-batch" -> {
       // READ-ONLY-BADGE-001: one bounded bridge round trip for visible badges; no cache-recency touch

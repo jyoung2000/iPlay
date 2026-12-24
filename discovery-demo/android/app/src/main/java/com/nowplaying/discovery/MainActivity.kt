@@ -41,7 +41,6 @@ import com.nowplaying.discovery.engine.EnginePlayer
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 
 /**
  * jPlay on Android, standalone: the web app, the recommendation engine and the audio model all
@@ -65,7 +64,8 @@ class MainActivity : Activity() {
   private var recovering = false
   private var recoveryPanel: View? = null
   private var bridge: Bridge? = null
-  private val pool = Executors.newFixedThreadPool(16)
+  private val workers = BridgeWorkers(16)
+  private val pool = workers.providers
   private var pendingMic: PermissionRequest? = null
   private var pendingFile: ValueCallback<Array<Uri>>? = null
   private var pendingFolderId: Int? = null
@@ -729,14 +729,7 @@ class MainActivity : Activity() {
         }
         return
       }
-      pool.execute {
-        val out = try {
-          Downloads.handle(applicationContext, req)
-        } catch (e: Exception) {
-          JSONObject().put("error", e.message ?: e.javaClass.simpleName)
-        }
-        replyDownload(view, id, out)
-      }
+      workers.download(req, { Downloads.handle(applicationContext, req) }) { replyDownload(view, id, it) }
     }
 
     /** Fire-and-forget; the answer comes back through window.__awHttp(id, json). */
@@ -994,7 +987,7 @@ class MainActivity : Activity() {
     mediaController = null
     mediaControllerFuture = null
     bridge?.dispose(); bridge = null
-    web?.destroy(); web = null; pool.shutdownNow(); super.onDestroy()
+    web?.destroy(); web = null; workers.shutdownNow(); super.onDestroy()
   }
 
   private companion object {

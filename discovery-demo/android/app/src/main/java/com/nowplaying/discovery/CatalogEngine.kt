@@ -20,7 +20,6 @@ import com.nowplaying.discovery.engine.EngineHub
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.util.concurrent.Executors
 
 /**
  * CAR-CATALOG-SERVICE-001: the service's own catalogue engine, so the car searches with the phone
@@ -42,7 +41,7 @@ import java.util.concurrent.Executors
 class CatalogEngine(private val context: Context) {
   init { NativeHttp.attach(context) } // ALLOWANCE-ARCH-001: the car's catalogue page learns about the connection too
   private val main = Handler(Looper.getMainLooper())
-  private val pool = Executors.newFixedThreadPool(4)
+  private val workers = BridgeWorkers(4)
   private var clock: NativeClock? = null
   private var web: WebView? = null
   private val stopJobEvents = Downloads.onJobEvent { json ->
@@ -149,7 +148,7 @@ class CatalogEngine(private val context: Context) {
     if (ServiceApi.retryCatalog === retry) ServiceApi.retryCatalog = null
     ServiceApi.onUiReleased = null
     teardown()
-    pool.shutdownNow()
+    workers.shutdownNow()
   }
 
   private fun teardown(rendererGone: Boolean = false) {
@@ -204,7 +203,7 @@ class CatalogEngine(private val context: Context) {
       val request = NativeHttp.Request()
       requests[id] = request
       runCatching {
-        pool.execute {
+        workers.providers.execute {
           if (requests[id] !== request) return@execute
           val out = NativeHttp.perform(json, request)
           if (!requests.remove(id, request)) return@execute
@@ -285,18 +284,11 @@ class CatalogEngine(private val context: Context) {
     @JavascriptInterface
     fun downloads(id: Int, json: String) {
       val req = runCatching { JSONObject(json) }.getOrNull()
-      val refused = when {
-        req == null -> "Invalid download request."
-        req.optString("op") == "choose-folder" -> "Choose a folder in the jPlay app."
-        else -> null
+        ?: return replyDownload(id, JSONObject().put("error", "Invalid download request."))
+      if (req.optString("op") == "choose-folder") {
+        return replyDownload(id, JSONObject().put("error", "Choose a folder in the jPlay app."))
       }
-      if (refused != null) { replyDownload(id, JSONObject().put("error", refused)); return }
-      runCatching {
-        pool.execute {
-          val out = try { Downloads.handle(context.applicationContext, req!!) } catch (e: Exception) { JSONObject().put("error", e.message ?: e.javaClass.simpleName) }
-          replyDownload(id, out)
-        }
-      }.onFailure { replyDownload(id, JSONObject().put("error", "The downloader stopped.")) }
+      workers.download(req, { Downloads.handle(context.applicationContext, req) }) { replyDownload(id, it) }
     }
 
     private fun replyDownload(id: Int, out: JSONObject) {

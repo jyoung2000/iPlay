@@ -10,13 +10,13 @@ import type { Track } from '../api';
 import type { QueueCacheStatus } from './queue-preload';
 
 export type SaveKind = 'album' | 'list';
-export interface SaveSong { url: string; title: string; artist: string; n: number }
+export interface SaveSong { url: string; title: string; artist: string; n: number; key?:string }
 export interface SaveDeps {
   downloadAll(tracks: readonly Track[]): void;
   readyUrl(t: Track): string | null;
   snapshot(tracks: readonly Track[]): QueueCacheStatus;
   subscribe(fn: () => void): () => void;
-  save(kind: SaveKind, name: string, songs: SaveSong[], total: number): Promise<{ held: number; total: number; folder: string }>;
+  save(kind: SaveKind, name: string, songs: SaveSong[], total: number, library?:string): Promise<{ held: number; total: number; folder: string }>;
   open(kind: SaveKind, name: string): Promise<{ ok: boolean; folder: string }>;
   storage?: Pick<Storage, 'getItem' | 'setItem'> | undefined;
 }
@@ -118,17 +118,20 @@ export class FolderSaves {
     if (fresh) {
       run.busy = true;
       try {
-        const r = await this.deps.save(run.kind, run.name, songs.map(({ key: _k, ...s }) => s), run.tracks.length);
+        const r = this.destination
+          ? await this.deps.save(run.kind, run.name, songs, run.tracks.length, this.destination)
+          : await this.deps.save(run.kind, run.name, songs.map(({ key: _k, ...s }) => s), run.tracks.length);
         if (this.runs.get(idOf(run.kind, run.name)) !== run) return;
         if (this.destination && r.held < songs.length) throw new Error('Some songs were unavailable. Retry the folder save.');
         for (const s of songs) { run.sent.add(s.url); run.keys.add(s.key); }
         run.state = { ...run.state, held: r.held, folder: r.folder, error: null };
         this.remember(run);
       } catch (e) {
+        if (this.runs.get(idOf(run.kind,run.name)) !== run) return;
         const error = e instanceof Error ? e.message : 'The folder could not be written.';
         run.state = { ...run.state, error };
-        // A configured cap needs a user retry. Keep automatic retries for transient failures.
-        if (error.includes('Saved music limit reached')) {
+        // A completed Docker request may fail with no more queue events to trigger a retry.
+        if (this.destination || error.includes('Saved music limit reached')) {
           run.stop();
           run.state = { ...run.state, phase: 'done', missing: run.tracks.length - run.state.held };
           this.emit();

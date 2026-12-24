@@ -26,6 +26,20 @@ it('keeps the local and remote saved-folder inventories separate',async()=>{
   expect(saver.state('list','Example',3).held).toBe(3);
 });
 
+it('pins Docker writes to a library and permits manual retry even when the queue stops emitting',async()=>{
+  const w=world(),saver=new FolderSaves(w.deps);
+  w.ready.set('a',url('a'));
+  vi.mocked(w.deps.save).mockRejectedValueOnce(Error('Music server temporarily unavailable.'));
+  saver.setDestination('personal');
+  saver.start('list','Retry',tracks.slice(0,1));
+  await w.tick();
+  expect(w.deps.save).toHaveBeenCalledWith('list','Retry',[expect.objectContaining({key:'a'})],1,'personal');
+  expect(saver.state('list','Retry',1)).toMatchObject({phase:'done',missing:1});
+  saver.start('list','Retry',tracks.slice(0,1));
+  await w.tick();
+  expect(saver.state('list','Retry',1)).toMatchObject({phase:'done',held:1,error:null});
+});
+
 function world() {
   const ready = new Map<string, string>();
   const failed = new Set<string>();

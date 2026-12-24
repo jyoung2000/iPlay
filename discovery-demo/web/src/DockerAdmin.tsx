@@ -16,7 +16,7 @@ type Access = {admin:boolean;configured:boolean};
  */
 type User = {
   id:string; name:string; displayName?:string|null; email?:string|null; avatar?:string|null;
-  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null;
+  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null; allowSaved?:boolean;
   usage?:{totalBytes:number;dayBytes:number;tenMinuteBytes:number;since:number|null;lastSeen:number|null;ip:string|null;location:string|null};
   nowPlaying?:{title:string;artist:string;state:'playing'|'paused'|'recent';at:number}|null;
   taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
@@ -282,6 +282,11 @@ function UserDetails({user,busy,run,label}:{user:User;label:string} & UserContro
           {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
         </select>
       </label>
+      <label>
+        <input type="checkbox" checked={!!user.allowSaved} disabled={busy}
+          onChange={e=>void run('saved-access',{id:user.id,enabled:e.target.checked})}/>
+        Allow this library to save music when global saving is off
+      </label>
       {!user.disabled && <button type="button" disabled={busy} onClick={()=>{
         if (confirm('Sign out all sessions for '+label+'?')) void run('disconnect',{id:user.id});
       }}>Sign out all</button>}
@@ -422,7 +427,7 @@ function AdminPanel(){
     setBusy(true);setError('');generation++;
     try{
       await request(action,payload);
-      if('allowSaved' in payload)window.dispatchEvent(new Event('jplay-saved-policy'));
+      if('allowSaved' in payload || action==='saved-access')window.dispatchEvent(new Event('jplay-saved-policy'));
       if(action==='change'||action==='lock'){publish({...access,admin:false});return}
       await refresh(true);
     }catch(e){setError((e as Error).message);void check()}
@@ -444,7 +449,7 @@ function AdminPanel(){
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
       <label><input type="checkbox" checked={!!w.allowSaved} disabled={busy} aria-describedby="saved-access-help"
         onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on Docker</label>
-      <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only unlocked admins can store new playlist music.'}
+      <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only admins and libraries you allow under Users → Details can store new playlist music.'}
         {' '}Existing files stay available. Private libraries can store up to 50 GB each. Guest storage lasts for the session and is limited to 1 GB.</p>
       <label><input type="checkbox" checked={w.adaptive} disabled={busy} aria-describedby="adaptive-network-help"
         onChange={e=>void run('work',{adaptive:e.target.checked})}/> Adaptive network speeds</label>

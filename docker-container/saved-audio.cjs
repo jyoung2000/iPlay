@@ -6,6 +6,8 @@ const gb=1024**3;
 const publicSource=url=>typeof url==='string'&&url.length<=500&&(
   /^https:\/\/(?:music\.|www\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url)||
   /^https:\/\/(?:www\.)?soundcloud\.com\/[\w-]+\/[\w-]+$/.test(url));
+const savedPair=(key,url)=>typeof key==='string'&&key.length<=200&&!!key.trim()&&
+  !/[\x00-\x1f\x7f]/.test(key)&&publicSource(url);
 
 // Each worker owns a directory chosen by the authenticated server session.
 // A guest who claims an account keeps that directory and the same saved files.
@@ -64,7 +66,7 @@ function savedAudio(db,root,limits){
     worker.savedSources=()=>keys.all(scope).map(({track,url})=>[track,url]);
     worker.retainSaved=(pairs,guest,sourceFor=original)=>{
       if(!Array.isArray(pairs)||pairs.length>100||pairs.some(entry=>!Array.isArray(entry)||entry.length!==2||
-        typeof entry[0]!=='string'||!entry[0]||entry[0].length>200||!publicSource(entry[1])))
+        !savedPair(entry[0],entry[1])))
         throw Object.assign(Error('Invalid saved tracks'),{code:400});
       const info=status();
       const cap=guest?gb:main?Infinity:50*gb;
@@ -76,8 +78,8 @@ function savedAudio(db,root,limits){
         if(!known.has(key)&&known.size>=5000){full=true;break}
         if(!savedFile(url)){
           if(used.files>=5000){full=true;break}
-          // Never take a path or audio bytes from this request. Retain only a
-          // complete file already held by this library's own queue worker.
+          // The source is selected by the server, either an existing queue
+          // file or a complete phone upload staged by this request.
           const source=sourceFor(url);
           if(!source)continue;
           const ext=path.extname(source).slice(1).toLowerCase();
@@ -106,8 +108,11 @@ function savedAudio(db,root,limits){
       }
       return {saved,full:full||remaining<=0||known.size>=5000};
     };
+    // Never expose phone uploads to the shared discovery pool or main Inbox.
+    // Reuse the saved-file index and both storage limits, including on retries.
+    if(!main)worker.saveUpload=(key,url,tmp)=>worker.retainSaved([[key,url]],false,()=>tmp);
     return worker;
   }
   return {allowed,setAllowed,attach,forgetGuest,status,fits};
 }
-module.exports={savedAudio,publicSource};
+module.exports={savedAudio,publicSource,savedPair};

@@ -2,13 +2,14 @@
 // entered code and server address to the server's pair/connect bridge.
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
-import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
+import { HubSettings, useHubSync } from './HubSettings';
+import { SettingsNav } from './SettingsNav';
 import { forgetPhoneProfile, phoneProfile, receiveProfile } from './engine/phone-profile';
 import { api } from './api';
 
@@ -159,10 +160,11 @@ it('displays the paired profile on Android, reuses the thumbnail and clears it o
   vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
   function Linked(){
     useHubSync(async()=>{},[],()=>false);
-    return <AccountMenu openSettings={()=>{}}/>;
+    return <HubSettings preloadLabel="1 song preloaded"/>;
   }
   render(<Linked/>);
-  const icon=await screen.findByTitle('Linked profile');
+  const icon=await screen.findByRole('button',{name:'Open profile for Linked profile'});
+  expect(within(icon).getByText('1 song preloaded').getAttribute('aria-live')).toBe('polite');
   expect(icon.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,'+png);
   receiveProfile('pair',{name:'Updated',avatar:'wave'});
   expect(phoneProfile('pair')?.png).toBeUndefined();
@@ -172,7 +174,6 @@ it('displays the paired profile on Android, reuses the thumbnail and clears it o
 
 it('opens the Android profile from its name, reads a missing profile, saves the icon and jumps to sync settings',async()=>{
   (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
-  const settings=vi.fn();
   hubRequest.mockImplementation(async(action:string,body)=>{
     if(action==='info')return {connected:true,library:'edit-phone',work:{personal:true,enabled:true}};
     if(action==='profile')return {name:'Linked listener',avatar:body.avatar??null};
@@ -181,12 +182,13 @@ it('opens the Android profile from its name, reads a missing profile, saves the 
   vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
   function Linked(){
     useHubSync(async()=>{},[],()=>false);
-    return <AccountMenu openSettings={settings}/>;
+    return <HubSettings preloadLabel="8 songs preloaded"/>;
   }
   render(<Linked/>);
   await waitFor(()=>expect(api.hubSync).toHaveBeenCalled());
   fireEvent.click(screen.getByText('Linked library'));
-  await screen.findByRole('dialog',{name:'Account settings'});
+  const dialog=await screen.findByRole('dialog',{name:'Account settings'});
+  expect(within(dialog).getByText('8 songs preloaded')).toBeTruthy();
   expect((await screen.findByLabelText('Display name') as HTMLInputElement).value).toBe('Linked listener');
   expect(hubRequest).toHaveBeenCalledWith('profile',{action:'read'});
   expect(screen.queryByLabelText('Add email (optional)')).toBeNull();
@@ -196,7 +198,60 @@ it('opens the Android profile from its name, reads a missing profile, saves the 
   expect(hubRequest).toHaveBeenCalledWith('profile',{action:'avatar',avatar:'headphones'});
   expect(phoneProfile('edit-phone')?.avatar).toBe('headphones');
   fireEvent.click(screen.getByRole('button',{name:'Sync and devices'}));
-  expect(settings).toHaveBeenCalledOnce();
+  expect(document.activeElement?.id).toBe('acct-sync');
   expect(screen.queryByRole('dialog')).toBeNull();
   forgetPhoneProfile();
+});
+
+it('keeps Windows pairing under Profile and updates the count without opening a phone editor',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={desktopHub:true};
+  hubRequest.mockResolvedValue({connected:true,account:'Desktop listener',library:'desktop',web:true});
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
+  function Linked({label}:{label:string}){
+    useHubSync(async()=>{},[],()=>false);
+    return <div className="settings"><SettingsNav/><HubSettings preloadLabel={label}/></div>;
+  }
+  const {rerender}=render(<Linked label="1 song preloaded"/>);
+  const panel=within(screen.getByRole('region',{name:'Profile'}));
+  await panel.findByText('Desktop listener');
+  expect(panel.getByText('Synced with Android')).toBeTruthy();
+  expect(panel.getByText('1 song preloaded')).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button',{name:'Go to Profile'}));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  rerender(<Linked label="12 songs preloaded"/>);
+  expect(panel.getByText('12 songs preloaded').getAttribute('aria-live')).toBe('polite');
+  expect(panel.queryByText('1 song preloaded')).toBeNull();
+  expect(panel.getByRole('button',{name:'Sync now'})).toBeTruthy();
+  expect(hubRequest.mock.calls.some(([action])=>action==='profile')).toBe(false);
+});
+
+it('requires library permission, then copies to a private phone library with preload and auto-sync off',async()=>{
+  (window as {AirwaveNative?:unknown}).AirwaveNative={hubAvailable:()=>true};
+  const library='copy-disabled-auto';
+  localStorage.setItem('jplay.auto-sync.'+library,'off');
+  let allowSaved=false;
+  const pairs=[['track1','https://music.youtube.com/watch?v=abcdefghijk']];
+  hubRequest.mockImplementation(async(action:string)=>{
+    if(action==='info')return {library,connected:true,preload:false,folders:false};
+    if(action==='work')return {personal:true,allowSaved,savedCopy:true,enabled:false};
+    if(action==='saved-matches')return {sources:pairs};
+    if(action==='copy-saved')return {saved:['track1'],missing:[],full:false};
+    return {};
+  });
+  vi.spyOn(api,'saved').mockResolvedValue({items:[{track:{key:'track1'}}]} as never);
+  const sync=vi.spyOn(api,'hubSync');
+  function Phone(){
+    useHubSync(async()=>{},[],()=>false);
+    return <HubSettings/>;
+  }
+  render(<Phone/>);
+  await screen.findByText(/Saving is off for this library/);
+  expect(screen.queryByRole('button',{name:'Copy saved music to Docker'})).toBeNull();
+  allowSaved=true;
+  fireEvent.click(screen.getByRole('button',{name:'Check saving permission'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Copy saved music to Docker'}));
+  await screen.findByText('1 of 1 saved on Docker.');
+  expect(hubRequest).toHaveBeenCalledWith('copy-saved',{library,pairs});
+  expect(sync).not.toHaveBeenCalled();
+  localStorage.removeItem('jplay.auto-sync.'+library);
 });

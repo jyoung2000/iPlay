@@ -24,12 +24,16 @@
 .hub-panel.acct .profile-upload svg { color: var(--accent); }
 .acct .edit-profile .acct-fields { margin-top: 18px; }
 .acct .profile-display-only { margin-top: 16px; }
-.hub-panel.acct .acct-head .profile-open {
+.hub-panel.acct .acct-head :is(.profile-open, .profile-identity) {
   display:inline-flex; gap:10px; align-items:center; text-align:start;
   padding:4px 8px 4px 0; margin-top:6px; max-width:100%; font-weight:400;
   border-color:transparent; background:transparent; color:var(--ink);
 }
-.acct-head .profile-open strong { font-size:15px; }
+.acct-head :is(.profile-open, .profile-identity) strong { font-size:15px; }
+.acct-head .profile-preload {
+  display:block; margin-top:2px; color:var(--ink-2); font-size:13px;
+  font-variant-numeric:tabular-nums; line-height:1.4;
+}
 @media (hover: hover) {
   .hub-panel.acct .acct-head .profile-open:hover { background:var(--panel); }
   .hub-panel.acct .profile-upload:enabled:hover { color:var(--accent); border-color:var(--accent); }

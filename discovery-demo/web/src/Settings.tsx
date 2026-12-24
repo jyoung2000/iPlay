@@ -49,6 +49,7 @@ const STATE_LABEL: Record<string, string> = {
 
 interface Props {
   settings: S | null;
+  preloadLabel?: string;
   onSettings: (patch: Partial<S>) => void;
   onReset: () => void;
   onResetTaste: () => void;
@@ -88,7 +89,7 @@ function SavedMusicLimit() {
   </>;
 }
 
-export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
+export function SettingsView({ settings, preloadLabel, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   const androidLinked = useAndroidLinked();
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
@@ -277,7 +278,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
-        <HubSettings />
+        <HubSettings preloadLabel={preloadLabel} />
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}

@@ -7,7 +7,7 @@ type Pair = [string, string];
 export type SourceUpdate = { cachedSources?: Pair[]; sourceVersion?: string };
 // Only public track identifiers can travel with a sync. Never share signed
 // streaming URLs, local file paths, private SoundCloud links or credentials.
-function shareable(url: unknown): url is string {
+export function shareable(url: unknown): url is string {
   return typeof url === 'string' && url.length <= 500 &&
     (/^https:\/\/(music\.|www\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url) ||
      /^https:\/\/(www\.)?soundcloud\.com\/[\w-]+\/[\w-]+$/.test(url));

@@ -1841,7 +1841,8 @@ export function App() {
   // button turns blue (and its ring fills) as the download runs and finishes, with nothing else asked of the listener.
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
-  const preloaded = usePreloadedCount(queueTracks, cardCache);
+  const profileInSettings = isNative() && !window.AirwaveNative?.docker;
+  const preloaded = usePreloadedCount(profileInSettings && tab !== 'settings' ? [] : queueTracks, cardCache);
   const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
@@ -2674,10 +2675,10 @@ export function App() {
           ))}
           {admin&&<li><button type="button" className={classNames('side__item',tab==='admin'&&'is-on')} aria-current={tab==='admin'?'page':undefined} aria-label="Admin" onClick={()=>setTab('admin')}><GearGlyph size={15}/><span>Admin</span></button></li>}
         </ul>
-        <AccountMenu openSettings={()=>setTab('settings')}/>
-        <p className="side__count" aria-live="polite">
-          {preloadLabel}
-        </p>
+        {!profileInSettings && <>
+          <AccountMenu openSettings={()=>setTab('settings')}/>
+          <p className="side__count" aria-live="polite">{preloadLabel}</p>
+        </>}
       </nav>
 
       <main id="main" className="main">
@@ -2686,8 +2687,10 @@ export function App() {
           <button className="brand-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
             <BrandLogo tint={logoTint} />
           </button>
-          <AccountMenu openSettings={()=>setTab('settings')}/>
-          <span className="phonebrand__count" aria-live="polite">{preloadLabel}</span>
+          {!profileInSettings && <>
+            <AccountMenu openSettings={()=>setTab('settings')}/>
+            <span className="phonebrand__count" aria-live="polite">{preloadLabel}</span>
+          </>}
         </header>
         <CardCacheContext.Provider value={cardCache}>
         {offline && (
@@ -3120,6 +3123,7 @@ export function App() {
           <div className="tabpane" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><SettingsView
             key={settingsEpoch}
+            preloadLabel={profileInSettings ? preloadLabel : undefined}
             beforeExport={() => settingWrites.current}
             settings={settings}
             sources={Object.fromEntries(srcEntries)}

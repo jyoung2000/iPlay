@@ -4,6 +4,8 @@ const {Transform}=require('node:stream');
 const {pipeline}=require('node:stream/promises');
 const {randomUUID,createHash}=require('node:crypto');
 const {State,hash}=require('./state.cjs');
+const {canSaveLibrary}=require('./library-saving.cjs');
+const {savedPair}=require('./saved-audio.cjs');
 const {queueSources}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
@@ -168,17 +170,43 @@ function send(req,res,file){
   if(req.method==='HEAD')return res.end();
   return pipeline(fs.createReadStream(file,{start,end}),res);
 }
-async function upload(req,res,u,format){
+const phoneUploads=new Map();
+function audioHeader(format,bytes){
+  const start=bytes.toString('latin1');
+  const sync=bytes[0]===0xff&&(bytes[1]&0xe0)===0xe0;
+  switch(format){
+    case 'mp3':return start.startsWith('ID3')||sync;
+    case 'aac':return start.startsWith('ID3')||sync||start.startsWith('ADIF');
+    case 'm4a':return start.slice(4,8)==='ftyp';
+    case 'opus':case 'ogg':return start.startsWith('OggS');
+    case 'flac':return start.startsWith('fLaC');
+    case 'webm':return bytes.readUInt32BE()===0x1a45dfa3;
+    case 'wav':return start.startsWith('RIFF')&&start.slice(8)==='WAVE';
+    default:return false;
+  }
+}
+async function upload(req,res,u,format,savePhone){
   if(!allowed(u)||!/^([a-z0-9]{2,5})$/.test(format)||!mime[format]?.startsWith('audio/'))fail();
   const id=hash(u),expected=Number(req.headers['content-length']);
   if(!Number.isSafeInteger(expected)||expected<=0||expected>96*1024*1024)fail(413);
-  const dest=join('Inbox',id+'.'+format),tmp=join('Work',randomUUID());
+  if(savePhone&&(expected<12||req.headers['content-type']?.split(';')[0].trim().toLowerCase()!==mime[format]))fail(415);
+  const dest=join('Inbox',id+'.'+format),tmp=join('Work',randomUUID()+'.'+format);
+  const header=Buffer.alloc(12);
   const h=createHash('sha256');let size=0;
   try{
-    await pipeline(req,new Transform({transform(buf,_,cb){size+=buf.length;h.update(buf);cb(null,buf)}}),fs.createWriteStream(tmp,{flags:'wx'}));
+    await pipeline(req,new Transform({transform(buf,_,cb){
+      if(size<header.length)buf.copy(header,size);
+      size+=buf.length;h.update(buf);cb(null,buf);
+    }}),fs.createWriteStream(tmp,{flags:'wx',mode:0o600}));
     if(size!==expected)fail();
     const digest=h.digest('hex');
     if(req.headers['x-jplay-sha256']&&req.headers['x-jplay-sha256']!==digest)fail();
+    if(savePhone){
+      if(!audioHeader(format,header))fail(415);
+      const result=savePhone(tmp);
+      if(!result.saved.length)fail(result.full?507:400);
+      return json(res,{ok:true,saved:result.saved});
+    }
     // One permanent file per source. Keep existing playlist hard links intact.
     const row=db.prepare('SELECT * FROM media WHERE id=?').get(id);
     if(row&&fs.existsSync(join('Inbox',id+'.'+row.ext)))return json(res,{ok:true,bytes:row.size,digest:row.digest});
@@ -297,7 +325,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.137',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.138',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -449,7 +477,14 @@ const server=http.createServer(async(req,res)=>{
           const workers=[dl,...Array.from(guests.values(),item=>item.dl),discoveryStorage.active()].filter(Boolean);
           return json(res,{admin:true,events:preloadLog.latest(Number.isSafeInteger(input.before)&&input.before>0?input.before:undefined,input.history===true?500:60),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
         }
-        if(input.action==='users')return json(res,{users:discoveryStorage.users(listening.users(accounts.list(),usage)),work:storageStatus()});
+        if(input.action==='users'){
+          const users=discoveryStorage.users(listening.users(accounts.list(),usage));
+          return json(res,{users:users.map(u=>({...u,allowSaved:canSaveLibrary(db,u.id)})),work:storageStatus()});
+        }
+        if(input.action==='saved-access'){
+          require('./library-saving.cjs').setLibrarySaving(db,input.id,input.enabled);
+          return json(res,{ok:true});
+        }
         if(input.action==='quota'){
           discoveryStorage.setQuota(input.id,input.limitGb);
           return json(res,{ok:true});
@@ -519,6 +554,28 @@ const server=http.createServer(async(req,res)=>{
       if(!listening.report(user.id,hash(secret),input))fail();
       return json(res,{ok:true});
     }
+    const canSave=()=>savedAudio.allowed()||!!user&&canSaveLibrary(db,user.id)||admin.has(secret);
+    if(route==='/hub/audio'&&req.method==='PUT'&&device==='phone'){
+      if(!canSave())fail(403);
+      const u=url.searchParams.get('u'),key=url.searchParams.get('key');
+      if(!savedPair(key,u))fail();
+      throttle('upload:'+user.id,120);
+      // Limit simultaneous staging files even on a slow or interrupted connection.
+      const count=phoneUploads.get(user.id)||0;
+      if(count>=3||(!count&&phoneUploads.size>=8))fail(429);
+      phoneUploads.set(user.id,count+1);
+      try{
+        return await upload(req,res,u,url.searchParams.get('ext')||'',tmp=>{
+          // A library may have been unlinked or lost its grant during the transfer.
+          if(state.device(secret)!=='phone'||accounts.profile(secret)?.id!==user.id)fail(401);
+          if(!canSave())fail(403);
+          return libraryWorker().saveUpload(key,u,tmp);
+        });
+      }finally{
+        const remaining=phoneUploads.get(user.id)-1;
+        if(!remaining)phoneUploads.delete(user.id);else phoneUploads.set(user.id,remaining);
+      }
+    }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
          !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
@@ -539,9 +596,25 @@ const server=http.createServer(async(req,res)=>{
     const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/saved-cache'){
-      const enabled=savedAudio.allowed()||admin.has(secret);
+      const enabled=canSave();
       if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources():[]});
       if(!enabled)fail(403);
+      if(p.action==='match'){
+        if(device!=='phone')fail(403);
+        throttle('match:'+hash(secret),12);
+        // Manual copies can reuse this library's files even with automatic
+        // queue work off. No sync writes, catalog searches or new downloads.
+        const worker=libraryWorker(),saved=worker.savedSources();
+        const ready=accounts.library(user,s=>queueSources(s,{wantSources:true},{conflicts:[]},
+          url=>worker.hasLocal(url),saved).cachedSources);
+        const sources=new Map(ready.filter(([key,url])=>savedPair(key,url)));
+        // The queue response stops at 1,000 hints. Include the remaining
+        // permanent copies as well, but never trust a stale database row.
+        for(const [key,url] of saved){
+          if(!sources.has(key)&&savedPair(key,url)&&worker.savedFile(url))sources.set(key,url);
+        }
+        return json(res,{sources:[...sources]});
+      }
       if(p.action!=='retain')fail();
       throttle('save:'+hash(secret),60);
       return json(res,libraryWorker().retainSaved(p.pairs,device==='guest'));
@@ -570,7 +643,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
-      return json(res,{personal,enabled:background.permitted(hash(secret))});
+      return json(res,{personal,enabled:background.permitted(hash(secret)),savedCopy:true,allowSaved:canSave()});
     }
     if(route==='/hub/queue-work'){
       if(!native&&!user)fail(403);

@@ -208,8 +208,11 @@ if(require.main===module)for(const registered of [true,false]){
     const queue={seeds:[],result:{phase:'final',items:[{track:{key:'fixture',title:'Test row',url}}]}};
     await post(other,'queue-work',{library,automatic:true,preload:true},403);
     await post(owner,'queue-work',{library:'wrong',automatic:true,preload:true},400);
-    await post(owner,'sync',{library,since:0,changes:{queue},events:[],queueWork:{automatic:true,preload:true}});
+    // Do not let the background timer cache the deliberately missing URL
+    // between the initial grant and the request that disables queue work.
+    await post(owner,'sync',{library,since:0,changes:{},events:[],queueWork:{automatic:true,preload:true}});
     await post(owner,'queue-work',{library,automatic:false,preload:false});
+    await sync(owner,0,{queue});
     const {code}=await post(owner,'ticket');
     assert.ok(code&&library);
     const syncKey=key();
@@ -281,7 +284,7 @@ if(require.main===module)for(const registered of [true,false]){
     assert.deepEqual(hints.records,{});
     assert.equal((await post(phone,'sync',{...cursor,wantSources:hints.sourceVersion})).cachedSources,undefined);
     const next='https://music.youtube.com/watch?v=fixture0002';
-    assert.deepEqual(await post(phone,'work'),{personal:true,enabled:true});
+    assert.deepEqual(await post(phone,'work'),{personal:true,enabled:true,savedCopy:true,allowSaved:false});
     assert.equal((await post(phone,'preload',{urls:[url,next,next]})).count,1);
     assert.equal((await post(phone,'preload',{urls:[next]})).count,0);
     await range(owner,206,next);
