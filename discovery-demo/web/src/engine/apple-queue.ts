@@ -4,7 +4,7 @@ import { hubRequest } from './downloads';
 
 export function nativePlaylist(a: HTMLAudioElement): boolean {
   return directAudio() && appleTouch() && !!globalThis.crypto?.getRandomValues &&
-    !!a.canPlayType?.('application/vnd.apple.mpegurl');
+    !!(a.canPlayType?.('application/vnd.apple.mpegurl') || a.canPlayType?.('application/x-mpegURL'));
 }
 
 type Entry = {key:string;url:string};
@@ -63,10 +63,20 @@ export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void) {
         timer=window.setTimeout(poll,run.durations.length<2?2500:10000);
     }
   }
-  function wake(){ if(!document.hidden)void poll(); }
+  function wake(){
+    if(document.hidden||abort.signal.aborted)return;
+    // Safari can advance the native player while script execution is frozen.
+    // A complete timeline requires no network fetch, but still needs a clock check.
+    if(run.durations.length)changed();
+    void poll();
+  }
   document.addEventListener('visibilitychange',wake);
   window.addEventListener('pageshow',wake);
-  void hubRequest('apple-queue',{id,urls:rows.map(r=>r.url)}).then(poll,()=>{
+  void hubRequest<{count:number}>('apple-queue',{id,urls:rows.map(r=>r.url),allowPrefix:true}).then(({count})=>{
+    if(abort.signal.aborted)return;
+    if(Number.isInteger(count)&&count>=2&&count<rows.length)rows.length=count;
+    void poll();
+  },()=>{
     if(!abort.signal.aborted)failed();
   });
   return run;

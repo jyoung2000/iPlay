@@ -126,14 +126,24 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
     s.pending=new Promise(resolve=>{s.finish=()=>{s.pending=null;resolve()}});
     jobs.push(s);pump();
   }
-  async function register(owner,id,urls,locate){
+  async function register(owner,id,urls,locate,{allowPrefix=false}={}){
     const key=identity(owner,id);
     if(closed)throw failure(503);
     if(!Array.isArray(urls)||urls.length<1||urls.length>24||
       urls.some(u=>typeof u!=='string'||!u||u.length>2048))throw failure(400);
     sweep();
-    const sources=urls.map(url=>source(url,locate));
     let s=sessions.get(key);
+    // A tail entry can expire between rendering the queue and tapping Play.
+    // Keep the uninterrupted, authorized prefix. Never cross a missing song,
+    // change an existing grant or mask a missing first track.
+    const sources=[];
+    for(const url of urls){
+      try{sources.push(source(url,locate))}
+      catch(e){
+        if(!allowPrefix||s||sources.length<2||![404,415].includes(e.code))throw e;
+        break;
+      }
+    }
     if(s){
       // A published EVENT playlist is append-only. A running conversion is
       // also pinned so its segment numbers cannot switch to another song.

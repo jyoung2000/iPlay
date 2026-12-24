@@ -842,6 +842,22 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     };
   }, [ytVideoId]);
 
+  const safariRows = (a: HTMLAudioElement) =>
+    key && localSource && src && src===localSrc && src.startsWith('/local-audio?') &&
+      canAdvance && repeat==='off' && nativePlaylist(a)
+      ? contiguous({key,url:localSource}, continuousNext, item=>item.track ? readyLocalUrl(item.track) : null) : [];
+
+  // A saved position opens paused on a single seekable file. On the user's
+  // first Play, include any tracks that became ready while it was paused.
+  // Never swap the source under a running or already continuous player.
+  const resumeAsQueue = (a: HTMLAudioElement) => {
+    if (!key || continuous.current || !a.paused || safariRows(a).length < 2) return false;
+    if (a.currentTime > 0) resumeAtRef.current = a.currentTime;
+    rangePlayer.current?.cancel();
+    reviseDeck(n=>n+1);
+    return true;
+  };
+
   useLayoutEffect(() => {
     meter.current = new ListenMeter();
     ended.current = false;
@@ -945,9 +961,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       // about fifteen minutes, so one is fetched now. A late answer for a song the user has already
       // moved past must not take over the element, hence the live check.
       let live = true;
-      const rows = key && localSource && src===localSrc && src.startsWith('/local-audio?') &&
-        !retry?.direct && !holdRestored() && canAdvance && repeat==='off' && nativePlaylist(a)
-        ? contiguous({key,url:localSource}, continuousNext, item=>item.track ? readyLocalUrl(item.track) : null) : [];
+      const rows = !retry?.direct && !holdRestored() ? safariRows(a) : [];
       if(rows.length>1){
         const q=openQueue(rows,()=>{
           if(continuous.current!==q)return;
@@ -1042,6 +1056,9 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   useEffect(()=>{
     const q=continuous.current;
     if(!q || q.adopting || q.rows[q.index]?.key!==key)return;
+    // At the final section canAdvance normally becomes false. Replacing the
+    // native source here would require another play gesture on a locked phone.
+    if(q.index+1===q.rows.length)return;
     // Respect a new shuffle deal, a removal, repeat or an explicit Play Next.
     if(!canAdvance || repeat!=='off' || q.rows.slice(q.index+1).some((row,i)=>row.key!==continuousNext[i]?.key))
       resetQueue.current(false);
@@ -1061,6 +1078,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     playbackSession();
     told(true);
     playedRestored.current = key;
+    if (resumeAsQueue(a)) return;
     if (rangePlayer.current) { rangePlayer.current.play(); return; }
     if (a.error) a.load();
     let live = true;
@@ -1119,7 +1137,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
   const cueSource = allowPreload ? nextReady ?? upcomingSource : null;
   useEffect(() => {
-    if (!native && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {
+    if (!native && !continuous.current && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {
       return prepareAppleNext(localLibrary.src(nextReady));
     }
   }, [native, allowPreload, nextReady, onDeck, paused, repeatingThis]);
@@ -1290,6 +1308,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     const start = a.paused || (!!rangePlayer.current && (paused || !!a.error));
     told(start);
     if (start) playedRestored.current = key;
+    if (start && resumeAsQueue(a)) return;
     if (start && rangePlayer.current) rangePlayer.current.play();
     else if (start) void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
     else { rangePlayer.current?.cancel(); a.pause(); }

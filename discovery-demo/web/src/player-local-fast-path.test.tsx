@@ -194,6 +194,72 @@ it('advances across a suspended iPad page on one native source, preserving the r
   expect(play).not.toHaveBeenCalled();
   expect(a.paused).toBe(false);
 });
+it.each(['iPhone','iPad'])('keeps Safari on the same playing element when the second song is the last on %s', async device=>{
+  const list=appleGuest().slice(0,2);
+  vi.stubGlobal('navigator',{userAgent:device,maxTouchPoints:5});
+  const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:2});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13]})})));
+  function Queue(){
+    const [index,select]=useState(0);
+    const upNext=list.slice(index+1).map(({track})=>({key:track.key,title:track.title,artist:'test',track}));
+    return createElement(Player,{...props,playing:list[index]!,upNext,canAdvance:index===0,
+      onPickUpNext:(k:string)=>select(list.findIndex(x=>x.track.key===k))});
+  }
+  render(createElement(Queue));await settle();
+  const a=document.querySelector('audio')!;
+  const original=a.src;
+  expect(original).toContain('/hub/apple-queue/');
+  const play=vi.spyOn(a,'play'),pause=vi.spyOn(a,'pause');
+  act(()=>{a.currentTime=12.25;a.dispatchEvent(new Event('timeupdate'));});
+  await settle();
+  expect(a.src).toBe(original);
+  expect(a.currentTime).toBe(12.25);
+  expect(play).not.toHaveBeenCalled();
+  expect(pause).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it.each(['transport','row'])('starts a native queue only on explicit %s resume of a restored Safari selection',async action=>{
+  const [first,second]=appleGuest();
+  const track=second!.track;
+  const upNext=[{key:track.key,track,title:'next',artist:'test'}];
+  const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:2});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[120,90]})})));
+  const view=render(createElement(Player,{...props,playing:{...first!,restored:true,resumeAt:42},upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.paused).toBe(true);expect(request).not.toHaveBeenCalled();
+  const play=vi.spyOn(a,'play');
+  if(action==='row')view.rerender(createElement(Player,{...props,playing:first!,upNext}));
+  else act(()=>document.querySelector<HTMLButtonElement>('.tbtn--main')!.click());
+  await settle();
+  expect(a.src).toContain('/hub/apple-queue/');
+  expect(a.currentTime).toBe(42);expect(a.paused).toBe(false);
+  expect(play).toHaveBeenCalledOnce();
+});
+
+it('adopts the current section on Safari wake even when a shorter valid timeline has finished polling',async()=>{
+  const list=appleGuest();
+  vi.mocked(HTMLMediaElement.prototype.canPlayType).mockImplementation(kind=>kind==='application/x-mpegURL'?'maybe':'');
+  const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:2});
+  const fetcher=vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13]})}));
+  vi.stubGlobal('fetch',fetcher);
+  const adopted=vi.fn();
+  const upNext=list.slice(1).map(({track})=>({key:track.key,title:track.title,artist:'test',track}));
+  render(createElement(Player,{...props,playing:list[0]!,upNext,onPickUpNext:adopted}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(request).toHaveBeenCalledWith('apple-queue',expect.objectContaining({allowPrefix:true}));
+  const original=a.src;
+  expect(original).toContain('/hub/apple-queue/');
+  fetcher.mockClear();
+  act(()=>{a.currentTime=20;window.dispatchEvent(new Event('pageshow'));});
+  await settle();
+  expect(adopted).toHaveBeenCalledWith('a2');
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(a.src).toBe(original);
+});
+
 it('falls back to the held range file on refused iOS playlist registration',async()=>{
   const list=appleGuest();
   vi.spyOn(bridge,'hubRequest').mockRejectedValue(Error('busy'));

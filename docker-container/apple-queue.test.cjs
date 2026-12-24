@@ -128,6 +128,23 @@ test('a revoked next song leaves a complete playable prefix and failed encoders 
   await assert.rejects(get('queue.m3u8',{key}),{code:422});
 });
 
+test('a stale fourth file cannot downgrade a valid Safari queue to single-song playback',async t=>{
+  const {service,get,jobs,files}=fixture(t);
+  const start=urls=>service.register(owner,id,urls,url=>files.get(url),{allowPrefix:true});
+  await assert.rejects(start(['absent','two','three']),{code:404});
+  await assert.rejects(start(['one','absent','three']),{code:404});
+  assert.equal(jobs.length,0);
+  assert.deepEqual(await start(['one','two','three','absent','four']),{count:3,prepared:0});
+  await assert.rejects(start(['one','two','absent']),{code:404});
+  for(let i=0;i<3;i++){
+    jobs[i].finish();await tick();
+    await get(i+'-0.ts');
+  }
+  assert.equal(jobs.length,3);
+  assert.match((await get()).text,/#EXT-X-ENDLIST/);
+  await assert.rejects(get('3-0.ts'),{code:404});
+});
+
 test('worker and storage limits, expiry, shutdown and the initial rendezvous are bounded',async t=>{
   const {register,get,jobs,advance,service,work}=fixture(t);
   t.mock.timers.enable({apis:['setTimeout']});

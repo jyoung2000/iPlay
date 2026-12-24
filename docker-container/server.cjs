@@ -707,7 +707,7 @@ const server=http.createServer(async(req,res)=>{
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/apple-queue'&&!native){
       throttle('apple-queue:'+hash(secret),30);
-      return json(res,await appleSessions.register(hash(secret),p.id,p.urls,appleLocate));
+      return json(res,await appleSessions.register(hash(secret),p.id,p.urls,appleLocate,{allowPrefix:p.allowPrefix===true}));
     }
     if(route==='/hub/guest-start'&&device==='guest'){
       throttle('guest-start:'+hash(secret),12);
