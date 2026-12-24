@@ -12,9 +12,18 @@ function createDownloads({cacheDir}){
   fs.mkdirSync(cacheDir,{recursive:true});
   const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+'.bin');
   const localFile=url=>fs.existsSync(file(url))?file(url):null;
-  return {localFile,busy:()=>false,pump(){},shutdown(){},health:()=>({tools:[]}),
-    handle({op,url,urls}){
+  let limitBytes=0;
+  const health=()=>({tools:[],cache_limit_bytes:limitBytes});
+  const sources=new Set();
+  return {localFile,knownUrls:()=>sources.keys(),hasLocal:url=>!!localFile(url),busy:()=>false,pump(){},shutdown(){},health,
+    handle({op,url,urls,limitGb}){
+      if(op==='health')return health();
+      if(op==='cache-config'){
+        limitBytes=limitGb*1024**3;
+        return {bytes:0,limitBytes};
+      }
       if(op==='start'){
+        sources.add(url);
         fs.writeFileSync(file(url),'fixture:0123456789');
         return {ok:true,job:{id:'fixture-job'}};
       }
@@ -26,16 +35,19 @@ function createDownloads({cacheDir}){
 
 // Recreate the Dockerfile's flat /app layout on loopback and keep SQLite, the
 // HTTP routes, session checks, URL validation and Range handling real.
-async function fixture(t,webDir){
+async function fixture(t,webDir,lifecycle={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-linked-'));
   const copy=(from,file)=>fs.copyFileSync(path.join(from,file),path.join(dir,file));
   let child;
-  t.after(async()=>{
+  async function stop(){
     if(child && child.exitCode===null && !child.signalCode){
       const exited=once(child,'exit');
       child.kill();
       await exited;
     }
+  }
+  t.after(async()=>{
+    await stop();
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
   for(const name of ['bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
@@ -56,16 +68,26 @@ async function fixture(t,webDir){
   assert.ok(original.includes(root)&&original.includes(listen),'Check the disposable server paths and binding before starting');
   const offline=`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;
     require('./bridge.cjs').request=async()=>{throw Error('Offline fixture')};`;
-  fs.writeFileSync(entry,offline+'\n'+original
+  const mock=lifecycle.youtube?'global.fetch=('+lifecycle.youtube.toString()+');':'';
+  fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)
     .replace(listen,"server.listen(0,'127.0.0.1',()=>process.send(server.address().port));"));
-  child=fork(entry,[],{cwd:dir,execArgv:[],env:{NODE_ENV:'test'},stdio:['ignore','ignore','inherit','ipc']});
-  const port=await new Promise((resolve,reject)=>{
-    child.once('message',resolve);
-    child.once('error',reject);
-    child.once('exit',()=>reject(Error('Disposable server stopped before listening')));
-  });
-  return 'http://127.0.0.1:'+port;
+  lifecycle.data=path.join(dir,'data');
+  lifecycle.restart=async edit=>{
+    await stop();
+    if(edit){
+      const db=new (require('node:sqlite').DatabaseSync)(path.join(lifecycle.data,'jplay.db'));
+      try{edit(db)}finally{db.close()}
+    }
+    child=fork(entry,[],{cwd:dir,execArgv:[],env:{NODE_ENV:'test',JPLAY_ADMIN_PASSWORD:lifecycle.admin||''},stdio:['ignore','ignore','inherit','ipc']});
+    const port=await new Promise((resolve,reject)=>{
+      child.once('message',resolve);
+      child.once('error',reject);
+      child.once('exit',()=>reject(Error('Disposable server stopped before listening')));
+    });
+    return 'http://127.0.0.1:'+port;
+  };
+  return lifecycle.restart();
 }
 module.exports={fixture,createDownloads};
 
@@ -112,9 +134,26 @@ function cookie(reply){
   return value;
 }
 
+if(require.main===module)test('guest queue audio survives a restart until the guest actually expires',async t=>{
+  const lifecycle={};
+  let base=await fixture(t,undefined,lifecycle);
+  const headers=await browser(base);
+  const dir=path.join(lifecycle.data,'Guests',createHash('sha256').update(headers.cookie.slice(3)).digest('hex'));
+  const response=await fetch(base+'/hub/downloads',{method:'POST',headers,body:JSON.stringify({op:'start',url,tool:'yt-dlp',cache:true})});
+  assert.equal(response.status,200);
+  assert.ok(fs.existsSync(dir));
+  base=await lifecycle.restart();
+  const audio=()=>fetch(base+'/local-audio?u='+encodeURIComponent(url),{headers:{cookie:headers.cookie,range:'bytes=8-11'}});
+  assert.equal(await (await audio()).text(),'0123');
+  base=await lifecycle.restart(db=>db.exec('UPDATE sessions SET seen=0'));
+  assert.equal((await audio()).status,401);
+  assert.equal(fs.existsSync(dir),false);
+});
+
 if(require.main===module)for(const registered of [true,false]){
   test((registered?'registered':'upgraded guest')+' browser shares a private queue and cache only with linked sessions',{timeout:20000},async t=>{
-    const base=await fixture(t);
+    const lifecycle={};
+    let base=await fixture(t,undefined,lifecycle);
     const owner=await browser(base),other=await browser(base);
     async function post(headers,route,input={},status=200){
       const response=await fetch(base+'/hub/'+route,{method:'POST',headers,body:JSON.stringify(input)});
@@ -126,6 +165,10 @@ if(require.main===module)for(const registered of [true,false]){
       }
       return data;
     }
+    const limit=async()=> (await post(owner,'downloads',{op:'cache-config',limitGb:2})).limitBytes;
+    const workerLimit=async()=> (await post(owner,'downloads',{op:'health'})).cache_limit_bytes;
+    assert.equal(await workerLimit(),1024**3);
+    assert.equal(await limit(),1024**3);
     const before=owner.cookie;
     const beforeLink='https://music.youtube.com/watch?v=fixture0003';
     await post(owner,'downloads',{op:'start',url:beforeLink,tool:'yt-dlp',cache:true});
@@ -136,6 +179,8 @@ if(require.main===module)for(const registered of [true,false]){
       assert.ok(!upgraded.code);
     }
     assert.ok(owner.cookie!==before && owner['X-jPlay'].startsWith('account-'));
+    assert.equal(await workerLimit(),50*1024**3,'The existing worker adopts the Docker limit when its guest signs in');
+    assert.equal(await limit(),50*1024**3,'The client cannot replace the server quota');
     const {library}=await post(owner,'info');
     const sync=(headers,since=0,changes={},status=200)=>post(headers,'sync',{library,since,changes,events:[]},status);
     const queue={seeds:[],result:{phase:'final',items:[{track:{key:'fixture',title:'Test row',url}}]}};
@@ -169,6 +214,11 @@ if(require.main===module)for(const registered of [true,false]){
     await range(phone,404);
     await range(phone,206,beforeLink);
     await range(other,404,beforeLink);
+    base=await lifecycle.restart(db=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run('server_limits',JSON.stringify({limitGb:4})));
+    owner.origin=other.origin=base;
+    assert.equal(await workerLimit(),4*1024**3);
+    assert.equal(await limit(),4*1024**3);
+    await range(phone,206,beforeLink);
     await post(owner,'downloads',{op:'start',url,tool:'yt-dlp',cache:true});
     await range(owner,206);
     await range(phone,206);

@@ -32,14 +32,43 @@ test('Tower applies fast settings once, preserves saved quota and distinguishes 
   service=make(true);
   const {enabled,adaptive,limitGb,savedGb,parallel,songs}=service.status();
   assert.deepEqual({enabled,adaptive,limitGb,savedGb,parallel,songs},
-    {enabled:true,adaptive:false,limitGb:20,savedGb:25,parallel:10,songs:500});
-  service.configure(false);service.setAdaptive(true);service.setLimits({songs:50,parallel:4});
+    {enabled:true,adaptive:false,limitGb:50,savedGb:25,parallel:10,songs:500});
+  service.configure(false);service.setAdaptive(true);service.setLimits({songs:50,parallel:4,limitGb:16});
   service.close();db.restart();
   service=make(true);
   assert.equal(service.status().enabled,false);
   assert.equal(service.status().adaptive,true);
   assert.equal(service.status().songs,50);
   assert.equal(service.status().parallel,4);
+  assert.equal(service.cacheLimit(),16);
+  service.close();
+});
+test('Tower upgrades only the queue quota once and leaves the previous settings intact for rollback',t=>{
+  const {background}=require('./background.cjs');
+  const db=fixture(t);
+  const launch=fastSetup=>background({state:db.state,fastSetup,network:{
+    gate:new Int32Array(1),status:()=>({}),setAdaptive(){},onResume:()=>()=>{},
+  },allowed:()=>true,dl:{handle(){}}});
+  const old={limitGb:20,savedGb:8,parallel:3,songs:200};
+  const save=db.state.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+  save.run('server_limits',JSON.stringify(old));
+  save.run('fast_setup_122','1');
+  save.run('ten_slots_123','1');
+  save.run('background','off');
+  let service=launch(false);
+  assert.equal(service.cacheLimit(),20,'a normal upgrade preserves a configured quota');
+  service.close();db.restart();
+  service=launch(true);
+  assert.equal(service.cacheLimit(),50);
+  assert.equal(service.status().enabled,false);
+  assert.equal(service.status().savedGb,8);
+  assert.deepEqual(service.plan(),{parallel:3,songs:200});
+  assert.throws(()=>service.setLimits({limitGb:50.25}),/Invalid cache setting/);
+  service.setLimits({limitGb:40});
+  service.close();db.restart();
+  service=launch(true);
+  assert.equal(service.cacheLimit(),40);
+  assert.deepEqual(JSON.parse(db.state.db.prepare("SELECT value FROM meta WHERE id='server_limits'").get().value),old);
   service.close();
 });
 test('shared cache uses all ten slots when idle and retains changed limits across restarts', async t=>{
@@ -67,7 +96,15 @@ test('shared cache uses all ten slots when idle and retains changed limits acros
   gate[0]=0;
   await scheduler.tick();
   assert.equal(started.length,10);
+  assert.deepEqual(configs.at(-1).wanted,Array.from({length:12},(_,i)=>'fixture-'+i));
+  scheduler.prioritize({wanted:['first','fixture-0'],protected:['playing'],limitGb:2,parallel:1,manualOnly:true});
+  assert.deepEqual(configs.at(-1),{
+    op:'cache-config',limitGb:50,parallel:10,keepQueued:true,
+    wanted:['first',...Array.from({length:12},(_,i)=>'fixture-'+i)],protected:['playing'],
+  });
+  assert.throws(()=>scheduler.prioritize({protected:['a','b','c','d']}));
   scheduler.setLimits({parallel:3,limitGb:8,songs:2,savedGb:0.25});
+  assert.deepEqual(configs.at(-1).protected,['playing']);
   assert.throws(()=>scheduler.setLimits({savedGb:-1}));
   db.state.db.prepare('INSERT INTO media VALUES(?,?,?,?)').run('saved','wav',1024**2,null);
   assert.throws(()=>scheduler.setAdaptive('false'));
@@ -82,10 +119,11 @@ test('shared cache uses all ten slots when idle and retains changed limits acros
   scheduler.setLimits({savedGb:0});
   assert.equal(scheduler.canStore(1024**3),true);
   assert.equal(scheduler.setAdaptive(true).adaptive,true);
-  assert.deepEqual(configs.at(-1),{op:'cache-config',parallel:3,limitGb:8});
+  assert.deepEqual(configs.at(-1),{op:'cache-config',parallel:3,limitGb:8,keepQueued:true,wanted:[],protected:[]});
   started.length=0;
   await scheduler.tick();
   assert.deepEqual(started,['fixture-0','fixture-1']);
+  assert.deepEqual(configs.at(-1).wanted,['fixture-0','fixture-1']);
   scheduler.close();
 });
 test('one Android owner, persistent sign-in, isolated guests, rotation and revocation',t=>{

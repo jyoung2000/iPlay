@@ -192,6 +192,17 @@ test('parallel is rejected rather than clamped, and an absent parallel keeps the
   for (let i = 0; i < 3; i++) { active[i].finish(); await settle(); }
 });
 
+test('Docker supports a 50 GB queue without raising the desktop ceiling', t => {
+  const network = require('../../docker-container/network.cjs').networkGate();
+  t.after(() => network.close());
+  const docker = controlled(t, network).dl;
+  const desktop = controlled(t).dl;
+  const config = { op: 'cache-config', limitGb: 50 };
+  assert.equal(docker.handle(config).limitBytes, 50 * 1024 ** 3);
+  assert.throws(() => docker.handle({ ...config, limitGb: 50.25 }), /50 GB/);
+  assert.throws(() => desktop.handle(config), /20 GB/);
+});
+
 test('Docker admits ten simultaneous background jobs across clients without blocking a tap', async t => {
   const network = require('../../docker-container/network.cjs').networkGate();
   t.after(()=>network.close());
@@ -214,6 +225,30 @@ test('Docker admits ten simultaneous background jobs across clients without bloc
   assert.equal(a.active.length,11);
   a.active[10].finish();await settle();
   assert.equal(network.slots.count(),0);
+});
+
+test('Docker priority changes keep another client’s queued job and a quota update keeps the current song protected', async t => {
+  const network = require('../../docker-container/network.cjs').networkGate();
+  t.after(() => network.close());
+  const { dl, active } = controlled(t, network);
+  const config = { op: 'cache-config', limitGb: 0.25, parallel: 1, keepQueued: true };
+  dl.handle(config);
+  const playing = start(dl, 'playing'), waiting = start(dl, 'other-client');
+  await settle();
+  dl.handle({ ...config, protected: [url('playing')], wanted: [url('playing')] });
+  dl.handle(config);
+  assert.equal(dl.handle({ op: 'jobs' }).jobs.find(job => job.id === waiting.id).state, 'queued');
+  active[0].finish(170 * 1024 * 1024);
+  await settle();
+  assert.equal((await done(dl, playing.id)).state, 'done');
+  assert.equal(active[1].url, url('other-client'));
+  active[1].finish();
+  assert.equal((await done(dl, waiting.id)).state, 'done');
+  const tap = start(dl, 'tap', false);
+  await settle();
+  active[2].finish(100 * 1024 * 1024);
+  assert.equal((await done(dl, tap.id)).state, 'failed');
+  assert.ok(dl.localFile(url('playing')));
 });
 
 test('the foreground slot is additional to a full background set', async t => {

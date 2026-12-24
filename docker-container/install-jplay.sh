@@ -119,7 +119,7 @@ for n in $(seq 1 22); do
       const mode=db.prepare("SELECT value FROM meta WHERE id=?").get("adaptive_network")?.value;
       console.log("Adaptive networking",mode==="on"?"enabled by admin":"off");
       const get=k=>db.prepare("SELECT value FROM meta WHERE id=?").get(k)?.value;
-      const limits=JSON.parse(get("server_limits")||"{}");
+      const limits=JSON.parse(get("server_limits_v2")||get("server_limits")||"{}");
       console.log("Queue configuration",get("background"),limits.limitGb,limits.parallel,limits.songs);
       console.log("Shared Android library",get("sync")?"linked":"waiting for link");
       db.close();' || echo 'Check the network preference in Admin.'

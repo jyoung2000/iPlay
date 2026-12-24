@@ -83,7 +83,7 @@ test('guest, Android ownership, browser linking, private media and session contr
   const shared=page.getByRole('checkbox',{name:'Find and preload the shared queue automatically'});
   await shared.waitFor();
   assert.ok(await shared.isChecked());
-  assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'20');
+  assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'50');
   assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'500');
   assert.equal(await page.getByLabel('Docker download slots').inputValue(),'10');
   assert.deepEqual(await guest.evaluate(()=>window.AirwaveNative.preloadPlan),{parallel:10,songs:500});

@@ -7,6 +7,7 @@ import { sourceUrlFor } from './engine/local-audio';
 import { folderSaves } from './engine/folder-saves';
 import { mobileWeb, directAudio } from './engine/mobile-browser';
 import { AdminUnlock } from './DockerAdmin';
+import { DockerYouTubeAccount } from './DockerYouTube';
 import { LockGlyph, PencilGlyph, RefreshGlyph } from './icons';
 import './hub.css';
 
@@ -481,6 +482,7 @@ export function HubSettings() {
           {feedback('sync')}
         </div>
         {owner && issueTicket}
+        {owner && <DockerYouTubeAccount/>}
         {owner && <section className="acct-block" aria-labelledby="acct-profile-h">
           <h4 id="acct-profile-h"><PencilGlyph/>Profile</h4>
           <p>{info.signInName === null ? needsSignIn ? 'Add an email and set a password to sign in without your phone.' :

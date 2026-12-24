@@ -23,15 +23,18 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   const jobs=new Map(),retry=new Map(),resolved=new Map(),failed=new Map();
   // Only an explicit change from a linked client configures the shared cache.
   // Browser queue snapshots must never reset the server-wide limits.
-  const defaults={limitGb:20,parallel:10,songs:500};
-  let limits={...defaults,...JSON.parse(read('server_limits')||'{}')};
+  const defaults={limitGb:50,parallel:10,songs:500};
+  // Leave the old settings readable by rollback images that refuse to start
+  // with a queue cache larger than 20 GB.
+  const limitsKey='server_limits_v2';
+  let limits={...defaults,...JSON.parse(read(limitsKey)||read('server_limits')||'{}')};
   // The Tower installer opts into a single migration. Future restarts must
   // never reset an administrator's changes or the saved music quota.
   if(fastSetup && !read('fast_setup_122')){
     limits={...limits,...defaults};
     db.exec('BEGIN IMMEDIATE');
     try{
-      save('server_limits',JSON.stringify(limits));
+      save(limitsKey,JSON.stringify(limits));
       save('background','on');
       save('adaptive_network','off');
       save('nextSearch',0);
@@ -41,11 +44,33 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   }
   if(fastSetup && !read('ten_slots_123')){
     limits.parallel=10;
-    save('server_limits',JSON.stringify(limits));
+    save(limitsKey,JSON.stringify(limits));
     save('ten_slots_123',1);
   }
+  if(fastSetup && !read('queue_cache_127')){
+    limits.limitGb=defaults.limitGb;
+    save(limitsKey,JSON.stringify(limits));
+    save('queue_cache_127',1);
+  }
+  // Keep the live decks and the head of the listening order when the cache
+  // fills. A linked browser may supply priorities but never change the quota.
+  let clientOrder=[],serverOrder=[],playing=[];
+  function configureCache(value,client=clientOrder,server=serverOrder,decks=playing){
+    const wanted=[...new Set([...client,...server])].slice(0,10000);
+    const result=dl.handle({op:'cache-config',limitGb:value.limitGb,parallel:value.parallel,
+      wanted,protected:decks,keepQueued:true});
+    clientOrder=client;
+    serverOrder=server;
+    playing=decks;
+    return result;
+  }
+  function prioritize({wanted=[],protected:decks=[]}){
+    if(!Array.isArray(wanted)||wanted.length>10000||!Array.isArray(decks)||decks.length>3||
+        !wanted.every(allowed)||!decks.every(allowed))throw Error('Invalid queue cache priorities');
+    return configureCache(limits,wanted,serverOrder,decks);
+  }
   function applyLimits(value){
-    dl.handle({op:'cache-config',limitGb:value.limitGb,parallel:value.parallel});
+    configureCache(value);
     network.slots?.resize(value.parallel);
   }
   applyLimits(limits);
@@ -69,14 +94,14 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   }
   function setLimits(p){
     const next={...limits};
-    for(const [key,min,max,scale] of [['limitGb',0.25,20,4],['savedGb',0,10000,4],['parallel',1,10,1],['songs',1,500,1]]){
+    for(const [key,min,max,scale] of [['limitGb',0.25,defaults.limitGb,4],['savedGb',0,10000,4],['parallel',1,10,1],['songs',1,500,1]]){
       if(!Object.hasOwn(p,key))continue;
       const n=p[key];
       if(!Number.isFinite(n)||!Number.isInteger(n*scale)||n<min||n>max)throw Error('Invalid cache setting');
       next[key]=n;
     }
     applyLimits(next);
-    save('server_limits',JSON.stringify(next));
+    save(limitsKey,JSON.stringify(next));
     limits=next;
     schedule();
     return status();
@@ -169,6 +194,8 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
       }
       if(!enabled()||network.gate[0])return;
       const wanted=[...candidates.keys()].slice(0,limits.songs);
+      if(wanted.length!==serverOrder.length||wanted.some((url,i)=>url!==serverOrder[i]))
+        configureCache(limits,clientOrder,wanted);
       for(const url of wanted){
         if(jobs.size>=limits.parallel||!enabled()||network.gate[0])break;
         if(held(url)||jobs.has(url)||retry.get(url)>now())continue;
@@ -188,7 +215,8 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   const timer=setInterval(wake,4000);timer.unref();
   const off=network.onResume(wake);
   schedule();
-  return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,
+  return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,prioritize,
+    cacheLimit:()=>limits.limitGb,
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
     client(){lastClient=now()},close(){closed=true;clearTimeout(queued);clearInterval(timer);off();stop()}};
 }

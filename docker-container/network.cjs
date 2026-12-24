@@ -70,7 +70,7 @@ function downloadSlots(){
     count:()=>active
   };
 }
-function networkGate(dir){
+function networkGate(dir,onChange){
   const gate=new Int32Array(new SharedArrayBuffer(4));
   const quiet=quietPeriod(),listeners=new Set(),running=new Map();
   const nextSample=dir?sampler(dir):null;
@@ -96,6 +96,7 @@ function networkGate(dir){
     const idle=quiet(sample,Date.now(),sample?.index);
     const paused=dir && adaptive && !idle ? 1 : 0;
     if(Atomics.exchange(gate,0,paused)===paused)return;
+    onChange?.(!!paused);
     for(const j of running.keys())update(j);
     if(!paused){Atomics.notify(gate,0);for(const wake of listeners)wake()}
   }

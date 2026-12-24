@@ -119,6 +119,7 @@ function createLibrary(saveDir) {
     fs.writeFileSync(file, JSON.stringify(Object.fromEntries(load())), 'utf8');
   }
   return {
+    urls: () => load().keys(),
     /** Read-only badge lookup: a missing file is not pruned until a normal `local` request. */
     peek(url) {
       const p = load().get(url);
@@ -146,6 +147,7 @@ function createLibrary(saveDir) {
 function createDownloads(cfg) {
   // Only the container coordinates a shared ten-slot scheduler.
   const parallelMax = cfg.network?.slots ? 10 : PARALLEL_MAX;
+  const cacheMaxGb = cfg.network?.slots ? 50 : 20;
   // The queue cache is private and evictable. A deliberate Download is copied to the user's Music
   // folder and never counted against, or removed by, this limit.
   const cacheDir = cfg.cacheDir || path.join(cfg.tempRoot, 'audio-cache');
@@ -160,9 +162,12 @@ function createDownloads(cfg) {
         const file = path.join(cacheDir, entry.name);
         const stat = fs.statSync(file, { throwIfNoEntry: false });
         if (stat?.isFile()) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0 });
+        else cfg.onCacheEvent?.('missing', { url, reason: 'File missing on disk' });
       }
     }
-  } catch { /* first run or invalid index */ }
+  } catch (e) {
+    if (e.code !== 'ENOENT') cfg.onCacheEvent?.('missing', { reason: 'Cache index unavailable' });
+  }
   // A crash after moving an audio file but before writing the index must not leave an invisible,
   // unmetered file behind. This folder is app-private; never scan or remove the user's Music folder.
   const indexedNames = new Set([...cached.values()].map((e) => e.name));
@@ -182,6 +187,7 @@ function createDownloads(cfg) {
   // WIN-MAIN-001: validate the index once at startup. A maintenance beat does no disk scan.
   let totalBytes = [...cached.values()].reduce((n, e) => n + e.bytes, 0);
   const cacheBytes = () => totalBytes;
+  if (cached.size) cfg.onCacheEvent?.('restored', { bytes: totalBytes });
   function dropCache(url) {
     totalBytes -= cached.get(url)?.bytes ?? 0;
     cached.delete(url);
@@ -241,6 +247,7 @@ function createDownloads(cfg) {
     for (const [url, e] of discard) {
       fs.unlinkSync(path.join(cacheDir, e.name));
       dropCache(url);
+      cfg.onCacheEvent?.('evicted', { url, bytes: e.bytes, reason: extra ? 'Cache limit reached' : 'Limit reduced' });
     }
     // ROLLING-CACHE-002: the page re-states the wanted order every couple of seconds so songs the
     // listener has passed get unloaded promptly. Writing the index on every one of those calls
@@ -251,7 +258,10 @@ function createDownloads(cfg) {
     const entry = cached.get(url);
     if (!entry) return null;
     const file = path.join(cacheDir, entry.name);
-    if (!fs.existsSync(file)) { dropCache(url); persistCache(); return null; }
+    if (!fs.existsSync(file)) {
+      cfg.onCacheEvent?.('missing', { url, bytes: entry.bytes, reason: 'File missing on disk' });
+      dropCache(url); persistCache(); return null;
+    }
     if (Date.now() - entry.at > 30_000) { entry.at = Date.now(); persistCache(); }
     return file;
   }
@@ -270,6 +280,8 @@ function createDownloads(cfg) {
       completed.delete(oldest);
       jobs.delete(oldest);
     }
+    if (j.cache && j.state !== 'done') cfg.onCacheEvent?.(j.cancelled ? 'cancelled' : 'failed',
+      { url: j.url, reason: j.cancelReason, error: j.error });
     cfg.onJobEvent?.({ url: j.url, state: j.state === 'done' ? 'ready' : 'failed', error: j.error || undefined });
   }
   const active = { background: 0, foreground: 0 };
@@ -367,7 +379,7 @@ function createDownloads(cfg) {
   async function keep(url) {
     if (!urlAllowedFor('yt-dlp', url)) throw new Error('Not a link this app downloads from.');
     const ongoing = [...jobs.values()].find((j) => j.url === url && (j.state === 'queued' || j.state === 'running'));
-    if (ongoing) { ongoing.keep = true; return { job: view(ongoing) }; }
+    if (ongoing) { ongoing.keep = true; ongoing.compression?.abort(); return { job: view(ongoing) }; }
     const source = library.get(url) || cachedFile(url);
     if (!source) return { job: null };
     let dest = library.get(url);
@@ -396,6 +408,7 @@ function createDownloads(cfg) {
     if (!fs.existsSync(exe(tool)) || !fs.existsSync(exe('ffmpeg'))) return fail(j, `${tool} is not available in this build.`);
     fs.mkdirSync(j.dir, { recursive: true });
     j.state = 'running';
+    if (j.cache) cfg.onCacheEvent?.('started', { url: j.url });
     j.stage = 'fetching';
     const args = buildArgs(tool, j.url, j.format, j.dir, exe('ffmpeg'));
     if (j.cache) args.splice(args.indexOf('--'), 0, '--max-filesize', String(limitBytes));
@@ -454,12 +467,24 @@ function createDownloads(cfg) {
     if (j.cancelled) return fail(j, 'cancelled');
     if (code !== 0) return fail(j, lastMeaningfulLine(j.errText) || `${tool} exited with code ${code}.`);
 
+    // Only Docker opts in. Convert a private staged download before publishing
+    // it, so a phone never sees a different byte stream midway through a seek.
+    // No other cache writes or foreground jobs wait on the encoder.
+    if (cfg.compressCache && j.cache && j.background && !j.keep) {
+      const files = audioFiles(j.dir);
+      if (files.length === 1) {
+        j.compression = new AbortController();
+        let smaller;
+        try { smaller = await cfg.compressCache(files[0], { signal: j.compression.signal }); }
+        catch { /* A failed optimization must never lose the original. */ }
+        finally { delete j.compression; }
+        return serialize(() => finalize(j, tool, files, smaller));
+      }
+    }
     return serialize(() => finalize(j, tool));
   }
 
-  async function finalize(j, tool) {
-    if (j.cancelled) return fail(j, 'cancelled');
-    j.stage = 'finalizing';
+  function audioFiles(dir) {
     const found = [];
     const walk = (d, depth) => {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -468,12 +493,29 @@ function createDownloads(cfg) {
         else if (e.isFile() && AUDIO_EXT.has(path.extname(e.name).slice(1).toLowerCase())) found.push(p);
       }
     };
-    walk(j.dir, 0);
+    walk(dir, 0);
+    return found;
+  }
+
+  async function finalize(j, tool, prepared, smaller) {
+    if (j.cancelled) return fail(j, 'cancelled');
+    j.stage = 'finalizing';
+    const found = prepared || audioFiles(j.dir);
     if (found.length === 0) return fail(j, `${tool} finished without producing an audio file.`);
     if (j.cache) {
       if (found.length !== 1) return fail(j, 'A song must produce exactly one audio file to enter the queue cache.');
-      const src = found[0];
-      const bytes = fs.statSync(src).size;
+      const original = found[0];
+      const before = fs.statSync(original).size;
+      if (cfg.compressCache && !before) return fail(j, 'The downloaded audio file was empty.');
+      let src = original, bytes = before;
+      if (smaller && j.background && !j.keep && path.dirname(smaller) === path.dirname(original)) {
+        const stat = fs.lstatSync(smaller, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.size > 0 && stat.size < before && path.extname(smaller) === '.m4a') {
+          src = smaller;
+          bytes = stat.size;
+        }
+      }
+      const display = src === original ? path.basename(src) : path.parse(original).name + '.m4a';
       if (bytes > limitBytes) return fail(j, 'This song is larger than the queue cache limit. Increase it in Settings.');
       // Pass the song's own URL: its rank in the listening order decides what it may displace, and
       // a re-download of a song already cached must never evict the copy it is replacing.
@@ -484,13 +526,15 @@ function createDownloads(cfg) {
       const replaced = cached.get(j.url);
       dropCache(j.url);
       totalBytes += bytes;
-      cached.set(j.url, { bytes, name, display: safeName(path.basename(src)), at: Date.now() });
+      cached.set(j.url, { bytes, name, display: safeName(display), at: Date.now() });
       persistCache();
+      if (bytes < before) cfg.onCacheEvent?.('compressed', { url: j.url, bytes: before - bytes });
+      cfg.onCacheEvent?.('cached', { url: j.url, bytes, reason: replaced ? 'Replaced existing copy' : undefined });
       if (replaced) fs.rm(path.join(cacheDir, replaced.name), { force: true }, () => {});
-      j.files.push({ name: path.basename(src), path: dest, bytes });
+      j.files.push({ name: display, path: dest, bytes });
       j.saved_to = 'Queue cache (temporary)';
       if (j.keep) {
-        const permanent = uniqueIn(saveDir, safeName(path.basename(src)));
+        const permanent = uniqueIn(saveDir, safeName(display));
         fs.mkdirSync(saveDir, { recursive: true });
         await fs.promises.copyFile(dest, permanent);
         library.set(j.url, permanent);
@@ -524,7 +568,7 @@ function createDownloads(cfg) {
     if (manualOnly && cache && background && !wantedRank.has(url)) throw new Error('Automatic preloading is off.');
     const existing = [...jobs.values()].find((x) => !x.cancelled && x.url === url && (x.state === 'queued' || x.state === 'running'));
     if (existing) {
-      if (!background) existing.background = false;
+      if (!background) { existing.background = false; existing.compression?.abort(); }
       cfg.network?.update(existing);
       queueMicrotask(pump);
       return view(existing);
@@ -550,11 +594,13 @@ function createDownloads(cfg) {
       .once('error', () => { try { child.kill(); } catch { /* already gone */ } });
   }
 
-  function cancel(id) {
+  function cancel(id, reason = 'User request') {
     const j = jobs.get(id);
     if (!j) return false;
     if (j.state === 'queued' || j.state === 'running') {
+      j.cancelReason = reason;
       j.cancelled = true;
+      j.compression?.abort();
       killTree(j.child);
       if (j.state === 'queued') {
         j.state = 'cancelled';
@@ -636,7 +682,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         return { jobs: [...jobs.values()].filter(j => !req.active || j.finishedAt == null || Date.now() - j.finishedAt <= 10_000).map(view) };
       case 'cache-config': {
         const gb = Number(req.limitGb);
-        if (!Number.isFinite(gb) || gb < 0.25 || gb > 20) throw new Error('Queue cache size must be between 0.25 and 20 GB.');
+        if (!Number.isFinite(gb) || gb < 0.25 || gb > cacheMaxGb) throw new Error(`Queue cache size must be between 0.25 and ${cacheMaxGb} GB.`);
         const urls = (name, max, fallback) => {
           const list = req[name] === undefined ? fallback : req[name];
           if (!Array.isArray(list) || list.length > max || list.some(url => typeof url !== 'string' || !urlAllowedFor('yt-dlp', url))) throw new Error(`${name} must contain at most ${max} valid URLs.`);
@@ -650,10 +696,11 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
           }
           nextParallel = req.parallel;
         }
-        const nextProtected = new Set(urls('protected', 3, []));
+        const keepQueued = cfg.network?.slots && req.keepQueued === true;
+        const nextProtected = new Set(urls('protected', 3, keepQueued ? [...protectedUrls] : []));
         // Order is meaning here, not decoration: it is the playback order the retention plan rolls along.
         const nextWanted = new Map();
-        urls('wanted', 10000, []).forEach((url, i) => { if (!nextWanted.has(url)) nextWanted.set(url, i); });
+        urls('wanted', 10000, keepQueued ? [...wantedRank.keys()] : []).forEach((url, i) => { if (!nextWanted.has(url)) nextWanted.set(url, i); });
         const previousLimit = limitBytes;
         const previousProtected = protectedUrls;
         const previousWanted = wantedRank;
@@ -663,6 +710,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         // to go when a lowered limit has to be met, ahead of any song still on the new list.
         wantedRank = nextWanted;
         try { prune(); } catch (e) { limitBytes = previousLimit; protectedUrls = previousProtected; wantedRank = previousWanted; throw e; }
+        if (previousLimit !== limitBytes) cfg.onCacheEvent?.('limit', { bytes: limitBytes });
         backgroundParallel = nextParallel;
         manualOnly = req.manualOnly === true;
         // Only obsolete BACKGROUND list work is cancelled. A song the listener asked for by hand -
@@ -671,7 +719,10 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         // obsolete work is dropped. The finished file is the first the cache evicts when it next needs room.
         for (const j of jobs.values()) {
           if (!j.cache || !j.background || j.keep) continue;
-          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && (manualOnly || j.state === 'queued')) cancel(j.id);
+          // The shared Docker cache has independent browser and server queues.
+          // Updating one set of priorities must not cancel the other's requests.
+          if (keepQueued) continue;
+          if (!wantedRank.has(j.url) && !protectedUrls.has(j.url) && (manualOnly || j.state === 'queued')) cancel(j.id, 'Queue changed');
         }
         // A raised limit must start queued songs now, not when a running download happens to end.
         pump();
@@ -685,9 +736,10 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
          * downloads are cancelled first, or a job in flight would write a new file straight after.
          */
         for (const job of jobs.values()) {
-          if (job.state === 'running' || job.state === 'queued') cancel(job.id);
+          if (job.state === 'running' || job.state === 'queued') cancel(job.id, 'Cache cleared');
         }
         let removed = 0;
+        const beforeClear = cacheBytes();
         for (const [url, entry] of [...cached]) {
           try {
             fs.rmSync(path.join(cacheDir, entry.name), { force: true });
@@ -701,6 +753,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
           try { fs.rmSync(path.join(cacheDir, name), { force: true, recursive: true }); removed++; } catch { /* ignore */ }
         }
         persistCache();
+        cfg.onCacheEvent?.('cleared', { bytes: beforeClear, reason: 'Cache cleared' });
         return { removed, bytes: cacheBytes() };
       }
       case 'keep':
@@ -724,6 +777,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         try { fs.unlinkSync(path.join(cacheDir, entry.name)); } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
         dropCache(url);
         persistCache();
+        cfg.onCacheEvent?.('evicted', { url, bytes: entry.bytes, reason: 'Removed from queue' });
         return { removed: true };
       }
       case 'forget': {
@@ -926,6 +980,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     cfg.network?.slots?.forget(pump);
     for (const j of jobs.values()) {
       j.cancelled = true;
+      j.compression?.abort();
       killTree(j.child);
     }
   }
@@ -933,7 +988,12 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   /** The file held for a link, for the shell to serve at the app origin; null when there is none. */
   const localFile = (url) => (urlAllowedFor('yt-dlp', url) ? library.get(url) || cachedFile(url) : null);
 
-  return { handle, health, shutdown, localFile, pump, busy: () => active.foreground > 0 || active.background > 0 };
+  const busy = () => active.foreground > 0 || active.background > 0;
+  const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: limitBytes, count: cached.size, active: busy() });
+  // Internal Docker metadata lookups must not count as plays or change eviction order.
+  function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
+  const hasLocal = url => Boolean(library.peek(url) || (cached.has(url) && fs.statSync(path.join(cacheDir, cached.get(url).name), { throwIfNoEntry: false })?.isFile()));
+  return { handle, health, shutdown, localFile, pump, busy, cacheStatus, knownUrls, hasLocal };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

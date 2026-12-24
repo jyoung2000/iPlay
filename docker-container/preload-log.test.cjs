@@ -1,0 +1,84 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {State}=require('./state.cjs');
+const {createPreloadLog}=require('./preload-log.cjs');
+const {createDownloads}=require('../discovery-demo/windows/downloads.cjs');
+const {randomUUID}=require('node:crypto');
+const {fixture}=require('./linked-audio.test.cjs');
+
+function setup(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-events-'));
+  let state=new State(dir);
+  t.after(()=>{state.db.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:3})});
+  return {dir,log:createPreloadLog(state.db),size:()=>state.db.prepare('SELECT COUNT(*) AS n FROM preload_events').get().n,
+    restart:()=>{state.db.close();state=new State(dir);return createPreloadLog(state.db)}};
+}
+test('preload logs redact raw source messages, preserve opaque IDs after restart and bound storage',t=>{
+  const db=setup(t),log=db.log,scope=log.accountScope('private-user');
+  const url='https://example.test/private-song?token=sensitive';
+  log.event('started',scope,{url});
+  log.event('failed',scope,{url,error:'ENOSPC /private/music '+url});
+  log.event('cached',scope,{url,reason:'private password',bytes:123});
+  log.event('unexpected','private-user',{url});
+  const next=db.restart();
+  next.event('evicted',scope,{url,reason:'Cache limit reached'});
+  const rows=next.latest();
+  assert.equal(rows.length,4);
+  assert.match(rows[0].track,/^[0-9a-f]{8}$/);
+  assert.equal(rows[3].track,rows[0].track);
+  assert.equal(rows[2].reason,'Disk full');
+  assert.doesNotMatch(JSON.stringify(rows),/https|private|sensitive|password/);
+  for(let i=0;i<300;i++)next.event('cached','Shared',{url,bytes:i});
+  assert.equal(next.latest().length,60);
+  assert.equal(next.latest()[0].bytes,299);
+  assert.equal(db.size(),240);
+});
+
+test('real downloader reports restored, missing, deliberately removed and cleared cache entries',async t=>{
+  const {log,dir}=setup(t);
+  const cacheDir=path.join(dir,'Cache');
+  fs.mkdirSync(cacheDir);
+  const links=['fixture0001','fixture0002','fixture0003'].map(id=>'https://music.youtube.com/watch?v='+id);
+  const index={};
+  for(const url of links){
+    const name=randomUUID()+'.m4a';
+    index[url]={name,at:Date.now()};
+    fs.writeFileSync(path.join(cacheDir,name),Buffer.alloc(48));
+  }
+  fs.writeFileSync(path.join(cacheDir,'index.json'),JSON.stringify(index));
+  const dl=createDownloads({toolsDir:dir,tempRoot:dir,cacheDir,saveDir:path.join(dir,'saved'),cacheScope:'Shared',
+    onCacheEvent:(action,details)=>log.event(action,'Shared',details)});
+  t.after(()=>dl.shutdown());
+  assert.equal(dl.cacheStatus().count,3);
+  assert.equal(dl.cacheStatus().bytes,144);
+  fs.unlinkSync(path.join(cacheDir,index[links[0]].name));
+  assert.equal(dl.localFile(links[0]),null);
+  await dl.handle({op:'evict',url:links[1]});
+  await dl.handle({op:'cache-clear'});
+  assert.equal(dl.cacheStatus().count,0);
+  assert.deepEqual(log.latest().map(e=>e.action),['cleared','evicted','missing','restored']);
+  assert.equal(log.latest()[1].reason,'Removed from queue');
+  assert.equal(log.latest()[2].reason,'File missing on disk');
+});
+
+test('only a currently unlocked admin session can read live diagnostics',async t=>{
+  const lifecycle={admin:randomUUID()};
+  const base=await fixture(t,null,lifecycle);
+  const session=async()=>{
+    const page=await fetch(base);
+    const cookie=page.headers.get('set-cookie').split(';')[0];
+    await page.text();
+    return (action,fields={})=>fetch(base+'/hub/admin',{method:'POST',headers:{cookie,origin:base,'X-jPlay':'guest'},
+      body:JSON.stringify({action,...fields})});
+  };
+  const owner=await session(),guest=await session();
+  assert.equal((await owner('preload-log')).status,403);
+  assert.ok((await (await owner('unlock',{password:lifecycle.admin})).json()).admin);
+  const activity=await (await owner('preload-log')).json();
+  assert.ok(activity.admin&&Array.isArray(activity.events)&&Array.isArray(activity.caches));
+  assert.equal((await guest('preload-log')).status,403);
+  assert.equal((await owner('lock')).status,200);
+  assert.equal((await owner('preload-log')).status,403);
+});

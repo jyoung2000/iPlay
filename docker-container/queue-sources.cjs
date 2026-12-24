@@ -6,7 +6,7 @@ function shareable(url) {
     (/^https:\/\/(music\.|www\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url) ||
      /^https:\/\/(www\.)?soundcloud\.com\/[\w-]+\/[\w-]+$/.test(url));
 }
-function queueSources(state,request,reply,held) {
+function queueSources(state,request,reply,held,matched=[]) {
   if(reply.conflicts.length||(!request.wantSources&&!Array.isArray(request.cachedSources)))return reply;
   const db=state.db;
   const previous=db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get()?.value||'[]';
@@ -27,6 +27,12 @@ function queueSources(state,request,reply,held) {
   // opening it. Avoid hundreds of filesystem probes on each unchanged sync.
   if(request.wantSources){
     const {hash}=require('./state.cjs');
+    // A match from this library's YouTube connection is strictly ephemeral.
+    // Never overwrite a ready source chosen by the listener's own Docker tab.
+    for(const [key,url] of matched){
+      if(shareable(url)&&(!cache.has(key)||!held(cache.get(key))))cache.set(key,url);
+    }
+    while(cache.size>500)cache.delete(cache.keys().next().value);
     const version=hash(JSON.stringify([...cache]));
     if(request.wantSources!==version){
       reply.cachedSources=[...cache];

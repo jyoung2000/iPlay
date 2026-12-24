@@ -11,13 +11,27 @@ const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
 const admin=require('./admin.cjs').admin(state);
-const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR);
+const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root);
+const compressCache=require('./cache-compression.cjs').createCacheCompressor();
+const preloadLog=require('./preload-log.cjs').createPreloadLog(db);
+const {accountScope,guestScope}=preloadLog;
+const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR,
+  paused=>preloadLog.event(paused?'paused':'resumed','Shared',{reason:'Adaptive network'}));
 const searches=require('./discovery.cjs').mobileSearches({gate:network.gate});
 const join=(...parts)=>path.join(root,...parts);
 const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
-const downloader=dir=>createDownloads({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
-  network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:dir===root?()=>background.schedule():undefined,tempRoot:path.join(dir,'Work'),cacheDir:path.join(dir,'Cache'),spawnImpl:spawnTool});
+function downloader(dir,scope='Shared'){
+  const options={
+    toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
+    cacheScope:scope,compressCache,onCacheEvent:(action,details)=>preloadLog.event(action,options.cacheScope,details),
+    network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:dir===root?()=>background.schedule():undefined,
+    tempRoot:path.join(dir,'Work'),cacheDir:path.join(dir,'Cache'),spawnImpl:spawnTool,
+  };
+  const worker=createDownloads(options);
+  worker.setCacheScope=next=>{options.cacheScope=next};
+  return worker;
+}
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
 // playback starts in seconds instead of waiting for the full file.
 const {createStreams}=require('./streams.cjs');
@@ -55,15 +69,26 @@ function personalWorker(secret,user){
     if(guests.size>=12)fail(429);
     const dir=user&&!user.cacheId?join('Accounts',user.id,'Audio'):path.join(guestRoot,id);
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
-    const worker=downloader(dir);
-    worker.handle({op:'cache-config',limitGb:1,parallel:10});
-    guests.set(id,{dl:worker});
+    const worker=downloader(dir,user ? accountScope(user.id) : guestScope(id));
+    guests.set(id,{dl:worker,account:user?.id});
   }
   const item=guests.get(id);item.used=Date.now();
+  if(user&&!item.account){
+    item.dl.setCacheScope?.(accountScope(user.id));
+    item.account=user.id;
+  }
+  // A guest can claim an existing cache on sign-up. Adopt the same server
+  // quota as a signed-in browser or linked phone without losing those files.
+  const limitGb=user?background.cacheLimit():1;
+  if(item.limitGb!==limitGb){
+    item.dl.handle({op:'cache-config',limitGb,parallel:10,keepQueued:true});
+    item.limitGb=limitGb;
+  }
   return item;
 }
 function prune(){
   state.sessions();
+  const validGuest=db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='guest'");
   for(const [id,item] of guests){
     if(!id.startsWith('account:')||item.dl.busy()||Date.now()-item.used<1800000)continue;
     // Release the idle worker. The account's size-limited cache survives restarts.
@@ -74,7 +99,10 @@ function prune(){
     const item=guests.get(id);
     if(item&&(item.dl.busy()||Date.now()-item.used<1800000))continue;
     item?.dl.shutdown();guests.delete(id);
-    if(accounts.claimedCache(id))continue;
+    // A worker may be idle or the server may have just restarted. Neither
+    // expires the guest cookie. State.sessions() removes expired sessions.
+    if(accounts.claimedCache(id)||validGuest.get(id))continue;
+    preloadLog.event('expired',guestScope(id),{reason:'Guest inactive'});
     fs.rmSync(path.join(guestRoot,id),{recursive:true,force:true});
   }
 }
@@ -166,14 +194,18 @@ async function folder(p){
   return {ok:!!names.length,folder:dir,held:names.length,total:p.total||p.songs.length};
 }
 const ops=new Set(['health','local','local-batch','cache-config','cache-clear','evict','start','keep','jobs','cancel','forget','job','open-saved','open-list','save-list','listening-history']);
-async function downloads(p,worker=dl){
+async function downloads(p,worker=dl,user=null){
   if(!ops.has(p.op))fail();
   const guest=worker!==dl;
   if(guest){
     if(['save-list','open-list','open-saved','keep'].includes(p.op))fail(403);
     if(p.op==='listening-history')return {plays:[]};
     // The container slot pool enforces the admin limit for all libraries.
-    if(p.op==='cache-config'){p.limitGb=1;p.parallel=10}
+    if(p.op==='cache-config'){
+      p.limitGb=user?background.cacheLimit():1;
+      p.parallel=10;
+      p.keepQueued=!!user;
+    }
     if(p.op==='start'){
       if(!worker.busy() && Array.from(guests.values()).filter(g=>g.dl.busy()).length>=4)fail(429);
       p.cache=true;p.format='original';
@@ -193,8 +225,7 @@ async function downloads(p,worker=dl){
   if(!guest&&p.op==='cache-config'){
     // A tab closing or disabling its own local preloader must not cancel the
     // shared server's queue. Keep client cache sizing separate from Docker.
-    const health=dl.health();
-    return {bytes:health.cache_bytes,limitBytes:health.cache_limit_bytes,parallel:background.status().parallel};
+    return background.prioritize(p);
   }
   const answer=await worker.handle(p);
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
@@ -237,6 +268,18 @@ const server=http.createServer(async(req,res)=>{
     const secure=req.headers['x-forwarded-proto']==='https'||origin?.startsWith('https:');
     const address=req.headers['cf-connecting-ip']||req.socket.remoteAddress;
     if(!read&&(!req.headers['x-jplay']||(origin&&new URL(origin).host!==req.headers.host)))fail(403);
+    if(req.method==='GET'&&route==='/hub/youtube/return'){
+      // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
+      // cookie binds Google's return to the browser that initiated consent.
+      const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
+      const valid=(session,id)=>!!db.prepare("SELECT 1 FROM devices d JOIN account_sessions a ON d.id=a.device JOIN accounts u ON a.account=u.id WHERE d.id=? AND d.kind='account' AND u.id=? AND u.disabled=0").get(session,id);
+      await youtube.callback(url.searchParams,binding,req.headers.host,valid);
+      res.setHeader('Set-Cookie','jpyt=; Path=/hub/youtube/return; Max-Age=0; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+      // A same-site navigation sends the normal login cookie again. Avoid
+      // redirecting a Strict session into a new guest after a cross-site GET.
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      return res.end('<!doctype html><title>jPlay</title><meta http-equiv="refresh" content="0;url=/"><a href="/">YouTube connected. Return to jPlay</a>');
+    }
     if(read&&(route==='/'||route==='/index.html')){
       res.setHeader('Content-Type','text/html; charset=utf-8');
       if(!device){
@@ -320,6 +363,11 @@ const server=http.createServer(async(req,res)=>{
       }else if(input.action==='lock')admin.lock(secret);
       else if(input.action!=='status'){
         if(!admin.has(secret))fail(403);
+        if(input.action==='youtube')return json(res,youtube.configure(input));
+        if(input.action==='preload-log'){
+          const workers=[dl,...Array.from(guests.values(),item=>item.dl)];
+          return json(res,{admin:true,events:preloadLog.latest(),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
+        }
         if(input.action==='users')return json(res,{users:accounts.list(),work:background.status()});
         if(input.action==='change'){
           throttle('admin:'+address,6);
@@ -340,7 +388,7 @@ const server=http.createServer(async(req,res)=>{
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery'].includes(route)&&
          !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/password'].includes(route))&&
-         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name'].includes(route))&&
+         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload'].includes(route)))fail(403);
       throttle(address,600);
@@ -354,6 +402,13 @@ const server=http.createServer(async(req,res)=>{
       return json(res,{personal,enabled:personal||background.status().enabled});
     }
     if(device==='account'){
+      if(route==='/hub/youtube'){
+        if(!origin||(!origin.startsWith('https:')&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
+        if(p.action==='connect')throttle('google:'+address,8);
+        const {binding,...result}=youtube.account(p.action,user.id,new URL(origin).origin,hash(secret));
+        if(binding)res.setHeader('Set-Cookie','jpyt='+binding+'; Path=/hub/youtube/return; Max-Age=600; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+        return json(res,result);
+      }
       if(route==='/hub/ticket')return json(res,{code:accounts.ticket(user.id)});
       if(route==='/hub/disconnect'){accounts.manage(user.id,'unlink');return json(res,{ok:true})}
       if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:'Enter an available email address.'},400);
@@ -381,7 +436,7 @@ const server=http.createServer(async(req,res)=>{
         for(const url of urls){
           if(network.gate[0]||worker.localFile(url))continue;
           if((await worker.handle({op:'local',url})).running)continue;
-          const result=await downloads({op:'start',url,tool:'yt-dlp',background:true},worker);
+          const result=await downloads({op:'start',url,tool:'yt-dlp',background:true},worker,user);
           if(result.job)count++;
         }
         return json(res,{count});
@@ -424,8 +479,11 @@ const server=http.createServer(async(req,res)=>{
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,
       ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
-    if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>
-      queueSources(s,p,s.sync(p),url=>libraryWorker().localFile(url))));
+    if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
+      const snapshot=s.sync(p);
+      const matched=native&&p.wantSources&&!snapshot.conflicts.length?youtube.matches(user.id,s,libraryWorker):[];
+      return queueSources(s,p,snapshot,url=>libraryWorker().localFile(url),matched);
+    }));
     if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,plan:background.plan()}:{library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
     if(route==='/hub/unlink'){
       if(device==='phone')db.prepare("DELETE FROM devices WHERE kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(user.id);
@@ -439,10 +497,11 @@ const server=http.createServer(async(req,res)=>{
       background.client();
       const snapshot=state.sync(p);
       if(p.changes?.queue)background.schedule();
-      return json(res,queueSources(state,p,snapshot,held));
+      const matched=native&&p.wantSources&&!snapshot.conflicts.length?youtube.matches('shared',state,()=>dl):[];
+      return json(res,queueSources(state,p,snapshot,held,matched));
     }
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&!admin.has(secret))fail(403);
-    if(route==='/hub/downloads')return json(res,await downloads(p,libraryWorker()));
+    if(route==='/hub/downloads')return json(res,await downloads(p,libraryWorker(),user));
     if(route==='/hub/preload'){
       const count=background.remember(p.urls);
       void background.tick().catch(()=>{});

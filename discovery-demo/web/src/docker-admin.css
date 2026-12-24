@@ -4,6 +4,31 @@
 .admin-row small { display:block; margin-top:4px; color:var(--ink-2); }
 .admin-limits { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:8px 20px; }
 .admin-limits .field { width:100%; margin-top:6px; }
+.preload-activity { container-type:inline-size; font-variant-numeric:tabular-nums; }
+.preload-activity h3 { display:flex; align-items:center; gap:10px; margin:0; }
+.preload-activity h3 span { font-size:12px; font-weight:600; color:var(--ink-2); }
+.preload-activity h3 span::before {
+  content:''; display:inline-block; width:7px; height:7px; background:currentColor;
+  margin:0 5px 1px 0; border-radius:50%;
+}
+.preload-activity h3 .is-live::before { background:var(--success,#278355); }
+.preload-activity summary { cursor:pointer; font-weight:600; padding:8px 0; }
+.preload-activity p { font-size:13px; color:var(--ink-2); }
+.preload-activity :is(ul,ol) {
+  list-style:none; margin:0; padding:0 10px;
+  max-height:clamp(160px,32vh,320px); overflow:auto; overscroll-behavior:contain;
+  border:1px solid var(--hair); border-radius:10px; background:var(--panel);
+}
+.preload-activity li { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 12px; padding:8px 2px; }
+.preload-activity li + li { border-top:1px solid var(--hair-2); }
+.preload-activity ol li { display:grid; grid-template-columns:7.5em 6em minmax(0,1fr); }
+.preload-activity time { color:var(--ink-2); }
+.preload-activity strong { text-transform:capitalize; }
+.preload-activity strong:is([data-action=failed],[data-action=missing]) { color:var(--danger); }
+@container (max-width:490px) {
+  .preload-activity ol li { grid-template-columns:auto minmax(0,1fr); }
+  .preload-activity ol li span { grid-column:1/-1; }
+}
 .account-close { min-width:40px; min-height:40px; display:inline-grid; place-items:center; border:1px solid var(--hair); background:var(--panel); border-radius:50%; color:var(--ink); cursor:pointer; }
 .account-icon {
   display:inline-flex; align-items:center; gap:9px; min-width:0; min-height:42px;
