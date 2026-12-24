@@ -9,6 +9,14 @@ Docker collects limited diagnostic events for up to 24 hours and caps the log at
 - `jplay_sessions` returns anonymous labels, reported device and browser families, and the most recent queue count and order checksum observed before sync. Follow `nextOffset` using `offset`. Use `guestsOnly` for guests. An order checksum is only a troubleshooting hint. Older clients may not report a queue.
 - `jplay_logs` filters on `scope`, `source` or `area`. Use `nextBefore` as `before` for older events. Apple Check uses the `apple-check` area. Guest playback is under `playback`. Device classification depends on the browser and can be approximate.
 
+## Guest playback in Safari
+
+When Safari omits the guest cookie on a range request, the player can use a temporary page pass for songs the operator shared in the guest starter. Personal tracks and unrelated routes still require the normal session. The server checks the current sharing grant and file identity on each read. The pass expires after four hours or a container restart. Reload the page to obtain a fresh pass. Keep media URLs out of proxy access logs.
+
+The WebKit regression test uses a disposable library, a built web client and the silent fixture from the Docker image. Set `JPLAY_TEST_IMAGE` to the image tag and `JPLAY_SAFARI_SMOKE=1`, then run `node --test docker-container/guest-webkit.test.cjs docker-container/guest-media.test.cjs` from the repository root.
+
+## Diagnostics setup
+
 The reader is disabled until enrolled. Its key grants read access to diagnostics across **all** users and guests. Protect it as an operator credential. Browser cookies, sync codes and account tokens do not grant this access. The MIT license in `monitor/LICENSE` applies to the standalone monitor and the new diagnostics MCP module.
 
 1. On the Windows PC, run `./docker-container/monitor/Enroll.ps1 -Server https://your-host.example` with your own HTTPS origin. The client stores its key encrypted for the current Windows user. Only the verifier is printed.

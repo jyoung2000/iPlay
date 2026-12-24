@@ -1,5 +1,5 @@
 import { phoneTimer } from './native-http';
-import { appleBrowser } from './apple-touch';
+import { appleBrowser, guestAudioPass } from './apple-touch';
 /**
  * Full songs the decks can play.
  *
@@ -290,7 +290,8 @@ export class LocalLibrary {
     if (this.api === shellApi && typeof window !== 'undefined' &&
         (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) {
       const apple=window.AirwaveNative?.docker && appleBrowser();
-      return localAudioUrl(url)+(apple?'&apple=1':'');
+      const pass=apple && guestAudioPass();
+      return localAudioUrl(url)+(pass?'&jp_guest='+pass:'')+(apple?'&apple=1':'');
     }
     const have = this.blobs.get(url);
     if (have) {

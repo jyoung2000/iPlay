@@ -82,6 +82,7 @@ const discoveryStorage=require('./discovery-storage.cjs').discoveryStorage(db,
   onEvent=>downloader(join('DiscoveryPool'),'Discovery pool',onEvent),()=>background.cacheLimit(),
   process.env.JPLAY_FAST_SETUP_122==='1');
 const guestStart=require('./guest-start.cjs').guestStart(db,owner=>owner?personalWorker(null,owner).dl:dl);
+const guestMedia=require('./guest-media.cjs').guestMedia(db,guestStart);
 const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config(),...guestStart.status()});
 const guests=new Map();
 network.onResume(()=>{dl.pump();discoveryStorage.active()?.pump();for(const guest of guests.values())guest.dl.pump()});
@@ -355,7 +356,11 @@ const server=http.createServer(async(req,res)=>{
     if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>12288)fail(400);
     if(!['GET','HEAD','POST','PUT'].includes(req.method))fail(405);
     if(req.headers['sec-fetch-site']==='cross-site' && !['GET','HEAD'].includes(req.method))fail(403);
-    const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
+    const url=new URL(req.url,'http://localhost'),read=['GET','HEAD'].includes(req.method);
+    // Keep the pass out of log records. HLS resolves each segment relative
+    // to the manifest, so the pass belongs in a directory, not its query.
+    const guestStream=read&&url.pathname.match(/^\/hub\/apple-queue\/([a-f0-9]{32})\/([a-f0-9]{32})\/(queue\.m3u8|timeline\.json|\d{1,2}-\d{1,4}\.ts)$/);
+    const route=guestStream?'/hub/apple-queue/'+guestStream[1]+'/'+guestStream[3]:url.pathname;
     if(route===tunnel.route){
       const receipt=tunnel.accept(req);
       if(!receipt)fail(404);
@@ -463,8 +468,9 @@ const server=http.createServer(async(req,res)=>{
       const bypass=/^\d{12,16}$/.test(retry||'');
       const revision=build+(bypass?'-'+retry:'');
       const stamp=pageSession(pageSecret,device||'guest',mode||'guest');
+      const guestAttr=!device||device==='guest'?' data-guest-audio="'+guestMedia.issue(hash(pageSecret))+'"':'';
       const bridge='<script src="/page-guard.js?v='+revision+'" data-build="'+build+'" data-session="'+stamp+'"></script>'+
-        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'" data-session="'+stamp+'"></script>';
+        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'" data-session="'+stamp+'"'+guestAttr+'></script>';
       // Retry with a new module base so even relative imports miss a damaged cache.
       const html=bypass?page.replaceAll('"/assets/','"/fresh-'+retry+'/assets/'):page;
       return res.end(html.replace('<head>','<head>'+bridge));
@@ -499,6 +505,21 @@ const server=http.createServer(async(req,res)=>{
         delete result.secret;
       }
       return json(res,result);
+    }
+    if(!device&&read&&!secret&&!req.headers.authorization&&!/(?:^|;\s*)jp=/.test(req.headers.cookie||'')&&
+        (guestStream||(route==='/local-audio'&&url.searchParams.get('apple')==='1'))){
+      if(req.headers['sec-fetch-site']==='cross-site'||(origin&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host)))fail(403);
+      const grant=guestMedia.resolve(guestStream?guestStream[2]:url.searchParams.get('jp_guest'));
+      if(!grant)fail(401);
+      throttle('guest-media:'+grant.id,600);
+      if(req.method!=='HEAD')userLog.observe(guestScope(grant.id),route,res,!guestStream);
+      if(guestStream)return await appleSessions.serve(grant.id,guestStream[1],guestStream[3],grant.locate,req,res,{sharedOnly:true});
+      const u=url.searchParams.get('u'),file=allowed(u)&&grant.locate(u);
+      if(!file)fail(404);
+      const media=await compatible(file,{warm:req.method==='HEAD',response:res});
+      if(res.destroyed)return;
+      if(grant.locate(u)!==file)fail(404);
+      return await send(req,res,media);
     }
     if(!device)fail(401);
     if(native&&(browser||!req.headers.authorization))fail(403);

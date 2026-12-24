@@ -205,7 +205,7 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
       waiting.add(entry);res.once('close',cancel);
     });
   }
-  async function serve(owner,id,file,locate,req,res){
+  async function serve(owner,id,file,locate,req,res,{sharedOnly=false}={}){
     const key=identity(owner,id);
     if(closed)throw failure(503);
     if(!['GET','HEAD'].includes(req.method))throw failure(405);
@@ -230,6 +230,13 @@ function appleQueue(root,{encode=promisify(execFile),now=Date.now}={}){
       }
       if(res.destroyed)return;
       if(s.expired||(!s.tracks.length&&!(manifest&&s.prefix)))throw failure(s.error||404);
+      // A guest media pass is narrower than the cookie used to register
+      // the queue. Recheck every published entry after waiting for encoding.
+      if(sharedOnly){
+        for(const row of s.sources.slice(0,Math.max(1,s.tracks.length))){
+          if(!same(row,source(row.url,locate)))throw failure(404);
+        }
+      }
       const text=manifest?playlist(s):JSON.stringify({durations:s.tracks.map(t=>t.duration)});
       res.writeHead(200,{'Content-Type':file==='queue.m3u8'?'application/vnd.apple.mpegurl':'application/json',
         'Content-Length':Buffer.byteLength(text)});

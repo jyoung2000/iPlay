@@ -1,4 +1,4 @@
-import { appleTouch } from './apple-touch';
+import { appleTouch, guestAudioPass } from './apple-touch';
 import { directAudio } from './mobile-browser';
 import { hubRequest } from './downloads';
 import { logEvent } from './diagnostics';
@@ -33,7 +33,8 @@ export function section(durations:number[], at:number){
 // its URL in the tap, then register the actual order computed at commit.
 export function queueTicket() {
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('');
-  const root='/hub/apple-queue/'+id+'/';
+  const pass=guestAudioPass();
+  const root='/hub/apple-queue/'+id+'/'+(pass?pass+'/':'');
   return {id,root,src:root+'queue.m3u8'};
 }
 

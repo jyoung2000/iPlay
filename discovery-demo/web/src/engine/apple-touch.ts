@@ -8,6 +8,13 @@ export function appleTouch(): boolean {
     (typeof matchMedia === 'function' && matchMedia('(any-pointer: coarse)').matches));
 }
 
+// Only Docker guest documents include this temporary, shared-media-only pass.
+export function guestAudioPass(): string {
+  if (typeof document === 'undefined') return '';
+  const pass = document.querySelector<HTMLScriptElement>('script[data-guest-audio]')?.dataset.guestAudio;
+  return pass && /^[0-9a-f]{32}$/.test(pass) ? pass : '';
+}
+
 /** Desktop Safari also needs compatible audio and a user-activated file save,
  * while keeping its desktop layout, mixer and playback controls. */
 export function appleBrowser(): boolean {
