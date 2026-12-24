@@ -27,6 +27,19 @@ test('Apple measurements have server time, bounded counts and a 24 hour lifetime
   }
   assert.equal(log.appleCheck('Guest 123456',{...sample,at:0}),true);
   assert.equal(log.latest({}).events[0].event,'apple-check passed 25000 24000 2 0');
+  const attempt={...sample,run:'deadbeef',device:'iPad',clockMs:25500,ready:4,network:1};
+  for(const bad of [{run:'https://bad.test'},{device:'private account'},{clockMs:37001},{network:-1},{ready:9}]){
+    assert.equal(log.appleCheck('Guest 123456',{...attempt,...bad}),false);
+  }
+  assert.equal(log.appleCheck('Guest 123456',attempt),true);
+  assert.equal(log.latest({search:'deadbeef'}).events[0].event,'apple-check passed 25000 24000 2 0 #deadbeef iPad clock-ms 25500 ready 4 network 1');
+  const response=new (require('node:events').EventEmitter)();
+  response.statusCode=200;response.writableFinished=true;
+  log.appleManifest('deadbeef',response);log.appleManifest('deadbeef',response);
+  log.appleManifest('not a code',response);
+  response.emit('finish');response.emit('close');
+  const receipts=log.latest({scope:'Apple check'}).events;
+  assert.deepEqual(receipts.map(x=>x.event),['apple-check manifest 200 #deadbeef']);
   advance(86400001);log.prune();
   assert.deepEqual(log.latest({}).events,[]);
 });
@@ -54,6 +67,20 @@ test('diagnostics accept only the client vocabulary and fixed non-negative count
   assert.doesNotMatch(JSON.stringify(batch),/private|secret|playback playing/);
 });
 
+test('Safari range logs distinguish a short probe from a full held file',t=>{
+  const {log,advance}=setup(t);
+  for(const size of [2,3000000]){
+    const res=new EventEmitter();
+    res.statusCode=size===2?206:200;
+    res.getHeader=name=>name==='Content-Length'?String(size):'secret';
+    log.observe('Guest abcdef','/local-audio',res,true);
+    advance(24);
+    res.emit('finish');
+  }
+  assert.deepEqual(log.latest({search:'apple-file'}).events.map(r=>r.event),[
+    'audio-cache response 200 apple-file 3000000 bytes 24 ms','audio-cache response 206 apple-file 2 bytes 24 ms',
+  ]);
+});
 test('Safari diagnostics record first reads and failures without paths, tokens or polling noise',t=>{
   const {log,advance}=setup(t);
   const scope='Guest abcdef',id=randomBytes(16).toString('hex'),root='/hub/apple-queue';
@@ -189,6 +216,7 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
     body:JSON.stringify(data)
   });
   assert.equal((await check(visitor,sample,null,'https://unrelated.test')).status,403);
+  assert.equal((await check(visitor,sample,null,'null')).status,403);
   const direct=await check({});
   assert.equal(direct.status,200);
   assert.match(direct.headers.get('set-cookie'),/^jp=/);

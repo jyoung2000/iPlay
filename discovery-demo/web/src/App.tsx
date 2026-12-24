@@ -9,11 +9,12 @@ import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
+import { temporaryGuest } from './engine/guest-start';
 import { AccountMenu, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
-import { editOrder, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
+import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
-import { cachedStart, pickedCount, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
+import { cachedStart, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -44,7 +45,6 @@ import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostic
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { ListPlayButton, usePreloadedCount } from './RowPlay';
-import { matchRecordings } from './engine/identity';
 import './discover-tidy.css';
 import './responsive-shell.css';
 import './player-rail.css';
@@ -1333,24 +1333,8 @@ export function App() {
   };
   // PLAYLIST-QUEUE-001: with a saved list in the now playing queue, its songs play first, in the list's
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
-  const queueRows = useMemo(() => {
-    const rows = items;
-    if (!queueList) return rows;
-    const own = new Set(visibleSeeds.map((t) => t.key));
-    const head = rows.slice(0, pickedCount(rows));
-    const remainingSeeds = visibleSeeds.filter(t => !head.some(x => x.track.key === t.key || sameRecording(x.track, t)));
-    return [...head, ...playbackRows(remainingSeeds), ...rows.slice(head.length).filter(x => !own.has(x.track.key))];
-  }, [queueList, items, visibleSeeds]);
-  // QUEUE-PLAY-ALL-001 (owner, 2026-12-06): "Add a play button on top of now playing queue in line with the download and clear
-  // button". What that Play starts: the queue's rows, or the starting songs before any are found (shuffle: a downloaded one).
-  // The list shows the starting songs that are not among the found ones first (Results' seedRows), so Play starts there,
-  // exactly as tapping the top row would: a starting song plays like its own row, a found song like its queue row.
-  const queueBase = useMemo(() => {
-    const same = (x: Track, y: Track) => x.key === y.key || matchRecordings(x as never, y as never).verdict === 'same';
-    const seedsOnTop = visibleSeeds.filter((s) => !queueRows.some((it) => same(it.track, s)));
-    const head = pickedCount(queueRows);
-    return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];
-  }, [queueRows, visibleSeeds]);
+  const queueRows = useMemo(() => linkedPlaylistRows(items, visibleSeeds, !!queueList), [items, visibleSeeds, queueList]);
+  const queueBase = useMemo(() => linkedQueueBase(queueRows, visibleSeeds), [queueRows, visibleSeeds]);
   const queueOrder = useMemo(() => linkedQueue ? linkedRows(queueBase,sharedOrder.keys) :
     withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
     [linkedQueue,sharedOrder,queueBase, shuffle, playOrder, playingKey, requested]);
@@ -1375,6 +1359,7 @@ export function App() {
   const queuePlayRows = useMemo(() => withQueueStart(queueOrder, startKey), [queueOrder, startKey]);
   const visibleQueue = useMemo(() => visibleOrder === queueOrder ? queuePlayRows : withQueueStart(visibleOrder, startKey),
     [visibleOrder, queueOrder, queuePlayRows, startKey]);
+  const queueIdentity = useMemo(() => visibleQueue.map(row => row.track.key).join('\n'), [visibleQueue]);
   const playRow = (it: RecItem) => {
     if (canStartQueue) setStartedHead(it.track.key === idleStart ? idleStart : null);
     play(it);
@@ -1825,13 +1810,17 @@ export function App() {
   [queuePlayRows, queueOrder, prepareHead, playingKey, playingContext, heardOnRecord]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
-  const warmTracks=useMemo(()=>{
-    if(!autoPreload || result?.sample || !loaded || (!quickRows.length && !artistRows.length)) return queueTracks;
-    // Resolve aliases to the same queue row playPick will use when tapped.
+  // Matching a grid to hundreds of catalog entries can be expensive. Changing
+  // the current song only changes preload priority, not recording identity.
+  const gridMatches=useMemo(()=>{
+    if(!autoPreload || result?.sample || !loaded || (!quickRows.length && !artistRows.length))return null;
     const byKey=new Map(items.map(x=>[x.track.key,x.track]));
     const match=(t:Track)=>byKey.get(t.key) ?? items.find(x=>sameRecording(x.track,t))?.track ?? t;
-    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match),true);
-  },[autoPreload, result?.sample, loaded, items, queueTracks, quickRows, artistRows]);
+    return {quick:quickRows.map(match),artists:artistRows.map(match)};
+  },[autoPreload, result?.sample, loaded, items, quickRows, artistRows]);
+  const warmTracks=useMemo(()=>gridMatches
+    ? withGridPreloads(queueTracks,gridMatches.quick,gridMatches.artists,true) : queueTracks,
+    [queueTracks,gridMatches]);
   const savedPlan=useDockerSaved(saved,lists,admin,loaded&&autoPreload&&!result?.sample);
   const listedTracks = useMemo(() => preparationTracks(null, [],
     ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(8,Math.max(0,(dockerPreload?.songs??500)-1))),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
@@ -2525,7 +2514,8 @@ export function App() {
       if (document.visibilityState !== 'visible') return;
       // A background replacement batch can finish without an activity polling its job.
       // Only adopt a newer superset. Never resurrect a cleared queue or overwrite a new search.
-      if (isNative()) {
+      // Linked libraries also restore shorter replacements and reorders through useHubSync.
+      if (isNative() && !linkedLibrary) {
         const before = queueKeysRef.current;
         const current = jobRef.current;
         void api.last().then(r => {
@@ -2545,7 +2535,7 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
-  }, []);
+  }, [linkedLibrary]);
 
   /**
    * Like or unlike a song that is not in a recommendation row — from the search list, say
@@ -2570,7 +2560,12 @@ export function App() {
     return !!snapshot && !snapshot.paused && !error;
   });
   const currentTrack = radioStation ? radioTrack : playing?.track;
+  const viewRefresh = useRef(0);
+  const libraryRef = useRef(linkedLibrary);
+  libraryRef.current = linkedLibrary;
   useHubSync(async (queueCleared) => {
+    const refreshId = ++viewRefresh.current;
+    const currentView = () => refreshId === viewRefresh.current && libraryRef.current === linkedLibrary;
     if(queueCleared){
       if(finding())cancel();
       queueAddTailRef.current=null;
@@ -2591,8 +2586,14 @@ export function App() {
     }
     // Start queue preparation immediately. Loading a large saved library and
     // recalculating taste must not delay the first playable synced song.
-    const [seed, next] = await Promise.all([api.seeds(), api.last().catch(() => null)]);
+    const [seed, next] = await Promise.all([api.seeds(), api.last().catch(error => {
+      if (error?.status === 404) return null;
+      throw error;
+    })]);
+    if (!currentView()) return;
     if (!finding()) {
+      // A remote re-add can make a previously removed row visible again.
+      setHidden(h => h.size ? new Set([...h].filter(k => feedbackPending.current.has(k))) : h);
       setSeeds(seed.seeds);
       setQueueList(seed.playlist ?? null);
       setCanRestore(Boolean(seed.can_restore));
@@ -2601,6 +2602,7 @@ export function App() {
     const [fb, list, savedNow, prefs, mood] = await Promise.all([
       api.feedbackState(), api.playlists(), api.saved(), api.settings(), api.moodManual(),
     ]);
+    if (!currentView()) return;
     // Keep transport, search and slider input ahead of a large background
     // refresh. The queue above remains urgent so it can start immediately.
     startTransition(() => {
@@ -2626,7 +2628,7 @@ export function App() {
       adventurous: settings.adventurous ?? 1, popularity: settings.popularity ?? 0.5,
       newness: settings.newness ?? (settings.fresh ? 1 : 0.5),
     } : undefined,
-  });
+  }, queueIdentity);
   const {incoming}=useHandoff(linkedLibrary,{
     shuffle,repeat,order:activeItems.slice(0,500).map(x=>x.track.key),
     heard:[...heardRef.current].slice(-500),...(playingContext?{list:playingContext}:{})
@@ -2831,6 +2833,11 @@ export function App() {
           </>}
         </header>
         <CardCacheContext.Provider value={cardCache}>
+        {temporaryGuest && window.AirwaveNative?.hubMode==='guest' && (
+          <p className="banner" role="status">
+            Browser storage is unavailable. Guest playlists and changes will last only in this tab until you reload.
+          </p>
+        )}
         {offline && (
           <p className="banner banner--bad" role="alert">
             <Glyph name="offline" size={14} /> The jPlay service is not answering on this computer. Start it with <code>pnpm discovery</code> and reload.

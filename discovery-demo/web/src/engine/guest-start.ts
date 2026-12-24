@@ -1,10 +1,10 @@
 import type { RecResult, Track } from '../api';
 import { hubRequest } from './downloads';
+import { buildFeedback2 } from './engine';
 import { receiveSources, requestSources, shareable } from './hub-sources';
 import { outsideGrid, pickYear } from './quick-picks';
 import { playbackRows } from './queue-context';
 import { localLibrary } from './local-audio';
-import { readyMemo } from './ready-memo';
 import { readySources } from './ready-source';
 import { clearStoppedAt } from './session';
 import type { Store } from './store';
@@ -14,6 +14,16 @@ type Starter = GuestSelection & {sources:[string,string][]};
 const visited = 'guest_start_seen';
 const guest = () => typeof window !== 'undefined' && window.AirwaveNative?.docker &&
   !window.AirwaveNative.linked && window.AirwaveNative.hubMode === 'guest';
+
+// An unavailable private database should not block an authorized guest
+// offer. Never write temporary data back over a browser's existing library.
+export let temporaryGuest = false;
+export async function temporaryGuestStore(error:unknown) {
+  if (!guest()) throw error;
+  const {Store, MemoryBackend} = await import('./store');
+  temporaryGuest = true;
+  return Store.open(new MemoryBackend());
+}
 
 // Send song labels and public identifiers only. Docker checks the admin's
 // own files again, including songs that finished while the tab was hidden.
@@ -59,42 +69,51 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   if (!guest()) return;
   grids=undefined;
   guestStore=store;
-  const first = !store.peek(visited);
-  const fresh = first && !store.peek('last_result') && !store.seeds().length && !store.feedback().length &&
-    !store.peek('queue_playlist') && !store.peek('playlists') && !store.peek('hub_cursor_v1');
+  const seen = store.peek<boolean | 'kept' | 'cleared' | 'installed'>(visited);
   const sources = new Map((offer?.sources ?? []).filter(([key,url])=>key && shareable(url)));
   const previous=store.peek<RecResult>('last_result');
-  // Older tabs recorded a visit even when Safari suspended the initial
-  // request. Recover a never-loaded automatic queue once, preserving its
-  // rows. Don't replace a starter the guest has already received or edited.
-  const cold = !store.peek('guest_start_grids') && previous?.phase==='final' && !previous.sample && previous.items.length>0 &&
-    !previous.items.some(r=>r.added || r.pickedFirst || r.queuedAfter) && !readyMemo.size() &&
-    !store.seeds().length && !store.feedback().length && !store.peek('queue_playlist') &&
-    !store.peek('playlists') && !store.peek('hub_cursor_v1');
-  if ((fresh || cold) && offer && sources.size) {
-    const confirmed = (t:Track)=>sources.has(t.key);
+  // Older browsers recorded a visit even for an empty offer. A stored URL
+  // is only a hint, possibly belonging to an expired cookie. Look at actual
+  // queue rows, session-confirmed files and guest choices instead.
+  const keptGrids=store.peek('guest_start_grids');
+  const eligible = typeof seen!=='string' && !store.peek('queue_playlist') && !store.peek('hub_cursor_v1') && !previous?.sample;
+  const fresh = !previous?.items?.length && !keptGrids && !store.seeds().length;
+  const automatic = previous?.phase==='final' && previous.items.some(r=>!r.added && !r.pickedFirst && !r.queuedAfter);
+  if (eligible && (fresh || automatic) && offer && sources.size) {
+    const events=store.feedback();
+    const feedback=buildFeedback2(events,Date.now()/1000);
+    const confirmed = (t:Track)=>sources.has(t.key) && !feedback.hidden.has(t.key) && !feedback.excluded.has(t.key);
     const queue = offer.queue.filter(confirmed);
     const quick = offer.quick.filter(confirmed);
     const artists = offer.artists.filter(confirmed);
-    const items = playbackRows(queue.length ? queue : [...quick,...artists.filter(outsideGrid(quick))]);
-    if (items.length) {
-      if (cold && previous) {
-        const included=new Set(items.map(row=>row.track.key));
-        for (const row of previous.items) if (!included.has(row.track.key)) items.push({...row, rank:items.length+1});
+    const offered = queue.length ? queue : [...quick,...artists.filter(outsideGrid(quick))];
+    if (offered.length) {
+      // Give older guest sessions the same ready pool once, even when
+      // discovery already found a few files. Keep their rows and tap order.
+      const current=previous?.items??[];
+      const personal=!!keptGrids || events.length>0 || store.seeds().length>0 || !!store.peek<unknown[]>('playlists')?.length ||
+        current.some(r=>r.added || r.pickedFirst || r.queuedAfter);
+      const preserveOrder=personal || current.some(r=>sources.has(r.track.key) || localLibrary.verified(readySources.get(r.track.key) ?? ''));
+      const additions=playbackRows(offered.filter(outsideGrid(current.map(r=>r.track))));
+      const items=(preserveOrder ? [...current,...additions] : [...additions,...current]).map((r,i)=>({...r,rank:i+1}));
+      const result:RecResult = {sources:{},audio:{},timings:{},transfer:{},...previous,
+        phase:'final',items,count:items.length,asked:items.length,saved_at:Date.now()/1000};
+      const batch:[string,unknown][]=[['last_result',result],[visited,'installed']];
+      if (!keptGrids && !personal) {
+        grids=readyGrids({queue,quick,artists});
+        batch.push(['guest_start_grids',{quick:grids.quick.map(t=>t.key),artists:grids.artists.map(t=>t.key)}]);
       }
-      const result:RecResult = {phase:'final',items,count:items.length,asked:items.length,
-        sources:{},audio:{},timings:{},transfer:{},saved_at:Date.now()/1000};
-      grids=readyGrids({queue,quick,artists});
-      await store.putBatch([['last_result',result],[visited,true],
-        ['guest_start_grids',{quick:grids.quick.map(t=>t.key),artists:grids.artists.map(t=>t.key)}]]);
+      await store.putBatch(batch);
       // This is already a fresh queue. Don't immediately auto-clear it on
       // mount using the previous, stalled session's hour-old idle marker.
-      clearStoppedAt(localStorage);
+      try { clearStoppedAt(localStorage); } catch { /* Access itself can throw in private tabs. */ }
     }
   }
   // A returning guest may have cleared or edited the queue. Renew access
   // to matching files without importing another queue or replacing the grids.
-  if (first && !grids) await store.put(visited,true);
+  if (eligible && previous?.items?.length && !automatic && !keptGrids) {
+    await store.put(visited,'kept');
+  }
   if (!sources.size || !guest()) return;
   const keys=new Set((store.peek<RecResult>('last_result')?.items??[]).map(row=>row.track.key));
   if (!grids && offer && keys.size) {

@@ -122,7 +122,7 @@ it('reports a successful exchange even when refreshing the library view fails',a
     return <HubSettings/>;
   }
   render(<Linked/>);
-  await screen.findByText('Sync complete. Reopen jPlay to refresh your library.');
+  await screen.findByText('Sync complete. Retrying the library refresh automatically.');
   expect(screen.queryByText(/Sync unavailable/)).toBeNull();
 });
 

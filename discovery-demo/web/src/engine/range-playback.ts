@@ -1,4 +1,39 @@
 import { logEvent } from './diagnostics';
+import { appleTouch } from './apple-touch';
+
+// WebKit's media loader can stop after a successful two-byte probe. Use
+// the page's authenticated fetch for ONE already held file, never a provider
+// URL, a redirect or a partial response. Bound the actual stream as well as
+// Content-Length (a proxy may remove the latter).
+async function heldBlob(src:string, signal:AbortSignal) {
+  const max=24*1024*1024;
+  const result=await fetch(src,{credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',signal});
+  const size=Number(result.headers.get('content-length')||0);
+  const type=result.headers.get('content-type')?.split(';')[0]?.trim();
+  if(result.status!==200||!type||!/^audio\/(mp4|mpeg|aac|wav)$/i.test(type)||!result.body||size>max){
+    void result.body?.cancel().catch(()=>{});
+    logEvent('audio-cache',size>max?'too-large':'failed',result.status);
+    return null;
+  }
+  const reader=result.body.getReader();
+  const parts:Uint8Array<ArrayBuffer>[]=[];
+  let bytes=0;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)break;
+    if((bytes+=value.byteLength)>max){
+      void reader.cancel().catch(()=>{});
+      logEvent('audio-cache','too-large',result.status);
+      return null;
+    }
+    parts.push(new Uint8Array(value));
+  }
+  if(!bytes||(size&&bytes!==size)){
+    logEvent('audio-cache','invalid-data',result.status);
+    return null;
+  }
+  return new Blob(parts,{type});
+}
 
 /** Safari can leave paused=false and readyState=0 after an HTTP error. Reopen
  * the same authorized file on the same element. Never skip a track, steal
@@ -11,6 +46,11 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
   let retries = 0, generation = 0, position = 0;
   let baseline = 0;
   let active = false, pendingRetry = false, failed = false;
+  let fileRequest:AbortController|undefined, objectUrl:string|undefined;
+  const appleFile=()=>{
+    const src=audio.getAttribute?.('src');
+    return src?.startsWith('/local-audio?')&&src.endsWith('&apple=1')&&appleTouch()?src:null;
+  };
   let seek: (() => void) | undefined;
   const clear = () => {
     window.clearTimeout(timer);
@@ -24,13 +64,45 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
   function cancel() {
     active = pendingRetry = false;
     generation++;
+    fileRequest?.abort();
+    fileRequest=undefined;
     clear();
+  }
+  function dispose(){
+    cancel();
+    if(objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl=undefined;
   }
   function stop(message: string) {
     cancel();
     failed = true;
     audio.pause();
     ui.stopped(message);
+  }
+  async function recoverFile(src:string,attempt:number) {
+    const controller=fileRequest=new AbortController();
+    const deadline=window.setTimeout(()=>controller.abort(),12000);
+    logEvent('audio-cache','request');
+    let file:Blob|null=null;
+    try {
+      file=await heldBlob(src,controller.signal);
+    } catch {
+      if(generation===attempt)logEvent('audio-cache',controller.signal.aborted?'timeout':'network');
+    } finally {
+      window.clearTimeout(deadline);
+      if(fileRequest===controller)fileRequest=undefined;
+    }
+    if(!active||generation!==attempt||appleFile()!==src)return;
+    if(audio.ended)return cancel();
+    if(advanced(position)){pendingRetry=false;retries=0;return;}
+    if(file&&!controller.signal.aborted){
+      try {
+        objectUrl=URL.createObjectURL(file);
+        audio.src=objectUrl;
+        logEvent('audio-cache','ready',file.size);
+      }catch{logEvent('audio-cache','failed');}
+    }
+    start(true);
   }
   function retry() {
     if (!active || pendingRetry) return;
@@ -54,13 +126,20 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
         retries = 0;
         return;
       }
+      const src=appleFile();
+      if(src&&retries===1&&position<1&&audio.readyState===0){
+        void recoverFile(src,generation);
+        return;
+      }
       start(true);
     }, [750, 2000][retries++]);
   }
   // WebKit can dispatch "playing" at 0:00 and then stop sending events.
-  // Keep the deadline and retry count until the media clock actually moves.
+  // A first packet timestamp can shift the clock while it still reads 0:00.
+  // Keep the deadline and retry count until playback is visibly advancing.
   function advanced(from: number) {
-    return !audio.seeking && !audio.paused && !audio.error && audio.currentTime > from;
+    return !audio.seeking && !audio.paused && !audio.error &&
+      audio.currentTime >= 1 && audio.currentTime - from >= 0.25;
   }
   function progressed() {
     if (!active || pendingRetry || !advanced(baseline)) return;
@@ -76,12 +155,18 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
     audio.addEventListener('timeupdate', progressed);
     audio.addEventListener('seeking', moved);
     audio.addEventListener('seeked', moved);
-    timer = window.setTimeout(() => {
+    function check() {
       if (audio.ended) return cancel();
       if (advanced(baseline)) return progressed();
-      logEvent('playback', 'timeout', audio.readyState);
+      logEvent('playback', 'timeout', audio.readyState, audio.networkState, audio.error?.code ?? 0, Math.round(audio.currentTime*1000));
       retry();
-    }, 10000);
+    }
+    timer = appleFile()&&audio.readyState===0&&baseline<1
+      ? window.setTimeout(()=>{
+        if(audio.readyState===0 && audio.currentTime<0.25 && !audio.seeking)check();
+        else timer=window.setTimeout(check,7200);
+      },2800)
+      : window.setTimeout(check,10000);
   }
   function start(reopen = false, tapped?: Promise<void>) {
     cancel();
@@ -98,7 +183,7 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
         audio.src=base.replace(/&apple=1$/, '&jp_retry='+Date.now()+'&apple=1');
       }
       audio.load();
-      if (position > 0) {
+      if (position > 0 && (!objectUrl || position>=1)) {
         seek = () => {
           if (active && generation === attempt) {
             try {
@@ -137,6 +222,6 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
     },
     error: retry,
     pause() { if (audio.paused && !audio.error && !pendingRetry) cancel(); },
-    cancel,
+    cancel,dispose,
   };
 }

@@ -72,6 +72,139 @@ test('older apps can edit discovery sliders without erasing v2 audio and queue s
   assert.deepEqual(older.records.preferences,{popularity:0.9,...set});
   assert.deepEqual(write(older.rev,{popularity:0.1},2).records.preferences,{popularity:0.1});
 });
+
+function linked(t){
+  const db=fixture(t);
+  const queue=(...keys)=>({seeds:[],result:{count:keys.length,items:keys.map(key=>({track:{key}}))}});
+  const send=(since,queueBaseRev,changes={},extra={})=>db.state.sync({
+    library:db.state.library,since,queueBaseRev,changes,events:[],queueCleared:false,...extra,
+  });
+  const keys=reply=>reply.records.queue.result.items.map(row=>row.track.key);
+  return {db,queue,send,keys};
+}
+
+test('linked queue uses its own cursor through unrelated conflicts, first link and a .145 upgrade',t=>{
+  const {queue,send,keys}=linked(t);
+  assert.equal(send(0,0).queueRev,0);
+  const phone=send(0,0,{queue:queue('a','b'),mood_manual:['Calm']},{queueOrder:{version:0,keys:['b','a']}});
+  assert.equal(phone.queueRev,1);
+  const web=send(0,0,{queue:queue('different'),mood_manual:['Focus']},{queueOrder:{version:1,keys:['different']}});
+  assert.deepEqual(web.conflicts,['mood_manual']);
+  assert.deepEqual(keys(web),['a','b']);
+  assert.deepEqual(web.queueOrder,{version:1,keys:['b','a']});
+  const add=send(0,web.queueRev,{queue:queue('a','b','c'),mood_manual:['Focus']});
+  assert.deepEqual(add.conflicts,['mood_manual']);
+  assert.deepEqual(keys(add),['a','b','c']);
+  assert.equal(add.queueRev,add.rev);
+  assert.equal(Object.hasOwn(send(0,add.queueRev).records,'queue'),false);
+  assert.deepEqual(keys(send(add.rev,phone.queueRev)),['a','b','c']);
+  const upgrade=send(add.rev,0,{queue:queue('b','c')});
+  assert.deepEqual(keys(upgrade),['b','c']);
+  assert.equal(upgrade.queueRev,add.rev+1);
+  assert.throws(()=>send(0,-1),/Invalid queue revision/);
+});
+
+test('concurrent picks, removals and shuffle use the actual shared ancestor across restart',t=>{
+  const {db,queue,send,keys}=linked(t);
+  const initial=send(0,0,{queue:queue('a','b','c','d')});
+  const remote=queue('a','b','d','x');
+  remote.result.items[0].track.album='New metadata';
+  const phone=send(initial.rev,initial.queueRev,{queue:remote});
+  db.restart();
+  const local=queue('y','d','a','c');
+  local.result.items[0].pickedFirst=true;
+  const web=send(initial.rev,initial.queueRev,{queue:local},{queueOrder:{version:0,keys:['y','d','a','c']}});
+  assert.deepEqual(web.conflicts,[]);
+  assert.deepEqual(keys(web),['y','d','x','a']);
+  assert.equal(web.records.queue.result.items[3].track.album,'New metadata');
+  assert.equal(web.records.queue.result.items[0].pickedFirst,true);
+  assert.equal(web.records.queue.result.count,4);
+  const received=send(phone.rev,phone.queueRev,{},{queueOrder:{version:0}});
+  assert.deepEqual(received.queueOrder,{version:1,keys:['y','d','a']});
+  assert.deepEqual(received.records.queue,web.records.queue);
+  // A lost response and retry cannot duplicate the addition or remove x.
+  const retry=send(initial.rev,initial.queueRev,{queue:local});
+  assert.deepEqual(retry.records.queue,web.records.queue);
+  assert.equal(retry.rev,web.rev);
+});
+
+test('a queued-next chain precedes new discoveries and a simultaneous server shuffle still wins',t=>{
+  const {queue,send,keys}=linked(t);
+  const start=send(0,0,{queue:queue('a','b')});
+  const latest=send(start.rev,start.queueRev,{queue:queue('a','b','extra')},{queueOrder:{version:0,keys:['b','a']}});
+  const edit=queue('a','b','p','q');
+  edit.result.items[2].queuedAfter='b';
+  edit.result.items[3].queuedAfter='p';
+  const result=send(start.rev,start.queueRev,{queue:edit},{queueOrder:{version:0,keys:['a','b','p','q']}});
+  assert.deepEqual(keys(result),['a','b','p','q','extra']);
+  assert.deepEqual(result.queueOrder,latest.queueOrder);
+});
+
+test('an expired ancestor and an intervening playlist cannot authorize stale removals or reorders',t=>{
+  const {queue,send,keys,db}=linked(t);
+  const first=send(0,0,{queue:queue('a','b')});
+  let latest=first;
+  for(let i=0;i<10;i++)latest=send(latest.rev,latest.queueRev,{queue:queue('a','b','row'+i)});
+  assert.equal(db.state.db.prepare('SELECT count(*) n FROM queue_ancestors').get().n,8);
+  const old=send(first.rev,first.queueRev,{queue:queue('b')},{queueOrder:{version:0,keys:['b']}});
+  assert.deepEqual(keys(old),['a','b','row9']);
+  assert.deepEqual(old.queueOrder,{version:0,keys:[]});
+  const playlist={...queue('a','saved'),playlist:{id:'test'}};
+  const now=send(latest.rev,latest.queueRev,{queue:playlist});
+  const stale=send(latest.rev,latest.queueRev,{queue:queue('a','b')});
+  assert.equal(stale.rev,now.rev);
+  assert.deepEqual(stale.records.queue,playlist);
+});
+
+test('stale queue snapshots cannot remove unseen picks, re-add removed songs or cross replacements',t=>{
+  const {queue,send,keys}=linked(t);
+  const first=send(0,0,{queue:queue('a','b','c')});
+  const removed=send(first.rev,first.queueRev,{queue:queue('a','c','x')});
+  const readded=send(removed.rev,removed.queueRev,{queue:queue('b','a','x')});
+  const stale=send(first.rev,first.queueRev,{queue:queue('a','c')});
+  assert.deepEqual(keys(stale),['b','a','x']);
+  assert.equal(stale.rev,readded.rev);
+  const next=send(stale.rev,stale.queueRev,{queue:queue('new')});
+  const expired=send(first.rev,first.queueRev,{queue:queue('a','c','other')},{queueOrder:{version:0,keys:['a']}});
+  assert.deepEqual(keys(expired),['new']);
+  assert.equal(expired.queueRev,next.queueRev);
+  assert.deepEqual(expired.queueOrder,{version:0,keys:[]});
+  const ignored=send(first.rev,first.queueRev,{queue:null},{queueCleared:true});
+  assert.equal(ignored.queueClearRejected,true);
+  assert.deepEqual(keys(ignored),['new']);
+});
+
+test('independent clear watermark prevents stale reset replays from deleting a fresh queue',t=>{
+  const {queue,send,keys}=linked(t);
+  const initial=send(0,0,{queue:queue('a','b')});
+  const clear=send(0,initial.queueRev,{},{queueCleared:true,queueOrder:{version:0}});
+  assert.equal(clear.queueCleared,true);
+  assert.equal(clear.records.queue,null);
+  assert.equal(clear.queueResetRev,clear.queueRev);
+  assert.deepEqual(clear.queueOrder,{version:1,keys:[]});
+  const replacement=send(0,clear.queueRev,{queue:queue('a','c')});
+  assert.equal(replacement.queueCleared,undefined);
+  assert.deepEqual(keys(replacement),['a','c']);
+  const retry=send(initial.rev,initial.queueRev,{},{queueCleared:true});
+  assert.equal(retry.queueClearRejected,true);
+  assert.equal(retry.queueCleared,true);
+  assert.equal(retry.queueResetRev,clear.queueRev);
+  assert.deepEqual(keys(retry),['a','c']);
+  const stale=send(initial.rev,initial.queueRev,{queue:queue('a','b','d')});
+  assert.deepEqual(keys(stale),['a','c']);
+  assert.equal(stale.rev,replacement.rev);
+});
+test('a deliberate clear wins over refreshed recommendations for the same starting songs',t=>{
+  const {queue,send}=linked(t);
+  const seeded=key=>({...queue(key),seeds:[{key:'seed'}]});
+  const initial=send(0,0,{queue:seeded('before')});
+  const refreshed=send(initial.rev,initial.queueRev,{queue:seeded('unseen')});
+  const clear=send(initial.rev,initial.queueRev,{},{queueCleared:true});
+  assert.equal(clear.queueRev,refreshed.rev+1);
+  assert.equal(clear.queueCleared,true);
+  assert.equal(clear.records.queue,null);
+  assert.equal(clear.queueClearRejected,undefined);
+});
 test('radio survives replacement, merges edits by id and never enters another library or a legacy queue reply',t=>{
   const db=fixture(t),other=fixture(t).state;
   const sync=radio=>db.state.sync({since:0,events:[],changes:{},library:db.state.library,radio});

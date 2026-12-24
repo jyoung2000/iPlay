@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as downloads from './downloads';
 import { liveLog, logEvent, logFailure, monitorRuntime } from './diagnostics';
-import { relayDiagnostics, takeSyncDiagnostics } from './hub-diagnostics';
+import { playbackReportStatus, relayDiagnostics, takeSyncDiagnostics } from './hub-diagnostics';
 import { syncHub } from './hub-sync';
 import { MemoryBackend, Store } from './store';
 
@@ -40,6 +40,28 @@ it('batches new guest events without archive history, search terms or raw provid
     await vi.advanceTimersByTimeAsync(30000);
     expect(send).toHaveBeenCalledOnce();
   } finally { stop(); }
+});
+
+it('binds the playback report to its page and reveals delivery failures without secret data',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{docker:true,hubMode:'guest'});
+  const script=document.createElement('script');
+  script.dataset.session='session-value';
+  script.dataset.mode='guest';
+  document.head.append(script);
+  const fetcher=vi.fn().mockResolvedValueOnce({status:403}).mockRejectedValueOnce(Error('private'));
+  vi.stubGlobal('fetch',fetcher);
+  const stop=monitorRuntime();
+  try {
+    logEvent('playback','request',2,3);
+    expect(playbackReportStatus()).toContain('queued');
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(fetcher.mock.calls[0]![1].headers['X-jPlay-Page']).toBe('session-value');
+    expect(playbackReportStatus()).toBe('Playback report HTTP 403');
+    logEvent('playback','timeout',0,0,0,0);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(playbackReportStatus()).toBe('Playback report network error');
+  } finally { stop();script.remove(); }
 });
 
 it.each(['windows','android'])('sends only fresh %s diagnostics for the same linked library during sync',async platform=>{

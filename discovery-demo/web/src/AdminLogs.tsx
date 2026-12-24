@@ -161,7 +161,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
         <button type="button" disabled={busy} onClick={()=>{changePage(history);setRevision(n=>n+1);}}>Refresh logs</button>
         <button type="button" disabled={busy} title={appleChecks?'Clear the Apple check filter':'Show Apple checks for all users and guests'}
           onClick={()=>{
-            if (!appleChecks) setScope('');
+            if (!appleChecks) { setScope(''); setMinutes(1440); setPaused(false); }
             setSearch(appleChecks?'':'apple-check');
             changePage([]);
           }}>{appleChecks?'Clear Apple checks filter':'Apple checks'}</button>
@@ -188,7 +188,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
       <input type="search" aria-label="Search log events" placeholder="Search events or error codes" maxLength={80}
         autoComplete="off" disabled={busy} value={search} onChange={e=>{setSearch(e.target.value); changePage([]);}}/>
     </div>
-    {appleChecks && <p role="status">Apple checks show time hidden (ms), playback advance (ms), transitions out of 2 and media error code (0 means none).</p>}
+    {appleChecks && <p role="status">Apple checks show time hidden (ms), playback advance (ms), transitions out of 2 and media error code (0 means none). Search for the test code to follow one run. A playlist request alone does not confirm playback.</p>}
     {message && <p role="status">{message}</p>}
     {manual && <textarea readOnly aria-label="Filtered logs to copy" rows={5} value={manual} onFocus={e=>e.currentTarget.select()}/>}
     {error && <p role="status">{live ? 'Could not refresh user logs. Retrying automatically.' : 'Could not load user logs. Try Refresh logs.'}</p>}

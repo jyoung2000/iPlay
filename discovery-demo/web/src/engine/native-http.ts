@@ -15,6 +15,7 @@ declare global {
       linked?: boolean;
       account?: boolean;
       hubMode?: string;
+      readonly changingSession?: boolean;
       hubAvailable?(): boolean;
       request(id: number, json: string): void;
       cancelRequest?(id: number): void;

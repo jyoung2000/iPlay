@@ -626,6 +626,10 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/hub/sync') {
         const { syncHub } = await import('./hub-sync');
         await this.settingsWrite;
+        const probe=body?.queueProbe;
+        const queueProbe=Number.isSafeInteger(probe?.count)&&probe.count>=0&&probe.count<=20000&&
+          typeof probe.order==='string'&&/^[0-9a-f]{8}$/i.test(probe.order)
+          ? {count:probe.count,order:probe.order.toLowerCase()} : undefined;
         const status = await syncHub(this.store, body?.resolve, this.finding, body?.diagnostics,()=>{
           // A clear on the linked device invalidates every in-flight result
           // belonging to the previous queue, including a deferred car refill.
@@ -635,7 +639,7 @@ export class LocalApi {
           this.store.drop('pending_discovery_resumed');
           this.lastCleared.clear();
           this.clearedForRefill.clear();
-        });
+        },queueProbe);
         if (status.changed) {
           setPreferExplicit(this.settings().prefer_explicit === true);
           this.moodManualNow = undefined;
@@ -643,9 +647,13 @@ export class LocalApi {
           this.lastMemo = this.listsMemo = null;
           this.pool = null;
           this.store.drop('last_pool');
-          if(status.queueCleared){
-            const rows=this.store.peek<{items?:{track:QueueTrack}[]}>('last_result')?.items??[];
-            this.onQueueCommit?.(rows.map(row=>row.track));
+          if((status.queueCleared||status.queueChanged)&&this.onQueueCommit){
+            const {linkedPlaylistRows,linkedQueueBase,linkedRows,readOrder}=await import('./linked-order');
+            const view=this.seedsView() as unknown as import('../api').SeedsView;
+            const current=this.store.peek<{items?:import('../api').RecItem[]}>('last_result')?.items??[];
+            const rows=linkedPlaylistRows(current,view.seeds,!!view.playlist);
+            const order=readOrder(status.phone?.library??'');
+            this.onQueueCommit(linkedRows(linkedQueueBase(rows,view.seeds),order.keys).map(row=>row.track));
           }
         }
         return ok(status);
@@ -767,6 +775,10 @@ export class LocalApi {
             return fail(409, 'Listening resumed.');
         }
         const cleared = await this.clearQueue(body?.['hold']===true,typeof body?.library==='string'?body.library:undefined);
+        if (cleared.status===200 && !body?.idle && typeof window !== 'undefined' &&
+            window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') {
+          await this.store.put('guest_start_seen','cleared');
+        }
         // The Android activity can disappear before it receives the clear acknowledgement.
         // The service must own both halves of a refresh, even if its caller disconnects.
         if (cleared.status !== 200 || !this.onDiscoveryChange || body?.['refill'] !== true) return cleared;

@@ -13,7 +13,70 @@ function stalledDeck() {
   const playback = rangePlayback(deck as unknown as HTMLAudioElement, ui);
   return {deck, ui, playback};
 }
-afterEach(() => { liveLog.clear(); vi.useRealTimers(); });
+afterEach(() => { liveLog.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function appleFile(){
+  const {deck,playback,ui}=stalledDeck();
+  deck.currentTime=0;
+  vi.stubGlobal('navigator',{userAgent:'iPad',maxTouchPoints:5});
+  const src='/local-audio?u=private%3Afixture&apple=1';
+  const element=Object.assign(deck,{src,getAttribute:()=>element.src as string});
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:test-only');
+  const revoke=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});
+  const request=vi.fn();
+  vi.stubGlobal('fetch',request);
+  return {element,playback,ui,create,revoke,request,src};
+}
+
+it('changes transport after a stalled iPad probe, reusing the same held file and revoking it on disposal',async()=>{
+  const {element,playback,create,revoke,request,src}=appleFile();
+  request.mockResolvedValue(new Response('fixture',{headers:{'content-type':'audio/mp4'}}));
+  playback.play();
+  await vi.advanceTimersByTimeAsync(3600);
+  expect(request).toHaveBeenCalledWith(src,expect.objectContaining({mode:'same-origin',credentials:'same-origin',redirect:'error'}));
+  expect(create).toHaveBeenCalledOnce();
+  expect(element.src).toBe('blob:test-only');
+  expect(element.play).toHaveBeenCalledTimes(2);
+  element.currentTime=2;
+  element.dispatchEvent(new Event('timeupdate'));
+  await vi.advanceTimersByTimeAsync(16000);
+  expect(request).toHaveBeenCalledOnce();
+  expect(revoke).not.toHaveBeenCalled();
+  playback.dispose();
+  expect(revoke).toHaveBeenCalledWith('blob:test-only');
+  expect(liveLog.snapshot().join(' ')).not.toMatch(/fixture|private/);
+});
+
+it.each(['partial','large','html'])('rejects %s iPad responses and keeps the original retry budget',async kind=>{
+  const {element,playback,create,request,ui}=appleFile();
+  request.mockResolvedValue(new Response('fake',{status:kind==='partial'?206:200,headers:{
+    'Content-Type':kind==='html'?'text/html':'audio/mp4','Content-Length':kind==='large'?'99999999':'4',
+  }}));
+  playback.play();
+  await vi.advanceTimersByTimeAsync(40000);
+  expect(create).not.toHaveBeenCalled();
+  expect(element.src).toContain('&jp_retry=');
+  expect(request).toHaveBeenCalledOnce();
+  expect(ui.stopped).toHaveBeenCalledOnce();
+  playback.dispose();
+});
+
+it.each(['replaced','recovered'])('never overrides a %s iPad request with a late memory file',async kind=>{
+  const {element,playback,create,request}=appleFile();
+  let answer!:(r:Response)=>void;
+  request.mockImplementation(()=>new Promise<Response>(resolve=>{answer=resolve;}));
+  playback.play();
+  await vi.advanceTimersByTimeAsync(3600);
+  if(kind==='replaced'){
+    playback.dispose();
+    expect(request.mock.calls[0]![1].signal.aborted).toBe(true);
+  }else element.currentTime=2;
+  answer(new Response('fixture',{headers:{'content-type':'audio/mp4'}}));
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(create).not.toHaveBeenCalled();
+  expect(element.play).toHaveBeenCalledOnce();
+  playback.dispose();
+});
 
 it('retries a failed Safari range with a new request URL without changing the library key', () => {
   const {deck,playback} = stalledDeck();
@@ -72,6 +135,18 @@ it('keeps a late start that advances before the scheduled retry', () => {
   expect(deck.load).not.toHaveBeenCalled();
   expect(ui.stopped).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not mistake the audio file initial timestamp for a successful start', () => {
+  const {deck,ui,playback}=stalledDeck();
+  deck.currentTime=0;
+  playback.play();
+  deck.currentTime=0.046;
+  deck.dispatchEvent(new Event('timeupdate'));
+  vi.advanceTimersByTime(11000);
+  expect(deck.load).toHaveBeenCalledOnce();
+  expect(ui.stopped).not.toHaveBeenCalled();
+  playback.cancel();
 });
 
 it('a restored or manually sought timestamp alone is not proof of progress', () => {

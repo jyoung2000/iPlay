@@ -1,7 +1,7 @@
 // ANDROID-SYNC-CODE-GENERATE-001: the Docker web Settings can generate a code for Android too.
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   hubRequest.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -101,6 +102,86 @@ it('pushes queue edits during discovery and pulls new revisions only for the lin
   hint('one',4);
   await waitFor(()=>expect(refresh).toHaveBeenCalledWith(true));
   expect(sync).toHaveBeenCalledTimes(3);
+});
+
+function linkedQueue() {
+  vi.useFakeTimers();
+  hubRequest.mockResolvedValue({connected:true,web:true,account:'Test',library:'sync-fixture'});
+  const unchanged = {changed:false,rev:24,queueRev:9,conflicts:[]};
+  const sync = vi.spyOn(api,'hubSync').mockResolvedValue(unchanged);
+  const refresh = vi.fn(async () => {});
+  function View({order, priority=order}:{order:string[];priority?:string[]}) {
+    const tracks = priority.map(key=>({key})) as import('./api').Track[];
+    useHubSync(refresh,tracks,()=>false,undefined,undefined,order.join('\n'));
+    return null;
+  }
+  const advance = (ms:number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) });
+  return {sync,refresh,View,advance,unchanged};
+}
+
+it('retries a failed view refresh on a no-op exchange and stops retrying after success', async () => {
+  const {sync,refresh,View,advance,unchanged} = linkedQueue();
+  sync.mockResolvedValueOnce({...unchanged,queueChanged:true});
+  refresh.mockRejectedValueOnce(new Error('Store temporarily unavailable'));
+  render(<View order={['11','22']}/>);
+  await advance(0);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await advance(60000);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  await advance(60000);
+  expect(sync).toHaveBeenCalledTimes(3);
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it('rereads a same-length reorder already committed by the service while the page was asleep', async () => {
+  const {sync,refresh,View,advance} = linkedQueue();
+  const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(true);
+  let stored = ['11','22'];
+  let visible = stored;
+  refresh.mockImplementation(async () => { visible = stored });
+  render(<View order={visible}/>);
+  await advance(0);
+  stored = ['22','11'];
+  fireEvent(document,new Event('visibilitychange'));
+  await advance(0);
+  expect(sync).toHaveBeenCalledTimes(1);
+  expect(visible).toEqual(['11','22']);
+  hidden.mockReturnValue(false);
+  fireEvent(document,new Event('visibilitychange'));
+  await advance(0);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(visible).toEqual(['22','11']);
+});
+
+it('does not schedule a second exchange when Play rotates preload priorities without editing the queue', async () => {
+  const {sync,View,advance} = linkedQueue();
+  const order = ['11','22','33'];
+  const {rerender} = render(<View order={order}/>);
+  await advance(0);
+  fireEvent(window,new Event('jplay-queue-edited'));
+  rerender(<View order={order} priority={['22','33','11']}/>);
+  await advance(60);
+  expect(sync).toHaveBeenCalledTimes(2);
+  await advance(500);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(sync.mock.calls[1]).toEqual(sync.mock.calls[0]);
+});
+
+it('sends only count and a stable order fingerprint for empty and reordered visible queues', async () => {
+  const {sync,View,advance} = linkedQueue();
+  const {rerender} = render(<View order={[]}/>);
+  await advance(0);
+  rerender(<View order={['11','22','33']}/>);
+  await advance(350);
+  rerender(<View order={['22','11','33']}/>);
+  await advance(350);
+  expect(sync.mock.calls).toEqual([
+    [undefined,{count:0,order:'811c9dc5'}],
+    [undefined,{count:3,order:'ae8b4f6d'}],
+    [undefined,{count:3,order:'d5c35795'}],
+  ]);
 });
 
 it('imports the guest queue before switching to the private library, storing only a resume flag', async () => {

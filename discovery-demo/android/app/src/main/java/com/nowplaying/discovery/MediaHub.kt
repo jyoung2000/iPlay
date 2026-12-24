@@ -96,13 +96,29 @@ object MediaHub {
   const val C_TIME_UNSET: Long = Long.MIN_VALUE + 1 // mirrors androidx.media3.common.C.TIME_UNSET
 
   @Volatile var state: State = State(); private set
+  @Volatile internal var serviceQueueLink: HubLink.Session? = null; private set
   @Volatile var songs: List<Song> = emptyList(); private set
   @Volatile var playlists: List<Folder> = emptyList(); private set
 
   /** The car falls back to the last phone snapshot while the new queue is empty. */
   fun retireIdleQueue() {
+    serviceQueueLink = null
     songs = emptyList()
     state = State(shuffle = state.shuffle, repeat = state.repeat, once = state.once)
+    notifyListeners()
+  }
+
+  /** A service-owned sync is a complete Discover replacement, not just new lookup entries.
+   * Keep it available through a player restart without claiming the phone page is answering. */
+  internal fun applyServiceQueue(link: HubLink.Session, rows: List<Song>) {
+    val old = state
+    val at = rows.indexOfFirst { it.id == old.mediaId }
+    state = if (at >= 0) old.copy(queue = rows, queueIndex = at)
+      else State(queue = rows, shuffle = old.shuffle, repeat = old.repeat, once = old.once)
+    songs = rows
+    serviceQueueLink = link
+    libraryChanged()
+    recordLibrary(JSONObject().put("songs", JSONArray().apply { rows.forEach { put(NativeStateCodec.songJson(it)) } }))
     notifyListeners()
   }
 
@@ -262,8 +278,11 @@ object MediaHub {
   fun apply(json: JSONObject) {
     val firstAnswer = !pageAnswering
     pageAnswering = true
-    json.optJSONObject("state")?.let { state = parseState(it) }
-    json.optJSONObject("library")?.let { incoming ->
+    // A hidden page may still send a position tick containing its last complete
+    // queue. Only the foreground owner can supersede a newer service snapshot.
+    val acceptQueue = pageVisible || serviceQueueLink == null
+    json.optJSONObject("state")?.takeIf { acceptQueue }?.let { state = parseState(it); serviceQueueLink = null }
+    json.optJSONObject("library")?.takeIf { acceptQueue }?.let { incoming ->
       // The UI can have an older in-flight reply: only the database owner replaces saved playlists.
       val lib = if (serviceOwnsPlaylists) JSONObject(incoming.toString()).apply { remove("playlists") } else incoming
       lib.optJSONArray("songs")?.let { songs = parseSongs(it) }

@@ -68,7 +68,7 @@ function libraryAlternates(db,tracks,hints,saved,held){
   }
   for(const t of Object.values(list||{}))add(t);
   for(const t of tracks.values())add(t);
-  return t=>{
+  return (t,probe=held)=>{
     const info=recording(t);
     if(!info)return;
     const candidates=byCode.get(info.isrc)||byName.get(info.name)||[];
@@ -76,11 +76,40 @@ function libraryAlternates(db,tracks,hints,saved,held){
       if(row.key===t.key||info.isrc&&row.isrc&&row.isrc!==info.isrc)continue;
       if(info.explicit!=null&&row.explicit!=null&&info.explicit!==row.explicit)continue;
       if(row.seconds&&info.seconds&&Math.abs(row.seconds-info.seconds)>3)continue;
-      const url=row.urls.find(held);
+      const url=row.urls.find(probe);
       if(url)return url;
     }
   };
 }
+
+// Account databases are reopened on each request. Reuse the immutable track
+// index across song changes, keyed by the authenticated library and its own
+// record revisions. Never memoize a file probe, a response, or the playhead.
+// The entry count and byte limits bound retention even with large libraries.
+const plans=new Map();
+function sourcePlan(state,cache,matches){
+  const {db,library}=state;
+  let stamp;
+  if(library){
+    const revisions=db.prepare("SELECT id,rev FROM records WHERE id IN ('queue','list_tracks') ORDER BY id").all();
+    stamp=JSON.stringify([revisions,[...cache],[...matches]]);
+    const prior=plans.get(library);
+    if(prior&&prior.stamp===stamp)return prior;
+    plans.delete(library);
+  }
+  const body=db.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null';
+  const plan={tracks:queueTracks(parse(body,null))};
+  if(library&&body.length+stamp.length<=4*1024*1024){
+    const list=db.prepare("SELECT length(CAST(body AS BLOB)) bytes FROM records WHERE id='list_tracks'").get();
+    if(body.length+stamp.length+(list?.bytes||0)<=4*1024*1024){
+      plan.stamp=stamp;
+      if(plans.size>=4)plans.delete(plans.keys().next().value);
+      plans.set(library,plan);
+    }
+  }
+  return plan;
+}
+
 function queueSources(state,request,reply,held,matched=[]) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
   const db=state.db;
@@ -113,11 +142,10 @@ function queueSources(state,request,reply,held,matched=[]) {
     const {hash}=require('./state.cjs');
     // Keep the phone's bounded response focused on the active part of even a
     // very long queue. Saved-file and YouTube matches stay ephemeral.
-    const queue=parse(db.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null',null);
     const head=parse(db.prepare("SELECT value FROM meta WHERE id='listening_handoff_v1'").get()?.value||'null',null);
-    const tracks=queueTracks(queue),ready=new Map(),matches=new Map();
+    const ready=new Map(),matches=new Map();
     for(const [key,url] of matched)if(validKey(key)&&(!matches.has(key)||!available(matches.get(key))))matches.set(key,url);
-    let alternate;
+    const plan=sourcePlan(state,cache,matches),tracks=plan.tracks;
     const heard=new Set(Array.isArray(head?.heard)?head.heard:[]);
     const shared=parse(db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'null',null);
     const order=shared ? (shared.keys.length ? shared.keys.filter(k=>tracks.has(k)) : [...tracks.keys()]) :
@@ -132,8 +160,8 @@ function queueSources(state,request,reply,held,matched=[]) {
       // a matching video ID exists in the catalogue.
       let candidate=[...recordingUrls(t),cache.get(key),...directSources(t),matches.get(key)].find(available);
       if(!candidate&&t){
-        alternate??=libraryAlternates(db,tracks,cache,matches,available);
-        candidate=alternate(t);
+        plan.alternate??=libraryAlternates(db,tracks,cache,matches);
+        candidate=plan.alternate(t,available);
       }
       if(candidate)ready.set(key,candidate);
     }

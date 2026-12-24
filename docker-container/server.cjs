@@ -26,6 +26,8 @@ const preloadLog=require('./preload-log.cjs').createPreloadLog(db,(...args)=>use
 const radio=require('./radio-service.cjs').radioService(require('./radio.cjs'));
 const {accountScope,guestScope}=preloadLog;
 const userLog=require('./user-log.cjs').createUserLog(db,accountScope);
+const diagnosticApi=require('./diagnostics-mcp.cjs');
+const diagnosticClients=diagnosticApi.monitor(db,preloadLog);
 const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR,
   paused=>preloadLog.event(paused?'paused':'resumed','Shared',{reason:'Adaptive network'}));
 const exportsQueue=require('./queue-export.cjs').queueExports(path.join(root,'Work'));
@@ -121,6 +123,7 @@ function personalWorker(secret,user){
 function prune(){
   userLog.prune();
   state.sessions();
+  diagnosticClients.prune();
   const validGuest=db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='guest'");
   for(const [id,item] of guests){
     if(!id.startsWith('account:')||item.dl.busy()||Date.now()-item.used<1800000)continue;
@@ -362,16 +365,34 @@ const server=http.createServer(async(req,res)=>{
     if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
     if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route)){
       freshPage(res);
+      res.setHeader('Referrer-Policy','same-origin');
       return send(req,res,path.join(__dirname,route==='/apple-check'?'apple-check.html':route.slice(1)));
     }
     if(read&&route.startsWith('/apple-check/')){
       const file=route.slice('/apple-check/'.length),id='0'.repeat(32);
       const silent=()=>path.join(__dirname,'silent-check.wav');
-      if(file==='queue.m3u8')await appleSessions.register('test',id,['1','2','3'],silent);
+      if(file==='queue.m3u8'){
+        const run=url.searchParams.get('run');
+        if(req.method==='GET'&&run&&req.headers['sec-fetch-site']!=='cross-site'){
+          // Bound diagnostic traffic independently of the media loader.
+          try{throttle('check-read:'+usage.clientIp(req),90);userLog.appleManifest(run,res)}catch{}
+        }
+        await appleSessions.register('test',id,['1','2','3'],silent);
+      }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.145',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.146',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
+    if(route==='/mcp/diagnostics'){
+      res.setHeader('Cache-Control','no-store');
+      if(req.method!=='POST')fail(405);
+      throttle('monitor:'+usage.clientIp(req),120);
+      if(!diagnosticApi.authorized(root,req))fail(403);
+      if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415);
+      const response=diagnosticClients.rpc(await body(req,8192));
+      if(response===null){res.writeHead(202);return res.end()}
+      return json(res,response);
+    }
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
     const privateDevice=['account','viewer','phone'].includes(device);
@@ -394,7 +415,7 @@ const server=http.createServer(async(req,res)=>{
     const origin=req.headers.origin;
     const secure=req.headers['x-forwarded-proto']==='https'||origin?.startsWith('https:');
     const address=usage.clientIp(req);
-    if(!read&&(!req.headers['x-jplay']||(origin&&new URL(origin).host!==req.headers.host)))fail(403);
+    if(!read&&(!req.headers['x-jplay']||(origin&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host))))fail(403);
     if(req.method==='POST'&&route==='/apple-check/report'){
       if(!origin||native||req.headers.authorization||req.headers['x-jplay']!=='apple-check')fail(403);
       throttle('check:'+address,120);
@@ -411,6 +432,7 @@ const server=http.createServer(async(req,res)=>{
         cookie(res,session,secure);
       }
       const scope=user?accountScope(user.id):!device||device==='guest'?guestScope(hash(session)):'Shared';
+      diagnosticClients.observe(hash(session),req,device||'guest');
       if(!userLog.appleCheck(scope,input))fail();
       return json(res,{session:pageSession(session,device||'guest',mode||'guest')});
     }
@@ -436,6 +458,7 @@ const server=http.createServer(async(req,res)=>{
         cookie(res,pageSecret,secure);
       }
       const {parallel,songs}=background.plan();
+      diagnosticClients.observe(hash(pageSecret),req,device||'guest');
       const retry=url.searchParams.get('jp_recover');
       const bypass=/^\d{12,16}$/.test(retry||'');
       const revision=build+(bypass?'-'+retry:'');
@@ -484,7 +507,8 @@ const server=http.createServer(async(req,res)=>{
       fail(409);
     }
     const scope=user?accountScope(user.id):device==='guest'?guestScope(hash(secret)):'Shared';
-    if(req.method!=='HEAD')userLog.observe(scope,route,res);
+    if(!read)diagnosticClients.observe(hash(secret),req,device);
+    if(req.method!=='HEAD')userLog.observe(scope,route,res,route==='/local-audio'&&url.searchParams.get('apple')==='1');
     const locate=u=>personal?libraryWorker().localFile(u):held(u);
     const appleLocate=u=>{
       if(!allowed(u)||state.device(secret)!==device)return null;
@@ -915,6 +939,7 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/sync'&&controlsQueue&&p.queueWork&&
        (typeof p.queueWork.automatic!=='boolean'||typeof p.queueWork.preload!=='boolean'))fail();
     function queueActivity(snapshot){
+      diagnosticClients.synced(hash(secret),p,snapshot);
       // Native clients piggyback fresh diagnostics on a successful library
       // sync. Invalid, expired or throttled batches must never fail the sync.
       if(Array.isArray(p.diagnostics)&&(native||

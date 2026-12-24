@@ -863,8 +863,8 @@ export const api = {
   playlistMix: (id: string) => call<PlaylistMix>(`/api/playlists/mix?id=${encodeURIComponent(id)}`),
   putSeeds: (seeds: Track[]) => call<{ seeds: Track[] }>('/api/seeds', { method: 'PUT', body: json({ seeds }) }),
   settings: () => call<Settings>('/api/settings'),
-  hubSync: async (resolve?: 'server' | 'local') => {
-    const status = await call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve, diagnostics: takeSyncDiagnostics() }) });
+  hubSync: async (resolve?: 'server' | 'local', queueProbe?:{count:number;order:string}) => {
+    const status = await call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve, queueProbe, diagnostics: takeSyncDiagnostics() }) });
     if (status.phone) await (await import('./engine/hub-sync')).applyPhoneUpdate(status.phone);
     return status;
   },

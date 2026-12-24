@@ -83,11 +83,12 @@ class HubPlayheadTest {
     assertNull(lease.next(result.restore.copy(playing=false),8200))
   }
   @Test fun onlyPreviouslyKnownTrackKeysCanParticipateInTheRestoredRound() {
-    val old=PlayQueue.Control(0,PlayQueue.Repeat.OFF,false,listOf("a"),emptyList(),emptyList())
+    val old=PlayQueue.Control(0,PlayQueue.Repeat.OFF,false,listOf("a"),emptyList(),emptyList(),staged=true)
     val remote=local.copy(order=listOf("b","bogus","a"),heard=listOf("gone","a"))
     assertNull(remote.controls(old,listOf("a")))
     val restored=remote.controls(old,listOf("a","b"))!!
     assertEquals(1,restored.index)
+    assertFalse(restored.staged)
     assertEquals(listOf("b","a"),restored.order)
     assertEquals(listOf("a","b"),restored.heard)
     assertEquals(PlayQueue.Repeat.ONCE,restored.repeat)

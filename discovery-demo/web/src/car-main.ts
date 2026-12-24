@@ -23,7 +23,7 @@ import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pu
 import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
 import { ServiceSync } from './engine/service-sync';
-import { linkedRows } from './engine/linked-order';
+import { linkedPlaylistRows, linkedQueueBase, linkedRows } from './engine/linked-order';
 import { hubStream } from './engine/hub-sources';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
@@ -196,13 +196,14 @@ async function startService(n: FullBridge): Promise<void> {
         for (let i = 0; i < fresh.length; i += 60) pushQueueTopUp(fresh.slice(i, i + 60).map(carSong));
       }
     };
-    const linked = new ServiceSync(() => api.hubSync(),async (cleared,keys) => {
-      const result = cleared ? await api.last().catch(()=>null) : await api.last();
-      const tracks = linkedRows(result?.items??[],keys).map(row=>row.track);
+    const linked = new ServiceSync(() => api.hubSync(),async (cleared,keys,linkedLibrary) => {
+      const [result,view]=await Promise.all([cleared ? api.last().catch(()=>null) : api.last(),api.seeds()]);
+      const rows=linkedPlaylistRows(result?.items??[],view.seeds,!!view.playlist);
+      const tracks = linkedRows(linkedQueueBase(rows,view.seeds),keys).map(row=>row.track);
       local.onQueueCommit?.(tracks);
       await savedLists.refresh();
       const songs = tracks.slice(0,500).map(carSong);
-      n.media?.(JSON.stringify({linkedQueue:songs,...(cleared?{linkedQueueCleared:true}:{})}));
+      n.media?.(JSON.stringify({linkedQueue:songs,linkedLibrary,...(cleared?{linkedQueueCleared:true}:{})}));
     });
     const canLink = window.AirwaveNative?.hubAvailable?.()===true;
     if(canLink)window.addEventListener('jplay-queue-edited',()=>{void linked.tick(true)});
@@ -234,7 +235,7 @@ async function startService(n: FullBridge): Promise<void> {
     w.__awServiceState = (json) => {
       try {
         const state = JSON.parse(json);
-        linked.observe(state);
+        if(linked.observe(state)&&canLink)void linked.tick(true);
         fill.visibility(state.pageLive === false);
       } catch { return; }
       cars.onState(json);

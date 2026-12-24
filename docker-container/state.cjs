@@ -3,6 +3,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {createHash,randomBytes}=require('node:crypto');
 const path=require('node:path');
 const queueWatch=require('./queue-watch.cjs');
+const {rememberQueue,ancestors,reconcileQueue}=require('./queue-reconcile.cjs');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=()=>randomBytes(32).toString('base64url');
 const allowed=/^(queue|mood_manual|mood_log|favourite_artists|saved_dates|saved_tags|list_tracks|preferences|playlist:.{1,180})$/;
@@ -51,6 +52,7 @@ class State {
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, label TEXT, seen INTEGER);
       CREATE TABLE IF NOT EXISTS codes(id TEXT PRIMARY KEY,expires INTEGER);
       CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,rev INTEGER,body TEXT);
+      CREATE TABLE IF NOT EXISTS queue_ancestors(rev INTEGER PRIMARY KEY,body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,rev INTEGER,body TEXT);
       CREATE TABLE IF NOT EXISTS meta(id TEXT PRIMARY KEY,value TEXT);
       CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,ext TEXT,size INTEGER,digest TEXT);`);
@@ -127,7 +129,7 @@ class State {
   }
   // The playhead is a short-lived cursor and only holds 500 keys. Keep an
   // explicit shuffle separately so an idle queue can be shared in full.
-  syncQueueOrder(input,conflicts,changed){
+  syncQueueOrder(input,conflicts,changed,force=false){
     const current=JSON.parse(this.db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'{"version":0,"keys":[]}');
     if(input.version===current.version && Array.isArray(input.keys) && !conflicts.includes('queue')){
       const keys=input.keys;
@@ -141,7 +143,7 @@ class State {
         changed();
       }
     }
-    return input.version===current.version ? {version:current.version} : current;
+    return !force&&input.version===current.version ? {version:current.version} : current;
   }
   resetQueue(rev){
     // Persist the clear even if a new queue is built before an offline peer
@@ -178,9 +180,11 @@ class State {
     }
     return {...edit,result:{...edit.result,items,count:items.length}};
   }
-  sync({since,changes,events,removed=[],library,preferencesVersion,radio,queueOrder,queueCleared}){
+  sync({since,changes,events,removed=[],library,preferencesVersion,radio,queueOrder,queueCleared,queueBaseRev}){
     if(library!==this.library || !Number.isSafeInteger(since)||since<0||!changes||typeof changes!=='object'||!Array.isArray(events))throw Error('Invalid sync');
     if(queueCleared!==undefined&&typeof queueCleared!=='boolean')throw Error('Invalid queue clear');
+    const independent=queueBaseRev!==undefined;
+    if(independent&&(!Number.isSafeInteger(queueBaseRev)||queueBaseRev<0))throw Error('Invalid queue revision');
     const db=this.db;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -192,6 +196,31 @@ class State {
       const conflicts=[];
       const read=db.prepare('SELECT rev,body FROM records WHERE id=?');
       const save=db.prepare('INSERT OR REPLACE INTO records VALUES(?,?,?)');
+      // The queue can advance while a playlist or setting conflict holds the
+      // library cursor back. A .145 upgrade has only a library cursor, which
+      // proves knowledge of the current row only if it covers that revision.
+      const prior=independent ? db.prepare("SELECT rev FROM records WHERE id='queue'").get()?.rev??0 : 0;
+      const base=independent ? queueBaseRev||(since>=prior?prior:0) : since;
+      const stale=independent&&base!==prior;
+      let rejectOrder=false,queueClearRejected=false;
+      if(stale&&(Object.hasOwn(changes,'queue')||Array.isArray(queueOrder?.keys))){
+        const history=base>=resetRev&&ancestors(db,base);
+        rejectOrder=!history;
+        if(Object.hasOwn(changes,'queue')){
+          changes={...changes};
+          // Only an explicit clear can supersede unseen edits in this session.
+          // A replay from before a reset never clears its replacement.
+          if(!(queueCleared&&history)){
+            const merged=!queueCleared&&history&&reconcileQueue(history,JSON.parse(read.get('queue').body),changes.queue);
+            if(merged)changes.queue=merged;
+            else {
+              delete changes.queue;
+              rejectOrder=true;
+              queueClearRejected=!!queueCleared;
+            }
+          }
+        }
+      }
       for(const [key,value] of Object.entries(changes)){
         if(!allowed.test(key))throw Error('Unknown field');
         const old=read.get(key);
@@ -210,12 +239,14 @@ class State {
         // peer accepts the post-clear snapshot instead of merging old rows
         // or blocking all the other library fields on a queue conflict.
         const clear=key==='queue'&&queueCleared===true;
-        if(key==='queue'&&queueCleared===false&&since<resetRev)continue;
-        if(old?.body===body&&(!clear||since<resetRev))continue;
+        const cursor=key==='queue'?base:since;
+        if(key==='queue'&&queueCleared===false&&cursor<resetRev)continue;
+        if(old?.body===body&&(!clear||cursor<resetRev))continue;
         // An unseen edit wins over a stale device. The client keeps the losing copy for review.
-        if(old && old.rev>since&&!clear){
+        if(old && old.rev>cursor&&!clear&&!(key==='queue'&&independent)){
           const edited=key==='queue'&&this.mergeQueueAppend(old,since,value);
           if(edited){
+            rememberQueue(db,old,edited,false);
             save.run(key,++rev,JSON.stringify(edited));
             queueChanged=true;
           }else if(['list_tracks','saved_dates','saved_tags'].includes(key)){
@@ -224,6 +255,7 @@ class State {
           }else conflicts.push(key);
           continue;
         }
+        if(key==='queue')rememberQueue(db,old,value,clear);
         save.run(key,++rev,body);
         if(key==='queue')queueChanged=true;
         if(clear||(key==='queue'&&value===null)){
@@ -241,15 +273,31 @@ class State {
         rev+=Number(db.prepare("UPDATE events SET rev=?,body='null' WHERE id=? AND rev<=? AND body!='null'").run(rev+1,id,since).changes);
       }
       db.prepare("INSERT OR REPLACE INTO meta VALUES('revision',?)").run(String(rev));
-      const records=Object.fromEntries(db.prepare('SELECT id,body FROM records WHERE rev>? ORDER BY rev').all(since).map(x=>[x.id,JSON.parse(x.body)]));
+      const records=Object.fromEntries(db.prepare("SELECT id,body FROM records WHERE rev>? AND (?=0 OR id!='queue') ORDER BY rev")
+        .all(since,Number(independent)).map(x=>[x.id,JSON.parse(x.body)]));
       const rows=db.prepare('SELECT id,body FROM events WHERE rev>? ORDER BY rev').all(since);
       const feedback=rows.filter(x=>x.body!=='null').map(x=>JSON.parse(x.body));
       const deleted=rows.filter(x=>x.body==='null').map(x=>x.id);
       const result={rev,records,feedback,deleted,conflicts};
+      if(independent){
+        const row=queueChanged||prior!==queueBaseRev ? read.get('queue') : undefined;
+        result.queueRev=row?.rev??prior;
+        if(result.queueRev!==queueBaseRev)records.queue=JSON.parse(row?.body||'null');
+        if(queueClearRejected)result.queueClearRejected=true;
+      }
       if(resetRev)result.queueResetRev=resetRev;
-      if(since<resetRev)result.queueCleared=true;
-      if(queueOrder && Number.isSafeInteger(queueOrder.version))
-        result.queueOrder=this.syncQueueOrder(since<resetRev?{version:-1}:queueOrder,conflicts,()=>{queueChanged=true});
+      if(base<resetRev)result.queueCleared=true;
+      if(queueOrder && Number.isSafeInteger(queueOrder.version)){
+        let order=base<resetRev||rejectOrder?{version:-1}:queueOrder;
+        if(stale&&Array.isArray(order.keys)){
+          const queue=records.queue;
+          const present=new Set([...(queue?.seeds||[]).map(t=>t?.key),...(queue?.result?.items||[]).map(r=>r?.track?.key)]);
+          order={...order,keys:order.keys.filter(k=>present.has(k))};
+          // A shuffle from a different queue must not erase a newer order.
+          if(order.keys.length===0&&queueOrder.keys.length)order={version:-1};
+        }
+        result.queueOrder=this.syncQueueOrder(order,conflicts,()=>{queueChanged=true},stale);
+      }
       if(radio&&typeof radio==='object'&&!Array.isArray(radio))result.radio=this.syncRadio(radio);
       db.exec('COMMIT');
       if(queueChanged)queueWatch.changed(this.library);

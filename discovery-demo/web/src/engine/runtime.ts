@@ -57,21 +57,35 @@ async function makeEncoder(): Promise<Analyser | null> {
   });
 }
 
-export function startLocal(): Promise<LocalApi> {
-  started ??= (async () => {
+export async function openLocalStore(): Promise<Store> {
+  try {
     const idb = window.AirwaveNative?.linked ? new MemoryBackend() : await openIdbBackend();
     bootMark('idb');
-    const store = await Store.open(idb, {
+    return await Store.open(idb, {
       deferCache: true,
       cacheBudget: 150_000_000,
       // Linked browsers use a memory-only store. Querying browser disk quota
       // on each imported event adds latency and can reject valid remote data.
       freeBytes: window.AirwaveNative?.linked ? undefined : async () => {
-        const e = await navigator.storage?.estimate?.();
-        return e?.quota != null && e.usage != null ? e.quota - e.usage : null;
+        try {
+          const e = await navigator.storage?.estimate?.();
+          return e?.quota != null && e.usage != null ? e.quota - e.usage : null;
+        } catch (error) {
+          if (window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') return null;
+          throw error;
+        }
       },
       freeFloor: 50_000_000,
     });
+  } catch (error) {
+    if (!window.AirwaveNative?.docker || window.AirwaveNative.hubMode!=='guest') throw error;
+    return (await import('./guest-start')).temporaryGuestStore(error);
+  }
+}
+
+export function startLocal(): Promise<LocalApi> {
+  started ??= (async () => {
+    const store = await openLocalStore();
     if (window.AirwaveNative?.linked) {
       try {
         const raw = localStorage.getItem('jplay.device-settings');
@@ -94,7 +108,7 @@ export function startLocal(): Promise<LocalApi> {
       const n = store.pruneCache(['search'], 24 * 3600);
       if (n) console.info(`[boot] cache: let go of ${n} search answers more than a day out of date`);
     }), 30_000);
-    void navigator.storage?.persist?.();
+    try { void navigator.storage?.persist?.().catch(()=>{}); } catch { /* Storage permission is optional. */ }
     // START-FAST-003: first paint, search and saved music don't need the model.
     const api = new LocalApi({ store, port: defaultHttpPort(), encoder: null, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
     api.onAutomaticQueuePause = paused => {

@@ -157,6 +157,20 @@ it('copies only sanitized log text, newest first, including older rows without o
   expect(screen.queryByRole('link')).toBeNull();
 });
 
+it('copies a frozen Safari clock and startup events without media paths or unrelated data', async () => {
+  vi.stubGlobal('AirwaveNative',{docker:true,hubMode:'guest',version:()=> '0.20.145'});
+  const write=vi.spyOn(navigator.clipboard,'writeText').mockResolvedValue();
+  logEvent('playback','timeout',1,2,0,46);
+  logEvent('discovery','profiling',3);
+  render(<><audio data-deck="a" preload="none" src="/hub/apple-queue/PRIVATE/queue.m3u8"/><Diagnostics /></>);
+  fireEvent.click(screen.getByRole('button',{name:'Copy playback details'}));
+  await screen.findByText('Playback details copied.');
+  const text=write.mock.calls[0]![0];
+  expect(text).toContain('playback timeout 1 2 0 46');
+  expect(text).toContain('"source":"playlist","clockMs":0');
+  expect(text).not.toMatch(/PRIVATE|apple-queue|discovery|guest/);
+});
+
 it('copies selected log text on HTTP LAN and exposes a manual fallback when denied', async () => {
   vi.stubGlobal('navigator', {});
   const exec = vi.fn((command: string) => command === 'copy' &&

@@ -8,34 +8,92 @@
   const playlist = '/apple-check/queue.m3u8';
   let test;
 
-  // Never defer play() for diagnostics. Keep the session binding in memory
-  // and stop sending if the user switches accounts during the test.
-  function report(t, stage) {
+  const retry = field('retry');
+  // Keep each stage in memory until acknowledged, including the final verdict.
+  // Native playback never waits for the reporting request or its retry timer.
+  function snapshot(t) {
+    const ms = value => Math.min(37000, Math.max(0,Math.round((value || 0)*1000)));
+    return {run:t.run,device:t.device,hiddenMs:Math.min(86400000,Math.round(t.wall*1000)),
+      advancedMs:ms(t.advance),transitions:t.crossed,mediaError:t.error,clockMs:ms(t.audio.currentTime),
+      ready:t.audio.readyState || 0,network:t.audio.networkState || 0};
+  }
+
+  async function send(t, entry) {
+    const headers = {'Content-Type':'application/json','X-jPlay':'apple-check'};
+    if (t.session) headers['X-jPlay-Page'] = t.session;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let deadline;
+    const timeout = new Promise((_,reject) => {
+      deadline = setTimeout(() => {
+        reject(new Error('Timed out'));
+        if (controller) controller.abort();
+      },6000);
+    });
+    try {
+      // A same-origin POST needs an Origin even on browsers that suppress
+      // referrers. Do not follow a proxy redirect or send credentials off site.
+      const upload = async () => {
+        const res = await fetch('/apple-check/report',{method:'POST',credentials:'same-origin',
+          referrerPolicy:'same-origin',redirect:'error',cache:'no-store',headers,body:entry.body,
+          signal:controller ? controller.signal : undefined,keepalive:!!document.hidden});
+        if (!res.ok) throw Object.assign(new Error(),{status:res.status});
+        const {session} = await res.json();
+        if (!session || (t.session && session!==t.session)) throw Object.assign(new Error(),{status:409});
+        return session;
+      };
+      t.session = await Promise.race([upload(),timeout]);
+    } finally { clearTimeout(deadline); }
+  }
+
+  async function flush(t) {
+    if (t.sending || t.conflict || !t.pending.length) return;
+    clearTimeout(t.timer);
+    t.sending = true;
+    try {
+      while (t.pending.length) {
+        const entry=t.pending[0];
+        await send(t,entry);
+        t.pending.shift();
+        t.attempts=0;
+        t.sentStage=entry.stage;
+        t.delivery='recorded';
+        if (t===test) {
+          retry.hidden=true;
+          show('report','Recorded in Admin logs · '+entry.stage);
+        }
+      }
+    } catch (error) {
+      t.delivery=error.status ? 'HTTP '+error.status : error.message==='Timed out' ? 'Timed out' : 'Network error';
+      t.conflict=error.status===409 || error.status===401;
+      if (t!==test) return;
+      const transient=!error.status || error.status>=500 || error.status===429;
+      const backoff=[900,2500,6000][t.attempts++];
+      if (transient && backoff && !document.hidden) t.timer=setTimeout(()=>flush(t),backoff);
+      retry.hidden=t.conflict;
+      show('report','Could not send · '+t.delivery+'. '+(t.conflict
+        ? 'Session changed. Copy the report or reload to start a new test.'
+        : 'You can copy this report even when offline.'));
+    } finally { t.sending=false; }
+  }
+
+  function report(t,stage) {
     if (t.sent.has(stage) || t.complete) return;
     t.sent.add(stage);
-    if (!['started','playing','hidden','stalled'].includes(stage)) t.complete = true;
-    const body = JSON.stringify({stage, hiddenMs:Math.min(86400000,Math.round(t.wall*1000)),
-      advancedMs:Math.min(37000,Math.round(t.advance*1000)), transitions:t.crossed, mediaError:t.error});
-    t.sending = t.sending.then(async () => {
-      if (t.offline) return;
-      const headers = {'Content-Type':'application/json','X-jPlay':'apple-check'};
-      if (t.session) headers['X-jPlay-Page'] = t.session;
-      const controller = new AbortController();
-      const deadline = setTimeout(() => controller.abort(), 10000);
-      try {
-        const res = await fetch('/apple-check/report',{method:'POST',credentials:'same-origin',mode:'same-origin',
-          redirect:'error',cache:'no-store',headers,body,signal:controller.signal,keepalive:document.hidden});
-        if (!res.ok) throw Error();
-        const {session} = await res.json();
-        if (!session || (t.session && session!==t.session)) throw Error();
-        t.session = session;
-        if (t===test) show('report', 'Recorded in Admin logs · ' + stage);
-      } finally { clearTimeout(deadline); }
-    }).catch(() => {
-      if (!t.session) t.offline = true;
-      if (t===test) show('report', 'Could not send this update. You can still copy the counts.');
-    });
+    t.stage=stage;
+    if (!['started','playing','hidden','stalled'].includes(stage)) t.complete=true;
+    t.pending.push({stage,body:JSON.stringify({stage,...snapshot(t)})});
+    // Defer just the network work until after play() in the same tap.
+    Promise.resolve().then(()=>flush(t));
   }
+  function resend(){
+    if (test && !document.hidden && test.pending.length && !test.conflict) {
+      test.attempts=0;
+      flush(test);
+    }
+  }
+  retry.onclick=resend;
+  window.addEventListener('online',resend);
+  window.addEventListener('pageshow',resend);
 
   function paint(t) {
     const time = t.audio.currentTime || 0;
@@ -47,6 +105,8 @@
     show('samples', t.samples);
     show('interruptions', t.pauses + ' / ' + t.seeks);
     show('error', t.error || 'None');
+    show('media', ['No data','Metadata','Current frame','Buffered','Ready'][t.audio.readyState||0]+
+      ' · '+['Empty','Idle','Loading','No source'][t.audio.networkState||0]);
   }
 
   // Measure one uninterrupted interval. Never sum multiple short visits or
@@ -100,7 +160,7 @@
       verdict(t);
     }
   }
-  document.addEventListener('visibilitychange', visibility);
+  document.addEventListener('visibilitychange', () => { visibility(); resend(); });
   window.addEventListener('pageshow', visibility);
   visibility();
 
@@ -123,16 +183,24 @@
   run.onclick = () => {
     release();
     const audio = new Audio();
+    const id = new Uint32Array(1);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(id);
+    else id[0]=Math.floor(Math.random()*4294967296);
+    const nav = window.navigator || {};
+    const device = /iPad/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && nav.maxTouchPoints>1)
+      ? 'iPad' : /iPhone/.test(nav.userAgent) ? 'iPhone' : 'Other';
     const t = test = {audio, pauses:0, seeks:0, samples:0, wall:0, advance:0, crossed:0, error:0, blocked:0,
-      sent:new Set(),sending:Promise.resolve()};
+      sent:new Set(),pending:[],attempts:0,delivery:'pending',run:id[0].toString(16).padStart(8,'0'),device};
+    show('code',t.run);
+    retry.hidden=true;
     show('report','Sending test results to Admin logs…');
     const current = () => t === test && !t.aborted && !t.finished;
     const fail = error => {
       if (!current()) return;
       sample(t, false);
       t.failed = true;
-      t.error = audio.error?.code || 0;
-      t.blocked = Number(error?.name === 'NotAllowedError');
+      t.error = audio.error && audio.error.code || 0;
+      t.blocked = Number(!!error && error.name === 'NotAllowedError');
       report(t,t.blocked?'blocked':'failed');
       t.finished = true;
       stop.disabled = true;
@@ -183,19 +251,26 @@
     show('player', 'Starting');
     result.textContent = 'Wait for the clock to start.';
     // Start the native player in the tap, without awaiting any network calls.
-    audio.src = playlist;
+    audio.src = playlist+'?run='+t.run;
     report(t,'started');
-    audio.play().catch(fail);
+    try {
+      const playback=audio.play();
+      if(playback && playback.catch) playback.catch(fail);
+    } catch (error) { fail(error); }
     setTimeout(() => {
-      if (current() && !t.pauses && !(audio.currentTime>0)) report(t,'stalled');
+      if (current() && !t.pauses && !(audio.currentTime>=1)) {
+        report(t,'stalled');
+        paint(t);
+        show('player','Waiting for audio');
+        result.textContent='The clock is still at 0:00. Keep this screen open and tap Copy report.';
+      }
     },8000);
   };
   copy.onclick = async () => {
     const t = test;
     const text = JSON.stringify({
-      hiddenMs:Math.round(t.wall * 1000), advancedMs:Math.round(t.advance * 1000),
-      transitions:t.crossed, hiddenUpdates:t.samples, pauses:t.pauses,
-      seeks:t.seeks, mediaError:t.error, failed:Number(!!t.failed), blocked:t.blocked,
+      ...snapshot(t),stage:t.stage,delivery:t.delivery,lastRecorded:t.sentStage||'none',
+      hiddenUpdates:t.samples,pauses:t.pauses,seeks:t.seeks,failed:Number(!!t.failed),blocked:t.blocked,
     });
     try {
       await navigator.clipboard.writeText(text);
@@ -212,6 +287,7 @@
   const probe = new Audio();
   if (probe.canPlayType('application/vnd.apple.mpegurl') || probe.canPlayType('application/x-mpegURL')) {
     run.disabled = false;
+    result.textContent = 'Waiting for the test to start.';
   } else {
     show('player', 'Native HLS unavailable');
     result.textContent = 'Open this test in Safari on your iPhone or iPad.';

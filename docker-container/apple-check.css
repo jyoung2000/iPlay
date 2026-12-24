@@ -49,6 +49,10 @@ button {
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 #player, #result, dd { font-weight: 600; }
+.report { padding: .85rem; background: color-mix(in srgb, var(--accent) 6%, transparent); border: 1px solid var(--rule); border-radius: .8rem; }
+#report { font-size: .93rem; margin: .35rem 0 .65rem; }
+#code { font-size: 1.15rem; letter-spacing: .07em; color: var(--accent); }
+#retry { margin-top: .35rem; }
 dl div { border-top: 1px solid var(--rule); padding: .4rem 0; }
 dd { margin: 0; }
 #notice { margin-left: .5rem; }

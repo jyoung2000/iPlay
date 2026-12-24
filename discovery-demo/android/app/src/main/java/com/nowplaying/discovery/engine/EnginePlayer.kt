@@ -436,12 +436,16 @@ class EnginePlayer(
       val mediaIds = queue.items.associate { it.song.id to it.mediaId }
       val entries = list.map { s -> Entry(s, mediaIds[s.id] ?: s.id) }
       val at = if (current == null) -1 else entries.indexOfFirst { it.song.id == current.song.id }
+      val removed = at < 0 && current != null && !queue.staged && discoverSession() && HubLink.automatic(context)
       when {
         // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
         current == null || queue.staged -> queue.stage(entries)
         at >= 0 -> queue.set(entries, at)
+        removed && !playingSelection() -> stageReplacement(entries)
+        removed -> queue.set(listOf(current) + entries, 0)
         else -> queue.set(entries + current, entries.size)
       }
+      detachedKey = current?.song?.id?.takeIf { removed && playingSelection() }
       queue.shuffle = shuffle
       queue.playsOnce = once
       // Use the phone's actual deal, including any explicit play-next requests.
@@ -514,7 +518,7 @@ class EnginePlayer(
   /** Snapshot taken on the player looper, never query Media3 from a network thread. */
   internal fun linkedPoint(session: String): HubPoint? {
     val song = queue.current?.song ?: return null
-    if (radioLive || queue.staged || !HubPoint.safeKey(song.id)) return null
+    if (radioLive || queue.staged || song.id == detachedKey || !HubPoint.safeKey(song.id)) return null
     val snap = engine.snapshot
     val control = queue.control()
     val phone = HubLink.phoneControls()?.takeIf { pageLive && it.optString("session")==session }
@@ -530,6 +534,9 @@ class EnginePlayer(
    * corresponding library row, then move the pointer paused without opening it. */
   internal fun follow(point: HubPoint): Boolean {
     if (radioLive || playWhenReady) return false
+    // A playhead can arrive before its queue, or long after a removal. Never
+    // manufacture a Discover row from a historic lookup or a stale point.
+    if (discoverSession() && (point.key == detachedKey || queue.items.none { it.song.id == point.key })) return false
     val entries = if (queue.items.any { it.song.id==point.key }) queue.items else {
       val missing=lookup(point.key)?.takeIf { it.id==point.key } ?: point.song() ?: return false
       listOf(Entry(missing)) + queue.items
@@ -595,7 +602,27 @@ class EnginePlayer(
     if (revision>0L) linkedHint { put("queueResetRev",revision) }
   }
 
-  internal fun notifyQueueRevision(rev:Long,order:Long) {
+  private var watchedLink: HubLink.Session? = null
+  private var watchedRevision = 0L
+  private var watchedOrder = 0L
+
+  internal fun samePairing(link: HubLink.Session): Boolean {
+    val current = HubLink.session(context) ?: return false
+    return current.library == link.library && current.client == link.client
+  }
+
+  /** Replay the last watch hint to a new owner. Ordinary player ticks must not wake sync. */
+  internal fun snapshotForOwner(): JSONObject = snapshotForPage().apply {
+    if (watchedLink?.let(::samePairing) == true) {
+      put("queueRev", watchedRevision)
+      put("queueOrderVersion", watchedOrder)
+    }
+  }
+
+  internal fun notifyQueueRevision(link: HubLink.Session, rev:Long,order:Long) {
+    watchedLink = link
+    watchedRevision = rev
+    watchedOrder = order
     linkedHint { put("queueRev",rev); put("queueOrderVersion",order) }
   }
 
@@ -611,8 +638,29 @@ class EnginePlayer(
    * synced queue has moved on. Never open or restart the decoder here. */
   internal fun discoverSession() = !radioLive && queue.current?.let { it.mediaId != it.song.id } != true
 
+  // A removed song may finish, but is no longer part of the shared browser list.
+  private var detachedKey: String? = null
+  private fun playingSelection() = playWhenReady && !ended && error == null
+
+  private fun stageReplacement(rows: List<Entry>) {
+    tookControl()
+    ++loadGeneration
+    main.removeCallbacks(fileWatch)
+    pageTransport.clear()
+    loadedKey = null; waitingFor = null; waitingSource = null; streamingKey = null
+    preparedNextKey = null; cue = null; cueFor = null; owedNextFrom = null
+    engine.pause()
+    engine.setNext(null, null)
+    if (playWhenReady) { playWhenReady = false; holdWake(false) }
+    restored = false; pendingStartMs = 0; ended = false; error = null
+    queue.set(emptyList(), -1)
+    queue.stage(rows)
+    engine.setRepeatOne(queue.repeatsSong)
+  }
+
   internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false) {
     if (!discoverSession() || pageLive) return
+    detachedKey = null
     if (cleared) {
       clearMediaItems()
       if (songs.isEmpty()) return
@@ -623,8 +671,12 @@ class EnginePlayer(
     if (current == null || queue.staged) queue.stage(rows)
     else {
       val index = rows.indexOfFirst { it.song.id == current.song.id }
-      val matching = if (index < 0) listOf(current) + rows else rows
-      queue.restore(matching,queue.control().copy(index=index.coerceAtLeast(0)))
+      if (index < 0 && !playingSelection()) stageReplacement(rows)
+      else {
+        if (index < 0) detachedKey = current.song.id
+        val matching = if (index < 0) listOf(current) + rows else rows
+        queue.restore(matching,queue.control().copy(index=index.coerceAtLeast(0)))
+      }
     }
     // The service already applied the linked order. Keep heard songs behind us
     // and replace any old gapless cue before the next automatic transition.
@@ -664,10 +716,10 @@ class EnginePlayer(
     engine.setRepeatOne(queue.repeatsSong)
     // SESSION-RESET-001: a new session opens the song paused at its beginning, not where it stopped.
     playWhenReady = false
-    pendingStartMs = NativeStateCodec.resumePosition(q.savedAtMs,q.positionMs,now,HubLink.automatic(context))
+    pendingStartMs = if (queue.staged) 0 else NativeStateCodec.resumePosition(q.savedAtMs,q.positionMs,now,HubLink.automatic(context))
     ended = false
     error = null
-    restored = true
+    restored = !queue.staged
     invalidateState()
     emit(null)
     return true
@@ -760,7 +812,7 @@ class EnginePlayer(
   private fun playbackState(snap: AudioEngine.Snapshot): Int {
     val current = queue.current
     return when {
-      error != null || current == null || restored -> Player.STATE_IDLE
+      error != null || current == null || restored || queue.staged -> Player.STATE_IDLE
       ended -> Player.STATE_ENDED
       loadedKey != current.song.id || snap.key != current.song.id || snap.buffering -> Player.STATE_BUFFERING
       else -> Player.STATE_READY
@@ -953,6 +1005,7 @@ class EnginePlayer(
     nativeChange()
     if (next.isEmpty()) {
       tookControl()
+      detachedKey = null
       linkedStop?.invoke()
       ++loadGeneration // a decoder/stream lookup in flight must not resurrect the old song
       restored = false
@@ -1728,7 +1781,9 @@ class EnginePlayer(
    * the copy the page pushed — that copy goes stale the moment a top-up, a car-chosen single or a mood rearrangement
    * changes the queue while the page is not open to hear about it.
    */
-  fun queueSongs(): List<MediaHub.Song> = queue.items.map { it.song }
+  fun queueSongs(): List<MediaHub.Song> = queue.items.mapNotNull { entry ->
+    entry.song.takeUnless { it.id == detachedKey && entry.mediaId == it.id }
+  }
 
   /** CAR-PICK-IN-PLACE-001: the whole queue with the ids the car knows each song by (a playlist row keeps its scoped id). */
   fun queueEntries(): List<Pair<String, MediaHub.Song>> = queue.items.map { it.mediaId to it.song }

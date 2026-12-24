@@ -41,30 +41,48 @@ export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void, ticke
   const {id,root,src}=ticket;
   const abort=new AbortController();
   let busy=false, timer:number|undefined;
-  let deadline:number|undefined, paused=false;
+  let deadline:number|undefined, paused=false, baseline=0;
   function pause(){
     paused=true;
     window.clearTimeout(deadline);
     deadline=undefined;
   }
   // On iPad the play promise can remain pending or "playing" can fire at
-  // 0:00. Only an advancing clock confirms playback. Never extend an
-  // existing deadline in response to repeated stalled/playing events.
+  // 0:00. A shift to the first packet timestamp, a clock reset and an
+  // initial seek all move currentTime without actually playing a second.
+  // Don't let repeated stalled/playing events extend the deadline.
+  function seeked(a: HTMLAudioElement) {
+    if(deadline!==undefined)baseline=a.currentTime;
+  }
   function watch(a:HTMLAudioElement){
     if(abort.signal.aborted||deadline!==undefined)return;
     paused=false;
-    const at=a.currentTime;
-    deadline=window.setTimeout(()=>{
+    // The previous file's timestamp can linger until WebKit loads metadata.
+    baseline=a.readyState===0?0:a.currentTime;
+    function check(grace:boolean){
       deadline=undefined;
       if(abort.signal.aborted||paused||a.ended||a.getAttribute('src')!==src)return;
-      if(a.currentTime!==at&&!a.seeking)return;
-      logEvent('playback','timeout',a.readyState,a.networkState,run.durations.length);
+      const delta=a.currentTime-baseline;
+      if(!a.paused&&!a.error&&!a.seeking&&delta>=0.25&&a.currentTime>=1)return;
+      // A slow first segment may have just begun. Check once more before
+      // replacing the stream, even when a seek landed exactly at the limit.
+      if(grace&&(delta>0||a.seeking)){
+        deadline=window.setTimeout(()=>check(false),1250);
+        return;
+      }
+      logEvent('playback','timeout',a.readyState,a.networkState,run.durations.length,Math.round(a.currentTime*1000));
       failed();
-    },8000);
+    }
+    // If no metadata arrives after four seconds, give the held file a
+    // chance. Keep the original window once the native loader has started.
+    deadline=window.setTimeout(()=>{
+      if(a.readyState===0 && a.currentTime<0.25 && !a.seeking)check(false);
+      else deadline=window.setTimeout(()=>check(true),4000);
+    },4000);
   }
   const run={
     src, rows, durations:[] as number[], index:0, offset:0, adopting:'',
-    watch,pause,get paused(){return paused;},
+    watch,pause,seeked,get paused(){return paused;},
     close(){
       pause();
       abort.abort();

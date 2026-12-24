@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
+  <meta name="referrer" content="same-origin">
   <title>Lock screen playback check · jPlay</title>
-  <link rel="stylesheet" href="/apple-check.css">
-  <script defer src="/apple-check.js"></script>
+  <link rel="stylesheet" href="/apple-check.css?v=145b">
+  <script defer src="/apple-check.js?v=145b"></script>
 </head>
 <body>
   <main>
@@ -15,7 +15,8 @@
     <p>This optional test plays three silent 12-second sections. It may pause other audio on your device.</p>
     <ol>
       <li>Tap <strong>Run</strong>. Wait for the clock to start.</li>
-      <li>Lock your screen for <strong>25 seconds</strong>.</li>
+      <li>If it stays at 0:00 for 8 seconds, keep the screen on and tap <strong>Copy report</strong>.</li>
+      <li>If it moves, lock your screen for <strong>25 seconds</strong>.</li>
       <li>Unlock and return here to see the result.</li>
     </ol>
     <section aria-label="Playback test">
@@ -31,8 +32,17 @@
         <button id="stop" disabled>Stop</button>
       </div>
       <noscript>Enable JavaScript to run this check.</noscript>
-      <p id="result" role="status" aria-live="polite">Waiting for the test to start.</p>
+      <p id="result" role="status" aria-live="polite">Loading the test… If Run stays disabled, reload this page in Safari.</p>
+      <div class="report">
+        <div class="row"><strong>Test code</strong><code id="code">—</code></div>
+        <p id="report" role="status">Tap Run to send the results to Admin.</p>
+        <button id="copy" disabled>Copy report</button>
+        <button id="retry" hidden>Retry sending</button>
+        <span id="notice" role="status"></span>
+        <textarea hidden id="manual" rows="6" readonly aria-label="Test counts to copy manually"></textarea>
+      </div>
       <dl>
+        <div><dt>Audio status</dt><dd id="media">Waiting</dd></div>
         <div><dt>Time hidden</dt><dd id="wall">0 s</dd></div>
         <div><dt>Clock advance while hidden</dt><dd id="advance">0 s</dd></div>
         <div><dt>Transitions while hidden</dt><dd id="crossed">0 of 2</dd></div>
@@ -40,15 +50,11 @@
         <div><dt>Pauses / seeks</dt><dd id="interruptions">0 / 0</dd></div>
         <div><dt>Media error code</dt><dd id="error">None</dd></div>
       </dl>
-      <button id="copy" disabled>Copy counts</button>
-      <span id="notice" role="status"></span>
-      <textarea hidden id="manual" rows="5" readonly aria-label="Test counts to copy manually"></textarea>
     </section>
     <h2>What counts as a pass?</h2>
     <p>The playback clock must advance at least 20 seconds and cross both 12 and 24 seconds in one hidden interval, without a pause, seek or error.</p>
     <p>Safari may suspend page updates. In that case we compare the clock before and after hiding the page. Switching tabs can also hide it. This cannot confirm an actual screen lock, audible sound or playback of your own songs.</p>
-    <p>When you tap Run, jPlay sends test stages, timings, transition counts and media error codes to the server’s Admin logs for up to 24 hours. These appear under your account or guest session. No audio is recorded.</p>
-    <p id="report" role="status"></p>
+    <p>When you tap Run, Admin logs keep the test code, device type, playlist request, playback status and counters for up to 24 hours. No audio is recorded. You can share the code or copy the report even if sending fails.</p>
     <a href="/apple-check/queue.m3u8">Open the silent playlist directly</a>
   </main>
 </body>

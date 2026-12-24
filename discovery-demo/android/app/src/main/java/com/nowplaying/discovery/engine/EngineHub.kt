@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.nowplaying.discovery.Downloads
+import com.nowplaying.discovery.HubLink
 import com.nowplaying.discovery.CarQueueView
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeLibraryState
@@ -176,13 +177,17 @@ object EngineHub {
 
   /** A paused player may not emit another event after the phone screen goes dark. */
   fun visibilityChanged() = main.post {
-    player?.let { p -> nativeChanged(p, p.snapshotForPage()) }
+    player?.let { p ->
+      val snapshot = p.snapshotForOwner()
+      nativeChanged(p, snapshot)
+      if (snapshot.has("queueRev")) page?.takeIf { it.live }?.state(snapshot)
+    }
   }
 
   fun addObserver(listener: (String) -> Unit) = main.post {
     if (listener in observers) return@post
     observers += listener
-    player?.let { p -> runCatching { listener(p.snapshotForPage().toString()) } }
+    player?.let { p -> runCatching { listener(p.snapshotForOwner().toString()) } }
   }
 
   fun removeObserver(listener: (String) -> Unit) = main.post { observers.remove(listener) }
@@ -217,7 +222,8 @@ object EngineHub {
     // SPEAKER-QUIET-001: even with nothing saved, the way out decides what may reach the mixer.
     applyVolume()
     // NATIVE-COLD-STATE-001: a cold start (no page list yet) carries on the saved queue, paused.
-    if (MediaHub.state.queue.isEmpty()) NativeLibraryState.nativeState()?.let { runCatching { p.restoreNativeState(it) } }
+    if (MediaHub.state.queue.isEmpty() || MediaHub.serviceQueueLink != null)
+      NativeLibraryState.nativeState()?.let { runCatching { p.restoreNativeState(it) } }
     p.observer = { json -> nativeChanged(p, json) }
     // CAR-QUEUE-HANDOFF-001: the first library push can precede service attachment. Replay it
     // before a pending phone load so the session gets the whole list, not only the tapped song.
@@ -241,6 +247,11 @@ object EngineHub {
 
   private fun replayLibrary(p: EnginePlayer) {
     val s = MediaHub.state
+    val source = MediaHub.serviceQueueLink
+    if (source != null) {
+      if (!p.samePairing(source)) return
+      if (page?.live != true) { p.linkedQueue(s.queue); return }
+    }
     p.libraryChanged(s.queue, s.shuffle, s.repeat, s.once)
   }
 
@@ -316,7 +327,7 @@ object EngineHub {
         mergeSettings(cmd); applySettings(p, cmd)
       }
       "ack" -> p.ack(cmd.optInt("seq", 0))
-      "hello" -> { page?.state(p.snapshotForPage()); p.resendRepeatToPage(); resendCarVolume(); resendCarSettings() }
+      "hello" -> { page?.state(p.snapshotForOwner()); p.resendRepeatToPage(); resendCarVolume(); resendCarSettings() }
       else -> Log.w(TAG, "unknown op ${cmd.optString("op").take(40)}")
     }
   }
@@ -331,11 +342,10 @@ object EngineHub {
     MediaHub.clearDiscoveryQueue()
     NativeLibraryState.clearPlayback()
   }
-  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean=false) {
-    if (cleared && page?.live!=true) {
-      val p=player
-      if (p==null || p.discoverSession()) forgetDiscovery()
-    }
+  internal fun linkedQueue(link: HubLink.Session, songs: List<MediaHub.Song>, cleared:Boolean=false) {
+    if (page?.live == true) { player?.let { page?.state(it.snapshotForOwner()) }; return }
+    if (cleared && player?.discoverSession() != false) forgetDiscovery()
+    MediaHub.applyServiceQueue(link, songs)
     player?.linkedQueue(songs,cleared)
   }
 

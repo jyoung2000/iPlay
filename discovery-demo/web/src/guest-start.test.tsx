@@ -3,7 +3,10 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import type {RecResult,Track} from './api';
 import {QuickPicks} from './QuickPicks';
-import {guestOffer,guestPicks,installGuestStart} from './engine/guest-start';
+import {guestOffer,guestPicks,installGuestStart,temporaryGuest} from './engine/guest-start';
+import * as idb from './engine/idb';
+import { openLocalStore } from './engine/runtime';
+import { LocalApi } from './engine/local-api';
 import {MemoryBackend,Store} from './engine/store';
 import {queueAudio} from './engine/queue-audio';
 import {requestSources} from './engine/hub-sources';
@@ -131,7 +134,7 @@ it('preserves guest taste, mood, saved playlists and settings on subsequent visi
   expect(second.feedback()).toEqual(first.feedback());
 });
 
-it('skips signed-in sessions, existing seeds and first visits without an offer',async()=>{
+it('skips signed-in sessions and existing seeds, and retries a previously empty guest offer',async()=>{
   const store=await Store.open(new MemoryBackend());
   vi.stubGlobal('AirwaveNative',{...guest,linked:true,hubMode:'account-test'});
   await installGuestStart(store,offer());
@@ -142,8 +145,97 @@ it('skips signed-in sessions, existing seeds and first visits without an offer',
   expect(store.peek('last_result')).toBeUndefined();
   const empty=await Store.open(new MemoryBackend());
   await installGuestStart(empty);
-  await installGuestStart(empty,offer());
   expect(empty.peek('last_result')).toBeUndefined();
+  await installGuestStart(empty,{queue:[],quick:[],artists:[],sources:[]});
+  expect(empty.peek('guest_start_seen')).toBeUndefined();
+  await installGuestStart(empty,offer());
+  expect(empty.peek<RecResult>('last_result')?.items).toHaveLength(24);
+});
+
+it('restores a previously blank Safari guest and ignores unrelated hints from an expired cookie',async()=>{
+  for (const previous of [false,true]) {
+    const store=await Store.open(new MemoryBackend());
+    await store.put('guest_start_seen',true);
+    await store.put('playlists',[]);
+    if (previous) await store.put('last_result',{items:[{track:song(9988)}],phase:'final'});
+    readyMemo.remember(source(song(9999)));
+    readyMemo.save();
+    await installGuestStart(store,offer(115));
+    const rows=store.get<RecResult>('last_result')!.items;
+    expect(rows.slice(0,115).every(row=>queueAudio.isReady(row.track))).toBe(true);
+    expect(rows.length).toBe(previous?116:115);
+    expect(store.feedback()).toHaveLength(0);
+  }
+});
+
+it('never repopulates a guest who explicitly cleared a queue before sharing became available',async()=>{
+  const db=new MemoryBackend(),store=await Store.open(db);
+  await store.put('last_result',{items:[{track:song(9001)}],phase:'final'});
+  const api=new LocalApi({store,encoder:null,port:{request:async()=>{throw Error('No network')}}});
+  expect((await api.handle('POST','/api/queue/clear',{})).status).toBe(200);
+  await store.flush();
+  const reopened=await Store.open(db);
+  await installGuestStart(reopened,offer());
+  expect(reopened.peek('last_result')).toBeUndefined();
+});
+
+it('expands an older 103-row guest queue with four shared matches to all 115 ready songs once',async()=>{
+  const db=new MemoryBackend(),store=await Store.open(db);
+  const rows=[...songs(1,4),...songs(9001,99)].map((track,i)=>({track,added:i===1,rank:i+1}));
+  await store.put('last_result',{items:rows,phase:'final'});
+  await store.put('guest_start_seen',true);
+  await store.put('guest_start_grids',{quick:['dz:1'],artists:null});
+  await store.put('settings',{newness:0.2});
+  await store.addFeedback('like','dz:1','like','Artist 1',{...song(1)},null);
+  await installGuestStart(store,offer(115));
+  const loaded=store.get<RecResult>('last_result')!.items;
+  expect(loaded.slice(0,103)).toEqual(rows);
+  expect(loaded).toHaveLength(214);
+  expect(loaded.filter(r=>queueAudio.isReady(r.track))).toHaveLength(115);
+  expect(guestPicks()?.artists).toEqual([]);
+  expect(store.peek('settings')).toEqual({newness:0.2});
+  expect(store.feedback()).toHaveLength(1);
+  await store.put('last_result',{items:loaded.slice(0,-1),phase:'final'});
+  await store.flush();
+  const reopened=await Store.open(db);
+  await installGuestStart(reopened,offer(115));
+  expect(reopened.get<RecResult>('last_result')!.items).toHaveLength(213);
+});
+
+it('leaves overlapping automatic rows in place while adding the other ready songs and both grids',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.put('guest_start_seen',true);
+  await store.put('last_result',{phase:'final',items:[{track:song(7)},{track:song(2)}]});
+  await installGuestStart(store,offer());
+  const items=store.get<RecResult>('last_result')!.items;
+  expect(items).toHaveLength(24);
+  expect(items.slice(0,2).map(r=>r.track.key)).toEqual(['dz:7','dz:2']);
+  expect(guestPicks()?.quick).toHaveLength(9);
+  expect(guestPicks()?.artists).toHaveLength(9);
+});
+
+it('keeps guest removals excluded and does not append starter rows to a selected playlist',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.addFeedback('dislike','dz:1','dislike','Artist 1',{...song(1)},null);
+  await store.addFeedback('hide','dz:2','hide','Artist 2',{...song(2)},null);
+  await store.put('last_result',{items:[{track:song(991)}],phase:'final'});
+  await store.put('queue_playlist',{id:'my-list'});
+  await installGuestStart(store,offer(4));
+  expect(store.get<RecResult>('last_result')!.items).toHaveLength(1);
+  store.drop('queue_playlist');
+  await installGuestStart(store,offer(4));
+  expect(store.get<RecResult>('last_result')!.items.map(r=>r.track.key)).toEqual(['dz:991','dz:3','dz:4']);
+});
+
+it('runs the private guest queue in memory if IndexedDB is denied without replacing persistent storage',async()=>{
+  const open=vi.spyOn(idb,'openIdbBackend').mockRejectedValue(new Error('Storage denied'));
+  const session=await openLocalStore();
+  expect(temporaryGuest).toBe(true);
+  await installGuestStart(session,offer());
+  expect(session.peek<RecResult>('last_result')?.items).toHaveLength(24);
+  expect(open).toHaveBeenCalledTimes(1);
+  vi.stubGlobal('AirwaveNative',{docker:false,linked:false});
+  await expect(openLocalStore()).rejects.toThrow('Storage denied');
 });
 
 it('rechecks previous guest files when the grant changed and trusts only new confirmations',()=>{

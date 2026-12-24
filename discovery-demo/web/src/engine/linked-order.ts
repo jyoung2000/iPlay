@@ -1,4 +1,6 @@
-import type { RecItem } from '../api';
+import type { RecItem, Track } from '../api';
+import { matchRecordings } from './identity';
+import { pickedCount, playbackRows } from './queue-context';
 import { restoreOrder } from './shuffle-order';
 
 export type QueueOrder = { version: number; keys?: string[] };
@@ -63,6 +65,30 @@ export function beginOrderSync(library:string) {
       save(library, {version:reply.version,keys:reply.keys ?? before.keys});
     }
   }};
+}
+
+function missingSeeds(rows:RecItem[],seeds:Track[]){
+  if(!seeds.length)return [];
+  // A whole saved playlist can already be present. Resolve identical keys
+  // in one pass before comparing recording metadata across providers.
+  const keys=new Set(rows.map(row=>row.track.key));
+  return seeds.filter(t=>!keys.has(t.key)&&!rows.some(row=>matchRecordings(row.track as never,t as never).verdict==='same'));
+}
+
+/** The phone, browser and background car player must build the same list
+ * before applying the saved shuffle. Include playlist seeds and manual picks. */
+export function linkedPlaylistRows(rows:RecItem[],seeds:Track[],playlist:boolean):RecItem[] {
+  if(!playlist)return rows;
+  const own=new Set(seeds.map(t=>t.key));
+  const head=rows.slice(0,pickedCount(rows));
+  const remaining=missingSeeds(head,seeds);
+  return [...head,...playbackRows(remaining),...rows.slice(head.length).filter(row=>!own.has(row.track.key))];
+}
+
+export function linkedQueueBase(rows:RecItem[],seeds:Track[]):RecItem[] {
+  const missing=missingSeeds(rows,seeds);
+  const head=pickedCount(rows);
+  return [...rows.slice(0,head),...playbackRows(missing),...rows.slice(head)];
 }
 
 /** Use the persisted pick relationships, even if one device is paused on a

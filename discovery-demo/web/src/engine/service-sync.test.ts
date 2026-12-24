@@ -37,7 +37,7 @@ describe('service playback sync',()=>{
   it('pulls an explicit clear immediately in the background even during unrelated conflicts',async()=>{
     sync.mockResolvedValueOnce({changed:true,queueCleared:true,conflicts:['playlist:test']} as never);
     service.observe({pageLive:false,queueResetRev:13});
-    await vi.waitFor(()=>expect(refresh).toHaveBeenCalledWith(true,[]));
+    await vi.waitFor(()=>expect(refresh).toHaveBeenCalledWith(true,[],info.library));
     expect(sync).toHaveBeenCalledOnce();
   });
   it('updates the car on a shuffle-only change, even with no new queue rows',async()=>{
@@ -45,7 +45,16 @@ describe('service playback sync',()=>{
     sync.mockResolvedValueOnce({changed:false,conflicts:[]});
     storage.set('jplay.queue-order.fixture',JSON.stringify({version:7,keys:['b','a']}));
     service.observe({pageLive:false,queueOrderVersion:7});
-    await vi.waitFor(()=>expect(refresh).toHaveBeenLastCalledWith(false,['b','a']));
+    await vi.waitFor(()=>expect(refresh).toHaveBeenLastCalledWith(false,['b','a'],info.library));
+  });
+  it('reads the shared queue again on taking over from a page that already applied the server revision',async()=>{
+    await service.tick();
+    service.observe({pageLive:true});
+    sync.mockResolvedValueOnce({changed:false,conflicts:['mood_manual'],queueRev:13} as never);
+    expect(service.observe({pageLive:false})).toBe(true);
+    await service.tick(true);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenLastCalledWith(false,[],info.library);
   });
   it('keeps the car session id and refreshes the native queue without a phone page',async()=>{
     service.observe({pageLive:false,handoff:{session:'cross-device'}});

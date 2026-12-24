@@ -1021,7 +1021,12 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
         // TRANSPORT-INTENT-001: opening the source (a lookup of seconds) must not restart a song the
         // listener paused while it ran. Only a press still waiting on the engine can hold it back; a
         // fresh selection (which clears the press) always starts.
-        if (retry?.paused || pendingPlay() === false) { setLoading(false); return; }
+        if (retry?.paused || pendingPlay() === false) {
+          // Keep Safari's gesture hint across the switch to a paused file.
+          if (retry?.direct && retry.paused && pendingPlay() !== false)
+            setErr('Song ready. Tap Play to start listening.');
+          setLoading(false); return;
+        }
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         playbackSession();
@@ -1067,7 +1072,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       } else begin(continuous.current?.src ?? src);
       return () => {
         live = false;
-        recovery?.cancel();
+        recovery?.dispose();
         rangePlayer.current = null;
       };
     } else {
@@ -1998,6 +2003,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             void mixer.current?.tick(mix, playThrough() / 100);
           }}
           onSeeked={(e) => { if(id===deck){
+            continuous.current?.seeked(e.currentTarget);
             if(reconcile.current())return;
             meter.current.seeked(seconds(e.currentTarget));
             publishProgress(e.currentTarget,true);

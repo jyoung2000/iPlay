@@ -256,6 +256,8 @@ class PlayQueue<T>(
     val played: List<String> = emptyList(),
     /** CAR-PREV-HISTORY-001: the order songs actually played in, consecutive repeats folded. Absent in older saves. */
     val trail: List<String> = emptyList(),
+    /** A preview needs a Media3 index, but it has no listening position to publish. */
+    val staged: Boolean = false,
   )
 
   /**
@@ -289,6 +291,7 @@ class PlayQueue<T>(
     order.map { identityOf(items[it]) }, nextRound.map { identityOf(items[it]) }, heard.toList(),
     sessionPlayed.toList(),
     trail.toList(),
+    staged,
   )
 
   /**
@@ -298,7 +301,7 @@ class PlayQueue<T>(
    */
   fun restore(items: List<T>, c: Control) {
     deferredPick = null
-    staged = false
+    staged = c.staged && items.isNotEmpty()
     this.items = items
     index = if (items.isEmpty()) -1 else c.index.coerceIn(0, items.size - 1)
     repeat = c.repeat
@@ -317,7 +320,7 @@ class PlayQueue<T>(
     order = if (c.shuffle) remap(c.order) else items.indices.toList()
     nextRound = if (c.shuffle) remap(c.nextRound) else items.indices.toList()
     heard += c.heard
-    current?.let { heard += identityOf(it) }
+    if (!staged) current?.let { heard += identityOf(it) }
     // SESSION-PLAYED-001: songs played in earlier rounds stay played after a restart. An older save has no played
     // list, so its round's heard keys are the most that is known.
     sessionPlayed.clear()

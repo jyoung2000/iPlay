@@ -206,6 +206,8 @@ it('switches from one account to Apple checks across guests and users, copies an
   try {
     await openAdmin();
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
+    await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'10'}})});
+    fireEvent.click(screen.getByRole('button',{name:'Pause live'}));
     fireEvent.click(screen.getByRole('button',{name:'Apple checks'}));
     await advance(350);
     const filters={action:'user-log',scope:'',minutes:1440,search:'apple-check',before:undefined};

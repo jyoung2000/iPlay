@@ -12,7 +12,7 @@ const states=new Set(['started','request','stop','playing','paused','active','fa
   'timeout','network','storage','blocked','empty','ready','cleared','waiting','buffering','streaming','ended',
   'link-expired','too-large','invalid-data','conflict','docker-streaming','docker-transfers']);
 const day=86400000;
-const scopePattern=/^(?:Shared|Discovery pool|(?:Account|Guest) [a-f0-9]{6})$/;
+const scopePattern=/^(?:Shared|Apple check|Discovery pool|(?:Account|Guest) [a-f0-9]{6})$/;
 function parse(line,now){
   if(typeof line!=='string'||line.length>128)return;
   const match=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) ([a-z-]+) ([a-z-]+)((?: \d{1,9}){0,4})$/.exec(line);
@@ -71,13 +71,32 @@ function createUserLog(db,accountScope,clock=Date.now){
   }
   // Only the fixed counters from the silent check, stamped by this server.
   // Browser time, account labels and arbitrary messages never enter the log.
-  function appleCheck(scope,{stage,hiddenMs,advancedMs,transitions,mediaError}){
+  function appleCheck(scope,{stage,hiddenMs,advancedMs,transitions,mediaError,run,device,clockMs,ready,network}){
     const counters=[hiddenMs,advancedMs,transitions,mediaError];
     const limits=[86400000,37000,2,4];
     if(!['started','playing','hidden','passed','failed','stopped','interrupted','inconclusive','blocked','stalled'].includes(stage)
         ||counters.some((n,i)=>!Number.isSafeInteger(n)||n<0||n>limits[i]))return false;
     if(stage==='passed'&&(hiddenMs<20000||advancedMs<20000||advancedMs>hiddenMs+1000||transitions!==2||mediaError))return false;
-    return save(scope,'web',[{at:clock(),event:['apple-check',stage,...counters].join(' ')}]);
+    const fields=['apple-check',stage,...counters];
+    if(run!==undefined){
+      if(typeof run!=='string'||!/^[a-f0-9]{8}$/.test(run)||!['iPad','iPhone','Other'].includes(device)||
+         [clockMs,ready,network].some((n,i)=>!Number.isSafeInteger(n)||n<0||n>[37000,4,3][i]))return false;
+      fields.push('#'+run,device,'clock-ms',clockMs,'ready',ready,'network',network);
+    }
+    return save(scope,'web',[{at:clock(),event:fields.join(' ')}]);
+  }
+  // The public silent manifest can arrive before the cookie or the first
+  // report. It is a transport receipt only, never a playback verdict.
+  const silentReads=new Map();
+  function appleManifest(run,res){
+    if(typeof run!=='string'||!/^[a-f0-9]{8}$/.test(run))return;
+    const now=clock();
+    if(silentReads.get(run)>now)return;
+    silentReads.set(run,now+120000);
+    if(silentReads.size>1024)silentReads.delete(silentReads.keys().next().value);
+    const record=status=>save('Apple check','server',[{at:clock(),event:'apple-check manifest '+status+' #'+run}]);
+    res.once('finish',()=>record(res.statusCode));
+    res.once('close',()=>{if(!res.writableFinished)record('interrupted')});
   }
   // The server skips HEAD probes. Count a native playlist and each song's
   // first segment once, even if Safari repeats GETs with different ranges.
@@ -104,14 +123,22 @@ function createUserLog(db,accountScope,clock=Date.now){
     res.once('finish',()=>record(res.statusCode));
     if(first)res.once('close',()=>{if(!res.writableFinished)record(0)});
   }
-  function observe(scope,route,res){
+  function observe(scope,route,res,appleFile=false){
     if(route.startsWith('/hub/apple-queue/'))return observeApple(scope,route,res);
     const area=requests.get(route)||failures.get(route);
     if(!area)return;
+    const start=clock();
     res.once('finish',()=>{
       const code=res.statusCode;
       if(code<400&&!requests.has(route))return;
-      save(scope,'server',[{at:clock(),event:area+(code>=400?' failed ':' response ')+code}]);
+      let event=area+(code>=400?' failed ':' response ')+code;
+      if(appleFile&&route==='/local-audio'&&code<400){
+        // A successful two-byte Safari probe alone does not mean that
+        // playback started. Record transfer size, never its path or URL.
+        const bytes=Number(res.getHeader('Content-Length'));
+        if(Number.isSafeInteger(bytes)&&bytes>=0)event+=' apple-file '+bytes+' bytes '+Math.max(0,clock()-start)+' ms';
+      }
+      save(scope,'server',[{at:clock(),event}]);
     });
     if(requests.has(route))res.once('close',()=>{
       if(!res.writableFinished)save(scope,'server',[{at:clock(),event:area+' interrupted'}]);
@@ -145,7 +172,7 @@ function createUserLog(db,accountScope,clock=Date.now){
     }
     return result;
   }
-  return {prune,receive,appleCheck,observe,preload,latest};
+  return {prune,receive,appleCheck,appleManifest,observe,preload,latest};
 }
 
 module.exports={createUserLog};

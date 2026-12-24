@@ -258,7 +258,9 @@ export class Store {
   }
   flush(): Promise<void> {
     const q = this.queue;
-    this.queue = Promise.resolve();
+    // A sync cursor or a tap arriving during a flush must still persist after
+    // the queue it describes. Report this batch's error only to its caller.
+    this.queue = q.catch(() => undefined);
     return q.then(() => undefined);
   }
 
@@ -284,6 +286,9 @@ export class Store {
   }
   async put(k: string, v: unknown): Promise<void> {
     await this.guard();
+    this.putNow(k, v);
+  }
+  private putNow(k: string, v: unknown): void {
     const c = structuredClone(v);
     this.kv.set(k, c);
     this.write(() => this.be.put('kv', k, c));
@@ -328,6 +333,9 @@ export class Store {
   }
   async setSeeds(seeds: Record<string, unknown>[]): Promise<void> {
     await this.guard();
+    this.replaceSeeds(seeds);
+  }
+  private replaceSeeds(seeds: Record<string, unknown>[]): void {
     const t = this.now();
     const rows = seeds.map((s, i) => {
       const { emphasis, ...body } = s;
@@ -336,8 +344,29 @@ export class Store {
     this.seedRows = rows;
     this.write(async () => {
       await this.be.clear('seeds');
-      for (const r of rows) await this.be.put('seeds', r.key, r);
+      if (rows.length && this.be.putMany) await this.be.putMany('seeds', rows.map(r => [r.key, r]));
+      else for (const r of rows) await this.be.put('seeds', r.key, r);
     });
+  }
+
+  /** Check after any async quota check, then replace the whole linked view in
+   * one turn. A user tap must never land between writing seeds and results. */
+  async applyLinkedQueue(
+    snapshot: { seeds: Record<string, unknown>[]; result: unknown; playlist: unknown } | null,
+    library: string, accept: () => boolean,
+  ) {
+    await this.guard();
+    if (!accept()) return false;
+    this.replaceSeeds(snapshot?.seeds ?? []);
+    if (snapshot?.result) this.putNow('last_result', snapshot.result);
+    else this.drop('last_result');
+    if (snapshot?.playlist) this.putNow('queue_playlist', snapshot.playlist);
+    else this.drop('queue_playlist');
+    if (snapshot) this.drop('hub_queue_empty');
+    else this.putNow('hub_queue_empty', library);
+    // Capture precisely what was accepted before returning control to the
+    // next local edit, including the seed defaults applied by replaceSeeds.
+    return {seeds:this.seeds(),result:this.peek('last_result')??null,playlist:this.peek('queue_playlist')??null};
   }
 
   // ---- feedback ----

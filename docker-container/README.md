@@ -1,10 +1,27 @@
-# jPlay 0.20.145 for Docker
+# jPlay 0.20.146 for Docker
+
+## Linked queue and diagnostics
+
+Use the same sync code and enable automatic sync on both devices. Each library keeps a separate queue revision. A newer clear retires the old queue and its playback cursor. Compatible concurrent edits use the last common queue as a base. When that base has expired, the server copy takes priority. A phone that missed a change refreshes its view on wake. Guests still have separate queues.
+
+Docker collects limited diagnostic events for up to 24 hours and caps the log at 100,000 entries. Linked Android clients report through authenticated sync. No debugging port is needed on a phone. The optional MCP reader has two read-only tools.
+
+- `jplay_sessions` returns anonymous labels, reported device and browser families, and the most recent queue count and order checksum observed before sync. Follow `nextOffset` using `offset`. Use `guestsOnly` for guests. An order checksum is only a troubleshooting hint. Older clients may not report a queue.
+- `jplay_logs` filters on `scope`, `source` or `area`. Use `nextBefore` as `before` for older events. Apple Check uses the `apple-check` area. Guest playback is under `playback`. Device classification depends on the browser and can be approximate.
+
+The reader is disabled until enrolled. Its key grants read access to diagnostics across **all** users and guests. Protect it as an operator credential. Browser cookies, sync codes and account tokens do not grant this access. The MIT license in `monitor/LICENSE` applies to the standalone monitor and the new diagnostics MCP module.
+
+1. On the Windows PC, run `./docker-container/monitor/Enroll.ps1 -Server https://your-host.example` with your own HTTPS origin. The client stores its key encrypted for the current Windows user. Only the verifier is printed.
+2. In an authenticated server terminal, replace VERIFIER with those 64 hex digits and run `docker exec jplay node -e 'require("node:fs").writeFileSync("/data/.diagnostics-mcp.sha256","VERIFIER",{mode:384,flag:"wx"})'`. To revoke access, remove that single verifier file. The server checks it on each call.
+3. On Windows, register the local bridge with `codex mcp add jplay-logs -- node "$env:LOCALAPPDATA\jPlay\Diagnostics\jplay-monitor.cjs"`. Use Node 22 or later. For rotation, revoke access first and enroll a fresh credential on the PC.
 
 The browser player checks the head of the queue before the rotating cache scan and retries temporary file failures twice. On Apple devices, playback takes priority over background audio preparation. In Safari, wait for the MP3 to finish preparing and tap **Download MP3** or **Share or save to Files** if available.
 
 In **Admin → User logs**, choose your filters and click **Copy to clipboard** to copy matching events across pages. If the browser denies clipboard access, the dialog provides selectable text.
 
-For a silent background playback test, open `/apple-check` in Safari, tap **Run**, wait for the timer to move, then lock the screen for 25 seconds and unlock it. **Admin → User logs → Apple checks** shows recent guest and account tests. The four counters show milliseconds hidden, milliseconds of playback progress, transitions out of two and media error code (zero means none). Match the time with the tester to identify a run.
+If a song stays at 0:00 in Safari, keep the song selected and open **Settings → Live logs → Copy playback details**. The report includes the player clock, loading state and recent events. In **Admin → User logs**, search for `apple-file` to see how many bytes Docker served. A two-byte probe alone does not establish that playback started.
+
+To test screen locking separately, open `/apple-check` in Safari and tap **Run**. If the clock advances, lock for 25 seconds and unlock. If it stays at zero, keep the screen on and tap **Copy report**. Use **Retry sending** after a network failure. **Admin → User logs → Apple checks** shows recent checks across sessions. Search for the eight-character test code to isolate one run. The four counters show milliseconds hidden, milliseconds of playback progress, transitions out of two and media error code (zero means none). A manifest entry only confirms a request for the silent playlist.
 
 For an operator check, run `docker exec jplay node --no-warnings queue-report.cjs --watch=VIDEO_ID` with an 11-character YouTube ID. A matching phone-linked queue reports whether the exact ID is cached or saved and whether the song has a playable library match. The check reads local indexes and file metadata only.
 
@@ -18,7 +35,7 @@ Background preloads share a retry timer for each source in a cache. Docker waits
 
 Open Radio to search stations by name, call letters, frequency or a song currently on air. Listings and track identification depend on the broadcasters. The server rechecks saved stations against public directories after restart. Each listening tab has its own controls and rewind buffer. Idle players close after 90 seconds without contact. Docker supports up to two active players per session and eight on the server.
 
-Guests keep starred stations and filters in their browser. Link devices to the same library and enable automatic sync or use Sync now. Saved stations, locations, genre, country and language sync with 0.20.145 clients. Radio recording export is unavailable in Docker.
+Guests keep starred stations and filters in their browser. Link devices to the same library and enable automatic sync or use Sync now. Saved stations, locations, genre, country and language sync with 0.20.146 clients. Radio recording export is unavailable in Docker.
 
 ## Check the queue
 
@@ -33,21 +50,21 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.145\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.146\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-145, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.144 with the existing data directory. It keeps the previous container stopped as jplay-before-145 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-146, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.144 with the existing data directory. It keeps the previous container stopped as jplay-before-146 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.145.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-145 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.146.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-146 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-145 &&
+cd /mnt/user/appdata/jplay-install-146 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.145.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.146.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
@@ -159,11 +176,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-145 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-146 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
 
 ```powershell
-docker run -d --rm --name jplay-check-145 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.145
+docker run -d --rm --name jplay-check-146 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.146
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-145
+docker stop jplay-check-146
 ```

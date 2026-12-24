@@ -197,6 +197,25 @@ class NativeStateCodecTest {
     assertEquals(77L,NativeLibraryState.nativeState()!!.getLong("positionMs"))
   }
 
+  @Test fun anUnplayedFirstRowIsStillAPreviewAfterRestart() {
+    val entries = listOf("a", "b").map { it to NativeStateCodec.songOf(song(it), allowed)!! }
+    val staged = PlayQueue<String>({ it }, { true }).apply { stage(entries.map { it.first }) }
+    val json = NativeStateCodec.nativeJson(NativeStateCodec.NativeQueue(entries, staged.control(), 0))
+    val saved = NativeStateCodec.nativeOf(json, allowed)!!
+    val restored = PlayQueue<String>({ it }, { true })
+    restored.restore(saved.entries.map { it.first }, saved.control)
+    assertTrue(restored.staged)
+    assertTrue(restored.control().heard.isEmpty())
+    assertTrue(restored.playedForPage().isEmpty())
+    restored.stage(listOf("b", "c"))
+    assertEquals("b", restored.current)
+    assertTrue(restored.select(0))
+    assertFalse(restored.staged)
+    assertEquals(listOf("b"), restored.playedForPage())
+    json.remove("staged")
+    assertFalse(NativeStateCodec.nativeOf(json, allowed)!!.control.staged)
+  }
+
   @Test fun nativeQueueRoundTripsWithItsShuffleRoundAndDropsDisallowedLinks() {
     val entries = listOf(
       "a" to NativeStateCodec.songOf(song("a").put("ready", true).put("source", "https://allowed.example/a"), allowed)!!,

@@ -12,16 +12,17 @@ import { beginOrderSync, type QueueOrder } from './linked-order';
 import type { LinkedDiagnostics } from './hub-diagnostics';
 
 type Fields = Record<string, unknown>;
-type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields; queueResetRev?:number };
-type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[]; queueCleared:boolean };
-type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[]; queueCleared?:boolean; queueResetRev?:number };
+type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields; queueResetRev?:number; queueRev?:number };
+type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[]; queueCleared:boolean; queueBaseRev:number };
+type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[]; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueClearRejected?:boolean };
 type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile};
-export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number };
+export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueChanged?:boolean; queuePending?:boolean };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
   'queue_auto_clear','audio','local_mix'];
 const pending = new WeakMap<Store,Promise<SyncStatus>>();
+const unsent = new WeakMap<Store,LinkedDiagnostics>();
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 // Store replaces a value on every write. Its read-only snapshots therefore
@@ -104,7 +105,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   const cursor:Cursor = old?.library===library ? old : {library,rev:0,hashes:{},ids:[]};
   const known=new Set(cursor.ids);
   const {present,events}=store.feedbackDelta(known);
-  const marker=store.peek<{library:string}>('hub_queue_clear');
+  let marker=store.peek<{library:string}>('hub_queue_clear');
   const queueCleared=!!marker && marker.library===library;
   const values=fields(store), prints=await hashes(values,true);
   const changes: Fields={};
@@ -115,48 +116,75 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   // A clear is a user action, even if the previously synced queue was empty
   // or a new song has been added locally while offline.
   if(queueCleared)changes.queue=structuredClone(values.queue??null);
-  const delta={library,since:cursor.rev,changes,events,removed,queueCleared};
+  const delta={library,since:cursor.rev,changes,events,removed,queueCleared,queueBaseRev:cursor.queueRev??0};
   const reply=await send(delta);
   if(!Number.isSafeInteger(reply.rev)||reply.rev<cursor.rev)throw Error('Invalid music server response');
-  let reset=false,resetRevision=0;
-  const acceptReset=async (answer:Reply,ownClear:boolean)=>{
-    if(!answer.queueCleared||answer.conflicts.includes('queue'))return;
-    const rev=answer.queueResetRev??answer.rev;
-    if(!Number.isSafeInteger(rev)||rev<1||rev>answer.rev)throw Error('Invalid queue revision');
-    if(store.peek('hub_queue_clear')!==marker){
-      // A newer tap is still pending. Never replace it with the earlier response.
-      delete answer.records.queue;
-      return;
+  let queueRev=cursor.queueRev, resetRevision=cursor.queueResetRev;
+  let reset=false,queueChanged=false,queuePending=false;
+  // A queue has its own acknowledged base. Never advance the library cursor
+  // past an unresolved playlist, or hold the queue back because of one.
+  const acceptQueue=async (answer:Reply,ownClear:boolean)=>{
+    const revision=answer.queueRev;
+    if(answer.conflicts.includes('queue')||(!answer.queueCleared&&revision===undefined))return;
+    if(revision!==undefined&&(!Number.isSafeInteger(revision)||revision<(queueRev??0)||revision>answer.rev))
+      throw Error('Invalid queue revision');
+    const resetRev=answer.queueCleared ? answer.queueResetRev??answer.rev : 0;
+    if(answer.queueCleared&&(!Number.isSafeInteger(resetRev)||resetRev<1||resetRev>(revision??answer.rev)))
+      throw Error('Invalid queue reset');
+    const foreignReset=!!answer.queueCleared&&(!ownClear||answer.queueClearRejected)&&resetRev>(resetRevision??cursor.rev);
+    const incoming=Object.hasOwn(answer.records,'queue');
+    const q=answer.records.queue as {seeds:Fields[];result:Fields|null;playlist:unknown}|null;
+    // Work on a private map. Replies can share records with a caller's delta.
+    answer.records={...answer.records};
+    delete answer.records.queue;
+    if(incoming && q!==null && (!q||!Array.isArray(q.seeds)||(q.result&&!Array.isArray(q.result.items))))
+      throw Error('Invalid queue');
+    if(!incoming&&(foreignReset||answer.queueClearRejected))throw Error('Missing queue snapshot');
+    const replace=foreignReset || (incoming&&!same(values.queue??null,q));
+    if(replace){
+      const applied=await store.applyLinkedQueue(q,library,()=>{
+        // A later clear or a tap made during the exchange belongs to a new
+        // delta against the original base, not to the remote snapshot.
+        if(store.peek('hub_queue_clear')!==marker || (!foreignReset&&!same(fields(store).queue,values.queue)))return false;
+        if(foreignReset){
+          beforeReset?.();
+          store.drop('queue_saved');
+          store.drop('last_pool');
+          store.drop('discovery_events');
+        }
+        return true;
+      });
+      if(!applied){queuePending=true;return}
+      if(foreignReset)reset=true;
+      queueChanged=true;
+      const actual=applied.seeds.length || applied.result ? applied : null;
+      if(actual){values.queue=actual;prints.queue=(await hashes({queue:actual},true)).queue!}
+      else {delete values.queue;delete prints.queue}
     }
-    if(ownClear) {
+    // Acknowledging the old snapshot must never consume a newer clear or
+    // mark a new local edit as already sent.
+    if(ownClear && (answer.queueCleared||answer.queueClearRejected) && store.peek('hub_queue_clear')===marker){
       store.drop('hub_queue_clear');
-      // The sender may have already begun a replacement queue. Keep that edit.
-      delete answer.records.queue;
-    } else if(rev>(cursor.queueResetRev??cursor.rev)) {
-      const q=answer.records.queue as {seeds:Fields[];result:Fields|null;playlist:unknown}|null;
-      if(q!==null&&(!q||!Array.isArray(q.seeds)||(q.result&&!Array.isArray(q.result.items))))throw Error('Invalid queue reset');
-      beforeReset?.();
-      store.drop('queue_saved');
-      store.drop('last_pool');
-      store.drop('discovery_events');
-      await store.setSeeds(q?.seeds??[]);
-      if(q?.result)await store.put('last_result',q.result);else store.drop('last_result');
-      if(q?.playlist)await store.put('queue_playlist',q.playlist);else store.drop('queue_playlist');
-      if(q) { values.queue=q;prints.queue=(await hashes({queue:q})).queue!;store.drop('hub_queue_empty'); }
-      else { delete values.queue;delete prints.queue;await store.put('hub_queue_empty',library); }
-      delete answer.records.queue;
-      reset=true;
-      resetRevision=rev;
+      marker=undefined;
     }
-    // A playlist or preference conflict must not hold the queue hostage.
-    const hashesAfter={...cursor.hashes};
-    if(prints.queue)hashesAfter.queue=prints.queue;else delete hashesAfter.queue;
-    await store.put(cursorKey,{...cursor,hashes:hashesAfter,queueResetRev:rev});
-    await store.flush();
+    if(answer.queueCleared)resetRevision=resetRev;
+    queueRev=revision;
   };
-  await acceptReset(reply,queueCleared);
-  const blocked=(conflicts:string[]):SyncStatus=>({changed:reset,rev:cursor.rev,conflicts,
-    ...(reset?{queueCleared:true,queueResetRev:store.peek<Cursor>(cursorKey)?.queueResetRev}:{})});
+  await acceptQueue(reply,queueCleared);
+  const queueStatus=()=>({
+    ...(queueRev!==undefined?{queueRev}:{}),...(queueChanged?{queueChanged:true}:{}),
+    ...(queuePending?{queuePending:true}:{}),...(reset?{queueCleared:true,queueResetRev:resetRevision}:{}),
+  });
+  const blocked=async (conflicts:string[]):Promise<SyncStatus>=>{
+    if(queueRev!==cursor.queueRev||resetRevision!==cursor.queueResetRev||queueChanged){
+      const hashesAfter={...cursor.hashes};
+      if(prints.queue)hashesAfter.queue=prints.queue;else delete hashesAfter.queue;
+      await store.put(cursorKey,{...cursor,hashes:hashesAfter,queueRev,queueResetRev:resetRevision});
+      await store.flush();
+    }
+    return {changed:queueChanged,rev:cursor.rev,conflicts,...queueStatus()};
+  };
+  if(queuePending)return blocked(reply.conflicts);
   const conflict = [...reply.conflicts];
   const overwrite: Fields = {};
   // Older hubs use one revision for the entire preference record. Compare each
@@ -185,10 +213,10 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   if(conflict.length && resolve!=='server' && resolve!=='local') return blocked(conflict);
   if(resolve==='local')for(const key of conflict)if(Object.hasOwn(changes,key))overwrite[key]=changes[key];
   if(Object.keys(overwrite).length){
-    const next=await send({library,since:reply.rev,changes:overwrite,events:[],removed:[],queueCleared:false});
+    const next=await send({library,since:reply.rev,changes:overwrite,events:[],removed:[],queueCleared:false,queueBaseRev:queueRev??0});
     if(!Number.isSafeInteger(next.rev)||next.rev<reply.rev)throw Error('Invalid music server response');
-    await acceptReset(next,false);
-    if(next.conflicts.length) return blocked(next.conflicts);
+    await acceptQueue(next,false);
+    if(next.conflicts.length||queuePending) return blocked(next.conflicts);
     Object.assign(reply.records,overwrite,next.records);
     reply.feedback.push(...next.feedback);reply.deleted.push(...next.deleted);reply.rev=next.rev;
   }
@@ -234,7 +262,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     if(value===null)delete values[key];else values[key]=value;
   }
   if(listChanged)await store.put('playlists',Array.from(lists.values()));
-  let changed=reset||updates.length>0;
+  let changed=queueChanged||updates.length>0;
   const incoming:FeedbackRow[]=[];
   for(const e of reply.feedback){
     if(!present.has(e.event_id)&&!known.has(e.event_id)){
@@ -248,11 +276,11 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     for(const id of reply.deleted)present.delete(id);
     changed=true;
   }
-  if(reply.rev!==cursor.rev||!cursor.preferences||updates.length||events.length||removed.length){
-    await store.put(cursorKey,{library,rev:reply.rev,hashes:updates.length?await hashes(values):prints,ids:[...present],preferences:values.preferences??{}});
+  if(reply.rev!==cursor.rev||!cursor.preferences||updates.length||events.length||removed.length||queueChanged||queueRev!==cursor.queueRev||resetRevision!==cursor.queueResetRev){
+    await store.put(cursorKey,{library,rev:reply.rev,hashes:updates.length?await hashes(values):prints,ids:[...present],preferences:values.preferences??{},queueRev,queueResetRev:resetRevision});
     await store.flush();
   }
-  return {changed,rev:reply.rev,conflicts:[],...(reset?{queueCleared:true,queueResetRev:resetRevision}:{})};
+  return {changed,rev:reply.rev,conflicts:[],...queueStatus()};
 }
 type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;viewer?:boolean;automatic?:boolean};
 
@@ -270,7 +298,13 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
   if (update.profile) receiveProfile(link.library, update.profile);
 }
 
-export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics,beforeReset?:()=>void){
+export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics,beforeReset?:()=>void,
+    queueProbe?:{count:number;order:string}){
+  if(diagnostics?.library && Array.isArray(diagnostics.events)){
+    const old=unsent.get(store);
+    const previous=old?.library===diagnostics.library ? old.events : [];
+    unsent.set(store,{library:diagnostics.library,events:[...previous,...diagnostics.events].slice(-50)});
+  }
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
     const info=await hubRequest<LinkInfo>('info');
@@ -279,22 +313,21 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
     })();
     const library=info.connected&&automatic&&(info.preload || info.web) ? info.library : '';
     const request=requestSources(library);
+    if(!info.connected||!automatic||unsent.get(store)?.library!==info.library)unsent.delete(store);
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
     let radio=await beginRadioSync(info.library,!!phone);
-    const order=beginOrderSync(info.library);
-    // The foreground Android page and background sync service use separate
-    // JS heaps. Send its batch only once, to the same still-linked library.
-    let batch=automatic && diagnostics?.library===info.library && Array.isArray(diagnostics.events)
-      ? diagnostics.events.slice(-50) : [];
-    let orderReply:QueueOrder | undefined;
-    const status=await exchange(store,info.library,async delta=>{
+    const send=async (delta:Delta)=>{
+      const order=beginOrderSync(info.library);
       const avatar=phone ? phoneProfile(info.library) : undefined;
-      const events=batch;
-      batch=[];
+      // Keep a failed batch for the next call, scoped to the same pairing.
+      // Any diagnostics arriving while sending belong to the next exchange.
+      const batch=unsent.get(store);
+      const events=automatic&&batch?.library===info.library?batch.events:[];
       const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
         queueOrder:order.delta,
+        ...(queueProbe?{queueProbe}:{}),
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
         ...(radio?{radio:radio.delta}:{}),
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
@@ -304,7 +337,14 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
             {automatic,preload:automatic,discovering} : {discovering},
         ...request,...(publish.length?{cachedSources:publish}:{}),
       });
-      orderReply=reply.queueOrder;
+      if(events.length){
+        const current=unsent.get(store);
+        if(current===batch)unsent.delete(store);
+        else if(current?.library===info.library)current.events=current.events.filter(line=>!events.includes(line));
+      }
+      // Order has its own server version. An unrelated playlist conflict
+      // must not suppress a shuffle, even on a preferences retry.
+      if(!reply.conflicts.includes('queue')||reply.queueCleared)order.receive(reply.queueOrder);
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
       if(radio){
@@ -312,12 +352,21 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         radio=undefined;
       }
       return reply;
-    },resolve,beforeReset);
-    if(!status.conflicts.length||status.queueCleared)order.receive(orderReply);
+    };
+    let status=await exchange(store,info.library,send,resolve,beforeReset);
+    if(status.queuePending){
+      // One immediate retry reconciles the new tap with the original base.
+      // Keep the first refresh if the retry only acknowledged an edit.
+      const next=await exchange(store,info.library,send,resolve,beforeReset);
+      if(status.changed)next.changed=true;
+      if(status.queueChanged)next.queueChanged=true;
+      if(status.queueCleared && !next.queueCleared){next.queueCleared=true;next.queueResetRev=status.queueResetRev}
+      status=next;
+    }
     if(phone && status.changed) {
       try {
         if(status.queueCleared)localStorage.setItem('jplay.library-reset.'+info.library,String(status.queueResetRev));
-        else localStorage.setItem('jplay.library-revision.'+info.library,String(status.rev));
+        else localStorage.setItem('jplay.library-revision.'+info.library,String(Math.max(status.rev,status.queueRev??0)));
       } catch { /* foreground refresh still runs */ }
     }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};

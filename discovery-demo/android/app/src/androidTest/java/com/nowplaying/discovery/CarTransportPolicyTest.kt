@@ -113,6 +113,35 @@ class CarTransportPolicyTest {
     }
   }
 
+  @Test fun aPausedHandoffCannotReinsertASongRemovedByDocker() {
+    instr.runOnMainSync {
+      val rows = MediaHub.songsOf(JSONArray(songs))
+      player.linkedQueue(rows)
+      val point = HubPoint(rows.first().id, 2300, 180000, false, "fixture", false,
+        com.nowplaying.discovery.engine.PlayQueue.Repeat.OFF, rows.map { it.id }, emptyList())
+      assertTrue(player.follow(point))
+      player.linkedQueue(rows.drop(1).reversed())
+      assertEquals(listOf("handoff3", "handoff2"), player.queueSongs().map { it.id })
+      assertTrue(player.queueSnapshot().control.staged)
+      assertTrue(player.queueSnapshot().control.heard.isEmpty())
+      assertFalse(player.follow(point))
+      assertEquals(null, player.linkedPoint("fixture"))
+      assertFalse(player.playWhenReady)
+      player.linkedQueue(emptyList(), cleared = true)
+      assertFalse(player.follow(point))
+      assertTrue(player.queueSongs().isEmpty())
+    }
+  }
+
+  @Test fun theServiceUpdatesTheQueueReplayedToThePhoneBeforePlayerAttachment() {
+    val rows = MediaHub.songsOf(JSONArray(songs)).drop(1).reversed()
+    instr.runOnMainSync {
+      EngineHub.linkedQueue(HubLink.Session("fixture", "device", "session", false), rows)
+      assertEquals(rows, MediaHub.state.queue)
+      assertEquals(rows, EngineHub.queueForCar())
+    }
+  }
+
   @Test fun clearingAPopulatedCarQueueDoesNotCrashTheSession() {
     EngineHub.attachPage(page)
     EngineHub.attachPlayer(player)

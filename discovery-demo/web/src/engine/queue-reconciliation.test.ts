@@ -1,0 +1,182 @@
+// @vitest-environment happy-dom
+import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { MemoryBackend, Store } from './store';
+import { exchange, syncHub } from './hub-sync';
+import { readOrder } from './linked-order';
+import { LocalApi } from './local-api';
+import type { HttpPort } from './net';
+import * as downloads from './downloads';
+
+vi.mock('./radio-library',()=>({beginRadioSync:async()=>undefined}));
+const {State}=createRequire(import.meta.url)('../../../../docker-container/state.cjs');
+const blank={feedback:[],deleted:[],conflicts:[],records:{}};
+const result=(...keys:string[])=>({items:keys.map((key,i)=>({rank:i+1,track:{key,title:key,artist:'fixture'}}))});
+const queue=(...keys:string[])=>({seeds:[],result:result(...keys),playlist:null});
+const order=(s:Store)=>s.get<ReturnType<typeof result>>('last_result')?.items.map(row=>row.track.key);
+const open=()=>Store.open(new MemoryBackend());
+afterEach(()=>{vi.restoreAllMocks();localStorage.clear()});
+
+it('links to a blank server then keeps queue changes moving both directions across a mood conflict and a restart',async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-reconcile-'));
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const backend=new MemoryBackend();
+  const phone=await open(), browser=await Store.open(backend);
+  const sync=(s:Store)=>exchange(s,server.library,async d=>server.sync(d));
+  await phone.put('last_result',result('a','b','c'));
+  await phone.put('mood_manual',{names:['initial']});
+  const initial=await sync(phone);
+  expect(initial.queueRev).toBeGreaterThan(0);
+  await sync(browser);
+  expect(order(browser)).toEqual(['a','b','c']);
+  await phone.put('mood_manual',{names:['phone']});
+  await browser.put('mood_manual',{names:['browser']});
+  await phone.put('last_result',result('a','x','b','c'));
+  await browser.put('last_result',result('a','c','y'));
+  await sync(phone);
+  const merged=await sync(browser);
+  expect(merged).toMatchObject({conflicts:['mood_manual'],queueChanged:true,changed:true});
+  expect(merged.queueRev).toBeGreaterThan(merged.rev);
+  expect(order(browser)).toEqual(['a','x','c','y']);
+  const again=await Store.open(backend);
+  await exchange(again,server.library,async d=>{
+    expect(d.since).toBe(initial.rev);
+    expect(d.queueBaseRev).toBe(merged.queueRev);
+    expect(d.changes).toEqual({mood_manual:{names:['browser']}});
+    return server.sync(d);
+  });
+  await again.put('last_result',result('x','a','c','y'));
+  expect((await sync(again)).conflicts).toEqual(['mood_manual']);
+  await sync(phone);
+  expect(order(phone)).toEqual(['x','a','c','y']);
+  expect(phone.get('mood_manual')).toEqual({names:['phone']});
+  expect(again.get('mood_manual')).toEqual({names:['browser']});
+});
+
+it('upgrades a .145 cursor, discards a stale snapshot and never borrows a base from another pairing',async()=>{
+  const store=await open();
+  await store.put('last_result',result('old'));
+  await exchange(store,'one',async()=>({...blank,rev:4}));
+  await exchange(store,'one',async d=>{
+    expect(d).toMatchObject({since:4,queueBaseRev:0,changes:{}});
+    return {...blank,rev:8,queueRev:6,records:{queue:queue('correct')}};
+  });
+  expect(order(store)).toEqual(['correct']);
+  await expect(exchange(store,'one',async()=>({...blank,rev:10,queueRev:5,records:{queue:queue('old')}}))).rejects.toThrow('Invalid queue revision');
+  expect(order(store)).toEqual(['correct']);
+  await exchange(store,'two',async d=>{
+    expect(d).toMatchObject({since:0,queueBaseRev:0,changes:{queue:queue('correct')}});
+    return {...blank,rev:2,queueRev:2};
+  });
+});
+
+it('keeps a newer server queue when an old clear was rejected without another reset',async()=>{
+  const store=await open();
+  await store.put('hub_queue_clear',{library:'one'});
+  await store.put('hub_queue_empty','one');
+  await exchange(store,'one',async d=>{
+    expect(d.queueCleared).toBe(true);
+    return {...blank,rev:9,queueRev:9,queueClearRejected:true,records:{queue:queue('newer')}};
+  });
+  expect(order(store)).toEqual(['newer']);
+  expect(store.peek('hub_queue_clear')).toBeUndefined();
+  expect(store.peek('hub_queue_empty')).toBeUndefined();
+  await exchange(store,'one',async d=>{
+    expect(d).toMatchObject({queueCleared:false,queueBaseRev:9,changes:{}});
+    return {...blank,rev:9,queueRev:9};
+  });
+});
+
+it('retries an edit during a remote update from the original acknowledged base without dropping the tap',async()=>{
+  const store=await open();
+  await exchange(store,'one',async()=>({...blank,rev:3,queueRev:3,records:{queue:queue('a')}}));
+  let count=0;
+  vi.spyOn(downloads,'hubRequest').mockImplementation(async(action,data)=>{
+    if(action==='info')return {connected:true,library:'one'};
+    expect(data).toMatchObject({queueBaseRev:3});
+    if(!count++){
+      await store.put('last_result',result('a','tap'));
+      return {...blank,rev:4,queueRev:4,records:{queue:queue('a','peer')}};
+    }
+    expect(data).toMatchObject({changes:{queue:queue('a','tap')}});
+    return {...blank,rev:5,queueRev:5,records:{queue:queue('a','tap','peer')}};
+  });
+  expect(await syncHub(store)).toMatchObject({changed:true,queueRev:5,conflicts:[]});
+  expect(count).toBe(2);
+  expect(order(store)).toEqual(['a','tap','peer']);
+});
+
+it('applies shuffle and playlist seeds to the Android cache even when a separate field conflicts',async()=>{
+  const store=await open();
+  const api=new LocalApi({store,port:{request:async()=>{throw Error('Network disabled')}} as HttpPort,encoder:null});
+  const committed:string[][]=[];
+  api.onQueueCommit=tracks=>committed.push(tracks.map(t=>t.key));
+  vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true});
+  try {
+    vi.spyOn(downloads,'hubRequest').mockImplementation(async action=>action==='info'?{connected:true,library:'one'}:{
+      ...blank,rev:6,queueRev:4,conflicts:['playlist:test'],queueOrder:{version:2,keys:['second','seed','first']},
+      records:{queue:{...queue('first','second'),seeds:[{key:'seed',title:'seed title',artist:'fixture',emphasis:1}],playlist:{id:'pl',name:'fixture'}}},
+    });
+    expect(await api.handle('POST','/api/hub/sync')).toMatchObject({status:200,body:{queueChanged:true,queueRev:4,conflicts:['playlist:test']}});
+    expect(readOrder('one').version).toBe(2);
+    expect(committed).toEqual([['second','seed','first']]);
+  } finally {vi.unstubAllGlobals()}
+});
+
+it('retains diagnostics across a network failure only for the same pairing',async()=>{
+  const store=await open();
+  let online=false,library='one';
+  const hub=vi.spyOn(downloads,'hubRequest').mockImplementation(async action=>{
+    if(action==='info')return {connected:true,library};
+    if(!online)throw Error('Offline');
+    return {...blank,rev:4,queueRev:0};
+  });
+  const events=['2026-12-24T14:00:00.000Z playback paused'];
+  await expect(syncHub(store,undefined,false,{library,events})).rejects.toThrow('Offline');
+  online=true;
+  await syncHub(store);
+  expect(hub.mock.calls.at(-1)?.[1]).toMatchObject({diagnostics:events});
+  await syncHub(store);
+  expect(hub.mock.calls.at(-1)?.[1]).not.toHaveProperty('diagnostics');
+  online=false;
+  await expect(syncHub(store,undefined,false,{library,events})).rejects.toThrow('Offline');
+  library='two';online=true;
+  await syncHub(store);
+  expect(hub.mock.calls.at(-1)?.[1]).not.toHaveProperty('diagnostics');
+});
+
+it('projects the optional visible queue probe to a count and eight hex digits only',async()=>{
+  const store=await open();
+  const api=new LocalApi({store,port:{request:async()=>{throw Error('Network disabled')}} as HttpPort,encoder:null});
+  const hub=vi.spyOn(downloads,'hubRequest').mockImplementation(async action=>action==='info'?{connected:true,library:'one'}:{
+    ...blank,rev:1,queueRev:0,
+  });
+  const send=(queueProbe:unknown)=>api.handle('POST','/api/hub/sync',{queueProbe});
+  expect((await send({count:3,order:'1234ABCD',private:'do not relay'})).status).toBe(200);
+  expect(hub.mock.calls.at(-1)?.[1]).toHaveProperty('queueProbe',{count:3,order:'1234abcd'});
+  for(const probe of [{count:-1,order:'1234abcd'},{count:1.5,order:'1234abcd'},{count:3,order:'song-title'}]){
+    expect((await send(probe)).status).toBe(200);
+    expect(hub.mock.calls.at(-1)?.[1]).not.toHaveProperty('queueProbe');
+  }
+});
+
+it('does not let a newer queue write persist ahead of a flush in progress',async()=>{
+  const backend=new MemoryBackend();
+  const store=await Store.open(backend);
+  let release!:()=>void;
+  const pause=new Promise<void>(r=>{release=r});
+  const put=backend.put.bind(backend);
+  vi.spyOn(backend,'put').mockImplementationOnce(async(...args)=>{await pause;await put(...args)});
+  await store.put('last_result',result('old'));
+  const first=store.flush();
+  await store.put('last_result',result('new'));
+  const second=store.flush();
+  await Promise.resolve();
+  release();
+  await Promise.all([first,second]);
+  expect(order(await Store.open(backend))).toEqual(['new']);
+});

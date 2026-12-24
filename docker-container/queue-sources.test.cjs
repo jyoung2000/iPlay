@@ -95,3 +95,36 @@ test('source hints persist beyond one sync window and prioritize the current son
   state.db.prepare("INSERT INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head));
   assert.deepEqual(get().slice(0,3),[pairs[1220],pairs[1210],pairs[0]]);
 });
+
+test('song switches reuse only revision-matched library metadata and still probe the current files',t=>{
+  const {db}=fixture(t);
+  db.exec('ALTER TABLE records ADD COLUMN rev INTEGER');
+  const state={db,library:'synthetic-queue-1'};
+  const track={artist:'Fixture',title:'Recording',duration:180};
+  const put=db.prepare('INSERT OR REPLACE INTO records VALUES(?,?,?)');
+  const queue=key=>JSON.stringify({result:{items:[{track:{key:'direct',url:direct}},{track:{...track,key}}]}});
+  put.run('queue',queue('match'),1);
+  put.run('list_tracks',JSON.stringify({saved:{...track,key:'saved'}}),2);
+  const read=db.prepare.bind(db);
+  let fullReads=0;
+  db.prepare=sql=>{if(sql.startsWith('SELECT body FROM records'))fullReads++;return read(sql)};
+  const ask=(held=()=>true,scope=state,url=saved)=>queueSources(scope,{wantSources:true},{conflicts:[]},held,[['saved',url]]).cachedSources;
+  assert.deepEqual(ask(),[['direct',direct],['match',saved],['saved',saved]]);
+  assert.equal(fullReads,2);
+  db.prepare("INSERT INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify({key:'match'}));
+  assert.deepEqual(ask()[0],['match',saved]);
+  assert.deepEqual(ask(u=>u===direct),[['direct',direct]]);
+  assert.deepEqual(ask(()=>false),[]);
+  assert.equal(fullReads,2,'no queue or saved-track JSON reads during switches');
+  const second='https://soundcloud.com/fixture/second';
+  assert.deepEqual(ask(()=>true,state,second)[0],['match',second]);
+  put.run('queue',queue('changed'),3);
+  assert.deepEqual(ask()[1],['changed',saved]);
+  put.run('list_tracks','{}',4);
+  assert.deepEqual(ask(),[['direct',direct],['saved',saved]]);
+  const peer=fixture(t);
+  peer.db.exec('ALTER TABLE records ADD COLUMN rev INTEGER');
+  peer.db.prepare('INSERT INTO records VALUES(?,?,?)').run('queue',queue('other'),3);
+  peer.db.prepare('INSERT INTO records VALUES(?,?,?)').run('list_tracks',JSON.stringify({saved:{...track,key:'saved'}}),4);
+  assert.deepEqual(ask(()=>true,{...peer,library:'synthetic-queue-2'})[1],['other',saved]);
+});

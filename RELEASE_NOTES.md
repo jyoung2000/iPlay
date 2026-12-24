@@ -1,3 +1,10 @@
+# jPlay 0.20.146 for Android, Windows and Docker
+
+- Devices linked with the same sync code now reconcile queue changes independently of settings conflicts. Android restores additions, removals, clears and shuffles after switching between the app and Android Auto.
+- Switching songs avoids a second sync caused by changing preload priorities. Docker reuses recording matches while checking that cached files still exist.
+- Returning guests can recover shared, playable songs without losing their own selections. Safari has an additional recovery path for playback stuck at 0:00. Settings → Live logs includes a playback report.
+- Apple Check reports include a short run code. Server operators can opt into a read-only diagnostic connection for guest sessions, browser and device types, linked clients and recent playback events.
+
 # jPlay 0.20.145 for Android, Windows and Docker
 
 - Linked Android and Docker clients now send play, add, clear and shuffle changes immediately when automatic sync is on. The regular one-minute sync still catches missed updates.

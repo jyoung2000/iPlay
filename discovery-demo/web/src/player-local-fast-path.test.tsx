@@ -323,6 +323,66 @@ it.each(['pause','progress','replace'])('never reopens an obsolete or advancing 
   expect(a.paused).toBe(action==='pause');
 });
 
+it.each(['timestamp','seek'])('recovers an iPad playlist when only a %s moves the clock',async action=>{
+  vi.useFakeTimers();
+  const {list,upNext}=ipadQueue();
+  render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.src).toContain('/hub/apple-queue/');
+  act(()=>{
+    a.currentTime=action==='timestamp'?0.056:4;
+    if(action==='seek')a.dispatchEvent(new Event('seeked'));
+    a.dispatchEvent(new Event('timeupdate'));
+    vi.advanceTimersByTime(10000);
+  });
+  await settle();
+  expect(a.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(readyUrls.get('a1')!)+'&apple=1');
+  expect(lookedUp).toEqual([]);
+});
+
+it('bypasses a stalled native iPad playlist and range probe on the same deck in under eight seconds',async()=>{
+  vi.useFakeTimers();
+  const {list,upNext,register}=ipadQueue();
+  const fetcher=vi.fn(async(url:string)=>url.startsWith('/local-audio?')
+    ? new Response('fixture',{headers:{'Content-Type':'audio/mp4'}})
+    : new Response(JSON.stringify({durations:[12,13,14]})));
+  vi.stubGlobal('fetch',fetcher);
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:held-only');
+  const revoke=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});
+  const view=render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.src).toContain('/hub/apple-queue/');
+  Object.defineProperty(a,'readyState',{configurable:true,value:0});
+  await act(async()=>vi.advanceTimersByTimeAsync(4000).then(()=>{}));
+  expect(a.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(readyUrls.get('a1')!)+'&apple=1');
+  await act(async()=>vi.advanceTimersByTimeAsync(3600).then(()=>{}));
+  expect(a.getAttribute('src')).toBe('blob:held-only');
+  expect(a.paused).toBe(false);
+  expect(register).toHaveBeenCalledOnce();
+  expect(lookedUp).toEqual([]);
+  expect(fetcher.mock.calls.filter(([url])=>url.startsWith('/local-audio?'))).toHaveLength(1);
+  view.unmount();
+  expect(revoke).toHaveBeenCalledWith('blob:held-only');
+});
+
+it('lets a genuinely late iPad start cross the first second at the deadline',async()=>{
+  vi.useFakeTimers();
+  const {list,upNext}=ipadQueue();
+  render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!,src=a.src;
+  act(()=>{
+    a.currentTime=0.056;
+    vi.advanceTimersByTime(8000);
+    a.currentTime=1.3;
+    vi.advanceTimersByTime(2000);
+  });
+  await settle();
+  expect(a.src).toBe(src);
+});
+
 it.each(['transport','row'])('keeps a guest on the direct file when Safari requires a second %s tap after a playlist failure',async action=>{
   const {list,upNext,register}=ipadQueue();
   register.mockRejectedValue(Error('busy'));
@@ -353,6 +413,7 @@ it('uses a fresh direct file on the next tap after the native queue needs a new 
   await settle();
   const a=document.querySelector('audio')!;
   expect(a.paused).toBe(true);
+  expect(document.body.textContent).toContain('Tap Play to start listening.');
   act(()=>document.querySelector<HTMLButtonElement>('.tbtn--main')!.click());
   await settle();
   expect(register).toHaveBeenCalledOnce();

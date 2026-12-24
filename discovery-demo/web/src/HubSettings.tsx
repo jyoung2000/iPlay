@@ -120,16 +120,30 @@ export function useLinkedLibrary() {
   return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
 }
 
-export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
+export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity, queueIdentity?:string) {
   useListeningStatus(activity);
   const synced = useLinkedLibrary();
   useEffect(() => {
     if (synced && !window.AirwaveNative?.docker) return relayDiagnostics(synced);
   }, [synced]);
-  const latest=useRef({refresh,tracks,initialSyncDone,busy});
-  latest.current={refresh,tracks,initialSyncDone,busy};
+  const queueProbe=useMemo(()=>{
+    if(queueIdentity===undefined)return;
+    // Inexpensive comparison only. Never use this value for identity, access
+    // control or conflict resolution. No titles or track keys enter the logs.
+    let hash=2166136261, count=queueIdentity?1:0;
+    for(let i=0;i<queueIdentity.length;i++){
+      const c=queueIdentity.charCodeAt(i);
+      if(c===10)count++;
+      hash=Math.imul(hash^c,16777619);
+    }
+    return {count,order:(hash>>>0).toString(16).padStart(8,'0')};
+  },[queueIdentity]);
+  const latest=useRef({refresh,tracks,initialSyncDone,busy,queueProbe});
+  latest.current={refresh,tracks,initialSyncDone,busy,queueProbe};
   const deferred=useRef('');
-  const signature=useMemo(()=>tracks.map(t=>t.key).join('\n'),[tracks]);
+  // Cache priorities rotate on every Play. They are not edits to the linked
+  // queue. The song handoff already requests its own immediate exchange.
+  const signature=useMemo(()=>queueIdentity??tracks.map(t=>t.key).join('\n'),[queueIdentity,tracks]);
   const discovering=busy();
   const lastQueue=useRef(signature);
   const wasBusy=useRef(discovering);
@@ -141,7 +155,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     if(!supported()||discovering||(!edited&&!resumed))return;
     if(resumed && deferred.current && info.library===deferred.current) {
       deferred.current='';
-      void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()});
+      void latest.current.refresh().catch(()=>{deferred.current=info.library??'';message='Could not refresh your library. Retrying automatically.';notify()});
     }
     const timer=setTimeout(()=>{if(info.connected&&automatic())void syncNow?.()},resumed?0:350);
     return ()=>clearTimeout(timer);
@@ -149,11 +163,11 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
   useEffect(()=>{
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
-    let revisionSeen=0;
+    let revisionSeen=0, recheckView=false;
     let workLibrary='', lastWork=0, registeredWork='';
     const refreshView=()=>{
       if(latest.current.busy())deferred.current=info.library??'';
-      void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()});
+      void latest.current.refresh().catch(()=>{recheckView=true;message='Could not refresh your library. Retrying automatically.';notify()});
     };
     const sync=async (choice?:Choice,manual=false)=>{
       if(!live)return;
@@ -166,7 +180,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
         const switched=link.library!==info.library || link.connected!==info.connected;
         info=link;
-        if(switched){deferred.current='';revisionSeen=0;notify()}
+        if(switched){deferred.current='';revisionSeen=0;recheckView=false;notify()}
         if(!info.connected){message='';conflicts=[];return}
         // Register this browser independently of the potentially large library
         // exchange. An old tab, a conflict or a failed sync can leave the server
@@ -188,23 +202,26 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
             void refreshWork(link.library,()=>live);
           }
         }
-        const current=latest.current;
         // Discovery batches suppress the per-edit trigger above, never the minute tick.
         // The regular exchange checks for local edits in flight before replacing a queue.
-        const status=await api.hubSync(choice);
+        const probe=latest.current.queueProbe;
+        const status=await (probe ? api.hubSync(choice,probe) : api.hubSync(choice));
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
-        revisionSeen=Math.max(revisionSeen,status.rev,status.queueResetRev??0);
-        if(status.changed){
+        if(status.changed || status.queueChanged || recheckView || (deferred.current && deferred.current===link.library && !latest.current.busy())){
+          recheckView=false;
+          deferred.current='';
           if(status.queueCleared){deferred.current='';previous=''}
           else if(latest.current.busy())deferred.current=link.library??'';
           try { await latest.current.refresh(status.queueCleared) }
           catch {
-            if(live && info.library===link.library)message='Sync complete. Reopen jPlay to refresh your library.';
+            recheckView=true;
+            if(live && info.library===link.library)message='Sync complete. Retrying the library refresh automatically.';
             return;
           }
         }
+        revisionSeen=Math.max(revisionSeen,status.queueRev??status.rev,status.queueResetRev??0);
         if(!status.changed&&!conflicts.length&&!info.account && info.work?.enabled!==false && (info.preload||info.web) && !window.AirwaveNative?.musicPaused?.()){
           const urls=latest.current.tracks.slice(0,info.plan?.songs??10000).map(t=>queueAudio.sourceHint(t)??sourceUrlFor(ownVideoId(t))).filter(Boolean);
           const key=JSON.stringify(urls);
@@ -260,14 +277,20 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     window.addEventListener('online',queueEdited);
     window.addEventListener('jplay-hub-refresh',refreshView);
     const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
-    const wake=()=>{if(!document.hidden&&automatic())void sync()};
+    const wake=()=>{
+      if(document.hidden||!automatic())return;
+      // The car or another tab can commit a replacement while this WebView
+      // is suspended. Its durable cursor may already be up to date on wake.
+      recheckView=true;
+      void sync();
+    };
     const storage=(event:StorageEvent)=>{
       if(info.library && automatic() && event.key==='jplay.library-reset.'+info.library && event.newValue){
         const rev=Number(event.newValue);
         if(Number.isSafeInteger(rev)&&rev>revisionSeen){
           revisionSeen=rev;
           deferred.current='';previous='';
-          void latest.current.refresh(true).catch(()=>{message='Could not refresh your library.';notify()});
+          void latest.current.refresh(true).catch(()=>{recheckView=true;message='Could not refresh your library. Retrying automatically.';notify()});
         }
       }
       if(info.library && automatic() && event.key==='jplay.library-revision.'+info.library)refreshView();

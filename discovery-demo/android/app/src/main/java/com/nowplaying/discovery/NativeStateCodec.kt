@@ -145,6 +145,7 @@ object NativeStateCodec {
       .put("positionMs", q.positionMs.coerceAtLeast(0))
       .put("repeat", when (c.repeat) { com.nowplaying.discovery.engine.PlayQueue.Repeat.ONE -> 1; com.nowplaying.discovery.engine.PlayQueue.Repeat.ONCE -> 3; com.nowplaying.discovery.engine.PlayQueue.Repeat.TWICE -> 4; else -> 0 })
       .put("shuffle", c.shuffle)
+      .put("staged", c.staged)
       .put("order", JSONArray(c.order))
       .put("nextRound", JSONArray(c.nextRound))
       .put("heard", JSONArray(c.heard))
@@ -197,6 +198,7 @@ object NativeStateCodec {
       o.optInt("index", -1), repeat, o.optBoolean("shuffle", false), keys("order"), keys("nextRound"), keys("heard"),
       keys("played"),
       keys("trail"),
+      o.optBoolean("staged", false),
     )
     return NativeQueue(entries, control, o.optLong("positionMs", 0).coerceAtLeast(0), o.optLong("savedAt", 0).coerceAtLeast(0), o.optBoolean("wasPlaying"))
   }

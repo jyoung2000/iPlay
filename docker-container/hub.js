@@ -42,6 +42,7 @@
     const plan=route==='guest-start'?[2400,3200]:
       route==='downloads'&&['local','local-batch','cache-config'].includes(body.op)?[6000,10000]:[60000];
     const options={method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-jPlay':started,
+      ...(typeof navigator!=='undefined'&&navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1?{'X-jPlay-Tablet':'1'}:{}),
       ...(stamp?{'X-jPlay-Page':stamp}:{})},
       body:JSON.stringify(body),priority:plan.length>1?'high':'auto'};
     for(let attempt=0;;attempt++){
@@ -109,7 +110,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.145',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.146',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);
