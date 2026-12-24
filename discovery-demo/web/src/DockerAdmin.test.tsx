@@ -292,6 +292,17 @@ it('shows the latest sixty events and exports only the displayed fields', async 
   expect(text).toContain('#10000000');
   expect(text).not.toContain('#10000060');
   expect(text).not.toContain('sensitive');
+  const writeText=vi.fn().mockResolvedValue(undefined);
+  const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+  try {
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Copy preload log'}))});
+    expect(writeText).toHaveBeenCalledWith(text);
+    expect(click).toHaveBeenCalledTimes(1);
+  } finally {
+    if(prior) Object.defineProperty(navigator,'clipboard',prior);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
 });
 
 it('stops polling on pause, document hide, or admin revocation and refreshes on resume', async () => {

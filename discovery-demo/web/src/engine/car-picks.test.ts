@@ -21,6 +21,22 @@ function setup() {
 
 afterEach(()=>vi.restoreAllMocks());
 
+it.each([6,14])('uses a single batch of untimed artist tracks for both Android Auto grids with %i queue rows',async count=>{
+  const {artist,queue}=setup();
+  vi.mocked(api.favArtists).mockResolvedValue({artists:[]});
+  queue.mockResolvedValue({items:songs(count)} as never);
+  artist.mockImplementation(async ({name})=>({artist:{name,
+    songs:Array.from({length:3},(_,i)=>({key:name+'-'+i,title:'Choice '+i,artists:[name],provider:'deezer'})),
+  }} as never));
+  const [quick,latest] = await Promise.all([carPicks('quick',false),carPicks('starred',false)]);
+  expect(quick.songs).toHaveLength(9);
+  expect(latest.songs).toHaveLength(9);
+  expect(new Set([...quick.songs,...latest.songs].map(row=>row.id)).size).toBe(18);
+  expect(artist.mock.calls.length).toBeLessThanOrEqual(6);
+  expect(await carPicks('starred',false)).toEqual(latest);
+  expect(await carPicks('quick',false)).toEqual(quick);
+});
+
 it('keeps simultaneous Android Auto grid loads disjoint and repairs just a hidden tile',async()=>{
   const {feedback,artist}=setup();
   const [quick,latest] = await Promise.all([carPicks('quick',false),carPicks('starred',false)]);

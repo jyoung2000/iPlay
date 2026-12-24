@@ -5,7 +5,7 @@ import { Art } from './Art';
 import { RadioRefreshGlyph } from './RadioGlyphs';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
-import { outsideGrid, releaseArtists, artistGrid, type ArtistGrid, artistReleases, discoveryPool, moodPicks, selectPicks, fillPicks, pickLibrary, searchChoices } from './engine/quick-picks';
+import { outsideGrid, releaseArtists, artistGrid, type ArtistGrid, artistReleases, discoveryPool, moodPicks, selectPicks, fillPicks, pickLibrary, searchChoices, gridAlternatives, pairReady } from './engine/quick-picks';
 import './quick-picks.css';
 
 type Player = { playingKey: string | null; onPick: (t: Track) => void; enqueue?: boolean };
@@ -55,18 +55,19 @@ function useGridPreload(rows: Track[], publish?: (rows:Track[])=>void) {
   latest.current=rows;
   useEffect(()=>{
     if(!publish)return;
+    if(latest.current.length===9){publish(latest.current);return}
     const timer=window.setTimeout(()=>publish(latest.current),220);
     return ()=>window.clearTimeout(timer);
   },[signature,publish]);
   useEffect(()=>()=>publish?.([]),[publish]);
 }
 
-function SavedPicks({ other, current, reveal, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean}) {
+function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean;extras:Track[]}) {
   const pool = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
   const fresh = useMemo(() => discoveryPool(discoveries ?? [], saved, heard, blocked),
     [discoveries, saved, heard, blocked]);
   const reserve=useMemo(()=>(discoveries??[]).map(row=>row.track).filter(t=>!blocked.has(t.key)),[discoveries,blocked]);
-  const freshKeys = useMemo(() => new Set(fresh.map(t => t.key)), [fresh]);
+  const freshKeys = useMemo(() => new Set([...fresh,...extras].map(t => t.key)), [fresh, extras]);
   const [rows, setRows] = useState<Track[]>([]);
   const [round, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -106,9 +107,9 @@ function SavedPicks({ other, current, reveal, onQuickRows, lists, saved, mood, f
     const kept = displayed.current === round ? current.current.filter(t=>!blocked.has(t.key)&&available(t)) : [];
     const picks = [...kept,...rows.filter(outsideGrid(kept)).filter(t=>!blocked.has(t.key)&&available(t))].slice(0,9);
     if(picks.length===9)return picks;
-    return fillPicks(picks,pool.filter(available),reserve.filter(available),
+    return fillPicks(picks,pool.filter(available),[...reserve,...extras].filter(available),
       current.current,round,manual);
-  },[rows,other,blocked,pool,reserve,current,round,manual,reveal]);
+  },[rows,other,blocked,pool,reserve,current,round,manual,reveal,extras]);
   useEffect(()=>{current.current=visible;displayed.current=last.current.round},[current,visible,round]);
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
@@ -124,7 +125,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
   const retried = useRef(false);
   const [round, refresh] = useState(0);
   const published = useRef<{round:number; grid:ArtistGrid}>({round:0,grid:{rows:[],suggestions:new Set()}});
-  const [catalog,setCatalog] = useState<{request:string; songs:Track[]; failed:boolean}>();
+  const [catalog,setCatalog] = useState<{request:string; songs:Track[]; alternatives:Track[]; failed:boolean}>();
   const library = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
   const {artists, source} = useMemo(() =>
     releaseArtists(stars, stars.length ? [] : library, discoveries, heard, blocked),
@@ -135,11 +136,15 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
   // local pair, neither grid needs to wait for a slow provider to answer.
   const haveInput=!!(library.length || discoveries.length || artists.length);
   const [graceElapsed,setGraceElapsed]=useState(false);
+  // A short guest queue needs a handful of catalog tracks to fill both
+  // grids. Give the concurrent artist reads time to supply them before
+  // falling back to a split queue if the provider stalls.
+  const awaitSupplement=source==='queue' && discoveries.length>=9 && discoveries.length<18;
   useEffect(()=>{
     if(!haveInput || graceElapsed)return;
-    const timer=window.setTimeout(()=>setGraceElapsed(true),250);
+    const timer=window.setTimeout(()=>setGraceElapsed(true),awaitSupplement?3500:status==='loading'?250:700);
     return ()=>window.clearTimeout(timer);
-  },[haveInput,graceElapsed]);
+  },[haveInput,graceElapsed,status,awaitSupplement]);
   // A late favorite list can fill missing tiles, but growing a queue must not
   // restart a catalog request on every song, or shuffle an already full grid.
   const request = JSON.stringify([round, source, stars.map(a=>[a.name,a.pageId,a.deezerId])]);
@@ -149,15 +154,16 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     const refreshing = round !== last.round;
     const held = refreshing ? undefined : last.grid;
     const previous = refreshing ? last.grid.rows : [];
-    const candidate = artistGrid(inputs.current, quick.current, round, result?.songs ?? [], held, previous);
-    const complete = candidate.rows.length===9;
+    const extras = gridAlternatives(inputs.current,result?.alternatives??[]);
+    const candidate = artistGrid(inputs.current, quick.current, round, result?.songs ?? [], held, previous,extras);
+    const complete = pairReady(inputs.current,quick.current,candidate,extras);
     const immediate = complete && (source==='favorites' ? !candidate.suggestions.size : status!=='loading' || source==='library');
     // Give both grids the same short grace period. Keep the last set while a
     // manual refresh is in progress, then commit one combined batch.
     const done = !!result || (!artists.length && status!=='loading');
     const show = done || (!refreshing && (graceElapsed || immediate));
     const grid = show ? candidate : last.grid;
-    return {grid, show, needsCatalog: !done && artists.length>0 && status!=='loading' && (!show || !complete)};
+    return {grid, show, extras, needsCatalog: !done && artists.length>0 && status!=='loading' && (!show || !complete)};
   },[round, result, quick, graceElapsed, artists, source, status, heard, blocked, discoveries, library, manual]);
   useEffect(()=>{
     if(selection.show) published.current = {round,grid:selection.grid};
@@ -179,21 +185,26 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     const {artists,manual} = inputs.current;
     const controller = new AbortController();
     const {signal} = controller;
-    let batch:Track[]=[];
+    let batch:Track[]=[], alternatives:Track[]=[];
     const finish = (failed=false) => {
       if (signal.aborted) return;
       clearTimeout(timer);
       controller.abort();
-      setCatalog({request, songs:batch, failed});
+      setCatalog({request, songs:batch, alternatives, failed});
     };
     const timer = window.setTimeout(()=>finish(true),25000);
-    const collect = (songs:Track[])=>{
+    const collect = (songs:Track[], reserves:Track[])=>{
       if(signal.aborted) return;
       batch = songs;
-      if (songs.length < 9) return;
-      const grid = artistGrid(inputs.current,quick.current,round,songs);
-      if (grid.rows.length===9 && !grid.suggestions.size &&
-        new Set(grid.rows.map(artistOf)).size>=Math.min(9,artists.length)) finish();
+      alternatives = reserves;
+      const input=inputs.current;
+      const extras=gridAlternatives(input,reserves);
+      const grid=artistGrid(input,quick.current,round,songs,round===published.current.round?published.current.grid:undefined,[],extras);
+      if (!pairReady(input,quick.current,grid,extras)) return;
+      // Keep waiting for the real release batch on a manual refresh or when
+      // we have explicit favorites. A guest can use the page tracks at once.
+      if ((!round && input.source==='queue') || (!grid.suggestions.size &&
+        new Set(grid.rows.map(artistOf)).size>=Math.min(9,artists.length))) finish();
     };
     void artistReleases(artists,round,signal,collect,manual)
       .then(songs=>{batch=songs;finish()},()=>finish(true));
@@ -208,7 +219,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     : source === 'favorites' ? 'Latest releases you haven’t played'
     : source === 'library' ? 'Based on your saved songs, searches and listening'
     : artists.length ? 'Artists in your queue until you choose favorites' : 'Latest releases you haven’t played';
-  return {visible,reveal:graceElapsed||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
+  return {visible,extras:selection.extras,reveal:selection.show||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
     releases rows={visible} suggestions={suggestions} busy={busy || (!visible.length && status === 'loading')}
     refresh={() => { if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
     detail={visible.length && visible.length < 9 ? visible.length+' of 9 · '+detail : detail}
@@ -219,9 +230,9 @@ export function QuickPicks({ heard, ...props }: Props) {
   const choices=useSyncExternalStore(searchChoices.subscribe,searchChoices.get);
   const manual=useMemo(()=>[...choices,...(props.manual??[])].filter(t=>!props.blocked.has(t.key)),[choices,props.manual,props.blocked]);
   const quick=useRef<Track[]>([]);
-  const {visible,grid,reveal}=useArtistPicks({...props,manual,heard},quick);
+  const {visible,extras,grid,reveal}=useArtistPicks({...props,manual,heard},quick);
   return <div className="discover-picks">
-    <SavedPicks {...props} other={visible} current={quick} reveal={reveal} manual={manual} heard={heard} />
+    <SavedPicks {...props} other={visible} extras={extras} current={quick} reveal={reveal} manual={manual} heard={heard} />
     {grid}
   </div>;
 }

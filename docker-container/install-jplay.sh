@@ -1,18 +1,18 @@
 #!/bin/sh
 set -eu
 umask 077
-cd /mnt/user/appdata/jplay-install-130
+cd /mnt/user/appdata/jplay-install-131
 test "$#" = 1
-printf '%s  jplay-0.20.130.tar\n' "$1" | sha256sum -c -
-docker load -i jplay-0.20.130.tar
+printf '%s  jplay-0.20.131.tar\n' "$1" | sha256sum -c -
+docker load -i jplay-0.20.131.tar
 data=/mnt/user/appdata/jplay/data
 queue=/mnt/user/appdata/jplay/queue
 if [ ! -e "$queue" ]; then
   mkdir -m 700 "$queue"; chown 1000:1000 "$queue"
 fi
 test -d "$queue" && test ! -L "$queue" && test "$(stat -c %u "$queue")" = 1000 || exit 1
-image=jplay:0.20.130
-backup=jplay-before-130
+image=jplay:0.20.131
+backup=jplay-before-131
 if [ ! -e "$data" ]; then
   mkdir -p "$data"; chown 1000:1000 "$data"
 fi
@@ -32,7 +32,7 @@ wait_ready(){
       docker exec -i jplay node --no-warnings -e '
         try {
           const h=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-          if(h.app!=="jPlay"||h.version!=="0.20.130"||
+          if(h.app!=="jPlay"||h.version!=="0.20.131"||
              h.ready!==true||h.monitor!==true)process.exit(1);
           const db=new (require("node:sqlite").DatabaseSync)("/data/jplay.db",{readOnly:true});
           const names=new Set(db.prepare("PRAGMA table_info(accounts)").all().map(row=>row.name));
@@ -60,7 +60,7 @@ if docker container inspect jplay >/dev/null 2>&1; then
     exit 0
   fi
   case "$current" in
-    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]) ;;
+    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.130) ;;
     *) echo "Unexpected current image $current"; exit 1 ;;
   esac
   if docker container inspect "$backup" >/dev/null 2>&1; then echo 'Backup already present.'; exit 1; fi
@@ -142,10 +142,10 @@ if [ -n "${JPLAY_ADMIN_PASSWORD:-}" ]; then
   set -- "$@" -e JPLAY_ADMIN_PASSWORD
 fi
 docker create --name jplay --restart unless-stopped --read-only \
-  --tmpfs /tmp:size=256m --cap-drop=ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=256m --cap-drop=ALL --security-opt no-new-privileges \
   --pids-limit 384 --log-opt max-size=10m --log-opt max-file=3 \
   "$@" -e JPLAY_FAST_SETUP_122=1 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password -e JPLAY_TRAFFIC_DIR=/run/jplay \
-  -e JPLAY_DATA_HOST="$data" -e JPLAY_QUEUE_HOST="$queue" -v "$queue:/storage" \
+  -e JPLAY_ALLOWED_HOSTS=192.168.8.119,jplay.jymedia.cc,tower,tower.local -e JPLAY_DATA_HOST="$data" -e JPLAY_QUEUE_HOST="$queue" -v "$queue:/storage" \
   -p 192.168.8.119:4546:4546 -v "$data:/data" "$image"
 unset JPLAY_ADMIN_PASSWORD JPLAY_TRUSTED_PROXIES
 started=yes
@@ -159,10 +159,10 @@ if [ -d "$templates" ]; then
   if [ ! -e "$template" ] && [ ! -L "$template" ]; then
     cp my-jPlay.xml "$template"
   elif [ -f "$template" ] && [ ! -L "$template" ] &&
-       grep -Eq '<Repository>jplay:0\.20\.(11[6-9]|12[0-9])</Repository>' "$template"; then
+       grep -Eq '<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|130)</Repository>' "$template"; then
     # Keep custom values (including masked settings) out of the terminal.
-    sed -Ei 's#<Repository>jplay:0\.20\.(11[6-9]|12[0-9])</Repository>#<Repository>jplay:0.20.130</Repository>#' "$template"
-    for variable in JPLAY_TRUSTED_PROXIES JPLAY_VERIFY_TUNNEL; do
+    sed -Ei 's#<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|130)</Repository>#<Repository>jplay:0.20.131</Repository>#' "$template"
+    for variable in JPLAY_TRUSTED_PROXIES JPLAY_VERIFY_TUNNEL JPLAY_ALLOWED_HOSTS; do
       if grep -Fq "Target=\"$variable\"" "$template"; then continue; fi
       updated=$(mktemp "$templates/.jplay-template.XXXXXX")
       awk -v var="$variable" 'NR==FNR {if(index($0,var))field=$0; next}
@@ -173,4 +173,4 @@ if [ -d "$templates" ]; then
     echo 'An existing Unraid template was preserved. The new template is in the installer directory.'
   fi
 fi
-echo 'jPlay 0.20.130 is ready.'
+echo 'jPlay 0.20.131 is ready.'

@@ -43,7 +43,7 @@ export interface LocalApi {
   local: (url: string) => Promise<{ file: DlFile | null; running: boolean; error?: string | null }>;
   /** Read-only file facts, at most 100 URLs. Older shells may reject this operation. */
   localBatch?: (urls: string[]) => Promise<{ items: Record<string, { cached: boolean; kept: boolean }> }>;
-  start: (url: string, label: string, background?: boolean) => Promise<unknown>;
+  start: (url: string, label: string, background?: boolean, offline?:boolean) => Promise<unknown>;
   /** STREAM-DL-001: whether the shell serves /stream-audio. Absent: it does not. */
   streams?: () => Promise<boolean>;
 }
@@ -52,7 +52,7 @@ const shellApi: LocalApi = {
   local: (url) => dl.local(url),
   localBatch: (urls) => dl.localBatch(urls),
   // 'original' keeps the source bytes (Opus from YouTube Music) — the only format that cannot lose quality.
-  start: (url, label, background) => dl.start(url, 'yt-dlp', 'original', label, true, background),
+  start: (url, label, background, offline) => dl.start(url, 'yt-dlp', 'original', label, true, background, offline),
   streams: () => dl.health().then((h) => h.stream === true),
 };
 
@@ -348,7 +348,7 @@ export class LocalLibrary {
   }
 
   /** Make sure a link is held or on its way: ask, and start a download only if the shell has nothing. */
-  async ensure(url: string, label: string, retry = false, background = false): Promise<void> {
+  async ensure(url: string, label: string, retry = false, background = false, offline = false): Promise<void> {
     const current = this.starting.get(url);
     if (current) {
       await current;
@@ -365,7 +365,8 @@ export class LocalLibrary {
       if (this.status(url) !== 'missing' || (this.error(url) && !retry)) return;
       try {
         if (background) this.backgroundJobs.add(url);
-        await this.api.start(url, label, background);
+        if (offline) await this.api.start(url,label,background,true);
+        else await this.api.start(url, label, background);
         this.set(url, 'running');
       } catch (e) {
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));

@@ -1,10 +1,16 @@
 import { useState, useSyncExternalStore } from 'react';
+import { Glyph } from '@now-playing/aqua-ui/icons';
 import { codexPrompt, liveLog, report } from './engine/diagnostics';
+import { copyLogText } from './engine/copy-log-text';
 import { saveJsonFile } from './engine/save-json';
 import { shellPlatform } from './engine/shell';
 
 const key = 'jplay.codex.environment';
 const codex = 'https://chatgpt.com/codex';
+
+function logText(events: readonly string[], count = events.length) {
+  return events.slice(-count).reverse().map(line => line.slice(5,10) + ' ' + line.slice(11, 23) + ' ' + line.slice(25)).join('\n');
+}
 
 export function Diagnostics() {
   const events = useSyncExternalStore(liveLog.subscribe, liveLog.snapshot);
@@ -15,6 +21,12 @@ export function Diagnostics() {
   const [visible, setVisible] = useState(500);
   const send = window.AirwaveNative?.sendToCodex;
   const direct = !!send && !!env;
+  const copyLogs = async () => {
+    const text = logText(liveLog.snapshot());
+    const copied = await copyLogText(text);
+    setManual(copied ? '' : text);
+    setStatus(copied ? 'Logs copied.' : 'Clipboard unavailable. Select and copy the logs below.');
+  };
   const exportLog = async () => {
     try {
       const saved = await saveJsonFile('jPlay-diagnostics.json', JSON.stringify(report(), null, 2));
@@ -38,7 +50,7 @@ export function Diagnostics() {
   const copyAndOpen = async () => {
     const prompt = codexPrompt();
     try {
-      await navigator.clipboard.writeText(prompt);
+      if (!await copyLogText(prompt)) throw new Error('Clipboard unavailable');
       setStatus('Report copied. Paste it into Codex and send.');
       if (shellPlatform() === 'android') window.location.assign(codex);
       else window.open(codex, '_blank', 'noopener,noreferrer');
@@ -50,10 +62,14 @@ export function Diagnostics() {
   return <section className="card diagnostics" aria-labelledby="logs-title">
     <div className="card__head">
       <h2 id="logs-title">Live logs</h2>
+      <button className="iconbtn" type="button" aria-label="Copy logs" title="Copy all logs from the last 24 hours"
+        disabled={!events.length} onClick={copyLogs}><Glyph name="copy" size={16} /></button>
       <button type="button" className="push" onClick={() => { liveLog.clear(); setManual(''); setStatus('Log cleared.'); }}>Clear logs</button>
     </div>
+    <span role="status">{status}</span>
+    {manual && <textarea aria-label="Report to copy" readOnly rows={5} value={manual} onFocus={e => e.target.select()} />}
     <p>Last 24 hours on this device · {events.length} events, newest first (UTC). No song names, links or account details. Discovery shows songs, target, pass and failed sources. Sources-failed counts rate limits, access denials, network errors and other failures.</p>
-    <pre aria-label="Live events" tabIndex={0}>{events.length ? events.slice(-visible).reverse().map(line => line.slice(5,10) + ' ' + line.slice(11, 23) + ' ' + line.slice(25)).join('\n') : 'Waiting for events…'}</pre>
+    <pre aria-label="Live events" tabIndex={0}>{events.length ? logText(events,visible) : 'Waiting for events…'}</pre>
     {events.length > visible && <button className="push" onClick={() => setVisible(n => n + 500)}>Show older events</button>}
     {send && <details open={!!env || undefined}>
       <summary>Direct submission to Codex Cloud</summary>
@@ -74,8 +90,6 @@ export function Diagnostics() {
       </button>
       {direct && <button className="push" type="button" disabled={busy || !events.length} onClick={copyAndOpen}>Copy and open Codex</button>}
     </div>
-    <p role="status">{status}</p>
-    {manual && <textarea aria-label="Report to copy" readOnly rows={5} value={manual} onFocus={e => e.target.select()} />}
-    {status && <a href={codex} target="_blank" rel="noopener noreferrer">Open ChatGPT Codex</a>}
+    {status.includes('Codex') && <a href={codex} target="_blank" rel="noopener noreferrer">Open ChatGPT Codex</a>}
   </section>;
 }

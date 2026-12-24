@@ -24,7 +24,7 @@ interface Library {
   /** Ask the shell about one link now, without starting a download. */
   refresh?(url: string): Promise<void>;
   error(url: string): string | null;
-  ensure(url: string, label: string, retry: boolean, background: boolean): Promise<void>;
+  ensure(url: string, label: string, retry: boolean, background: boolean, offline?: boolean): Promise<void>;
   subscribe(fn: () => void): () => void;
 }
 interface Backend {
@@ -151,7 +151,9 @@ export class QueuePreloader {
   /** Songs given up on after GIVE_UP_AFTER, so the list can quietly stop showing them. */
   private expired: Set<string>;
   /** One-shot requests survive automatic queue updates, but stop overriding count once ready. */
-  private manualKeys = new Set<string>();
+  // Both taps and offline requests have priority. Only the latter need bytes
+  // on the phone when the server confirms a cache hit during a lookup.
+  private manualKeys = new Map<string, 'play' | 'offline'>();
   /** DL-KEEP-RUNNING-001: songs no longer listed whose transfer is still running; kept until it ends. */
   private finishing = new Set<string>();
   private resolvedUrls = new Map<string, string>();
@@ -169,6 +171,7 @@ export class QueuePreloader {
         if (linked === before.get(key) || (!linked && !before.has(key))) continue;
         if (e.url && backend.library.status(e.url) === 'ready') continue;
         if (before.get(key) === this.resolvedUrls.get(key)) this.resolvedUrls.delete(key);
+        if (linked && this.manualKeys.get(key)==='play' && backend.streamable?.(key)) this.manualKeys.delete(key);
         if (e.phase === 'downloading') continue;
         if (!linked && e.url !== before.get(key)) continue;
         // Replace the entry so a stale in-flight lookup cannot undo the new hint.
@@ -190,7 +193,7 @@ export class QueuePreloader {
     void this.configure().catch(() => undefined);
   }
   private served(key:string):boolean {
-    return !this.manualKeys.has(key) && !!this.backend.streamable?.(key);
+    return this.manualKeys.get(key)!=='offline' && !!this.backend.streamable?.(key);
   }
   /**
    * The beat only runs while a wanted song is not yet ready - downloading, waiting, retrying after a
@@ -313,14 +316,15 @@ export class QueuePreloader {
     return result;
   }
   /** Download once into evictable queue storage; never changes preload settings or keeps a copy. */
-  downloadAll(tracks: readonly Track[]): void {
+  downloadAll(tracks: readonly Track[], forPlayback = false): void {
     for (const track of tracks) {
+      if (forPlayback && this.backend.streamable?.(track.key)) continue;
       let e = this.entries.get(track.key);
       if (!e) {
         e = { track, url: this.sourceHint(track) ?? undefined, phase: 'waiting', attempts: 0, after: 0 };
         this.entries.set(track.key, e);
       }
-      this.manualKeys.add(track.key);
+      if (!forPlayback || !this.manualKeys.has(track.key)) this.manualKeys.set(track.key,forPlayback?'play':'offline');
       // An explicit request is a new instruction: a song the list gave up on gets another go.
       if (e.phase === 'expired') { e.phase = 'waiting'; e.attempts = 0; e.after = 0; e.firstTry = undefined; }
       this.setExpired(track.key, false);
@@ -357,7 +361,7 @@ export class QueuePreloader {
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
     for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.sourceHint(track) ?? undefined, phase: this.expired.has(track.key) && !this.backend.linked?.(track) ? 'expired' : 'waiting', attempts: 0, after: 0 });
-    for (const key of this.manualKeys) {
+    for (const key of this.manualKeys.keys()) {
       const e = this.entries.get(key);
       if (e && !next.has(key)) next.set(key, e);
     }
@@ -445,7 +449,7 @@ export class QueuePreloader {
       wanted.push(key);
       if (!this.unavailable(key)) holes--;
     }
-    this.wantedKeys = new Set([...wanted, ...this.manualKeys]);
+    this.wantedKeys = new Set([...wanted, ...this.manualKeys.keys()]);
   }
 
   /** Only discover additional candidates after the existing ones have had a chance.
@@ -660,6 +664,13 @@ export class QueuePreloader {
       const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
       const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
       if (deadUrl && this.backend.avoidYouTube?.(e.track, deadUrl, failureText)) e.avoidYouTube = true;
+      // A remembered failure can predate this loader. Never let that hint
+      // override a new match or retry a terminal rejection on cold start.
+      if (e.url && rejectedLink(failureText)) {
+        (e.dead ??= []).push(e.url);
+        this.resolvedUrls.delete(e.track.key);
+        e.url = undefined;
+      }
       const match = e.avoidYouTube
         ? this.backend.resolve(e.track, e.attempts > 1, e.dead, true)
         : this.backend.resolve(e.track, e.attempts > 1, e.dead);
@@ -669,7 +680,7 @@ export class QueuePreloader {
       })]);
       if (!live()) return;
       if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
-      e.url ??= resolved ?? undefined;
+      e.url = resolved ?? e.url;
       if (!e.url) { this.fail(e, null); return; }
       this.resolvedUrls.set(e.track.key, e.url);
     } catch (error) {
@@ -687,7 +698,7 @@ export class QueuePreloader {
   private nextAdmission(): Entry | undefined {
     for (const e of this.entries.values()) {
       if (e.phase !== 'preparing') continue;
-      if (!this.wantedKeys.has(e.track.key)) {
+      if (!this.wantedKeys.has(e.track.key) || this.served(e.track.key)) {
         if (!e.resolvingUntil) e.phase = 'waiting';
         continue;
       }
@@ -713,7 +724,7 @@ export class QueuePreloader {
       if (!live()) return;
       if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
       if (this.blocked || this.nextAdmission() !== e) return;
-      await this.backend.library.ensure(e.url, `${e.track.title} — ${e.track.artist}`, true, true);
+      await this.backend.library.ensure(e.url, `${e.track.title} — ${e.track.artist}`, true, true, this.manualKeys.get(e.track.key)==='offline');
       if (!live()) return;
       const state = this.backend.library.status(e.url);
       if (state === 'ready') { e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined; this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false); this.backend.remember?.(e.track, e.url); }

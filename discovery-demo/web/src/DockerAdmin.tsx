@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { hubRequest } from './engine/downloads';
+import { copyLogText } from './engine/copy-log-text';
 import { fmtBytes } from './util';
 import { DockerYouTubeAdmin } from './DockerYouTube';
 import { ProfileIcon } from './ProfileIcon';
@@ -97,8 +98,11 @@ function cacheSize(bytes:number) {
   return bytes < 1024 ** 2 ? fmtBytes(bytes) : bytes < 1024 ** 3 / 4 ?
     Math.round(bytes / 1024 ** 2) + ' MB' : Number((bytes / 1024 ** 3).toFixed(2)) + ' GB';
 }
+function activityText(events:PreloadEvent[]) {
+  return events.map(e => [new Date(e.at).toISOString(), e.action, eventDetails(e)].join('  ')).join('\n');
+}
 function exportActivity(events:PreloadEvent[]) {
-  const text = events.map(e => [new Date(e.at).toISOString(), e.action, eventDetails(e)].join('  ')).join('\n');
+  const text = activityText(events);
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
   link.download = 'jplay-preload-log.txt';
@@ -109,6 +113,7 @@ function exportActivity(events:PreloadEvent[]) {
 function PreloadActivity() {
   const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
   const [paused,setPaused] = useState(false);
+  const [copied,setCopied] = useState<boolean>();
   const [activity,setActivity] = useState<Activity>();
   const [history,setHistory] = useState<PreloadEvent[]>();
   const [reading,setReading] = useState(false);
@@ -167,9 +172,17 @@ function PreloadActivity() {
         {history ? <button type="button" disabled={reading} onClick={()=>{setHistory(undefined);setPaused(false)}}>Back to live</button> :
           <button type="button" onClick={() => setPaused(p => !p)}>{paused ? 'Resume log' : 'Pause log'}</button>}
         {(!history || more) && <button type="button" disabled={reading} onClick={()=>void older()}>{history?'Show older events':'Last 24 hours'}</button>}
+        <button type="button" disabled={!events.length} title="Copy preload log" aria-label="Copy preload log"
+          onClick={async () => { setCopied(undefined); setCopied(await copyLogText(activityText(events))) }}>
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
+          </svg>
+        </button>
         <button type="button" disabled={!events.length} onClick={() => exportActivity(events)}>Export log</button>
       </div>
     </header>
+    {copied !== undefined && <span role="status">{copied ? 'Preload log copied' : 'Clipboard unavailable. Select the text below to copy.'}</span>}
+    {copied === false && <textarea aria-label="Preload log text" readOnly value={activityText(events)} onFocus={e => e.target.select()}/>}
     {history && !unavailable ? <p>Showing the last 24 hours. Export includes the events currently shown.</p> : paused ? <p>Only this view is paused. Downloads continue.</p> :
       unavailable && <p>Couldn’t refresh activity. jPlay will retry automatically.</p>}
     {caches.length > 0 && <details>
@@ -184,7 +197,7 @@ function PreloadActivity() {
       <ol tabIndex={0} aria-label="Preload events">
         {events.map(e => <li key={e.id}>
           <time dateTime={new Date(e.at).toISOString()} title={new Date(e.at).toLocaleString()}>{clock.format(e.at)}</time>
-          <strong data-action={e.action}>{e.action}</strong>
+          <strong data-action={e.action}>{e.action === 'android-range' ? 'Android range served' : e.action === 'android-file' ? 'Android file served' : e.action}</strong>
           <span>{eventDetails(e)}</span>
         </li>)}
       </ol>

@@ -7,6 +7,7 @@ const {State,hash}=require('./state.cjs');
 const {queueSources}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
+const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
@@ -52,10 +53,10 @@ function spawnTool(exe,args,options){
     if(pos>=0)args[pos+1]='96M';else args.unshift('--max-filesize','96M');
     args.unshift('--js-runtimes','node','--playlist-end','1','--socket-timeout','15','--retries','2','--concurrent-fragments','8');
   }
-  return require('node:child_process').spawn(exe,args,{...options,detached:true});
+  return require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
 }
-const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,detached:true});
-const stream=()=>streams||=createStreams({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn,fetchImpl:(u,o)=>fetch(u,o)});
+const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
+const stream=()=>streams||=createStreams({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 const hlsAudio=()=>hls||=createHls({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 async function pipeResponse(res,r){
   const headers={};r.headers.forEach((v,k)=>{headers[k]=v});
@@ -140,7 +141,9 @@ function fail(code=400){throw Object.assign(Error('Request refused'),{code})}
 async function body(req,limit){
   const parts=[];let size=0;
   for await(const b of req){size+=b.length;if(size>limit)fail(413);parts.push(b)}
-  return JSON.parse(Buffer.concat(parts).toString());
+  const value=JSON.parse(Buffer.concat(parts).toString());
+  if(!value||typeof value!=='object'||Array.isArray(value))fail();
+  return value;
 }
 function send(req,res,file){
   if(!file||!fs.existsSync(file))return json(res,{error:'Not found'},404);
@@ -156,7 +159,8 @@ function send(req,res,file){
     if(start>end||start>=size){res.setHeader('Content-Range','bytes */'+size);fail(416)}
     res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
   }
-  res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Content-Length':end-start+1,'Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
+  res.setHeader('Content-Length',end-start+1);
+  res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
   if(req.method==='HEAD')return res.end();
   return pipeline(fs.createReadStream(file,{start,end}),res);
 }
@@ -271,17 +275,19 @@ function throttle(id,limit){
 setInterval(()=>buckets.clear(),60000).unref();
 let attempts=0,interval=0;
 const server=http.createServer(async(req,res)=>{
-  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');
-  res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
-  res.setHeader('Content-Security-Policy',"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'");
+  securityHeaders(res);
   try{
+    if(!allowedHost(req.headers.host,process.env.JPLAY_ALLOWED_HOSTS))fail(421);
+    if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>12288)fail(400);
+    if(!['GET','HEAD','POST','PUT'].includes(req.method))fail(405);
+    if(req.headers['sec-fetch-site']==='cross-site' && !['GET','HEAD'].includes(req.method))fail(403);
     const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
     if(route===tunnel.route){
       const receipt=tunnel.accept(req);
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.130',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.131',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -369,7 +375,13 @@ const server=http.createServer(async(req,res)=>{
         const file=personal?libraryWorker().localFile(u):held(u);
         const media=url.searchParams.get('apple')==='1'?await compatible(file):file;
         if(state.device(secret)!==device)fail(401);
-        return await send(req,res,media);
+        await send(req,res,media);
+        if(native && req.method==='GET' && res.writableFinished && [200,206].includes(res.statusCode)){
+          const bytes=Number(res.getHeader('Content-Length'));
+          if(bytes>0)preloadLog.event(res.statusCode===206?'android-range':'android-file',
+            user?accountScope(user.id):'Shared',{url:u,bytes});
+        }
+        return;
       }
       if(route==='/stream-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
@@ -468,7 +480,7 @@ const server=http.createServer(async(req,res)=>{
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
          !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
          !(device==='account'&&route==='/hub/password')&&
-         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
+         !(device==='account'&&['/hub/queue-work','/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
       // A full queue generates many status requests. Keep sync and discovery
@@ -518,7 +530,7 @@ const server=http.createServer(async(req,res)=>{
       return json(res,{personal,enabled:background.permitted(hash(secret))});
     }
     if(route==='/hub/queue-work'){
-      if(!native)fail(403);
+      if(!native&&device!=='account')fail(403);
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail();
       background.control(user,hash(secret),p);
       return json(res,{ok:true});
@@ -609,10 +621,11 @@ const server=http.createServer(async(req,res)=>{
         await send(req,res,file);
       });
     }
-    if(route==='/hub/sync'&&native&&p.queueWork&&
+    const controlsQueue=native || (device==='account' && p.queueWork && ('automatic' in Object(p.queueWork) || 'preload' in Object(p.queueWork)));
+    if(route==='/hub/sync'&&controlsQueue&&p.queueWork&&
        (typeof p.queueWork.automatic!=='boolean'||typeof p.queueWork.preload!=='boolean'))fail();
     function queueActivity(){
-      if(native&&p.queueWork)background.control(user,hash(secret),p.queueWork);
+      if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
       if(p.queueWork?.discovering===true)background.client(user);
       if(p.changes?.queue||p.events?.length)background.schedule();
     }
@@ -658,7 +671,7 @@ const server=http.createServer(async(req,res)=>{
         if(['save-list','open-list','keep'].includes(p.op))fail(403);
         if(p.op==='start')p.cache=true;
       }
-      return json(res,await downloads(p,libraryWorker(),user));
+      return json(res,publicDownloads(await downloads(p,libraryWorker(),user)));
     }
     if(route==='/hub/preload'){
       const count=background.remember(p.urls);
@@ -668,10 +681,16 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/request'&&device!=='android'){
       if(p.probe==='network')return json(res,{status:204,headers:{},body:'',wire:0,metered:false});
       const u=new URL(p.url);
-      if(u.port||u.username||u.password||!['GET','HEAD','POST'].includes(p.method||'GET'))fail();
+      if(u.protocol!=='https:'||u.port||u.username||u.password||!['GET','HEAD','POST'].includes(p.method||'GET'))fail();
+      if(typeof p.url!=='string'||p.url.length>8192||p.body!=null&&typeof p.body!=='string')fail();
       const headers={};
-      for(const [k,v] of Object.entries(p.headers||{}))if(/^(accept(-language)?|content-type|user-agent|origin|referer|authorization|range|x-[\w-]+|client-token|app-platform|cookie)$/i.test(k)&&typeof v==='string'&&!/[\n\r]/.test(v))headers[k]=v;
-      const answer=await bridge.request(JSON.stringify({...p,headers,maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000}));
+      for(const [k,v] of Object.entries(p.headers||{}))if(/^(accept(-language)?|content-type|user-agent|origin|referer|authorization|range|x-[\w-]+|client-token|app-platform|cookie)$/i.test(k)&&typeof v==='string'&&v.length<=8192&&!/[\n\r]/.test(v)&&!/^x-(forwarded|real-ip|original|rewrite|http-method|proxy)/i.test(k))headers[k]=v;
+      const answer=await bridge.request(JSON.stringify({url:u.href,method:p.method,body:p.body,headers,
+        maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000}),undefined,publicLookup);
+      if(answer.error)return json(res,{error:'Catalog request failed.'});
+      // Never expose infrastructure headers or the provider's session cookies.
+      answer.headers=Object.fromEntries(Object.entries(answer.headers||{}).filter(([k])=>
+        /^(content-(type|length|range)|location|retry-after|etag|last-modified|cache-control|date|accept-ranges|x-ratelimit-[\w-]+)$/i.test(k)));
       return json(res,answer);
     }
     fail(404);
@@ -681,6 +700,10 @@ const server=http.createServer(async(req,res)=>{
     json(res,{error:status===507?(e.message==='Queue cache limit reached.'?e.message:'Saved music limit reached. Increase it in Settings to save more songs.'):status===401?'Pair this device again.':'Could not complete the jPlay request.'},status);
   }
 });
+server.headersTimeout=15000;
+server.requestTimeout=120000;
+server.keepAliveTimeout=5000;
+server.maxRequestsPerSocket=1000;
 server.once('listening',tunnel.start);
 server.once('close',tunnel.close);
 server.listen(4546,'0.0.0.0');

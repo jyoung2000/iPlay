@@ -41,9 +41,27 @@ internal class HubSources {
   }
 }
 
+/** Process-local diagnostics. Numeric totals only, no track ids, credentials or URLs. */
+internal class HubTransfers {
+  private var streams = 0
+  private var failures = 0
+  private var copies = 0
+  private var avoided = 0
+
+  @Synchronized fun streamed() { streams++ }
+  @Synchronized fun failed() { failures++ }
+  @Synchronized fun copied() { copies++ }
+  @Synchronized fun avoided() { avoided++ }
+  @Synchronized fun snapshot(): JSONArray? =
+    if (streams == 0 && failures == 0 && copies == 0 && avoided == 0) null
+    else JSONArray().put(streams).put(failures).put(copies).put(avoided)
+}
+
 /** The account credential stays in Android private storage. Only the separate, revocable
  * browser code is ever returned to the settings view. */
 internal object HubLink {
+  @Volatile var transfers = HubTransfers()
+    private set
   private val sources = HubSources()
   fun cachedSource(key: String) = sources.get(key)
   fun held(url: String) = sources.holds(url)
@@ -57,6 +75,7 @@ internal object HubLink {
   @Volatile private var unavailableUntil = 0L
   private fun dropSources() = synchronized(sourceLock) {
     initialized = true
+    transfers = HubTransfers()
     sources.clear()
     discardWarm()
     controls=null
@@ -67,7 +86,7 @@ internal object HubLink {
     if (initialized) return
     val p = prefs(context)
     synchronized(sourceLock) {
-      if (!initialized && p.contains("secret") && p.getBoolean("preload",false)) {
+      if (!initialized && p.contains("secret") && p.getBoolean("preload",false) && p.getBoolean("automatic",true)) {
         sources.restore(p.getString(savedSources,null))
       }
       initialized = true
@@ -207,7 +226,7 @@ internal object HubLink {
         if (!data.optBoolean("bootstrap") || !p.contains("session")) edit.putString("session",session)
         edit.apply()
         val automatic=p.getBoolean("automatic",true)
-        if (!automatic) { controls=null; discardWarm() }
+        if (!automatic) { dropSources(); p.edit().remove(savedSources).apply() }
         else if (data.has("order")) controls=JSONObject()
           .put("order",JSONArray(HubPoint.keys(data.optJSONArray("order"))))
           .put("heard",JSONArray(HubPoint.keys(data.optJSONArray("heard"))))
@@ -219,6 +238,9 @@ internal object HubLink {
         val link=p.all
         require(link["library"]==data.optString("library"))
         if (action=="playhead") require(link["automatic"]!=false)
+        if (action=="queue-work" && data.optBoolean("automatic") && data.optBoolean("preload")) {
+          check(link["automatic"]!=false && link["preload"]==true)
+        }
         val reply=post(connect(link["url"] as String,"/hub/$action",link["secret"] as String),data)
         check(p.getString("secret",null)==link["secret"]) { "Music server link changed" }
         return reply
@@ -248,7 +270,7 @@ internal object HubLink {
         val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data)
         synchronized(sourceLock) {
           check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
-          if (p.getBoolean("preload",false)) {
+          if (p.getBoolean("preload",false) && p.getBoolean("automatic",true)) {
             unavailableUntil = 0L
             if (reply.has("cachedSources")) {
               initialized = true
@@ -344,7 +366,7 @@ internal object HubLink {
     openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
   ): AudioBlocks? {
     val paired = settings()
-    if (paired["preload"] != true || !Downloads.urlAllowed(source)) return null
+    if (paired["preload"] != true || paired["automatic"] == false || !Downloads.urlAllowed(source)) return null
     val base = paired["url"] as? String ?: return null
     val secret = paired["secret"] as? String ?: return null
     val path = "/local-audio" + query(source)
@@ -356,7 +378,7 @@ internal object HubLink {
       }
     }) { start ->
       val current = settings()
-      if (current["preload"] != true || current["secret"] != secret || current["url"] != base) {
+      if (current["preload"] != true || current["automatic"] == false || current["secret"] != secret || current["url"] != base) {
         throw IOException("Music server link changed")
       }
       connect(base, path, secret, openConnection).apply {
@@ -373,7 +395,7 @@ internal object HubLink {
   /** An optional cache miss must always fall through to the existing resolver. */
   fun pull(context: Context, job: Downloads.Job): Boolean {
     val p = prefs(context)
-    if ((!folders(context) && !p.getBoolean("preload",false)) || job.format != "original" || !Downloads.urlAllowed(job.url)) return false
+    if ((!folders(context) && (!p.getBoolean("preload",false) || !p.getBoolean("automatic",true))) || job.format != "original" || !Downloads.urlAllowed(job.url)) return false
     val part = File(job.dir,"server.part")
     return runCatching {
       val c = open(p,"/local-audio"+query(job.url))
@@ -403,7 +425,9 @@ internal object HubLink {
         val start = String(header,Charsets.ISO_8859_1)
         val audio = start.startsWith("ID3") || header[0].toInt() == -1 || start.substring(4,8) == "ftyp" ||
           start.take(4) in listOf("OggS","fLaC","RIFF","\u001a\u0045\u00df\u00a3")
-        audio && !job.cancelled && !work.paused && part.renameTo(File(job.dir,"jPlay-"+job.id+"."+ext))
+        val copied = audio && !job.cancelled && !work.paused && part.renameTo(File(job.dir,"jPlay-"+job.id+"."+ext))
+        if (copied) transfers.copied()
+        copied
       } finally { c.disconnect(); MusicPause.shared.end(work); part.delete() }
     }.getOrDefault(false)
   }

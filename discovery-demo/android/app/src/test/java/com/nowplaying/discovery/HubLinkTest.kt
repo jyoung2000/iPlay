@@ -15,6 +15,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubLinkTest {
+  @Test fun onlyPlaybackMaySkipTheLocalTransferEvenAfterPromotionToForeground() {
+    assertTrue(Downloads.mayStreamInstead(true, "original", false, false))
+    assertFalse(Downloads.mayStreamInstead(false, "original", false, false))
+    assertFalse(Downloads.mayStreamInstead(true, "original", true, false))
+    assertFalse(Downloads.mayStreamInstead(true, "original", false, true))
+    assertFalse(Downloads.mayStreamInstead(true, "mp3", false, false))
+  }
+
+  @Test fun countersSeparateDockerStreamsFromCopiesAndSkippedTransfers() {
+    val stats = HubTransfers()
+    assertNull(stats.snapshot())
+    stats.streamed()
+    stats.streamed()
+    stats.avoided()
+    stats.failed()
+    assertEquals("[2,1,0,1]", stats.snapshot().toString())
+    stats.copied()
+    assertEquals("[2,1,1,1]", stats.snapshot().toString())
+  }
+
+  @Test fun disabledSyncDoesNotOpenAStreamEvenWithAnOldMatch() {
+    assertNull(HubLink.streamBlocks(source, { null }, { paired + ("automatic" to false) }) {
+      error("must not contact Docker")
+    })
+  }
+
   @Test fun keyOnlyCarSelectionUsesOneAuthenticatedRangeAndForgetsTheLinkOnEviction() {
     val hints = HubSources()
     val page = "https://music.youtube.com/watch?v=fixture0001"

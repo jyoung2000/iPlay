@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 FROM tools AS app
 WORKDIR /app
 COPY discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
+COPY docker-container/guard/sitecustomize.py ./guard/sitecustomize.py
 COPY docker-container/*.cjs docker-container/*.js ./
 COPY docker-container/.geo/city.mmdb ./.geo/city.mmdb
 COPY docker-container/.geo/node_modules/mmdb-lib ./.geo/node_modules/mmdb-lib

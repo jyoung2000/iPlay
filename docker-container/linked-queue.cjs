@@ -3,7 +3,7 @@ const {Worker}=require('node:worker_threads');
 const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
-const {queueSources}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
 
 const array=value=>Array.isArray(value)?value:[];
 const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.value;
@@ -11,21 +11,18 @@ const save=(db,id,value)=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').
 const record=(db,id)=>JSON.parse(db.prepare('SELECT body FROM records WHERE id=?').get(id)?.body||'null');
 const clean=t=>typeof t?.key==='string'&&t.key.length>0&&t.key.length<=512&&t.provider!=='imported'&&
   !t.key.startsWith('imported:')&&t.kind!=='radio-programme';
-const yt=id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
-function source(track){
-  return yt(track.links?.ytmusic?.id)||yt(track.provider==='ytmusic'?track.platform_id:null)
-    ||track.links?.soundcloud?.url||(publicSource(track.url)?track.url:null);
-}
+const source=track=>directSources(track)[0]??null;
 function queuePlan(db,now){
   const row=db.prepare("SELECT rev,body FROM records WHERE id='queue'").get();
   const queue=JSON.parse(row?.body||'null')||{};
   const items=array(queue.result?.items).filter(r=>clean(r?.track));
-  const tracks=new Map(items.map(r=>[r.track.key,r.track]));
+  const tracks=queueTracks(queue);
+  for(const [key,track] of tracks)if(!clean(track))tracks.delete(key);
   const head=JSON.parse(read(db,'listening_handoff_v1')||'null');
   const recent=head&&now-head.updatedAt<3600000&&tracks.has(head.key);
   const current=recent?head.key:null;
   const heard=new Set(recent?array(head.heard):[]);
-  const first=recent&&head.playing&&now-head.updatedAt<=25000?current:items[0]?.track.key;
+  const first=recent&&head.playing&&now-head.updatedAt<=25000?current:tracks.keys().next().value;
   // A queue replacement starts a new listening order. Old feedback still
   // informs discovery but must not prevent an intentional replay.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
@@ -36,11 +33,11 @@ function queuePlan(db,now){
   }
   const order=new Set([first,current,...(recent?array(head.order):[]),...tracks.keys()]);
   const ahead=[...order].filter(k=>tracks.has(k)&&(k===first||k===current||!heard.has(k))).map(k=>tracks.get(k));
-  return {queue,items,ahead,current,heard,baseline,rev:row?.rev,settings:record(db,'preferences')||{}};
+  return {queue,items,tracks,ahead,current,heard,baseline,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
-// Only the authenticated phone can opt its own link in. The grant vanishes
-// with that device, including on unlink, account suspension or re-pairing.
+// Each authenticated device grants queue work for its own session. The
+// grant vanishes with the device on unlink, suspension or re-pairing.
 function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,searches,now=Date.now,
   automatic,linked,limits,prioritize,schedule,resolveWorker=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
     workerData:input,resourceLimits:{maxOldGenerationSizeMb:192}
@@ -51,12 +48,17 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   const policy=db.prepare('SELECT automatic,preload FROM queue_work WHERE device=?');
   const set=db.prepare('INSERT OR REPLACE INTO queue_work VALUES(?,?,?)');
   const owner=db.prepare("SELECT id FROM devices WHERE kind='android'");
-  const users=accounts&&db.prepare(`SELECT a.id,c.directory AS cacheId,max(s.seen) AS seen
+  const users=accounts&&db.prepare(`SELECT a.id,c.directory AS cacheId,max(s.seen) AS seen,
+    max(d.kind='phone') AS phoneActive
     FROM queue_work w JOIN devices d ON d.id=w.device JOIN sessions s ON s.id=d.id
     JOIN account_sessions l ON l.device=d.id JOIN accounts a ON a.id=l.account
     LEFT JOIN account_cache c ON c.account=a.id
-    WHERE d.kind='phone' AND a.disabled=0 AND w.automatic=1 AND w.preload=1
-    GROUP BY a.id ORDER BY seen DESC LIMIT 8`);
+    WHERE d.kind IN ('phone','account') AND a.disabled=0 AND w.automatic=1 AND w.preload=1 AND s.seen>?
+      AND (d.kind='phone' OR NOT EXISTS (
+        SELECT 1 FROM account_sessions p JOIN devices pd ON pd.id=p.device JOIN queue_work pw ON pw.device=pd.id
+        WHERE p.account=a.id AND pd.kind='phone' AND (pw.automatic=0 OR pw.preload=0)))
+    GROUP BY a.id ORDER BY phoneActive DESC,seen DESC LIMIT 8`);
+  const activeUsers=()=>users?.all(now()-3600000)??[];
   function permitted(id){
     const row=policy.get(id);
     return automatic()&&(!row||!!(row.automatic&&row.preload));
@@ -73,7 +75,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       const {task}=resolver;resolver=null;void task.terminate();
     }
     for(const [id,r] of scopes)if(!scope||scope===r){
-      for(const job of r.jobs.values())r.worker.handle({op:'cancel',id:job});
+      for(const job of r.jobs.values())r.worker.handle({op:'cancel',id:job.id});
       scopes.delete(id);
     }
   }
@@ -85,7 +87,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     set.run(device,Number(input.automatic),Number(input.preload));
     if(!input.automatic||!input.preload){
       const scope=scopes.get(user?.id||'');
-      if(scope)stop(scope);
+      if(scope&&(!user||!activeUsers().some(u=>u.id===user.id)))stop(scope);
     }
     schedule();
   }
@@ -114,11 +116,12 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     let r=scopes.get(id);
     const worker=user?privateDownloads(user):dl;
     if(!r){
-      r={id,jobs:new Map(),retry:new Map(),resolved:new Map(),failed:new Map(),released:new Set(),
+      r={id,jobs:new Map(),retry:new Map(),lookup:new Map(),resolved:new Map(),failed:new Map(),released:new Set(),
         library:fn=>user?accounts.library(user,fn):fn(state)};
       scopes.set(id,r);
     }
     r.worker=worker;
+    r.discover=!user||!!user.phoneActive;
     r.held=user?url=>worker.hasLocal(url):held;
     return r;
   }
@@ -130,29 +133,40 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   function resolve(r,tracks,settings){
     if(resolver||!tracks.length)return;
     const parallel=limits().parallel;
-    const batch=tracks.slice(0,parallel*3);
+    // Do not let a batch of bad links repeatedly take every resolver slot.
+    const batch=tracks.filter(t=>!r.lookup.has(t.key)).slice(0,parallel*3);
+    if(batch.length<parallel*3)batch.push(...tracks.filter(t=>r.lookup.has(t.key)).slice(0,parallel*3-batch.length));
+    const pending=new Set(batch.map(t=>t.key));
+    function retry(key){
+      const attempt=Math.min(2,(r.lookup.get(key)?.attempt??-1)+1);
+      r.lookup.set(key,{attempt,after:now()+[60000,240000,900000][attempt]});
+    }
     const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,
       resolveTracks:batch.map(track=>({track,exclude:excluded(r,track.key)}))});
     resolver={scope:r,task};
     const finish=()=>{
       if(resolver?.task!==task)return;
       resolver=null;clearTimeout(timer);void task.terminate();
-      for(const t of batch)if(!r.resolved.has(t.key))r.retry.set(t.key,now()+900000);
+      // Successfully matched rows may already have left r.resolved after
+      // reaching disk. Only unanswered requests need another attempt.
+      for(const key of pending)retry(key);
       schedule();
     };
     const timer=setTimeout(finish,180000);timer.unref();
     task.on('message',m=>{
       if(resolver?.task!==task)return;
       if(m.done){finish();return}
-      if(publicSource(m.url)&&allowed(m.url)){r.resolved.set(m.key,m.url);schedule()}
-      else r.retry.set(m.key,now()+900000);
+      if(!pending.delete(m.key))return;
+      if(publicSource(m.url)&&allowed(m.url)&&!excluded(r,m.key).includes(m.url)){
+        r.lookup.delete(m.key);r.resolved.set(m.key,m.url);schedule();
+      }else retry(m.key);
     });
     task.on('exit',()=>{clearTimeout(timer);finish()});
     task.on('error',finish);
   }
   function find(r,s,plan){
     const {queue,items,ahead,current,settings,rev}=plan;
-    const enabled=items.length&&items.length<10000&&!queue.playlist&&settings.discover_while_listening!==false&&
+    const enabled=r.discover&&items.length&&items.length<10000&&!queue.playlist&&settings.discover_while_listening!==false&&
       !occupied(r.id);
     if(search){
       if(search.scope!==r)return;
@@ -161,7 +175,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(!result.done&&!result.missing)return;
       searches.handle(search.owner,{action:'finish',id:search.id});
       search=null;
-      const original=queue.result.items,seen=new Set(original.map(x=>x?.track?.key));
+      const original=queue.result.items,seen=new Set(plan.tracks.keys());
       const fresh=[];
       for(const row of array(result.result?.items)){
         if(!clean(row?.track)||seen.has(row.track.key))continue;
@@ -195,23 +209,46 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   async function run(r){
     const {parallel,songs}=limits();
     const candidates=new Map(),missing=[],played=new Set(),behind=[];
+    // Complete the previous pass before choosing this one. An unavailable
+    // first upload can then hand its slot to a different link immediately.
+    for(const [url,{key}] of r.jobs){
+      const row=await r.worker.handle({op:'local',url});
+      if(row.running)continue;
+      r.jobs.delete(url);
+      if(!r.held(url)){
+        r.retry.set(url,now()+900000);
+        if(key){r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until:now()+900000});r.resolved.delete(key)}
+      }
+    }
+    if(!automatic()||network.gate[0]||scopes.get(r.id)!==r)return;
+    function needLookup(track){
+      if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
+    }
     const settings=r.library(s=>{
       const plan=queuePlan(s.db,now());
       find(r,s,plan);
-      const hints=new Map([...array(r.worker.savedSources?.()),...array(JSON.parse(read(s.db,'cachedSources')||'[]'))]);
+      const saved=new Map(array(r.worker.savedSources?.()));
+      const hints=new Map(array(JSON.parse(read(s.db,'cachedSources')||'[]')));
+      function choose(track){
+        const key=track.key, bad=excluded(r,key);
+        const links=[...new Set([r.resolved.get(key),hints.get(key),saved.get(key),...directSources(track)])]
+          .filter(u=>publicSource(u)&&allowed(u));
+        // A failed catalogue lookup only delays the next lookup. A newly
+        // synced direct link or a file already on disk can be used now.
+        const ready=links.length>1||bad.length?links.find(r.held):null;
+        return ready||links.find(u=>!bad.includes(u)&&!(r.retry.get(u)>now()))||
+          links.find(u=>!bad.includes(u));
+      }
       const ahead=new Set(plan.ahead.map(t=>t.key));
-      for(const row of plan.items.slice(0,10000)){
-        const track=row.track;
+      for(const track of plan.tracks.values()){
         if(!plan.heard.has(track.key))continue;
-        const url=r.resolved.get(track.key)||hints.get(track.key)||source(track);
-        if(publicSource(url)&&allowed(url))played.add(url);
+        const url=choose(track);
+        if(url)played.add(url);
         if(songs===10000&&!ahead.has(track.key))behind.push([track,url]);
       }
       for(const track of plan.ahead.slice(0,songs)){
-        if(r.retry.get(track.key)>now())continue;
-        const url=[r.resolved.get(track.key),hints.get(track.key),source(track)]
-          .find(u=>publicSource(u)&&allowed(u)&&!excluded(r,track.key).includes(u));
-        if(url)candidates.set(url,track.key);else missing.push(track);
+        const url=choose(track);
+        if(url)candidates.set(url,track.key);else needLookup(track);
       }
       if(!r.id){
         const upcoming=JSON.parse(read(s.db,'upcoming')||'[]');
@@ -221,17 +258,6 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       }
       return plan.settings;
     });
-    for(const [url] of r.jobs){
-      const row=await r.worker.handle({op:'local',url});
-      if(row.running)continue;
-      r.jobs.delete(url);
-      if(!r.held(url)){
-        r.retry.set(url,now()+900000);
-        const key=candidates.get(url);
-        if(key){r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until:now()+900000});r.resolved.delete(key)}
-      }
-    }
-    if(!automatic()||network.gate[0]||scopes.get(r.id)!==r)return;
     const wanted=[...candidates.keys()].slice(0,songs);
     if(!r.id)prioritize(wanted);
     for(const url of r.released)if(!played.has(url)||candidates.has(url)){
@@ -256,8 +282,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       const count=wanted.length;
       for(const [track,url] of behind){
         if(wanted.length>=songs||wanted.length-count>=extra)break;
-        if(r.retry.get(track.key)>now())continue;
-        if(!publicSource(url)||!allowed(url)){missing.push(track);continue}
+        if(!url){needLookup(track);continue}
         if(!candidates.has(url)&&!r.released.has(url)&&!r.held(url)){
           candidates.set(url,track.key);wanted.push(url);
         }
@@ -274,23 +299,23 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         if(row.running||row.file)continue;
         attempts++;
         const answer=await r.worker.handle({op:'start',url,cache:true,tool:'yt-dlp',background:true,format:'original'});
-        if(answer.job?.id)r.jobs.set(url,answer.job.id);
+        if(answer.job?.id)r.jobs.set(url,{id:answer.job.id,key:candidates.get(url)});
       }catch(error){
         if([429,507].includes(error.code)||/too many downloads/i.test(error.message))break;
         // A single rejected provider URL must not block every later queue row.
         r.retry.set(url,now()+60000);
       }
     }
-    for(const map of [r.failed,r.resolved,r.retry])while(map.size>10000)map.delete(map.keys().next().value);
+    for(const map of [r.failed,r.resolved,r.retry,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);
   }
   async function tick(){
     if(!automatic()){stop();return}
     const active=new Map();
     if(linked()&&permitted(owner.get()?.id||''))active.set('',null);
-    // A linked phone has no automatic token expiry. Give the most recently
-    // active links bounded worker slots, then sleep after an hour without any
-    // request (sync and playback heartbeats both update sessions.seen).
-    for(const user of users?.all()||[])if(now()-user.seen<3600000)active.set(user.id,user);
+    // Consenting account pages can finish preparing their own queue even
+    // without a phone. Only active phones authorize background discovery.
+    // Phone opt-out still wins, and neither viewers nor guests get a grant.
+    for(const user of activeUsers())active.set(user.id,user);
     for(const [id,r] of scopes)if(!active.has(id))stop(r);
     if(network.gate[0]||!active.size)return;
     const pending=[...active.values()];

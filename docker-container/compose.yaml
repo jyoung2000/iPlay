@@ -1,7 +1,7 @@
 name: jplay
 services:
   jplay:
-    image: jplay:0.20.130
+    image: jplay:0.20.131
     container_name: jplay
     build:
       context: ..
@@ -13,12 +13,13 @@ services:
       JPLAY_ADMIN_PASSWORD: ${JPLAY_ADMIN_PASSWORD:-}
       JPLAY_ADMIN_PASSWORD_FILE: /data/.admin-password
       JPLAY_HOST: ${JPLAY_HOST:-}
+      JPLAY_ALLOWED_HOSTS: "${JPLAY_ALLOWED_HOSTS:-}"
       JPLAY_TRUSTED_PROXIES: "${JPLAY_TRUSTED_PROXIES:-}"
     volumes:
       - jplay-data:/data
     read_only: true
     tmpfs:
-      - /tmp:size=256m
+      - /tmp:rw,nosuid,nodev,noexec,size=256m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 192

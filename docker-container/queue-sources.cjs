@@ -1,16 +1,37 @@
 'use strict';
 // Cache metadata is kept out of the library revision stream. A finished download
 // must never produce a queue edit or conflict with a listener rearranging songs.
-function shareable(url) {
-  return typeof url==='string' && url.length<=500 &&
-    (/^https:\/\/(music\.|www\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url) ||
-     /^https:\/\/(www\.)?soundcloud\.com\/[\w-]+\/[\w-]+$/.test(url));
-}
+const {publicSource:shareable}=require('./saved-audio.cjs');
 const MAX_HINTS=1000;
 const MAX_STORED=10000;
 const validKey=key=>typeof key==='string'&&key.length>0&&key.length<=512;
 function parse(text,fallback){
   try{return JSON.parse(text)}catch{return fallback}
+}
+// Match the visible queue. Picked songs go first. A loaded playlist keeps
+// its own order, otherwise only starting songs absent from results go next.
+function queueTracks(queue){
+  const rows=Array.isArray(queue?.result?.items)?queue.result.items.slice(0,MAX_STORED):[];
+  const seeds=Array.isArray(queue?.seeds)?queue.seeds.slice(0,MAX_STORED):[];
+  const listed=new Set(rows.map(row=>row?.track?.key));
+  const tracks=new Map();
+  function add(t){
+    if(!validKey(t?.key)||tracks.size===MAX_STORED||tracks.has(t.key))return;
+    tracks.set(t.key,t);
+  }
+  let head=0;
+  while(rows[head]&&(rows[head].pickedFirst||
+      (head>0&&rows[head].queuedAfter&&rows[head].queuedAfter===rows[head-1]?.track?.key))){
+    add(rows[head++].track);
+  }
+  for(const seed of seeds)if(queue.playlist||!listed.has(seed?.key))add(seed);
+  for(const row of rows.slice(head))add(row?.track);
+  return tracks;
+}
+function directSources(track){
+  const yt=id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
+  return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
+    track?.links?.soundcloud?.url,track?.url].filter(shareable);
 }
 function queueSources(state,request,reply,held,matched=[]) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
@@ -45,13 +66,9 @@ function queueSources(state,request,reply,held,matched=[]) {
     // Keep the phone's bounded response focused on the active part of even a
     // very long queue. Saved-file and YouTube matches stay ephemeral.
     const queue=parse(db.prepare("SELECT body FROM records WHERE id='queue'").get()?.body||'null',null);
-    const items=queue?.result?.items;
     const head=parse(db.prepare("SELECT value FROM meta WHERE id='listening_handoff_v1'").get()?.value||'null',null);
-    const tracks=new Map(),ready=new Map(),matches=new Map();
+    const tracks=queueTracks(queue),ready=new Map(),matches=new Map();
     for(const [key,url] of matched)if(validKey(key)&&!matches.has(key))matches.set(key,url);
-    if(Array.isArray(items))for(const row of items.slice(0,MAX_STORED)){
-      if(validKey(row?.track?.key))tracks.set(row.track.key,row.track);
-    }
     const heard=new Set(Array.isArray(head?.heard)?head.heard:[]);
     const order=Array.isArray(head?.order)?head.order:[];
     const keys=new Set([head?.key,...order.filter(k=>!heard.has(k)),...[...tracks.keys()].filter(k=>!heard.has(k)),
@@ -59,10 +76,8 @@ function queueSources(state,request,reply,held,matched=[]) {
     for(const key of keys){
       if(ready.size===MAX_HINTS)break;
       const t=tracks.get(key);
-      if(!validKey(key)||t?.provider==='imported'||key.startsWith('imported:'))continue;
-      const id=t?.links?.ytmusic?.id||(t?.provider==='ytmusic'?t.platform_id:null);
-      const direct=typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
-      const candidate=[cache.get(key),direct,t?.links?.soundcloud?.url,t?.url,matches.get(key)].find(available);
+      if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
+      const candidate=[cache.get(key),...directSources(t),matches.get(key)].find(available);
       if(candidate)ready.set(key,candidate);
     }
     const version=hash(JSON.stringify([...ready]));
@@ -73,4 +88,4 @@ function queueSources(state,request,reply,held,matched=[]) {
   }
   return reply;
 }
-module.exports={queueSources};
+module.exports={queueSources,queueTracks,directSources};

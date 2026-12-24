@@ -4503,6 +4503,8 @@ ul.radio-stations > li.radio-station > .skel-develop { display: grid; grid-templ
   border: 0;
 }
 
+.diagnostics .card__head { flex-flow: row wrap; align-items: center; }
+.diagnostics .card__head h2 { margin: 0 auto 0 0; }
 .diagnostics pre {
   max-height: 15rem;
   padding: .75rem;

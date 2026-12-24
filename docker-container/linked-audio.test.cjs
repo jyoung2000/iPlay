@@ -184,7 +184,10 @@ if(require.main===module)for(const registered of [true,false]){
     const {library}=await post(owner,'info');
     const sync=(headers,since=0,changes={},status=200)=>post(headers,'sync',{library,since,changes,events:[]},status);
     const queue={seeds:[],result:{phase:'final',items:[{track:{key:'fixture',title:'Test row',url}}]}};
-    await sync(owner,0,{queue});
+    await post(other,'queue-work',{library,automatic:true,preload:true},403);
+    await post(owner,'queue-work',{library:'wrong',automatic:true,preload:true},400);
+    await post(owner,'sync',{library,since:0,changes:{queue},events:[],queueWork:{automatic:true,preload:true}});
+    await post(owner,'queue-work',{library,automatic:false,preload:false});
     const {code}=await post(owner,'ticket');
     assert.ok(code&&library);
     const syncKey=key();
@@ -237,6 +240,13 @@ if(require.main===module)for(const registered of [true,false]){
     await range(owner,206);
     await range(phone,206);
     await range(other,404);
+    const {DatabaseSync}=require('node:sqlite');
+    const telemetry=new DatabaseSync(path.join(lifecycle.data,'jplay.db'),{readOnly:true});
+    try{
+      const hits=telemetry.prepare("SELECT track,bytes FROM preload_events WHERE action='android-range'").all();
+      assert.equal(hits.length,3,'Only successful native GET ranges appear in the log');
+      assert.ok(hits.every(e=>e.bytes===4&&/^[a-f0-9]{8}$/.test(e.track)));
+    }finally{telemetry.close()}
     // Source matches move independently of queue edits and are omitted on repeat polls.
     const cursor={library,since:(await sync(phone)).rev,changes:{},events:[]};
     const cachedSources=[['fixture',url],['missing','https://music.youtube.com/watch?v=missing0001'],

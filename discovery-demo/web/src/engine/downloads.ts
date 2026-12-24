@@ -176,7 +176,7 @@ export const dl = {
   listeningHistory: (clear: boolean) => call<{ plays: import('./listening-history').HistoryRow[] }>({ op: 'listening-history', clear }),
   /** `tools: true` waits for the tool check (the Downloads screen); otherwise the shell answers at once. */
   health: (opts: { tools?: boolean } = {}) => call<DlHealth>(opts.tools ? { op: 'health', tools: true } : { op: 'health' }),
-  start: (url: string, tool: DlTool, format: DlFormat, label: string, cache = false, background = false) => call<{ job: DlJob }>({ op: 'start', url, tool, format, label, cache, background }),
+  start: (url: string, tool: DlTool, format: DlFormat, label: string, cache = false, background = false, offline = false) => call<{ job: DlJob }>({ op: 'start', url, tool, format, label, cache, background, ...(offline ? {offline} : {}) }),
   keep: (url: string) => call<{ ok?: boolean; job?: DlJob | null; alreadyKept?: boolean; file?: DlFile | null; saved_to?: string | null }>({ op: 'keep', url }),
   /** YT-COOKIES-001: whether a YouTube sign-in is saved (never the cookies), save pasted cookies, or remove them. */
   ytCookies: () => call<YtCookieStatus>({ op: 'yt-cookies' }),

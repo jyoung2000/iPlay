@@ -10,6 +10,17 @@ vi.mock('./engine/save-json', () => ({ saveJsonFile: vi.fn(async () => true) }))
 beforeEach(() => { liveLog.clear(); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('distinguishes Docker playback from full-file transfers without recording a URL or song', () => {
+  const s = {id:'private',playWhenReady:true,playing:true,streaming:true,fromHub:true,hubStats:[1,0,0,2]};
+  logNativePlayback(s as never);
+  logNativePlayback(s as never);
+  logNativePlayback({...s,hubStats:[1,0,1,2]} as never);
+  logNativePlayback({...s,hubStats:[1,0,1,'private']} as never);
+  expect(report().events.map(e => e.slice(25))).toEqual([
+    'downloads docker-transfers 1 0 0 2','playback docker-streaming','downloads docker-transfers 1 0 1 2'
+  ]);
+});
+
 it('requests an automatic refresh on open and reports only new songs from a restored queue', async () => {
   const request = vi.fn(async (path: string, init: RequestInit) => {
     if (path === '/api/recommend') {
@@ -102,4 +113,52 @@ it('copies a request and opens Codex without placing events in the URL', async (
   fireEvent.click(screen.getByText('Copy and open Codex'));
   await waitFor(() => expect(open).toHaveBeenCalledWith('https://chatgpt.com/codex', '_blank', 'noopener,noreferrer'));
   expect(write).toHaveBeenCalledWith(expect.stringContaining('playback paused'));
+});
+
+it('copies only sanitized log text, newest first, including older rows without opening Codex', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  render(<Diagnostics />);
+  const copy = screen.getByRole('button', {name:'Copy logs'}) as HTMLButtonElement;
+  expect(copy.disabled).toBe(true);
+  act(() => {
+    for (let i = 0; i < 501; i++) logEvent('downloads', 'active', i);
+    logFailure('/api/search?q=PRIVATE',new Error('https://PRIVATE'),500);
+  });
+  fireEvent.click(copy);
+  await screen.findByText('Logs copied.');
+  const text = write.mock.calls[0]![0];
+  expect(text.split('\n').length).toBe(502);
+  expect(text.startsWith(screen.getByLabelText('Live events').textContent!)).toBe(true);
+  expect(text.endsWith('downloads active 0')).toBe(true);
+  expect(text).not.toMatch(/PRIVATE|Codex|jyoung2000/);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole('link')).toBeNull();
+});
+
+it('copies selected log text on HTTP LAN and exposes a manual fallback when denied', async () => {
+  vi.stubGlobal('navigator', {});
+  const exec = vi.fn((command: string) => command === 'copy' &&
+    (document.activeElement as HTMLTextAreaElement).value.endsWith('playback docker-streaming'));
+  const previous = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  Object.defineProperty(document, 'execCommand', {value:exec, configurable:true});
+  try {
+    logEvent('playback', 'docker-streaming');
+    render(<Diagnostics />);
+    const copy = screen.getByRole('button', {name:'Copy logs'});
+    copy.focus();
+    fireEvent.click(copy);
+    await screen.findByText('Logs copied.');
+    expect(exec).toHaveBeenCalledWith('copy');
+    expect(document.activeElement).toBe(copy);
+    expect(document.querySelector('textarea')).toBeNull();
+    exec.mockReturnValue(false);
+    fireEvent.click(copy);
+    const manual = await screen.findByLabelText('Report to copy') as HTMLTextAreaElement;
+    expect(manual.value).toBe(screen.getByLabelText('Live events').textContent);
+    expect(manual.readOnly).toBe(true);
+  } finally {
+    if (previous) Object.defineProperty(document,'execCommand',previous);
+    else Reflect.deleteProperty(document,'execCommand');
+  }
 });

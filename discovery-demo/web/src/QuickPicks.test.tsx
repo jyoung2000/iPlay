@@ -83,6 +83,54 @@ it('shares sparse results and fills remaining slots without replacing earlier pi
   frames[0]!.forEach((grid,i)=>expect(final[i]).toEqual(expect.arrayContaining(grid)));
 });
 
+it('publishes a 14-song guest queue as two full grids together using artist page tracks', async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  const pending: Array<()=>void> = [];
+  vi.spyOn(api,'artist').mockImplementation(({name})=>new Promise(resolve=>{
+    pending.push(()=>resolve({artist:{name,songs:[
+      {...song('Song'+name!.split(' ')[1],name),key:'duplicate-'+name},
+      {...song('Catalog '+name,name),release:undefined},
+    ]}} as never));
+  }));
+  const {frames,queue}=watchPicks();
+  await waitFor(()=>expect(favArtistsStore.status()).toBe('ready'));
+  queue(14);
+  await waitFor(()=>expect(pending.length).toBeGreaterThanOrEqual(4));
+  await act(async()=>{pending[0]!();pending[1]!();pending[2]!()});
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,800))});
+  expect(frames).toEqual([]);
+  await act(async()=>pending[3]!());
+  await waitFor(()=>expect(frames[0]?.map(grid=>grid.length)).toEqual([9,9]));
+  expect(new Set(frames[0]!.flat()).size).toBe(18);
+  expect(frames[0]!.flat().filter(s=>s.startsWith('Catalog'))).toHaveLength(4);
+  queue(25,'Later');
+  for (const pair of frames) expect(pair).toEqual(frames[0]);
+});
+
+it('keeps undated and older matches as picks, omitting wrong artists, future and alternate blocked tracks',async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api,'artist').mockImplementation(async ({name})=>({artist:{name,songs:[
+    {...song('Older '+name,name),release:{date:'2001'}},
+    song('Wrong '+name,'Other artist'),
+    {...song('Future '+name,name),release:{date:'2100'}},
+    {...song('Hidden','Artist 0'),key:'alternate-'+name},
+  ]}} as never));
+  const publishLeft=vi.fn(),publishRight=vi.fn();
+  const discoveries=Array.from({length:14},(_,i)=>({track:{...song('Track '+i,'Artist '+i),release:undefined}}));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null}
+    discoveries={[...discoveries,{track:song('Hidden','Artist 0')}] as never}
+    heard={new Set()} blocked={new Set(['Hidden'])} onPick={vi.fn()} playingKey={null}
+    onQuickRows={publishLeft} onArtistRows={publishRight}/>);
+  const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
+  await waitFor(()=>expect(grid.getAllByText('Pick')).toHaveLength(9));
+  expect(screen.getAllByRole('button',{name:/^Play /})).toHaveLength(18);
+  expect(screen.queryByText(/Hidden|Wrong|Future/)).toBeNull();
+  const first=(publish:typeof publishLeft)=>publish.mock.calls.find(([tracks])=>tracks.length)?.[0] as Track[];
+  expect(first(publishLeft)).toHaveLength(9);
+  expect(first(publishRight)).toHaveLength(9);
+  expect(new Set([...first(publishLeft),...first(publishRight)].map(track=>track.key)).size).toBe(18);
+});
+
 it('does not halve a complete catalog just because the starting queue has three songs', async () => {
   vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
   vi.spyOn(api,'artist').mockImplementation(async ({name})=>({artist:{name,

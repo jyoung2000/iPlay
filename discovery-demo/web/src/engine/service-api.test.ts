@@ -153,7 +153,7 @@ describe('ServiceActor', () => {
       expect(request).not.toHaveBeenCalled();
       source.mockReturnValue(undefined);
       t.cars.onState({rev:2,id:'streamable',mediaId:'item',waiting:true,playing:false});
-      expect(request).toHaveBeenCalledWith(tracks);
+      expect(request).toHaveBeenCalledWith(tracks,true);
     } finally { source.mockRestore();t.q.dispose(); }
   });
 
@@ -165,7 +165,7 @@ describe('ServiceActor', () => {
     const request = vi.spyOn(t.q, 'downloadAll');
     t.cars.onState(JSON.stringify({ rev: 1, id: 'x2', mediaId: ids[1], waiting: true, playing: false }));
     expect(update).toHaveBeenLastCalledWith(list);
-    expect(request).toHaveBeenCalledWith([list[1]]);
+    expect(request).toHaveBeenCalledWith([list[1]],true);
     const ui = [track('u1')];
     const r = await t.actor.route('POST', '/_native/queue/update', { tracks: ui });
     expect((r.body as { applied: boolean }).applied).toBe(false);

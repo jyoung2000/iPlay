@@ -42,7 +42,7 @@ import { queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSo
 import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
-import { hubSource } from './engine/hub-sources';
+import { hubStream } from './engine/hub-sources';
 import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
 import { PreviewMixer } from './engine/preview-mixer';
@@ -355,7 +355,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   useEffect(() => {
     try {
       const d = (downloadsModule as { dl?: { ytCookies?: () => Promise<{ saved: boolean }> } }).dl;
-      if (!downloadsAvailable() || typeof d?.ytCookies !== 'function') return;
+      if (window.AirwaveNative?.docker || !downloadsAvailable() || typeof d?.ytCookies !== 'function') return;
       void d.ytCookies().then((s) => setYtSignedIn(s?.saved === true), () => undefined);
     } catch { /* a shell without the sign-in */ }
   }, []);
@@ -404,7 +404,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const readySource = playing && downloadsAvailable() && !importedSource ? readyLocalUrl(playing.track) : null;
   // A previously verified link is worth a direct native disk check on cold start. It is NOT
   // considered ready for shuffle until that check succeeds; don't repeat a catalog search first.
-  const hintedSource = playing && downloadsAvailable() && !importedSource && !readySource ? knownLocalUrl(playing.track) : null;
+  const hintedSource = playing && downloadsAvailable() && !importedSource && !readySource ? hubStream(playing.track.key) ?? knownLocalUrl(playing.track) : null;
   // FAST-PLAY-003: the song's own downloadable link is worth asking the shell about on a cold page —
   // the file is often already there and a catalogue lookup in front of it costs seconds. It stays a
   // GUESS: it never cancels the lookup and only outranks the resolved recording once the shell has
@@ -455,11 +455,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // play the full song and never substitute a 30-second catalogue preview; the queue and player
   // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
   const localSource = deferRestored ? null : replacement?.key === key ? replacement.url : originalSource;
-  const linkedStream = native && !!key && !!localSource && hubSource(key)===localSource;
+  const linkedStream = native && !!key && !!localSource && !readySource && hubStream(key)===localSource;
   const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
   const upcomingSource = canLocal && nextTrackForCache
-    ? readyLocalUrl(nextTrackForCache) ?? knownLocalUrl(nextTrackForCache) ?? sourceUrlFor(ownVideoId(nextTrackForCache))
+    ? readyLocalUrl(nextTrackForCache) ?? hubStream(nextTrackForCache.key) ?? knownLocalUrl(nextTrackForCache) ?? sourceUrlFor(ownVideoId(nextTrackForCache))
     : null;
   const localStatus = localSource ? localLibrary.status(localSource) : 'missing';
   // In the Android app the engine reads the file itself, so the page only needs to know it is held;
@@ -486,7 +486,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   useEffect(() => {
     if (!allowPreload) return;
     warmUpcoming(upNext.map((u) => u.track),
-      (track) => (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) || Boolean(readyLocalUrl(track)),
+      (track) => (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) || Boolean(readyLocalUrl(track) || hubStream(track.key)),
       (track) => warmer().warm(track));
   }, [upNext, allowPreload]);
 
@@ -619,6 +619,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const streamNow = streamOf?.key === key ? streamOf : !native && key && canLocal && localSource && localLibrary.canStream() && hlsFirst(localSource) ? { key, url: hlsInfoUrl(localSource), started: false, failed: false, hls: true } : null;
   const streamSrc = native || !key ? null : streamNow?.hls && !streamNow.failed ? (streamNow.started || !localSrc ? streamNow.url : null) : pickStream({ canStream: canLocal && localLibrary.canStream(), source: localSource, localStatus, localSrc, current: streamNow });
   // In the Android app the engine streams for itself and says so in its state.
+  const [dockerStreamKey, setDockerStreamKey] = useState<string | null>(null);
   const [engineStreams, setEngineStreams] = useState<string | null>(null);
   const streaming = Boolean(streamSrc) || (native && engineStreams !== null && engineStreams === key);
   // A downloadable full song never silently turns into a short catalogue preview.
@@ -1056,7 +1057,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         retryPreviewForFullSong();
         return;
       }
-      if (shownPaused && canLocal && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
+      if (shownPaused && canLocal && !linkedStream && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
         recoverSelected(localError ?? 'Source failed', true);
         return;
       }
@@ -1392,6 +1393,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     <p className="np__note" role="status">
       {`Preview from ${previewFrom === 'apple' ? 'Apple Music' : 'Deezer'}${loading ? ' — loading…' : ': no full version could be played.'}`}
     </p>
+  ) : linkedStream && !localError && (!streaming || dockerStreamKey === key) ? (
+    <p className="np__note vh">{streaming ? 'Streaming from Docker' : 'Ready to stream from Docker'}</p>
   ) : pending ? (
     <p className="np__note vh">
       {askingLocal ? 'Loading the full song…' : fetchingLocal ? 'Downloading the full song to the player…' : 'Finding the full song…'}
@@ -1579,6 +1582,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         }
       }
 
+      setDockerStreamKey(st.fromHub && st.id ? st.id : null);
       setEngineStreams(st.streaming && st.id ? st.id : null);
       const ev = st.event;
       if (ev && markEngineEvent(ev.seq)) {

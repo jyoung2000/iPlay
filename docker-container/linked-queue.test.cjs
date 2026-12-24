@@ -15,7 +15,7 @@ const {playhead}=require('./playhead.cjs');
 const token=()=>randomBytes(32).toString('base64url');
 const media=id=>'https://music.youtube.com/watch?v=fixture000'+id;
 const song=id=>({track:{provider:'ytmusic',platform_id:'fixture000'+id,key:'test-'+id}});
-const from=items=>({result:{items,count:items.length},seeds:[song(1).track]});
+const from=(items,seeds=[])=>({result:{items,count:items.length},seeds});
 const write=(s,changes,events=[])=>s.sync({library:s.library,since:Number(s.db.prepare("SELECT value FROM meta WHERE id='revision'").get()?.value||0),changes,events});
 const readQueue=s=>JSON.parse(s.db.prepare("SELECT body FROM records WHERE id='queue'").get().body);
 const enabled={preload:true,automatic:true};
@@ -63,7 +63,7 @@ function setup(t){
     return {user,id:hash(link.secret),dl:privateDownloads(user),library:fn=>users.library(user,fn)};
   }
   t.after(()=>{state.db.close();fs.rmSync(dir,{recursive:true,force:true})});
-  return {state,dl,opts,gate,phone,open,jobs,resolvers,users};
+  return {state,dl,opts,gate,phone,open,jobs,resolvers,users,owned};
 }
 
 test('phone policy, global switch, network backoff and unlink gate each private library across restarts',async t=>{
@@ -95,11 +95,99 @@ test('phone policy, global switch, network backoff and unlink gate each private 
   assert.equal(state.db.prepare('SELECT 1 FROM queue_work WHERE device=?').get(a.id),undefined);
 });
 
+test('a consenting private browser can prepare its queue while a phone sleeps, never after phone opt-out or session expiry',async t=>{
+  const {state,users,open,opts,owned,jobs}=setup(t);
+  const account=users.privateBrowser('browser'),user=users.profile(account.secret),id=hash(account.secret);
+  const phone=users.pair(users.ticket(user.id),token(),'mobile');
+  const update=i=>users.library(user,s=>write(s,{queue:from([song(i)])}));
+  const first=open();
+  update(1);
+  await first.tick();
+  assert.equal(owned.size,0);
+  first.control(user,id,enabled);
+  first.stop();
+  const service=open();
+  state.db.prepare('UPDATE sessions SET seen=? WHERE id=?').run(opts.now-3700000,hash(phone.secret));
+  await service.tick();
+  const dl=owned.get(user.id);
+  assert.deepEqual(dl.starts,[media(1)]);
+  assert.equal(jobs.length,0,'browser consent only covers preloading');
+  service.control(user,hash(phone.secret),{...enabled,preload:false});
+  update(2);
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1)]);
+  state.revoke(phone.secret);
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1),media(2)]);
+  update(3);
+  service.control(user,id,{...enabled,automatic:false});
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1),media(2)]);
+  service.control(user,id,enabled);
+  opts.now=state.db.prepare('SELECT seen FROM sessions WHERE id=?').get(id).seen+3600001;
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1),media(2)]);
+});
+
+test('visible starting song gets first slot and immediate alternate on failure, even if absent from discovery results',async t=>{
+  const {phone,open,opts,resolvers}=setup(t);
+  const a=phone(),service=open(),alt='https://soundcloud.com/fixture/first';
+  const first={...song(1).track,links:{soundcloud:{url:alt}}};
+  const queue=from([song(2),song(3),song(4)],[first,song(3).track]);
+  const handle=a.dl.handle;
+  a.dl.handle=p=>{
+    const reply=handle(p);
+    if(p.op==='start'&&p.url===media(1))a.dl.local.delete(p.url);
+    return reply;
+  };
+  a.library(s=>write(s,{queue,preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1),media(2),media(3)]);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1),media(2),media(3),alt,media(4)]);
+  const sync=()=>a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources);
+  assert.deepEqual(sync(),[['test-1',alt],['test-2',media(2)],['test-3',media(3)],['test-4',media(4)]]);
+  service.stop();
+  await open().tick();
+  assert.equal(a.dl.starts.length,5,'an alternate on disk survives scheduler restart');
+  assert.equal(resolvers.length,0);
+  const picked=from([{...song(5),pickedFirst:true},{...song(6),queuedAfter:'test-5'},...queue.result.items],queue.seeds);
+  a.library(s=>{
+    write(s,{queue:picked});
+    assert.deepEqual(queuePlan(s.db,opts.now).ahead.map(t=>t.key),[5,6,1,2,3,4].map(i=>'test-'+i));
+    write(s,{queue:{...picked,playlist:'saved'}});
+    assert.deepEqual(queuePlan(s.db,opts.now).ahead.map(t=>t.key),[5,6,1,3,2,4].map(i=>'test-'+i));
+  });
+});
+
+test('a starting song with only metadata resolves and retries even before a discovery result exists',async t=>{
+  const {phone,open,opts,resolvers,jobs}=setup(t);
+  const a=phone(),service=open(),seed={key:'seed',provider:'catalog',title:'Synthetic'};
+  a.library(s=>write(s,{queue:{seeds:[seed],result:null}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(resolvers[0].input.resolveTracks.map(r=>r.track),[seed]);
+  resolvers[0].task.emit('message',{key:'seed',url:null});
+  resolvers[0].task.emit('message',{done:true});
+  await service.tick();
+  assert.equal(resolvers.length,1);
+  opts.now+=60001;
+  await service.tick();
+  resolvers[1].task.emit('message',{key:'seed',url:media(4)});
+  resolvers[1].task.emit('message',{done:true});
+  await service.tick();
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(4)]);
+  assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources),[['seed',media(4)]]);
+  assert.equal(jobs.length,0);
+});
+
 test('playhead order, skips, taste, artists and mood drive append-only discovery without overwriting manual edits',async t=>{
   const {state,dl,open,jobs,opts}=setup(t);
   const link=state.pair(state.code(),'android','test',token());
   const settings={adventurous:0.7,popularity:0.2,queue_size:50};
-  const queue=from([song(1),song(2),song(3),song(4),song(5),{track:{key:'imported:local',provider:'imported'}}]);
+  const queue=from([song(1),song(2),song(3),song(4),song(5),{track:{key:'imported:local',provider:'imported'}}],[song(1).track]);
   const feedback=[{event_id:'skip',key:'test-4',kind:'skip',ts:opts.now/1000,track:song(4).track}];
   write(state,{queue,preferences:settings,favourite_artists:['Example'],mood_manual:['Indie'],mood_log:['Folk']},feedback);
   playhead(state,link.secret,{action:'claim',client:'abcdefgh',library:state.library,point:{
@@ -224,6 +312,50 @@ test('All songs preloads a 221-track queue past 51 upcoming songs and a rejected
   assert.equal(dl.local.size,221);
   assert.equal(dl.starts.length,221);
   assert.deepEqual(readQueue(state),queue);
+});
+
+test('new phone links immediately fill 110 rows after a resolver outage at 51, without restarting cached transfers',async t=>{
+  const {phone,open,opts,resolvers}=setup(t);
+  const a=phone(),service=open();
+  opts.songs=10000;
+  const items=Array.from({length:110},(_,i)=>({track:{key:'row-'+i,provider:'deezer',url:'https://soundcloud.com/fixture/track-'+i}}));
+  const first=items.map(({track},i)=>i<51?{track}:{track:{key:track.key,provider:track.provider}});
+  const update=rows=>a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  update(first);
+  for(const {track} of first.slice(0,51))a.dl.local.add(track.url);
+  service.control(a.user,a.id,enabled);
+  for(let n=0;n<7;n++){
+    await service.tick();
+    const {input,task}=resolvers[n];
+    for(const {track} of input.resolveTracks)task.emit('message',{key:track.key,url:null});
+    task.emit('message',{done:true});
+  }
+  assert.equal(a.dl.local.size,51);
+  assert.equal(a.dl.starts.length,0);
+  update(items);
+  for(let n=0;n<22;n++)await service.tick();
+  assert.equal(a.dl.local.size,110);
+  assert.deepEqual(a.dl.starts,items.slice(51).map(row=>row.track.url));
+  assert.equal(resolvers.length,7,'the new public links require no additional catalogue requests');
+  const reply=a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal));
+  assert.equal(reply.cachedSources.length,110);
+});
+
+test('an existing alternate source satisfies both queue loading and the paired client, including after a stale hint',async t=>{
+  const {phone,open,resolvers}=setup(t);
+  const a=phone(),service=open();
+  const stale=media(3),held='https://soundcloud.com/fixture/ready';
+  const track={...song(2).track,links:{soundcloud:{url:held}}};
+  a.library(s=>{
+    write(s,{queue:from([{track}]),preferences:{discover_while_listening:false}});
+    queueSources(s,{cachedSources:[[track.key,stale]]},{conflicts:[]},()=>true);
+  });
+  a.dl.local.add(held);
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[]);
+  assert.equal(resolvers.length,0);
+  assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal)).cachedSources,[[track.key,held]]);
 });
 
 test('real private sync activates Docker preloading without a browser and native discovery is session scoped',async t=>{

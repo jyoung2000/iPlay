@@ -1,3 +1,14 @@
+# jPlay 0.20.131 for Android, Windows and Docker
+
+- Queue preparation now includes starting songs and follows playback order. A failed link can yield to an alternate while later tracks continue loading. An active signed-in browser can keep its private queue loading when its linked phone is idle, subject to sync and preload settings.
+- A linked Android player and Android Auto can stream confirmed Docker cache hits without automatically saving a second copy on the phone. Manual offline downloads remain available.
+- Quick picks and New from favorite artists share a coordinated first load. Short queues can use additional catalog suggestions to fill both grids without repeating a song.
+- Docker’s YouTube settings now use an account-specific Google sign-in popup with a same-tab fallback. A server admin must configure Google OAuth. Google sign-in provides read-only metadata access.
+- Copy Live logs or the displayed Admin preload activity with one click. Admin logs include successful Android file and range transfers.
+- Docker adds browser security headers, validates outgoing provider addresses, isolates media helper settings and filters download diagnostics.
+
+Use the matching Docker update for the new queue scheduler and transfer reporting. Source availability and configured storage limits still affect how many songs can be prepared.
+
 # jPlay 0.20.130 for Android, Windows and Docker
 
 - Continue a listening session on another linked device. The player restores the track, position, shuffle, repeat and queue order paused. Press Play to take over. A guest or a device with automatic sync off keeps its local resume point for two hours.

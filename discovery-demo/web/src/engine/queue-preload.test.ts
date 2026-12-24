@@ -45,11 +45,42 @@ it('streams verified phone matches without duplicate transfers and honors a manu
   expect(loader.snapshotFor(songs)).toMatchObject({ready:1,active:1});
   expect(loader.cardOf('t0',{kept:false,percent:null})).toMatchObject({state:'ready',text:'Ready to stream from Docker'});
   expect(loader.isReady(songs[0]!)).toBe(false);
+  loader.downloadAll([songs[0]!],true);
+  await tick();
+  expect(r.started).toEqual(['url:t1']);
   loader.downloadAll([songs[0]!]);
   await tick();
   expect(r.started).toContain('url:t0');
+  expect(r.library.ensure).toHaveBeenCalledWith('url:t0',expect.any(String),true,true,true);
   loader.dispose(); r.loader.dispose();
 });
+it('a Docker hit while a tap waits for the download lane supersedes that playback request',async()=>{
+  const r=rig();
+  let match:string|null=null;
+  let notify!:(before:ReadonlyMap<string,string>)=>void;
+  const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,
+    linked:()=>match,streamable:()=>!!match,onLinkedChange:fn=>{notify=fn;return ()=>{};}});
+  const songs=tracks(1);
+  loader.downloadAll(songs,true);
+  match='url:t0';
+  notify(new Map());
+  await tick();
+  expect(r.library.ensure).not.toHaveBeenCalled();
+  expect(loader.snapshotFor(songs)).toMatchObject({ready:1,bulkActive:false});
+  loader.dispose(); r.loader.dispose();
+});
+
+it.each(['Video unavailable','Temporary network failure'])('replaces a failed first-row hint on startup after %s', async error=>{
+  const r=rig();
+  r.fail('url:stale',error);
+  const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,known:()=> 'url:stale'});
+  loader.update(tracks(1));
+  await tick();
+  expect(r.started).toEqual(['url:t0']);
+  if (error==='Video unavailable') expect(r.resolve.mock.calls[0]?.[2]).toContain('url:stale');
+  loader.dispose(); r.loader.dispose();
+});
+
 it('dispatches remembered links in queue order without waiting on fresh source searches', async()=>{
   const r=rig();
   const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,known:t=>'url:'+t.key});

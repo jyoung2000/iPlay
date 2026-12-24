@@ -1407,6 +1407,7 @@ class EnginePlayer(
           return@execute
         }
         if (gen != loadGeneration || waitingFor != song.id) return@execute
+        if (hubSource(song.id) == song.source) HubLink.transfers.failed()
       }
       // SC-STREAM-001: SoundCloud offers only HLS now, which the yt-dlp step below can never name (4-5 s wasted
       // per song, then the full download). Ask SoundCloud directly and decode its pieces as they arrive. A
@@ -1461,11 +1462,12 @@ class EnginePlayer(
         if (source == null) return@post
         waitingFor = null
         main.removeCallbacks(fileWatch)
-        Log.i(TAG, "streaming ${song.id.take(60)} while it downloads, from ${pendingStartMs} ms")
+        Log.i(TAG, if (fromHub) "stream origin=docker" else "stream origin=provider")
         engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
         loadedKey = song.id
         streamingKey = song.id
         streamingFromHub = fromHub
+        if (fromHub) HubLink.transfers.streamed()
         invalidateState()
         prepareNext()
         emitSoon()
@@ -1586,7 +1588,10 @@ class EnginePlayer(
       watchForFile()
       checkWaitingFile()
       // Resume at the same playhead if the paired server goes away. Try its upstream source only once.
-      if (streamingFromHub) playFromSource(song, loadGeneration, tryHub = false)
+      if (streamingFromHub) {
+        HubLink.transfers.failed()
+        playFromSource(song, loadGeneration, tryHub = false)
+      }
       invalidateState()
       emit(null)
       return
@@ -1732,6 +1737,8 @@ class EnginePlayer(
       .put("buffering", state == Player.STATE_BUFFERING)
       .put("waiting", waitingFor != null)
       .put("streaming", streamingKey != null && streamingKey == loadedKey)
+      .put("fromHub", streamingFromHub && streamingKey != null && streamingKey == loadedKey)
+      .put("hubStats", HubLink.transfers.snapshot())
       .put("ended", ended)
       .put("error", error?.message ?: JSONObject.NULL)
       .put("sourceFailure", sourceFailures.forSong(current?.song?.id, current?.song?.source) ?: JSONObject.NULL)

@@ -16,6 +16,10 @@ function shareable(url: unknown): url is string {
 export function cachedSources(store: Store): Pair[] {
   const queue = store.peek<{items?: {track?: Track}[]}>('last_result');
   const tracks = new Map<string, Track>();
+  // A visible starting song may have a resolved local URL without a result row.
+  for (const seed of store.seeds()) {
+    if (typeof seed.key === 'string') tracks.set(seed.key,seed as unknown as Track);
+  }
   for (const {track} of queue?.items ?? []) if (track?.key) tracks.set(track.key,track);
   for (const [key,track] of Object.entries(store.peek<Record<string,Track>>('list_tracks') ?? {})) if (!tracks.has(key)) tracks.set(key,track);
   const pairs: Pair[] = [];

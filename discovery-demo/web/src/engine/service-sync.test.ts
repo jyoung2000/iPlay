@@ -21,7 +21,8 @@ describe('service playback sync',()=>{
     const page='https://music.youtube.com/watch?v=fixture0001';
     request.mockResolvedValueOnce(info).mockResolvedValueOnce({cachedSources:[['k',page],['p','file:///x']]});
     await service.bootstrap();
-    expect(request).toHaveBeenLastCalledWith('session-control',expect.objectContaining({automatic:true,bootstrap:true,library:info.library}));
+    expect(request).toHaveBeenCalledWith('session-control',expect.objectContaining({automatic:true,bootstrap:true,library:info.library}));
+    expect(request).toHaveBeenCalledWith('queue-work',{library:'fixture',automatic:true,preload:true});
     expect(hubSource('k')).toBe(page);
     expect(hubSource('p')).toBeNull();
     expect(sync).not.toHaveBeenCalled();
@@ -31,6 +32,7 @@ describe('service playback sync',()=>{
     request.mockResolvedValueOnce(info).mockResolvedValueOnce({automatic:false,cachedSources:[['k',page]]});
     await service.bootstrap();
     expect(hubSource('k')).toBeNull();
+    expect(request).not.toHaveBeenCalledWith('queue-work',expect.anything());
   });
   it('keeps the car session id and refreshes the native queue without a phone page',async()=>{
     service.observe({pageLive:false,handoff:{session:'cross-device'}});

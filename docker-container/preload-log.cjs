@@ -3,7 +3,7 @@ const {randomBytes,createHmac}=require('node:crypto');
 
 // Never write a provider message, URL, title, login, device token or path.
 // Short installation-specific IDs let admins follow a track across restarts.
-const actions=new Set(['started','cached','compressed','failed','evicted','cancelled','missing','restored','cleared','paused','resumed','limit','expired']);
+const actions=new Set(['android-range','android-file','started','cached','compressed','failed','evicted','cancelled','missing','restored','cleared','paused','resumed','limit','expired']);
 const reasons=new Set(['Queue changed','User request','Cache limit reached','Limit reduced','File missing on disk',
   'Guest inactive','Removed from queue','Cache cleared','Adaptive network','Cache index unavailable','Replaced existing copy']);
 function failure(error){

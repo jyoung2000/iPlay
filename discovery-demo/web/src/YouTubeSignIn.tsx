@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { dl, downloadsAvailable, type YtCookieStatus, type YtCookieTest } from './engine/downloads';
 import { ytSignInChanged } from './engine/yt-sign-in';
 import { setYtSignedIn } from './engine/yt-signed-in';
+import { DockerYouTubeSettings } from './DockerYouTube';
 import './youtube-sign-in.css';
 
 /**
@@ -45,7 +46,37 @@ export interface YouTubeSignInProps {
   onPreferExplicit?: (on: boolean) => void;
 }
 
-export function YouTubeSignIn({ preferExplicit = false, onPreferExplicit }: YouTubeSignInProps = {}) {
+export function YouTubeSignIn(props: YouTubeSignInProps = {}) {
+  // Docker also has a downloads bridge, but it cannot open a native sign-in
+  // window. Browser users authorize their own account through server OAuth.
+  if (window.AirwaveNative?.docker) return (
+    <section className="card ytsign" aria-labelledby="docker-youtube-h">
+      <h2 id="docker-youtube-h">YouTube sign-in</h2>
+      <DockerYouTubeSettings/>
+      <ExplicitPreference {...props}/>
+    </section>
+  );
+  return <NativeYouTubeSignIn {...props}/>;
+}
+
+function ExplicitPreference({ preferExplicit = false, onPreferExplicit }: YouTubeSignInProps) {
+  const id = useId();
+  if (!onPreferExplicit) return null;
+  return <>
+    <label className="chk ytsign__explicit">
+      <input type="checkbox" checked={preferExplicit} aria-describedby={id}
+        onChange={(e) => onPreferExplicit(e.target.checked)}/>
+      <span className="box" aria-hidden="true" />
+      <span>Prefer explicit versions of songs</span>
+    </label>
+    <p className="note" id={id}>
+      When a song has an explicit version, jPlay plays that one. The clean version plays only when no explicit
+      version exists. Applies to songs jPlay looks up from now on; songs already downloaded keep their version.
+    </p>
+  </>;
+}
+
+function NativeYouTubeSignIn(props: YouTubeSignInProps) {
   const id = useId();
   const [status, setStatus] = useState<YtCookieStatus | null>(null);
   const [text, setText] = useState('');
@@ -166,24 +197,7 @@ export function YouTubeSignIn({ preferExplicit = false, onPreferExplicit }: YouT
       )}
 
       {/* EXPLICIT-PREFER-001 (owner, 2026-12-05): the explicit version when one exists, the clean one only when not. */}
-      {onPreferExplicit && (
-        <>
-          <label className="chk ytsign__explicit">
-            <input
-              type="checkbox"
-              checked={preferExplicit}
-              aria-describedby={`${id}-explicit-help`}
-              onChange={(e) => onPreferExplicit(e.target.checked)}
-            />
-            <span className="box" aria-hidden="true" />
-            <span>Prefer explicit versions of songs</span>
-          </label>
-          <p className="note" id={`${id}-explicit-help`}>
-            When a song has an explicit version, jPlay plays that one. The clean version plays only when no explicit
-            version exists. Applies to songs jPlay looks up from now on; songs already downloaded keep their version.
-          </p>
-        </>
-      )}
+      <ExplicitPreference {...props}/>
 
       <details className="ytsign__help">
         <summary>Advanced: paste exported cookies instead</summary>

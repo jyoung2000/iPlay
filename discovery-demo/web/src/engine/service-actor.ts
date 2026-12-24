@@ -232,7 +232,7 @@ export class CarSources {
       this.d.queue.update(ordered);
     }
     const selected = ctx.tracks[index];
-    if (snap.waiting && selected && !this.d.queue.readyUrl(selected) && !hubStream(selected.key)) this.d.queue.downloadAll([selected]);
+    if (snap.waiting && selected && !this.d.queue.readyUrl(selected) && !hubStream(selected.key)) this.d.queue.downloadAll([selected],true);
     const near = [ctx.tracks[index], ctx.tracks[index - 1], ctx.tracks[index + 1]]
       .flatMap(t => (t ? [this.d.queue.sourceHint(t)] : [])).filter((u): u is string => u !== null);
     void this.d.queue.protect(this.gb, near).catch(() => undefined);
@@ -353,7 +353,7 @@ export class ServiceActor {
         return reply({ applied: true }, tracks);
       case 'download-all':
         if (!tracks) return bad();
-        q.downloadAll(tracks);
+        q.downloadAll(tracks,b.forPlayback===true);
         return reply({}, tracks);
       case 'protect': {
         const gb = b.gb, urls = b.urls;

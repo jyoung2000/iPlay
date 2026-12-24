@@ -6,7 +6,6 @@ import { ownVideoId } from './engine/explicit-pref';
 import { sourceUrlFor } from './engine/local-audio';
 import { folderSaves } from './engine/folder-saves';
 import { mobileWeb, directAudio } from './engine/mobile-browser';
-import { DockerYouTubeAccount } from './DockerYouTube';
 import { RefreshGlyph } from './icons';
 import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
 import { ProfileIcon } from './ProfileIcon';
@@ -66,6 +65,8 @@ function setAutomatic(enabled:boolean){
     void hubRequest('session-control',config).catch(()=>{});
     void hubRequest('queue-work',config).catch(()=>{});
     if(!enabled)requestSources('');
+  } else if(window.AirwaveNative?.docker && window.AirwaveNative.account && info.viewer===false){
+    void hubRequest('queue-work',{library:info.library,automatic:enabled,preload:enabled}).catch(()=>{});
   }
   message=enabled?'Syncing…':'Automatic sync is off.';
   notify();
@@ -665,7 +666,6 @@ export function HubSettings() {
           {feedback('sync')}
         </div>
         {owner && issueTicket}
-        {owner && <DockerYouTubeAccount/>}
         {!web && <>
           <section className="acct-block" aria-labelledby="acct-audio-h">
             <h4 id="acct-audio-h">Music on Docker</h4>

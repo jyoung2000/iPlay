@@ -36,6 +36,9 @@ export class ServiceSync {
     }
     requestSources(info.library);
     receiveSources(info.library,current);
+    // Paired APKs predating playback handoff lack a session and server-side queue
+    // policy. Register their opt-in without waiting for the first catalog sync.
+    if(!info.session) void hubRequest('queue-work',{library:info.library,automatic:true,preload:true}).catch(()=>{});
   }
   async tick() {
     if (this.foreground || this.busy) return;

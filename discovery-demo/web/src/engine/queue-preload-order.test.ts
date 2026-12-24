@@ -245,6 +245,44 @@ it('releases later rows after a stalled match and still admits the late song onc
   loader.dispose();
 });
 
+it('accepts 237 linked rows past the first 59 during a stalled lookup without downloading confirmed matches',async()=>{
+  const list = tracks(237);
+  const hints = new Map(list.slice(1,60).map(t=>[t.key,'url:'+t.key]));
+  const started:string[]=[];
+  let first!:(url:string)=>void;
+  let notify!:(before:ReadonlyMap<string,string>)=>void;
+  const loader = new QueuePreloader({
+    linked:t=>hints.get(t.key)??null,
+    streamable:k=>hints.has(k),
+    onLinkedChange:fn=>{notify=fn;return ()=>{};},
+    resolve:t=>t.key==='t0'?new Promise(done=>{first=done;}):Promise.resolve('url:'+t.key),
+    configure:async()=>undefined,
+    library:{
+      subscribe:()=>()=>{}, error:()=>null,
+      status:url=>started.includes(url)?'running':'unknown',
+      ensure:async url=>{started.push(url);},
+    },
+  });
+  await loader.limits({parallel:2,preload:{target:'all',count:100}});
+  loader.update(list);
+  await tick();
+  expect(loader.snapshot().ready).toBe(59);
+  expect(started).toEqual([]);
+  // The next unheld row is admitted in queue order after the head's grace period.
+  await vi.advanceTimersByTimeAsync(4100);
+  expect(started).toEqual(['url:t60']);
+  const before = new Map(hints);
+  for(const t of list) hints.set(t.key,'url:'+t.key);
+  notify(before);
+  first('url:obsolete');
+  await tick();
+  expect(started).toEqual(['url:t60']);
+  expect(loader.snapshot()).toMatchObject({total:237,ready:237,active:0,queued:0});
+  expect(loader.sourceHint(list[0]!)).toBe('url:t0');
+  expect(loader.hasWork()).toBe(false);
+  loader.dispose();
+});
+
 it('checks the visible order again if a queue edit arrives during native configuration', async () => {
   let resume!: () => void;
   const started: string[] = [];

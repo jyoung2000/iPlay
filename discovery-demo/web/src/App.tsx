@@ -1054,9 +1054,9 @@ export function App() {
    * The loader's manual keys already outrank the automatic list and survive it moving on (QUEUE-CTRL-001).
    */
   const prioritisePress = (t: Track) => {
-    if (!downloadsAvailable() || queueAudio.isReady(t)) return;
+    if (!downloadsAvailable() || queueAudio.isReady(t) || hubStream(t.key)) return;
     // A queue that cannot fill a cache (a test double, or a platform with no downloader) just has nothing to order.
-    queueAudio.downloadAll?.([t]);
+    queueAudio.downloadAll?.([t], true);
   };
   const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number; pick?: boolean }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
@@ -1158,7 +1158,7 @@ export function App() {
       ? t.url : queueAudio.readyUrl?.(t);
     markPlay(t.key, Boolean(link) || queueAudio.isReady(t));
     if (!engineAvailable() || playing?.track.key === t.key) return false;
-    const song = engineSong(t, Boolean(link), link ?? queueAudio.sourceHint?.(t) ?? null);
+    const song = engineSong(t, Boolean(link), link ?? hubStream(t.key) ?? queueAudio.sourceHint?.(t) ?? null);
     return Boolean(song.source && engineSend({ op: 'load', song, positionMs: 0, play: true, rev: engineRev() }));
   };
   const previewTrack = (t: Track) => {
@@ -1690,7 +1690,7 @@ export function App() {
     // Resolve aliases to the same queue row playPick will use when tapped.
     const byKey=new Map(items.map(x=>[x.track.key,x.track]));
     const match=(t:Track)=>byKey.get(t.key) ?? items.find(x=>sameRecording(x.track,t))?.track ?? t;
-    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match),!!window.AirwaveNative?.docker);
+    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match));
   },[autoPreload, result?.sample, loaded, items, queueTracks, quickRows, artistRows]);
   const savedPlan=useDockerSaved(saved,lists,admin,loaded&&autoPreload&&!result?.sample);
   const listedTracks = useMemo(() => preparationTracks(null, [],
@@ -3121,7 +3121,7 @@ export function App() {
                 }
                 // YT-COOKIES-001: back to how it shipped includes no saved YouTube sign-in.
                 await listeningHistory(true).catch(() => undefined);
-                if (downloadsAvailable()) await dl.ytCookiesClear().catch(() => undefined);
+                if (!window.AirwaveNative?.docker && downloadsAvailable()) await dl.ytCookiesClear().catch(() => undefined);
                 rememberDials(pendingDials(), true);
                 setSettings(await api.settings());
                 flash(songs > 0

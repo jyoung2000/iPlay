@@ -177,7 +177,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   return {changed,rev:reply.rev,conflicts:[]};
 }
-type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;automatic?:boolean};
+type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;viewer?:boolean;automatic?:boolean};
 
 /** Android's foreground page and playback service have different JS heaps.
  * A cold foreground page needs a snapshot even when the service's hint
@@ -210,7 +210,9 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
       const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile}>('sync',{
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:2,
-        queueWork:phone ? {automatic,preload:!!info.preload,discovering} : {discovering},
+        queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
+          info.web && info.viewer===false && typeof window!=='undefined' && window.AirwaveNative?.account ?
+            {automatic,preload:automatic,discovering} : {discovering},
         ...request,...(publish.length?{cachedSources:publish}:{}),
       });
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DockerYouTubeAccount, DockerYouTubeAdmin } from './DockerYouTube';
+import { YouTubeSignIn } from './YouTubeSignIn';
 
 const { hubRequest } = vi.hoisted(() => ({hubRequest:vi.fn()}));
 vi.mock('./engine/downloads', () => ({hubRequest}));
@@ -80,7 +81,8 @@ it('keeps connection actions hidden if OAuth is unavailable, and makes no reques
   expect(hubRequest).not.toHaveBeenCalled();
 });
 
-it('uses same-tab Google consent only and never echoes the response or authorization URL on failure', async () => {
+it('uses same-tab Google consent when popups are blocked and never echoes the response or authorization URL on failure', async () => {
+  vi.spyOn(window,'open').mockReturnValue(null);
   const assign = vi.spyOn(window.location,'assign').mockImplementation(() => {});
   const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=example';
   hubRequest.mockResolvedValueOnce({enabled:true,connected:false})
@@ -95,6 +97,51 @@ it('uses same-tab Google consent only and never echoes the response or authoriza
   await act(async () => { fireEvent.click(button) });
   expect(assign).toHaveBeenCalledWith(url);
   expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'connect'});
+});
+
+it('routes the actual Docker Settings button to account OAuth, opens before the request and confirms through Docker',async()=>{
+  vi.stubGlobal('AirwaveNative',{docker:true,account:true});
+  const popup={opener:window,closed:false,document:{title:'',body:{textContent:''}},location:{replace:vi.fn()},close:vi.fn()};
+  const open=vi.spyOn(window,'open').mockReturnValue(popup as unknown as Window);
+  const url='https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
+  hubRequest.mockResolvedValueOnce({viewer:false}).mockResolvedValueOnce({enabled:true,connected:false})
+    .mockImplementationOnce(async()=>{
+      expect(open).toHaveBeenCalledOnce();
+      expect(popup.opener).toBeNull();
+      return {url};
+    }).mockResolvedValueOnce({enabled:true,connected:true});
+  const preference=vi.fn();
+  render(<YouTubeSignIn onPreferExplicit={preference}/>);
+  const connect=await screen.findByRole('button',{name:'Connect YouTube'});
+  expect(screen.queryByText(/exported cookies/)).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(preference).toHaveBeenCalledWith(true);
+  fireEvent.click(connect);
+  await screen.findByText(/Finish signing in/);
+  expect(popup.location.replace).toHaveBeenCalledWith(url);
+  expect(document.body.innerHTML).not.toContain('state=fixture');
+  expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'connect'});
+  await act(async()=>{window.dispatchEvent(new Event('focus'))});
+  await screen.findByRole('button',{name:'Disconnect YouTube'});
+  expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'status'});
+  expect(popup.close).toHaveBeenCalledOnce();
+});
+
+it('explains missing Docker access and setup without exposing native sign-in or cookie controls',async()=>{
+  const form=render(<YouTubeSignIn/>);
+  expect(screen.getByText(/Sign in to a jPlay account/)).toBeTruthy();
+  expect(hubRequest).not.toHaveBeenCalled();
+  vi.stubGlobal('AirwaveNative',{docker:true,account:true});
+  hubRequest.mockResolvedValueOnce({viewer:true});
+  form.rerender(<YouTubeSignIn/>);
+  await screen.findByText(/library owner/);
+  expect(hubRequest).toHaveBeenCalledTimes(1);
+  form.unmount();
+  hubRequest.mockResolvedValueOnce({viewer:false}).mockResolvedValueOnce({enabled:false,connected:false});
+  render(<YouTubeSignIn/>);
+  await screen.findByText(/add an OAuth client/);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
 });
 
 it('disconnects the current account and restores its connect action', async () => {

@@ -47,6 +47,15 @@ describe('Docker cache matches', () => {
     expect(cachedSources(store)).toEqual([[track.key,url],['saved',saved]]);
   });
 
+  it('shares a confirmed starting song absent from the discovery result',async()=>{
+    const store=await Store.open(new MemoryBackend());
+    await store.setSeeds([{...track}]);
+    await store.put('last_result',{items:[]});
+    vi.spyOn(readySources,'get').mockReturnValue(url);
+    vi.spyOn(localLibrary,'status').mockReturnValue('ready');
+    expect(cachedSources(store)).toEqual([[track.key,url]]);
+  });
+
   it('opens a known match without a provider lookup and still honors a failed source', async () => {
     const lookup = vi.spyOn(api, 'fullSong').mockResolvedValue({id:'fixture0002'} as never);
     const mark = vi.spyOn(localLibrary,'markReady');

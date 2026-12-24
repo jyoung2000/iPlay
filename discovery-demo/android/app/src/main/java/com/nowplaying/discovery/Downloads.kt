@@ -73,10 +73,14 @@ object Downloads {
     @Volatile var cancelled = false
     /** Explicit Download while a cache fetch is active: keep the same original-format source permanently. */
     @Volatile var keepRequested = false
+    @Volatile var offline = false
     internal var linkedInstead = false
     val created = android.os.SystemClock.elapsedRealtime()
     val files = CopyOnWriteArrayList<Triple<String, Long, Uri?>>() // name, bytes, uri
   }
+
+  internal fun mayStreamInstead(cache: Boolean, format: String, keepRequested: Boolean, offline: Boolean) =
+    cache && format == "original" && !keepRequested && !offline
 
   private const val TAG = "AirwaveDl"
   private val jobs = ConcurrentHashMap<String, Job>()
@@ -525,7 +529,7 @@ object Downloads {
     "yt-cookies-clear" -> { YtCookies.init(context); YtCookies.clear(); Streams.forgetAgeFailures(); cookieView(YtCookies.status()) }
     "listening-history" -> ListeningHistory.list(context, req.optBoolean("clear"))
     "health" -> health(context)
-    "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false))))
+    "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false), req.optBoolean("offline", false))))
     "cache-config" -> configureCache(context, req)
     "cache-clear" -> clearCache(context)
     "evict" -> evict(context, req.optString("url"))
@@ -572,7 +576,7 @@ object Downloads {
     else -> throw IllegalArgumentException("Unknown request: $op")
   }
 
-  private fun start(context: Context, url: String, tool: String, format: String, label: String, cache: Boolean, background: Boolean = false): Job = synchronized(libraryLock) {
+  private fun start(context: Context, url: String, tool: String, format: String, label: String, cache: Boolean, background: Boolean = false, offline: Boolean = false): Job = synchronized(libraryLock) {
     // The page maps a Spotify link to a YouTube Music link first, so only yt-dlp is ever run here.
     require(tool == "yt-dlp") { "Only yt-dlp runs on this device." }
     require(format in FORMATS) { "Unsupported format." }
@@ -581,6 +585,7 @@ object Downloads {
     val chosen = active.firstOrNull { it.format == format && it.cache == cache }
       ?: active.firstOrNull { !cache && format == "original" && it.format == format && it.cache }
     chosen?.let {
+      if (offline) it.offline = true
       if (decideDownload(listOf(DownloadRequest(it.url, it.format, it.cache)), url, format, cache) == DownloadDecision.REUSE_AND_KEEP) it.keepRequested = true
       if (!background) queue.submit(it.id, false) {}
       return it
@@ -588,7 +593,7 @@ object Downloads {
     require(jobs.values.count { it.state == "queued" || it.state == "running" } < 20) { "Too many downloads are waiting. Let some finish first." }
     val id = UUID.randomUUID().toString()
     val dir = File(File(context.cacheDir, "dl-jobs"), id).also { it.mkdirs() }
-    val job = Job(id, url, format, label.take(200), dir, cache)
+    val job = Job(id, url, format, label.take(200), dir, cache).also { it.offline = offline }
     jobs[id] = job
     MusicWork.transfer(context, job.id, true)
     order.add(id)
@@ -612,12 +617,14 @@ object Downloads {
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     val dequeued = android.os.SystemClock.elapsedRealtime()
     val tag = job.id.take(8)
-    // A queued background job can become unnecessary while an earlier job
-    // holds the lane. Never suppress explicit saves or an offline fallback.
-    if (job.cache && job.format=="original" && job.queueTask?.background==true &&
-        !job.keepRequested && HubLink.canStreamInstead(job.url)) {
-      job.linkedInstead=true; job.state="cancelled"; job.stage="done"
-      return
+    // A tap may promote a queued playback request to foreground while Docker
+    // confirms its match. Only explicit offline requests need a second copy.
+    synchronized(libraryLock) {
+      if (mayStreamInstead(job.cache, job.format, job.keepRequested, job.offline) && HubLink.canStreamInstead(job.url)) {
+        job.linkedInstead=true; job.state="cancelled"; job.stage="done"
+        HubLink.transfers.avoided()
+        return
+      }
     }
     if (HubLink.pull(context, job)) return finishFiles(context, job, dequeued, tag)
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }

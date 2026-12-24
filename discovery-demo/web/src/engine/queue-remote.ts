@@ -148,7 +148,7 @@ export class RemoteQueue implements QueueAudioPort {
     return this.counts.get(sig) ?? { total: n, ready: 0, active: 0, failed: 0, blocked: false, queued: n, parallel: this.all?.parallel ?? 0, bulkActive: false, retrying: 0 };
   }
 
-  downloadAll(tracks: readonly Track[]): void { this.watchBusy = true; this.unwatch(); this.remember(tracks, false); void this.send('download-all', { tracks }).catch(() => undefined); }
+  downloadAll(tracks: readonly Track[], forPlayback=false): void { this.watchBusy = true; this.unwatch(); this.remember(tracks, false); void this.send('download-all', { tracks, ...(forPlayback?{forPlayback}: {}) }).catch(() => undefined); }
   update(tracks: readonly Track[]): void { this.remember(tracks, true); void this.send('update', { tracks }).catch(() => undefined); }
   /** QUEUE-CACHE-LIMIT-001: `urls` omitted means "the size only" — the decks the player protects stay protected. */
   protect(gb: number, urls?: readonly string[]): Promise<unknown> { return this.send('protect', { gb, ...(urls ? { urls } : {}) }); }

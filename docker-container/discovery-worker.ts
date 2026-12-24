@@ -5,6 +5,7 @@ import {Store, MemoryBackend} from '../discovery-demo/web/src/engine/store';
 import {LocalApi} from '../discovery-demo/web/src/engine/local-api';
 import {SpotifySearch} from '../discovery-demo/web/src/engine/spotify-anon';
 const bridge = require('./bridge.cjs');
+const {publicLookup} = require('./access.cjs');
 // This is a dedicated worker thread. Sleeping here never blocks playback or the HTTP server.
 function idle(){
   const gate=workerData.gate;
@@ -30,7 +31,7 @@ async function run(){
         const url=new URL(req.url);
         if(url.protocol!=='https:'||url.port||url.username||url.password)throw Error('Invalid source address');
         const response=await health.request(url.hostname,()=>bridge.request(
-          JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:workerData.resolveTracks?20000:12000}),signal));
+          JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:workerData.resolveTracks?20000:12000}),signal,publicLookup));
         if(response.error)throw Error(response.error);
         return {status:response.status,headers:response.headers,body:Buffer.from(response.body,'base64'),wireBytes:response.wire};
       }
@@ -41,9 +42,14 @@ async function run(){
     await Promise.all(Array.from({length:Math.min(targets.length,workerData.parallel||3)},async()=>{
       while(targets.length){
         const {track,exclude}=targets.shift();
-        const r=await api.handle('POST','/api/full-song',{track,exclude,retry:exclude.length>0});
-        const match=r.body as {url?:string;id?:string};
-        const url=match.url || (match.id?'https://music.youtube.com/watch?v='+match.id:null);
+        // Isolate lookup failures. A rejected row must never terminate
+        // concurrent workers or leave the rest of the batch unanswered.
+        let url:string|null=null;
+        try{
+          const r=await api.handle('POST','/api/full-song',{track,exclude,retry:exclude.length>0});
+          const match=r.body as {url?:string;id?:string};
+          url=match.url || (match.id?'https://music.youtube.com/watch?v='+match.id:null);
+        }catch{ /* the scheduler applies retry delays per song */ }
         parentPort!.postMessage({key:track.key,url});
       }
     }));

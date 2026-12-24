@@ -1,4 +1,5 @@
 **
+!docker-container/guard/sitecustomize.py
 !docker-container/*.js
 !docker-container/*.cjs
 !docker-container/.geo/city.mmdb

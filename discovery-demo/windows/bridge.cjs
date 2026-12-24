@@ -61,7 +61,7 @@ function receive(res, cap, isMetered = metered.current) {
   });
 }
 
-function request(json, signal) {
+function request(json, signal, lookup) {
   return new Promise((resolve) => {
     let req;
     try {
@@ -92,7 +92,8 @@ function request(json, signal) {
       }
     };
     const r = https.request(
-      { protocol: 'https:', hostname: url.hostname, port: url.port || 443, path: url.pathname + url.search, method: req.method || 'GET', headers, timeout, signal },
+      { protocol: 'https:', hostname: url.hostname, port: url.port || 443, path: url.pathname + url.search, method: req.method || 'GET', headers, timeout, signal,
+        ...(lookup ? {lookup} : {}) },
       (res) => {
         receive(res, cap).then(done);
       },
