@@ -46,7 +46,7 @@ import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { recordingLinks } from './engine/recording-links';
-import { contiguous, nativePlaylist, openQueue, section } from './engine/apple-queue';
+import { contiguous, nativePlaylist, openQueue, queueTicket, section } from './engine/apple-queue';
 import { lookupRecording } from './engine/recording-lookup';
 import { logEvent } from './engine/diagnostics';
 import { hubStream } from './engine/hub-sources';
@@ -366,34 +366,39 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   resetQueue.current = direct => {
     const q=continuous.current, a=audio.current;
     if(!q || !a || !key)return;
-    retryFile.current={key,paused:!direct && a.paused && !a.error,direct};
+    retryFile.current={key,paused:q.paused || (!direct && a.paused && !a.error),direct};
     if(a.currentTime>0)resumeAtRef.current=seconds(a);
     q.close();
     continuous.current=null;
     reviseDeck(n=>n+1);
   };
   useLayoutEffect(()=>()=>{continuous.current?.close();continuous.current=null;},[]);
-  const tappedFile = useRef<{key:string;src:string;play:Promise<void>} | null>(null);
+  const tappedFile = useRef<{key:string;src:string;play:Promise<void>;ticket?:ReturnType<typeof queueTicket>} | null>(null);
   useLayoutEffect(() => {
     if (!readyTap || !window.AirwaveNative?.docker) return;
     readyTap.current = track => {
       if (!directAudio()) { resumeEngine(); return; }
       const a = audio.current;
-      if (!a || nativePlaylist(a) || track.key === key || String(track.provider) === 'imported') return;
+      if (!a || track.key === key || String(track.provider) === 'imported') return;
       const url = readyLocalUrl(track);
       const source = url && localLibrary.src(url);
       if (!source?.startsWith('/local-audio?')) return;
+      const nativeQueue=repeat==='off' && nativePlaylist(a);
+      // Coming back from the last song, the old projection can be empty.
+      // Let the layout effect decide from the new order in that case.
+      if(nativeQueue && !continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track)))return;
+      const ticket = nativeQueue ? queueTicket() : undefined;
       // iOS can withdraw activation during a queue render. Use the permanent
       // deck now and adopt this play promise at commit without reopening it.
       playbackSession();
       rangePlayer.current?.cancel();
-      a.src = source;
+      a.src = ticket?.src ?? source;
       const play = a.play();
-      void play.catch(() => undefined); // also handled by rangePlayback after commit
-      tappedFile.current = {key:track.key,src:source,play};
+      void play.catch(() => undefined); // handled by the owning player after commit
+      tappedFile.current = {key:track.key,src:source,play,ticket};
     };
     return () => { readyTap.current = null; };
-  }, [readyTap, audio, key]);
+  }, [readyTap, audio, key, repeat, continuousNext]);
   const mixer = useRef<PreviewMixer | null>(null);
   if (!mixer.current)
     mixer.current = new PreviewMixer(
@@ -961,12 +966,13 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       // about fifteen minutes, so one is fetched now. A late answer for a song the user has already
       // moved past must not take over the element, hence the live check.
       let live = true;
+      const tap=tapped?.key===key && tapped.src===src ? tapped : null;
       const rows = !retry?.direct && !holdRestored() ? safariRows(a) : [];
       if(rows.length>1){
         const q=openQueue(rows,()=>{
           if(continuous.current!==q)return;
           if(!reconcile.current())setDur(q.durations[q.index]??0);
-        },()=>{if(continuous.current===q)resetQueue.current(true);});
+        },()=>{if(continuous.current===q)resetQueue.current(true);},tap?.ticket);
         continuous.current=q;
       }
       const recovery = !continuous.current && src === localSrc && src.startsWith('/local-audio?')
@@ -976,7 +982,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
         }) : null;
       rangePlayer.current = recovery;
       const begin = (url: string) => {
-        const started = recovery && tapped?.key === key && tapped.src === url && a.getAttribute('src') === url ? tapped.play : undefined;
+        const started = tap && (tap.ticket?.src ?? tap.src) === url && a.getAttribute('src') === url ? tap.play : undefined;
         // A prepared local deck starts synchronously and already has the right source.
         if (!prepared && !started) {
           if (!live || audio.current !== a) return;
@@ -1012,15 +1018,21 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           recovery.play(started);
           return;
         }
-        a.play().catch((error: unknown) => {
+        const queue=continuous.current;
+        queue?.watch(a);
+        (started ?? a.play()).catch((error: unknown) => {
           if (!live) return;
-          if (continuous.current && (error as Error)?.name !== 'NotAllowedError') {
+          if (queue && (queue!==continuous.current || queue.paused)) return;
+          if (queue && (error as Error)?.name !== 'NotAllowedError') {
             resetQueue.current(true); return;
           }
+          queue?.pause();
           // If a cold file arrived after Safari's activation expired, explain
           // the next action and let either the row or Play resume the deck.
-          if (directAudio() && (error as Error)?.name === 'NotAllowedError')
+          if (directAudio() && (error as Error)?.name === 'NotAllowedError') {
+            logEvent('playback','blocked');
             setErr('Song ready. Tap Play to start listening.');
+          }
           setLoading(false);
           setPaused(true);
         });
@@ -1081,6 +1093,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     if (resumeAsQueue(a)) return;
     if (rangePlayer.current) { rangePlayer.current.play(); return; }
     if (a.error) a.load();
+    continuous.current?.watch(a);
     let live = true;
     void a.play().catch(() => {
       if (!live) return;
@@ -1230,6 +1243,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     if(!window.AirwaveNative?.docker)return;
     const yieldPlayback=()=>{
       told(false);
+      continuous.current?.pause();
       rangePlayer.current?.cancel();
       deckA.current?.pause();
       deckB.current?.pause();
@@ -1310,8 +1324,11 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     if (start) playedRestored.current = key;
     if (start && resumeAsQueue(a)) return;
     if (start && rangePlayer.current) rangePlayer.current.play();
-    else if (start) void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
-    else { rangePlayer.current?.cancel(); a.pause(); }
+    else if (start) {
+      continuous.current?.watch(a);
+      void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
+    }
+    else { continuous.current?.pause(); rangePlayer.current?.cancel(); a.pause(); }
   };
 
   const seek = (s: number) => {
@@ -1905,7 +1922,11 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           preload="none"
           crossOrigin="anonymous"
           data-deck={id}
-          onPlay={() => { if (id === deck) { playbackSession(); setPaused(false); } syncPlayback(); }}
+          onPlay={e => { if (id === deck) {
+            playbackSession();
+            if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
+            setPaused(false);
+          } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
             if (rangePlayer.current) { rangePlayer.current.playing(); setPaused(false); }
@@ -1918,15 +1939,22 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             if (streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key && !streamNow?.started) setStreamOf({ key, url: streamSrc, started: true, failed: false, hls: streamNow?.hls });
           }}
           onPause={e => { if (id === deck) {
-            if (rangePlayer.current && !e.currentTarget.paused) return;
+            if ((rangePlayer.current || continuous.current) && !e.currentTarget.paused) return;
+            if(!e.currentTarget.error)continuous.current?.pause();
             rangePlayer.current?.pause();
             setPaused(true);
             publishProgress(e.currentTarget);
             if(playing && mode==='local' && !holdRestored() && !e.currentTarget.ended)
               writeResume(playing.track,playing.playback,seconds(e.currentTarget),lengthOf(e.currentTarget),Date.now(),true);
           } syncPlayback(); }}
-          onWaiting={() => { if (id === deck) { rangePlayer.current?.waiting(); setLoading(true); } }}
-          onStalled={() => { if (id === deck) rangePlayer.current?.waiting(); }}
+          onWaiting={e => { if (id === deck) {
+            if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
+            rangePlayer.current?.waiting(); setLoading(true);
+          } }}
+          onStalled={e => { if (id === deck) {
+            if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
+            rangePlayer.current?.waiting();
+          } }}
           onLoadedMetadata={(e) => id === deck && setDur(lengthOf(e.currentTarget) || 0)}
           onTimeUpdate={(e) => {
             const a = e.currentTarget;
@@ -1954,6 +1982,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           onEnded={() => {
             if (id !== deck) return;
             reconcile.current();
+            continuous.current?.pause();
             rangePlayer.current?.cancel();
             ended.current = true;
             setPaused(true);

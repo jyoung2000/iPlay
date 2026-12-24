@@ -260,6 +260,67 @@ it('adopts the current section on Safari wake even when a shorter valid timeline
   expect(a.src).toBe(original);
 });
 
+function ipadQueue() {
+  const list=appleGuest();
+  const upNext=list.slice(1).map(({track})=>({key:track.key,track,title:track.title,artist:'test'}));
+  const register=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:3});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
+  return {list,upNext,register};
+}
+
+it('starts the iPad guest playlist inside the blue row tap, before rendering a large queue',async()=>{
+  const {list,upNext,register}=ipadQueue();
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const view=render(createElement(Player,{...props,readyTap,playing:null,upNext}));
+  const a=document.querySelector('audio')!;
+  const play=vi.spyOn(a,'play');
+  readyTap.current!(list[0]!.track);
+  expect(play).toHaveBeenCalledOnce();
+  const src=a.getAttribute('src');
+  expect(src).toMatch(/^\/hub\/apple-queue\/[a-f0-9]{32}\/queue\.m3u8$/);
+  view.rerender(createElement(Player,{...props,readyTap,playing:list[0]!,upNext}));
+  await settle();
+  expect(register).toHaveBeenCalledWith('apple-queue',expect.objectContaining({id:src!.split('/')[3]}));
+  expect(a.getAttribute('src')).toBe(src);
+  expect(play).toHaveBeenCalledOnce();
+});
+
+it.each(['waiting','playing'])('recovers a guest playlist stuck at 0 after %s with the same held song',async event=>{
+  vi.useFakeTimers();
+  const {list,upNext,register}=ipadQueue();
+  if(event==='waiting')register.mockReturnValue(new Promise(()=>{}));
+  render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(a.src).toContain('/hub/apple-queue/');
+  const play=vi.spyOn(a,'play');
+  for(let i=0;i<4;i++)act(()=>{a.dispatchEvent(new Event(event));vi.advanceTimersByTime(2000);});
+  await settle();
+  expect(a.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(readyUrls.get('a1')!)+'&apple=1');
+  expect(play).toHaveBeenCalledOnce();
+  expect(a.paused).toBe(false);
+  expect(lookedUp).toEqual([]);
+  expect(register).toHaveBeenCalledOnce();
+});
+
+it.each(['pause','progress','replace'])('never reopens an obsolete or advancing iPad playlist after %s',async action=>{
+  vi.useFakeTimers();
+  const {list,upNext}=ipadQueue();
+  const view=render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  if(action==='pause')act(()=>document.querySelector<HTMLButtonElement>('.tbtn--main')!.click());
+  if(action==='replace')view.rerender(createElement(Player,{...props,playing:list[2]!,upNext:[]}));
+  const src=a.src,play=vi.spyOn(a,'play');
+  // A backgrounded Safari deck can advance without sending timeupdate.
+  if(action!=='pause')a.currentTime=7;
+  act(()=>vi.advanceTimersByTime(9000));
+  await settle();
+  expect(a.src).toBe(src);
+  expect(play).not.toHaveBeenCalled();
+  expect(a.paused).toBe(action==='pause');
+});
+
 it('falls back to the held range file on refused iOS playlist registration',async()=>{
   const list=appleGuest();
   vi.spyOn(bridge,'hubRequest').mockRejectedValue(Error('busy'));

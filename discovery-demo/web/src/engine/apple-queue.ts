@@ -1,6 +1,7 @@
 import { appleTouch } from './apple-touch';
 import { directAudio } from './mobile-browser';
 import { hubRequest } from './downloads';
+import { logEvent } from './diagnostics';
 
 export function nativePlaylist(a: HTMLAudioElement): boolean {
   return directAudio() && appleTouch() && !!globalThis.crypto?.getRandomValues &&
@@ -28,16 +29,44 @@ export function section(durations:number[], at:number){
   return {index,offset,position:Math.max(0,at-offset)};
 }
 
-// Registration and play() must start synchronously in the same tap. The server
-// accepts the manifest GET before the POST arrives, scoped to this browser.
-export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void) {
+// The server can receive the manifest GET before registration. Reserve only
+// its URL in the tap, then register the actual order computed at commit.
+export function queueTicket() {
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('');
   const root='/hub/apple-queue/'+id+'/';
+  return {id,root,src:root+'queue.m3u8'};
+}
+
+export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void, ticket=queueTicket()) {
+  const {id,root,src}=ticket;
   const abort=new AbortController();
   let busy=false, timer:number|undefined;
+  let deadline:number|undefined, paused=false;
+  function pause(){
+    paused=true;
+    window.clearTimeout(deadline);
+    deadline=undefined;
+  }
+  // On iPad the play promise can remain pending or "playing" can fire at
+  // 0:00. Only an advancing clock confirms playback. Never extend an
+  // existing deadline in response to repeated stalled/playing events.
+  function watch(a:HTMLAudioElement){
+    if(abort.signal.aborted||deadline!==undefined)return;
+    paused=false;
+    const at=a.currentTime;
+    deadline=window.setTimeout(()=>{
+      deadline=undefined;
+      if(abort.signal.aborted||paused||a.ended||a.getAttribute('src')!==src)return;
+      if(a.currentTime!==at&&!a.seeking)return;
+      logEvent('playback','timeout',a.readyState,a.networkState,run.durations.length);
+      failed();
+    },8000);
+  }
   const run={
-    src:root+'queue.m3u8', rows, durations:[] as number[], index:0, offset:0, adopting:'',
+    src, rows, durations:[] as number[], index:0, offset:0, adopting:'',
+    watch,pause,get paused(){return paused;},
     close(){
+      pause();
       abort.abort();
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', wake);
@@ -72,6 +101,7 @@ export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void) {
   }
   document.addEventListener('visibilitychange',wake);
   window.addEventListener('pageshow',wake);
+  logEvent('playback','request',2,rows.length);
   void hubRequest<{count:number}>('apple-queue',{id,urls:rows.map(r=>r.url),allowPrefix:true}).then(({count})=>{
     if(abort.signal.aborted)return;
     if(Number.isInteger(count)&&count>=2&&count<rows.length)rows.length=count;

@@ -2,6 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
+const {EventEmitter}=require('node:events');
 const {randomBytes}=require('node:crypto');
 const fs=require('node:fs'),path=require('node:path');
 const {fixture}=require('./linked-audio.test.cjs');
@@ -39,6 +40,46 @@ test('diagnostics accept only the client vocabulary and fixed non-negative count
   assert.equal(batch.events[0].event,'preload failed Disk full');
   assert.equal(batch.events[0].source,'server');
   assert.doesNotMatch(JSON.stringify(batch),/private|secret|playback playing/);
+});
+
+test('Safari diagnostics record first reads and failures without paths, tokens or polling noise',t=>{
+  const {log,advance}=setup(t);
+  const scope='Guest abcdef',id=randomBytes(16).toString('hex'),root='/hub/apple-queue';
+  const request=(file,status=200,who=scope,grant=id)=>{
+    const res=new EventEmitter();
+    log.observe(who,file?root+'/'+grant+'/'+file:root,res);
+    res.statusCode=status;
+    res.writableFinished=!!status;
+    if(status)res.emit('finish');
+    res.emit('close');
+  };
+  request('',404);request('');
+  request('queue.m3u8',503);request('queue.m3u8');
+  for(let i=0;i<30;i++){
+    request('queue.m3u8');
+    request('timeline.json');
+    request('0-0.ts',i%2?200:206);
+    request('0-1.ts');
+    request('0-2.ts',404);
+    request('timeline.json',503);
+    request('secret.mp3',409);
+  }
+  request('1-0.ts',0);request('1-0.ts');
+  request('0-0.ts',200,'Shared');
+  request('queue.m3u8',200,scope,'f'.repeat(32));
+  const entries=log.latest({scope}).events.reverse();
+  assert.deepEqual(entries.map(e=>e.event),[
+    'apple-queue failed 404','apple-queue response 200',
+    'apple-manifest failed 503','apple-manifest response 200',
+    'apple-segment response 206','apple-segment failed 404','apple-timeline failed 503',
+    'apple-segment interrupted','apple-segment response 200','apple-manifest response 200'
+  ]);
+  assert.ok(entries.every(e=>e.source==='server'));
+  assert.equal(log.latest({scope:'Shared'}).events.length,1);
+  assert.ok(!JSON.stringify(entries).includes(id));
+  advance(60000);
+  request('0-0.ts');request('0-2.ts',404);
+  assert.equal(log.latest({scope}).events.length,entries.length+1);
 });
 
 test('cursor export stays stable during activity and respects user, date, literal search and retention',t=>{
@@ -122,6 +163,11 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   const missing=await fetch(base+'/local-audio?u='+encodeURIComponent('https://music.youtube.com/watch?v=fixture0001'),{headers:visitor});
   assert.equal(missing.status,404);
   await missing.text();
+  const queueId=randomBytes(16).toString('hex');
+  await post(visitor,'apple-queue',{id:queueId,urls:[]},400);
+  const segment=await fetch(base+'/hub/apple-queue/'+queueId+'/0-0.ts',{headers:visitor});
+  assert.equal(segment.status,404);
+  await segment.text();
   await post(account,'account',{action:'register',name:'Listener',email:'hidden@example.test',password:key()});
   await post(account,'admin',query,403);
   await post(account,'diagnostics',{events:[event('discovery gathering 9 10 1 2')]});
@@ -140,6 +186,8 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   const guestScope=read.events.find(e=>e.event==='playback blocked').scope;
   assert.match(guestScope,/^Guest [a-f0-9]{6}$/);
   assert.ok(read.events.some(e=>e.scope===guestScope&&e.source==='server'&&e.event==='audio-cache failed 404'));
+  for(const event of ['apple-queue failed 400','apple-segment failed 404'])
+    assert.ok(read.events.some(e=>e.scope===guestScope&&e.source==='server'&&e.event===event));
   const personal=read.scopes.find(e=>e.name==='Listener').scope;
   assert.match(personal,/^Account [a-f0-9]{6}$/);
   const entries=read.events.filter(e=>e.scope===personal);
@@ -147,9 +195,9 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   assert.ok(entries.some(e=>e.source==='windows'&&e.event==='queue ready 88'));
   assert.ok(entries.some(e=>e.source==='web'&&e.event==='discovery gathering 9 10 1 2'));
   assert.doesNotMatch(JSON.stringify(read.events),/secret|Listener|https|hidden|fixture/);
-  for(const value of [secret,life.admin,syncKey,library])assert.ok(!JSON.stringify(read).includes(value));
+  for(const value of [secret,life.admin,syncKey,library,queueId])assert.ok(!JSON.stringify(read).includes(value));
   base=await life.restart();
-  assert.equal((await post(admin,'admin',{...query,scope:guestScope})).events.length,2);
+  assert.equal((await post(admin,'admin',{...query,scope:guestScope})).events.length,4);
   await post(admin,'admin',{action:'lock'});
   await post(admin,'admin',{...query,before:read.events[0].id},403);
 });

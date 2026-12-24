@@ -1,4 +1,5 @@
 'use strict';
+const {createHash}=require('node:crypto');
 
 // The wire format mirrors web/src/engine/diagnostics.ts. Validate independently
 // here. Never store request bodies, paths, provider text or user-supplied IDs.
@@ -26,6 +27,7 @@ function parse(line,now){
 const requests=new Map([
   ['/local-audio','audio-cache'],['/stream-audio','full-song'],['/hls-info','full-song'],
   ['/hub/sync','sync'],['/hub/audio','saved-copy'],
+  ['/hub/apple-queue','apple-queue'],
   ['/hub/queue-zip','queue'],['/hub/mp3','downloads'],['/hub/saved-cache','library'],
 ]);
 const failures=new Map([['/hub/radio','radio'],['/hub/downloads','downloads'],['/hub/request','api'],['/hub/discovery','discovery'],
@@ -67,7 +69,33 @@ function createUserLog(db,accountScope,clock=Date.now){
     if(batch.some(row=>!row))return false;
     return save(scope,source,batch);
   }
+  // The server skips HEAD probes. Count a native playlist and each song's
+  // first segment once, even if Safari repeats GETs with different ranges.
+  // Keep only bounded, in-memory fingerprints. No path or ID enters SQLite.
+  const appleReads=new Map();
+  function observeApple(scope,route,res){
+    const match=/^\/hub\/apple-queue\/[a-f0-9]{32}\/(queue\.m3u8|timeline\.json|\d{1,2}-(\d{1,4})\.ts)$/.exec(route);
+    if(!match)return;
+    const area=match[1]==='queue.m3u8'?'apple-manifest':match[1]==='timeline.json'?'apple-timeline':'apple-segment';
+    const first=area==='apple-manifest'||match[2]==='0';
+    function record(code){
+      const success=code>0&&code<400;
+      if(success&&!first)return;
+      // Collapse repeated failure polls by scope, stage and status for a minute.
+      const key=success?createHash('sha256').update(scope+route).digest('hex'):scope+area+code;
+      const now=clock();
+      if(appleReads.get(key)>now)return;
+      appleReads.delete(key);
+      if(appleReads.size>=1024)appleReads.delete(appleReads.keys().next().value);
+      appleReads.set(key,now+(success?15:1)*60000);
+      const event=area+(code?(success?' response ':' failed ')+code:' interrupted');
+      save(scope,'server',[{at:now,event}]);
+    }
+    res.once('finish',()=>record(res.statusCode));
+    if(first)res.once('close',()=>{if(!res.writableFinished)record(0)});
+  }
   function observe(scope,route,res){
+    if(route.startsWith('/hub/apple-queue/'))return observeApple(scope,route,res);
     const area=requests.get(route)||failures.get(route);
     if(!area)return;
     res.once('finish',()=>{
