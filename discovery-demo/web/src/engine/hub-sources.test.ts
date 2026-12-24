@@ -1,0 +1,53 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cachedSources, hubSource, receiveSources, requestSources } from './hub-sources';
+import { MemoryBackend, Store } from './store';
+import { readySources } from './ready-source';
+import { localLibrary } from './local-audio';
+import { resolveQueueSourceDetailed } from './queue-audio';
+import { api, type Track } from '../api';
+
+const url = 'https://music.youtube.com/watch?v=fixture0001';
+const track = { provider: 'deezer', key: 'dz:1', title: 'First' } as Track;
+afterEach(() => {
+  requestSources('');
+  vi.restoreAllMocks();
+});
+
+describe('Docker cache matches', () => {
+  it('publishes ready public matches for queue and playlist items only', async () => {
+    const store = await Store.open(new MemoryBackend());
+    await store.put('last_result', { items: [{ track }, { track: {key:'private'} }, { track: {key:'waiting'} }] });
+    await store.put('list_tracks', { saved: {key:'saved'} });
+    const saved = 'https://soundcloud.com/example/example-track';
+    const sources = new Map([[track.key,url], ['saved',saved], ['private',url+'&token=private'],
+      ['waiting',url.slice(0,-1)+'2']]);
+    vi.spyOn(readySources, 'get').mockImplementation(key=>sources.get(key)??null);
+    vi.spyOn(localLibrary, 'status').mockImplementation(link=>link.endsWith('2')?'running':'ready');
+    expect(cachedSources(store)).toEqual([[track.key,url],['saved',saved]]);
+  });
+
+  it('opens a known match without a provider lookup and still honors a failed source', async () => {
+    const lookup = vi.spyOn(api, 'fullSong').mockResolvedValue({id:'fixture0002'} as never);
+    const mark = vi.spyOn(localLibrary,'markReady');
+    expect(requestSources('one')).toEqual({wantSources:true});
+    receiveSources('one',{cachedSources:[[track.key,url]],sourceVersion:'v1'});
+    expect(requestSources('one')).toEqual({wantSources:'v1'});
+    expect(await resolveQueueSourceDetailed(track)).toEqual({url});
+    expect(lookup).not.toHaveBeenCalled();
+    expect(mark).not.toHaveBeenCalled();
+    await resolveQueueSourceDetailed(track,true,[url]);
+    expect(lookup).toHaveBeenCalledOnce();
+  });
+
+  it('drops matches on disable or relink and ignores stale or private addresses', () => {
+    requestSources('one');
+    receiveSources('one',{cachedSources:[[track.key,url],['other',url+'&private=1']]});
+    expect(hubSource('other')).toBeNull();
+    requestSources('two');
+    receiveSources('one',{cachedSources:[[track.key,url]]});
+    expect(hubSource(track.key)).toBeNull();
+    receiveSources('two',{cachedSources:[[track.key,url]]});
+    expect(requestSources('')).toEqual({});
+    expect(hubSource(track.key)).toBeNull();
+  });
+});

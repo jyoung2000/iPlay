@@ -6,7 +6,7 @@ const key=()=>randomBytes(18).toString('hex');
 test('stop, remove and recreate the container with a persistent account volume',{skip:process.env.JPLAY_SMOKE!=='1',timeout:80000},async t=>{
   const name='jplay-persistence-'+key(),volume=name+'-data';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-  const image='jplay:0.20.126';
+  const image='jplay:0.20.127';
   let running=false,base,cookie,mode;
   assert.equal(docker('volume','create',volume),volume);
   t.after(()=>{if(running)docker('stop',name);docker('volume','rm',volume)});

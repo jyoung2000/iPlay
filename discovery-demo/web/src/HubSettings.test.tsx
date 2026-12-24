@@ -8,9 +8,10 @@ const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
-import { HubSettings } from './HubSettings';
+import { HubSettings, useHubSync } from './HubSettings';
+import { api } from './api';
 
-afterEach(() => { cleanup(); hubRequest.mockReset(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
+afterEach(() => { cleanup(); hubRequest.mockReset(); vi.restoreAllMocks(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
 
 it('Android Settings offers Accept sync code and submits the code with the server address', async () => {
   (window as { AirwaveNative?: unknown }).AirwaveNative = { hubAvailable: () => true, downloads: () => undefined };
@@ -39,4 +40,28 @@ it('Android Generate sync code creates a private library and shows the persisten
   await waitFor(() => expect(hubRequest).toHaveBeenCalledWith('show', {}));
   const code = await screen.findByLabelText('Persistent sync code') as HTMLInputElement;
   expect(code.value).toBe('persistent-sync-code-123');
+});
+
+it('syncs the Android queue immediately on pairing and offers cache playback for personal libraries', async () => {
+  (window as { AirwaveNative?: unknown }).AirwaveNative = { hubAvailable: () => true, downloads: () => undefined };
+  let connected = false;
+  hubRequest.mockImplementation(async (action: string) => {
+    if (action === 'connect') connected = true;
+    if (action === 'work') return {personal:true,enabled:true};
+    return { connected, url:'https://jplay.jymedia.cc', preload:true };
+  });
+  const sync = vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:true});
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  function Settings() {
+    useHubSync(refresh, [], () => false);
+    return <HubSettings/>;
+  }
+  render(<Settings/>);
+  fireEvent.change(await screen.findByLabelText('Sync code'),{target:{value:' a-one-time-code '}});
+  fireEvent.click(screen.getByRole('button',{name:'Accept sync code'}));
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  expect(sync).toHaveBeenCalled();
+  expect(hubRequest).toHaveBeenCalledWith('connect',{url:'https://jplay.jymedia.cc',code:'a-one-time-code'});
+  expect((screen.getByRole('checkbox',{name:/Preload upcoming music/}) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByRole('checkbox',{name:/Save playlist and album folders/})).toBeNull();
 });

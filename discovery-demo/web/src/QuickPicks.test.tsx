@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Profiler } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, type ArtistView, type FavArtist, type PlaylistSummary, type Track } from './api';
 import { QuickPicks } from './QuickPicks';
@@ -14,6 +15,73 @@ const list = (tracks: Track[]) => ({ id: 'road', items: tracks.map(track => ({ k
 const star = { name: 'River', pageId: 'dz:42' } as FavArtist;
 
 afterEach(() => { cleanup(); favArtistsStore.reset(); vi.restoreAllMocks(); });
+
+// Record each commit, including the ones that render() and waitFor() normally
+// collapse. A final count of 18 alone cannot detect one grid painting first.
+function watchPicks() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const frames: string[][][] = [];
+  const record = () => {
+    const pair = Array.from(container.querySelectorAll('.pick-grid'), grid =>
+      Array.from(grid.querySelectorAll('button.pick-song'), button => button.getAttribute('title')!));
+    if (pair.some(rows => rows.length)) frames.push(pair);
+  };
+  const view = (count: number, prefix = 'Song') => <Profiler id="grids" onRender={record}>
+    <QuickPicks lists={[]} saved={null} follow={false} mood={null}
+      discoveries={Array.from({length:count}, (_,i) => ({track:song(prefix + i,'Artist ' + i)})) as never}
+      heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} />
+  </Profiler>;
+  const {rerender} = render(view(0), {container});
+  return {frames, queue: (count:number, prefix?:string) => rerender(view(count, prefix))};
+}
+
+it('first paints both full grids in one commit when a queue arrives after empty startup', async () => {
+  vi.spyOn(api, 'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api, 'artist').mockImplementation(() => new Promise(() => {}));
+  const {frames,queue} = watchPicks();
+  await waitFor(() => expect(favArtistsStore.status()).toBe('ready'));
+  expect(frames).toHaveLength(0);
+  queue(24);
+  expect(frames[0]?.map(grid => grid.length)).toEqual([9,9]);
+  expect(new Set(frames[0]?.flat()).size).toBe(18);
+  queue(36, 'Later');
+  await act(async () => { await Promise.resolve(); });
+  for (const pair of frames) expect(pair).toEqual(frames[0]);
+});
+
+it('includes timely favorite releases in the first pair alongside queue picks', async () => {
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[star]});
+  vi.spyOn(api,'artist').mockResolvedValue({artist:{name:'River',songs:[song('Single')],albums:[],singles:[]}} as never);
+  const {frames,queue}=watchPicks();
+  queue(24);
+  await waitFor(()=>expect(frames[0]?.map(grid => grid.length)).toEqual([9,9]));
+  expect(frames[0]![1]).toContain('Single · River');
+  expect(new Set(frames[0]!.flat()).size).toBe(18);
+});
+
+it('keeps both grids available and stable when favorites arrive after the queue', async () => {
+  let finish!: (result:{artists:FavArtist[]})=>void;
+  vi.spyOn(api,'favArtists').mockImplementation(() => new Promise(resolve => {finish=resolve}));
+  vi.spyOn(api,'artist').mockResolvedValue({artist:{name:'River',songs:[song('Late')],albums:[],singles:[]}} as never);
+  const {frames,queue}=watchPicks();
+  queue(18);
+  await waitFor(()=>expect(frames[0]?.map(grid => grid.length)).toEqual([9,9]));
+  expect(screen.getByRole('button', {name:'Refresh New from favorite artists'}).hasAttribute('disabled')).toBe(false);
+  await act(async()=>finish({artists:[star]}));
+  for(const pair of frames)expect(pair).toEqual(frames[0]);
+});
+
+it('shares sparse results and fills remaining slots without replacing earlier picks', async () => {
+  vi.spyOn(api, 'favArtists').mockImplementation(() => new Promise(() => {}));
+  const {frames,queue}=watchPicks();
+  queue(6);
+  await waitFor(()=>expect(frames[0]?.map(grid=>grid.length)).toEqual([3,3]));
+  queue(30);
+  const final=frames.at(-1)!;
+  expect(new Set(final.flat()).size).toBe(18);
+  frames[0]!.forEach((grid,i)=>expect(final[i]).toEqual(expect.arrayContaining(grid)));
+});
 
 it('uses saved artists when the current preset has no explicit favorites and never writes a star',async()=>{
   vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});

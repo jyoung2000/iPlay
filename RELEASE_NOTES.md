@@ -1,3 +1,13 @@
+# jPlay 0.20.127 for Android and Windows
+
+- Quick Picks and New from favorite artists appear together when enough songs are available. The grids use different recordings and refresh independently.
+- Under Settings → Discovery, turn off Auto-clear the queue after 60 minutes to keep your place between listening sessions. Manual clearing still works.
+- With the updated jPlay Docker server, choose Settings → Generate Android code and enter it on your phone under Settings → Accept sync code. The phone remembers the link and syncs your queue, playlists and listening preferences.
+- Android can stream a preloaded song from Docker while the full file downloads. Playback checks the phone first and falls back to the usual source if the server is unavailable.
+- Updated account settings group profile, password, linking, sync status and data export controls.
+
+Use the ARM64 APK for most Android phones or the universal APK for ARM64 and x86-64. Windows x64 users can choose the installer or the portable app.
+
 # jPlay 0.20.126 for Android
 
 - **Full songs only**: Docker, Windows and Android never substitute a 30-second catalogue preview; queue and player show the full recording's time.

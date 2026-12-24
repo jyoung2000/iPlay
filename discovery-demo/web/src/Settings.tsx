@@ -336,6 +336,17 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             up to 10 songs on opening. When you skip or finish one from your now playing queue with 5 or fewer
             unplayed songs left, jPlay also looks for more. Press Stop to pause automatic searches until you start another one.
           </p>
+          <label className="chk discovery-settings__toggle">
+            <input type="checkbox" checked={settings?.queue_auto_clear ?? true}
+              aria-describedby="queue-auto-clear-help"
+              onChange={(e) => onSettings({ queue_auto_clear: e.target.checked })} />
+            <span className="box" aria-hidden="true" />
+            <span>Auto-clear the queue after 60 minutes</span>
+          </label>
+          <p className="note" id="queue-auto-clear-help">
+            After an hour without playback or activity on this device, clear the queue and find new songs.
+            Turn this off to keep your place.
+          </p>
           {/* UNOFFICIAL-SONGS-001 (owner): off by default. On adds publicly available YouTube uploads of
               unreleased songs, remixes and mashups related to the songs the listener likes; each is kept as
               its own recording and plays that exact upload when chosen. */}

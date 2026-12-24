@@ -493,6 +493,9 @@ class MainActivity : Activity() {
     @JavascriptInterface fun updateState(): String = AppUpdate.state
     @JavascriptInterface fun musicPaused(): Boolean = MusicPause.shared.updating
     @JavascriptInterface fun sessionDue(): Boolean = ListeningIdle.pending()
+    @JavascriptInterface fun setQueueAutoClear(enabled: Boolean) {
+      mainHandler.post { if (web === view) ListeningIdle.setQueueAutoClear(applicationContext, enabled) }
+    }
     @JavascriptInterface fun downloadUpdate(data: String): Boolean =
       web === view && AppUpdate.start(applicationContext, data)
     @JavascriptInterface fun installUpdate() {

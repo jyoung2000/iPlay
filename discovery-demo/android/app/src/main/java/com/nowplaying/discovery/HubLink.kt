@@ -3,8 +3,11 @@ package com.nowplaying.discovery
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import com.nowplaying.discovery.engine.AudioBlocks
+import com.nowplaying.discovery.engine.ProgressiveAudio
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
@@ -34,8 +37,9 @@ internal object HubLink {
     return raw.trimEnd('/')
   }
 
-  private fun connect(base: String, path: String, token: String?): HttpsURLConnection {
-    val c = URL(origin(base) + path).openConnection() as HttpsURLConnection
+  private fun connect(base: String, path: String, token: String?,
+                      openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection }): HttpsURLConnection {
+    val c = openConnection(URL(origin(base) + path))
     c.instanceFollowRedirects = false
     c.connectTimeout = 8000
     c.readTimeout = 25000
@@ -45,8 +49,11 @@ internal object HubLink {
     return c
   }
 
-  private fun open(p: SharedPreferences, path: String) =
-    connect(checkNotNull(p.getString("url",null)),path,checkNotNull(p.getString("secret",null)))
+  private fun open(p: SharedPreferences, path: String): HttpsURLConnection {
+    // Read the address and its credential together, even if the user re-pairs mid-request.
+    val state = p.all
+    return connect(state["url"] as String, path, state["secret"] as String)
+  }
 
   private fun post(c: HttpsURLConnection, body: JSONObject, unlink: Boolean = false): JSONObject {
     try {
@@ -88,7 +95,8 @@ internal object HubLink {
       val secret = reply.getString("secret")
       require(secret.matches(Regex("[A-Za-z0-9_-]{43}")))
       check(p.edit().clear().putString("url",base).putString("secret",secret)
-        .putString("library",reply.getString("library")).putString("sync",sync).commit())
+        .putString("library",reply.getString("library")).putString("sync",sync)
+        .putBoolean("preload",true).commit())
       return info(p)
     }
     require(p.contains("secret")) { "Connect your music server first." }
@@ -116,6 +124,43 @@ internal object HubLink {
   }
 
   private fun query(url: String) = "?u=" + URLEncoder.encode(url,"UTF-8")
+
+  /** Only the selected song is probed. The native decoder gets bytes, never the token or server URL. */
+  fun stream(context: Context, source: String, local: () -> File?): ProgressiveAudio? {
+    val p = prefs(context)
+    return streamBlocks(source, local, { p.all })?.let { ProgressiveAudio(it) }
+  }
+
+  internal fun streamBlocks(
+    source: String,
+    local: () -> File?,
+    settings: () -> Map<String, *>,
+    openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+  ): AudioBlocks? {
+    val paired = settings()
+    if (paired["preload"] != true || !Downloads.urlAllowed(source)) return null
+    val base = paired["url"] as? String ?: return null
+    val secret = paired["secret"] as? String ?: return null
+    val path = "/local-audio" + query(source)
+    return AudioBlocks(local, validate = { c, size ->
+      if (c.responseCode != 206 || size !in 12..MAX_AUDIO ||
+          c.getHeaderField("X-Jplay-Format") !in formats || !c.contentType.orEmpty().startsWith("audio/")) {
+        throw IOException("Invalid cached audio")
+      }
+    }) { start ->
+      val current = settings()
+      if (current["preload"] != true || current["secret"] != secret || current["url"] != base) {
+        throw IOException("Music server link changed")
+      }
+      connect(base, path, secret, openConnection).apply {
+        // A single GET starts playback or falls back on a cache miss. No separate HEAD probe.
+        connectTimeout = 1000
+        readTimeout = 1500
+        setRequestProperty("Accept-Encoding", "identity")
+        setRequestProperty("Range", "bytes=$start-")
+      }
+    }
+  }
 
   /** An optional cache miss must always fall through to the existing resolver. */
   fun pull(context: Context, job: Downloads.Job): Boolean {

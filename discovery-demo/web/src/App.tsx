@@ -158,9 +158,7 @@ type DetailPage = { kind: 'album'; target: AlbumTarget } | { kind: 'artist'; tar
 /** Pages kept for Back; going deeper than this forgets the oldest. */
 const MAX_PAGES = 12;
 
-// SESSION-RESET-001: the launch check runs once per page load, before any restore.
 const nativeClock = !!window.AirwaveNative?.sessionDue;
-const launchFresh = window.AirwaveNative?.sessionDue?.() ?? beginFreshSession(localStorage, Date.now());
 
 /**
  * PRESS-PROGRESS-001: an estimate in the words a person uses for it. Under a minute it is rounded to five seconds, so it
@@ -174,7 +172,12 @@ function about(seconds: number): string {
 }
 
 export function App() {
-  const [tab, paintTab] = useState<Tab>('discover');
+  const [tab, paintTab] = useState<Tab>(() => {
+    try {
+      if (window.AirwaveNative?.docker && sessionStorage.getItem('jplay.issue-ticket')) return 'settings';
+    } catch { /* session storage may be disabled */ }
+    return 'discover';
+  });
   const admin=useAdmin();
   useEffect(()=>{if(tab==='admin'&&!admin)paintTab('settings')},[tab,admin]);
   const tabRef = useRef<Tab>('discover');
@@ -226,9 +229,15 @@ export function App() {
   const [seeds, setSeeds] = useState<Track[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [queueRestoring, setQueueRestoring] = useState(true);
+  const [checkingLink, setCheckingLink] = useState(() => !!window.AirwaveNative?.hubAvailable?.());
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
+  const autoClear = settings?.queue_auto_clear !== false;
+  const settingsReady = settings !== null;
+  useLayoutEffect(() => {
+    if (settingsReady) window.AirwaveNative?.setQueueAutoClear?.(autoClear);
+  }, [settingsReady, autoClear]);
   const dockerPreload = useDockerPreload();
   const autoPreload = preloadAllowed(settings?.windows_preload);
   useLayoutEffect(() => {
@@ -436,7 +445,8 @@ export function App() {
     setMoodLead({ leading: s.leading ?? [], confidence: s.confidence ?? 0 });
     nudgeMood();
   };
-  const refreshDue = useRef(!nativeClock && launchFresh);
+  const launchDecision = useRef<boolean | null>(null);
+  const refreshDue = useRef(false);
   const refreshingIdle = useRef(false);
   // START-QUEUE-100-001: StrictMode reruns the boot effect; both mounts await the same saved-queue read.
   const lastOnLaunch = useRef<ReturnType<typeof api.last> | null>(null);
@@ -458,6 +468,11 @@ export function App() {
   useEffect(() => {
     Promise.all([api.seeds(), initialSettings.current ??= recoverDials(api.settings, api.putSettings), api.feedbackState()])
       .then(([s, st, fb]) => {
+        // Checking the clock can discard play counts. Wait for the persisted setting first.
+        const launchFresh = launchDecision.current ??= st?.queue_auto_clear !== false &&
+          (window.AirwaveNative?.sessionDue?.() ?? beginFreshSession(localStorage, Date.now()));
+        refreshDue.current = !nativeClock && launchFresh;
+        if (refreshDue.current) setPlays({});
         setSeeds(s.seeds);
         setQueueList(s.playlist ?? null);
         setCanRestore(Boolean(s.can_restore));
@@ -471,7 +486,10 @@ export function App() {
         sessionReady.current = true;
         // A launch counts as a stop as of now until audio starts, so a process killed while idle
         // leaves this marker, not an older one, and a quick relaunch does not reset the session.
-        if (!nativeClock) writeStoppedAt(localStorage, Date.now());
+        if (!nativeClock) {
+          if (st?.queue_auto_clear === false) clearStoppedAt(localStorage);
+          else writeStoppedAt(localStorage, Date.now());
+        }
         // Where the listener was when the app last stopped (RESUME-001). Restored only in the
         // installed shells, where the song is a local file: the place is useless without the audio.
         // Restore a paused song only within the same session. A new one fills silently.
@@ -656,8 +674,8 @@ export function App() {
    */
   const checkingDiscovery = useRef(false);
   const openFill = () => {
-    if (window.AirwaveNative?.sessionDue?.() || refreshDue.current || refreshingIdle.current ||
-        (!nativeClock && isNewSession(readStoppedAt(localStorage), Date.now()))) return;
+    if (autoClear && (window.AirwaveNative?.sessionDue?.() || refreshDue.current || refreshingIdle.current ||
+        (!nativeClock && isNewSession(readStoppedAt(localStorage), Date.now())))) return;
     if (checkingDiscovery.current || finding() || result?.sample || queueList) return;
     checkingDiscovery.current = true;
     const generation = stopGeneration.current;
@@ -718,7 +736,7 @@ export function App() {
   };
 
   useEffect(() => {
-    if (tab !== 'discover' || queueRestoring) return;
+    if (tab !== 'discover' || queueRestoring || checkingLink) return;
     const refresh = () => {
       if (document.visibilityState === 'hidden') return;
       openFill();
@@ -731,7 +749,7 @@ export function App() {
       window.removeEventListener('online', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [tab, queueRestoring, queueList?.id, Boolean(result?.sample)]);
+  }, [tab, queueRestoring, checkingLink, queueList?.id, Boolean(result?.sample)]);
 
   const run = async (force = false) => {
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): with no starting song the engine starts from the listener's stars,
@@ -1709,7 +1727,7 @@ export function App() {
   // Android owns this timer in PlaybackService so the car can run it with the page asleep.
   useEffect(() => {
     if (nativeClock || !sessionReady.current || queueRestoring || !loaded) return;
-    if (songPlaying || radioStation) {
+    if (!autoClear || songPlaying || radioStation) {
       refreshDue.current = false;
       clearStoppedAt(localStorage);
       return;
@@ -1760,7 +1778,7 @@ export function App() {
       window.removeEventListener('online', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [loaded, queueRestoring, songPlaying, radioStation]);
+  }, [loaded, queueRestoring, songPlaying, radioStation, autoClear]);
   // ROW-DL-KEPT-001: asked again each time one of the listener's own downloads finishes.
   const keptKeys = useKeptKeys(cacheTracks, dls.jobs.filter((j) => j.state === 'done').length);
   const queueCache = useCardCache(cacheTracks, keptKeys);
@@ -2190,7 +2208,7 @@ export function App() {
         }
       },
       panelActions: { save: patchSettings, mood: patchMood, resolvePick: resolveCarPick, preparePick: prioritisePress, clear: async (idle) => {
-        if (idle && (queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
+        if (idle && (!autoClear || queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
         if (!await clearList(idle)) throw new Error('Queue busy');
         if (idle) resetListening();
       } },
@@ -2358,8 +2376,17 @@ export function App() {
   // ---------------------------------------------------------------- render
   const running = Boolean(job && !job.done);
   useHubSync(async () => {
-    const [fb, list, savedNow, seed, prefs, mood, next] = await Promise.all([
-      api.feedbackState(), api.playlists(), api.saved(), api.seeds(), api.settings(), api.moodManual(), api.last().catch(() => null),
+    // Start queue preparation immediately. Loading a large saved library and
+    // recalculating taste must not delay the first playable synced song.
+    const [seed, next] = await Promise.all([api.seeds(), api.last().catch(() => null)]);
+    if (!finding()) {
+      setSeeds(seed.seeds);
+      setQueueList(seed.playlist ?? null);
+      setCanRestore(Boolean(seed.can_restore));
+      setResult(next);
+    }
+    const [fb, list, savedNow, prefs, mood] = await Promise.all([
+      api.feedbackState(), api.playlists(), api.saved(), api.settings(), api.moodManual(),
     ]);
     setFlags(fb.state);
     setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
@@ -2369,14 +2396,9 @@ export function App() {
     setSettings(prefs);
     setMoodSet(mood);
     setMoodLead({ leading: mood.leading ?? [], confidence: mood.confidence ?? 0 });
-    if (!finding()) {
-      setSeeds(seed.seeds);
-      setQueueList(seed.playlist ?? null);
-      setResult(next);
-    }
     await favArtistsStore.reload();
     nudgeMood();
-  }, warmTracks, () => finding() || running);
+  }, warmTracks, () => finding() || running, () => setCheckingLink(false));
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
   useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.

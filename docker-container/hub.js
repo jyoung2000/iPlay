@@ -13,17 +13,25 @@
       key:i=>Array.from(memory.keys())[i]??null,clear:()=>memory.clear()
     }});
   }
+  let switching=false;
   async function post(route, body) {
-    const result=await fetch('/hub/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-jPlay':mode},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
-    if((result.status===401&&!['pair','account'].includes(route))||result.status===409)location.reload();
-    const data=await result.json();
-    if(route==='account'&&result.ok)mode=data.mode;
-    return data;
+    // While a guest becomes an account, older discovery requests can return
+    // after the cookie has changed. They must not reload over the queue import.
+    const started=mode;
+    const transition=started==='guest'&&['ticket','account','pair'].includes(route);
+    if(transition)switching=true;
+    try{
+      const result=await fetch('/hub/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-jPlay':started},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+      if(!switching&&started===mode&&((result.status===401&&!['pair','account'].includes(route))||result.status===409))location.reload();
+      const data=await result.json();
+      if((route==='account'||(route==='ticket'&&data.upgraded))&&result.ok)mode=data.mode;
+      return data;
+    }finally{if(transition)switching=false}
   }
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.126',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.127',
     request(id,json){send(id,'__awHttp',post('request',JSON.parse(json)))},
     downloads(id,json){
       const p=JSON.parse(json);

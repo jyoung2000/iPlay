@@ -61,7 +61,7 @@ function useGridPreload(rows: Track[], publish?: (rows:Track[])=>void) {
   useEffect(()=>()=>publish?.([]),[publish]);
 }
 
-function SavedPicks({ other, current, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, taste, manual=[], ...player }: Props & {other:Track[];current:{current:Track[]}}) {
+function SavedPicks({ other, current, reveal, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean}) {
   const pool = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
   const fresh = useMemo(() => discoveryPool(discoveries ?? [], saved, heard, blocked),
     [discoveries, saved, heard, blocked]);
@@ -72,17 +72,13 @@ function SavedPicks({ other, current, onQuickRows, lists, saved, mood, follow, b
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const last = useRef({ round: 0, rows: [] as Track[] });
-  const signature = follow ? JSON.stringify([mood?.mode, mood?.blank, mood?.genres.map(g => g.key), mood?.leading, mood?.confidence]) : '';
   // QUICK-PICKS-MANUAL-REFRESH-001: after the first paint only the Refresh button rebuilds this
   // grid, so background queue growth never keeps requesting and downloading new pick songs.
   const liveInputs = useRef({ pool, fresh, reserve, manual, blocked });
   liveInputs.current = { pool, fresh, reserve, manual, blocked };
-  const loadedRound = useRef<number | null>(null);
-  const ready = pool.length > 0 || fresh.length > 0 || reserve.length > 0 || manual.length > 0;
+  const ready = rows.length > 0 || pool.length > 0 || fresh.length > 0 || reserve.length > 0 || manual.length > 0;
   useEffect(() => {
-    if (loadedRound.current === round) return;
     if (round === 0 && !ready) return;
-    loadedRound.current = round;
     const { pool, fresh, reserve, manual, blocked } = liveInputs.current;
     let live = true;
     setBusy(!!pool.length || !!fresh.length);
@@ -95,27 +91,28 @@ function SavedPicks({ other, current, onQuickRows, lists, saved, mood, follow, b
       if (live) { const full=complete(next);last.current = { round, rows: full }; setRows(full); }
     }, () => { if (live) { setFailed(true); setRows(instant); } })
       .finally(() => { if (live) setBusy(false); });
-    // Coalesce discovery progress and genre enrichment before scoring the library.
-    const timer = window.setTimeout(score, fresh.length && previous.length === 0 ? 180 : 0);
-    return () => { live = false; window.clearTimeout(timer); };
+    // Start scoring alongside the artist lookup. Ignore results from older requests.
+    score();
+    return () => { live = false; };
   }, [ready, round]);
   // Give real artist releases first choice. Fill holes from the remaining
   // library and discoveries before publishing either rows or preloads.
-  const displayed=useRef<Track[]>([]);
+  const displayed=useRef(-1);
   const visible=useMemo(()=>{
+    if(!reveal)return [];
     const available=outsideGrid(other);
-    if(displayed.current===rows && current.current.length===9 &&
+    if(displayed.current===round && current.current.length===9 &&
         current.current.every(t=>available(t)&&!blocked.has(t.key)))return current.current;
     const picks=rows.filter(t=>!blocked.has(t.key)&&available(t));
     if(picks.length===9)return picks;
     return fillPicks(picks,pool.filter(available),reserve.filter(available),
       current.current,round,manual);
-  },[rows,other,blocked,pool,reserve,current,round,manual]);
-  useEffect(()=>{current.current=visible;displayed.current=rows},[current,visible,rows]);
+  },[rows,other,blocked,pool,reserve,current,round,manual,reveal]);
+  useEffect(()=>{current.current=visible;displayed.current=last.current.round},[current,visible,round]);
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
   const source = manual.length?'Your choices & discoveries':visible.some(t => freshKeys.has(t.key)) ? (pool.length ? 'Playlists & discoveries' : 'Discoveries') : 'Your playlists';
-  return <Grid {...player} title="Quick picks" rows={visible} newSongs={freshKeys} busy={busy} refresh={() => refresh(n => n + 1)}
+  return <Grid {...player} title="Quick picks" rows={visible} newSongs={freshKeys} busy={busy || (!reveal && ready)} refresh={() => refresh(n => n + 1)}
     detail={moodLabel ? source + ' · ' + moodLabel : source}
     empty="Save a playlist or listen to music to get quick picks." />;
 }
@@ -135,13 +132,45 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
   const {artists, source} = useMemo(() =>
     releaseArtists(stars, stars.length ? [] : library, discoveries, heard, blocked),
     [stars, library, discoveries, heard, blocked]);
-  // Queue updates and profile sync create new arrays. Only change catalog requests
-  // when the actual list of artists changes, or the user asks for a refresh.
-  const signature = JSON.stringify(artists.map(a => [a.name,a.pageId,a.deezerId]));
-  const queueSize=source==='queue'?Math.min(18,discoveries.length):0;
-  const inputs = useRef({heard,blocked,artists,manual,discoveries});
-  inputs.current = {heard,blocked,artists,manual,discoveries};
-  const loadedRound = useRef<number | null>(null);
+  const inputs = useRef({heard,blocked,artists,manual,discoveries,library,source});
+  inputs.current = {heard,blocked,artists,manual,discoveries,library,source};
+  // Do not consume the first round on an empty queue. If there is a full
+  // local pair, neither grid needs to wait for a slow provider to answer.
+  const haveInput=!!(library.length || discoveries.length || artists.length);
+  const [graceElapsed,setGraceElapsed]=useState(false);
+  useEffect(()=>{
+    if(!haveInput || graceElapsed)return;
+    const timer=window.setTimeout(()=>setGraceElapsed(true),250);
+    return ()=>window.clearTimeout(timer);
+  },[haveInput,graceElapsed]);
+  const initial=useMemo(()=>{
+    if(round || rows.length===9 || !discoveries.length)return [];
+    const available=outsideGrid([...library,...quick.current,...rows]);
+    const reserve=discoveries.map(r=>r.track).filter(t=>available(t)&&!heard.has(t.key)&&!blocked.has(t.key)&&!t.radio_station);
+    if(!reserve.length)return [];
+    const known=latestPicks(knownReleases(artists,discoveries).filter(available),[],new Set([...heard,...blocked]),artists.length,session,manual);
+    // If we can't infer any local favorites yet, let the initial favorites
+    // read finish before committing to unrelated queue songs.
+    if(!graceElapsed && !rows.length) {
+      if(status==='loading' && (source==='queue' || !known.length))return [];
+      if(source==='favorites' && known.length<9)return [];
+    }
+    const local=[...rows,...fillPicks(known,[],reserve,[],0,manual)].slice(0,9);
+    // Reserve enough distinct recordings for the other side of the pair.
+    const remaining=fillPicks([],[...quick.current,...library],reserve.filter(outsideGrid(local)),[],0,manual);
+    if(local.length===9 && remaining.length===9)return local;
+    if(!graceElapsed)return [];
+    const size=Math.min(local.length,Math.floor((local.length+remaining.length)/2));
+    return size>rows.length?local.slice(0,size):[];
+  },[round,rows,discoveries,library,heard,blocked,artists,session,manual,graceElapsed,source,status,quick]);
+  const localReady=initial.length>0;
+  useEffect(()=>{
+    if(!localReady)return;
+    shown.current=initial;
+    setRows(initial);
+    setSuggested(true);
+  },[localReady,initial]);
+  const ready=artists.length>0 && (round>0 || (status!=='loading' && rows.length<9 && initial.length<9));
   useEffect(() => {
     if (status === 'ready') retried.current = false;
     if (status !== 'error') return;
@@ -154,13 +183,10 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     return () => { window.clearTimeout(timer); window.removeEventListener('online', retry); };
   }, [status]);
   useEffect(() => {
-    if (status === 'loading') return;
-    if (loadedRound.current === round) return;
-    loadedRound.current = round;
-    const {artists,heard,blocked,manual,discoveries} = inputs.current;
+    if(!ready) { setBusy(false); return; }
+    const {artists,heard,blocked,manual,discoveries,library,source} = inputs.current;
     const omit = new Set([...heard, ...blocked]);
     const previous = shown.current;
-    // On an independent refresh, leave the other grid exactly as displayed.
     // On a refresh the other grid stays exactly as displayed. On cold start, the
     // artist grid gives Quick picks' saved, searched and seed picks first choice so a
     // saved playlist song is never pulled out of Quick picks; both still split the
@@ -188,16 +214,18 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
       const filled=allowReserve&&reserve.length?fillPicks(picks,[],reserve,previous,round,manual):picks;
       // Split a short cold-start catalogue so it cannot consume both grids.
       const size=source==='queue'&&!round ? Math.ceil(new Set(reserve.map(t=>t.key)).size/2) : 9;
-      const next=filled.slice(0,size);
+      if(!round && shown.current.length===9)return;
+      const next=round ? filled.slice(0,size) : [
+        ...shown.current,...filled.filter(outsideGrid([...quick.current,...shown.current])),
+      ].slice(0,Math.max(size,shown.current.length));
       setSuggested(next.length>picks.length);
       shown.current=next;
       setRows(next);
     };
     setFailed(false);
-    if(!artists.length){show([]);setBusy(false);return}
     // Keep the last full grid during refresh. Do not repaint and reorder it for
     // every response from a different artist, or cap the finished grid at three.
-    if(!round||!previous.length)show(batch.length===9?batch:[],false);
+    if(!previous.length && batch.length===9)show(batch,false);
     const partial=window.setTimeout(()=>{if(!signal.aborted&&!shown.current.length&&artists.length===1&&batch.length)show(batch,false)},750);
     if(source==='queue'&&!round&&batch.length===9){window.clearTimeout(partial);setBusy(false);return}
     setBusy(true);
@@ -218,17 +246,19 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     void artistReleases(artists,round,signal,collect,manual)
       .then(songs=>{collect(songs);finish()},()=>finish(true));
     return ()=>{window.clearTimeout(timer);window.clearTimeout(partial);controller.abort()};
-  }, [status, round]);
-  const visible=useMemo(()=>rows.filter(t=>!blocked.has(t.key)),[rows,blocked]);
+  }, [ready, round]);
+  const haveQuick=library.length>0 || discoveries.length>0 || quick.current.length>0;
+  const visible=useMemo(()=>(haveQuick || graceElapsed ? (localReady?initial:rows) : [])
+    .filter(t=>!blocked.has(t.key)),[rows,initial,localReady,blocked,haveQuick,graceElapsed]);
   useGridPreload(visible,onArtistRows);
   const detail = status === 'error' ? 'Couldn’t load favorites. Tap refresh to retry.'
     : failed && !rows.length ? 'Couldn’t check releases. Try refreshing.'
-    : suggested ? 'New to you · Includes unheard queue picks'
+    : suggested || localReady ? 'New to you · Includes unheard queue picks'
     : source === 'favorites' ? 'Latest releases you haven’t played'
     : source === 'library' ? 'Based on your saved songs, searches and listening'
     : artists.length ? 'Artists in your queue until you choose favorites' : 'Latest releases you haven’t played';
-  return {visible,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
-    releases rows={visible} busy={busy || status === 'loading'}
+  return {visible,reveal:graceElapsed||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
+    releases rows={visible} busy={busy || (!visible.length && status === 'loading')}
     refresh={() => { if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
     detail={detail}
     empty={artists.length ? 'No unheard releases found. Try refreshing.' : 'Favorite an artist or save a song to get started.'} />};
@@ -238,9 +268,9 @@ export function QuickPicks({ heard, ...props }: Props) {
   const choices=useSyncExternalStore(searchChoices.subscribe,searchChoices.get);
   const manual=useMemo(()=>[...choices,...(props.manual??[])].filter(t=>!props.blocked.has(t.key)),[choices,props.manual,props.blocked]);
   const quick=useRef<Track[]>([]);
-  const {visible,grid}=useArtistPicks({...props,manual,heard},quick);
+  const {visible,grid,reveal}=useArtistPicks({...props,manual,heard},quick);
   return <div className="discover-picks">
-    <SavedPicks {...props} other={visible} current={quick} manual={manual} heard={heard} />
+    <SavedPicks {...props} other={visible} current={quick} reveal={reveal} manual={manual} heard={heard} />
     {grid}
   </div>;
 }

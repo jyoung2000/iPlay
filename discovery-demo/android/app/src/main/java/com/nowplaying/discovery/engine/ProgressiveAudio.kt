@@ -17,6 +17,7 @@ import java.net.URL
  */
 internal class AudioBlocks(
   private val local: () -> File? = { null },
+  private val validate: ((HttpURLConnection, Long) -> Unit)? = null,
   private val connect: (Long) -> HttpURLConnection,
 ) : AutoCloseable {
   private var disk: RandomAccessFile? = null
@@ -42,11 +43,15 @@ internal class AudioBlocks(
       206 -> {
         val range = RANGE.matchEntire(c.getHeaderField("Content-Range").orEmpty())?.groupValues
         if (range == null || range[1].toLongOrNull() != start) throw IOException("Mismatched audio range")
-        range[3].toLongOrNull() ?: -1L
+        val end = range[2].toLongOrNull() ?: -1L
+        val total = range[3].toLongOrNull() ?: -1L
+        if (end !in start until total) throw IOException("Invalid audio range")
+        total
       }
       else -> throw IOException("Audio response unavailable")
     }
     if (length <= start || (size >= 0 && length != size)) throw IOException("Invalid audio length")
+    validate?.invoke(c, length)
     size = length
     cursor = start
     input = c.inputStream
@@ -142,7 +147,7 @@ internal class AudioBlocks(
   }
 }
 
-internal class ProgressiveAudio private constructor(private val blocks: AudioBlocks) : MediaDataSource() {
+internal class ProgressiveAudio(private val blocks: AudioBlocks) : MediaDataSource() {
   override fun getSize() = blocks.size
   // MediaExtractor translates a thrown read exception to apparent end-of-song.
   // Let the playback engine distinguish that from a genuine EOF and resume on disk.

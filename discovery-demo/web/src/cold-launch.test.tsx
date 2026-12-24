@@ -23,11 +23,12 @@ vi.mock('./api', async (orig) => {
 const NOW = Date.UTC(2026, 10, 25, 12, 0, 0);
 
 /** Fresh module graph (so the module-load launch check runs again), storage seeded, then App mounted. */
-async function coldLaunch(seed: Record<string, string>, lastRejects = false) {
+async function coldLaunch(seed: Record<string, string>, lastRejects = false, autoClear = true) {
   localStorage.clear();
   for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, v);
   vi.resetModules();
   const { api } = await import('./api');
+  vi.mocked(api.settings).mockResolvedValue(autoClear ? null as never : { queue_auto_clear: false } as never);
   vi.mocked(api.feedbackState).mockResolvedValue({ state: {}, events: 0, taste: null } as never);
   if (lastRejects) vi.mocked(api.last).mockRejectedValue(new Error('offline'));
   else vi.mocked(api.last).mockResolvedValue({ items: [], count: 0, asked: 0, phase: 'final', sources: {}, transfer: {} } as never);
@@ -85,6 +86,20 @@ describe('cold launch', () => {
     await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
     expect(api.clearQueue).toHaveBeenCalledTimes(1);
     expect(api.openFill).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SESSION_STOPPED_KEY)).toBeNull();
+    cleanup();
+  });
+
+  it('keeps the queue and play counts across an expired launch and further inactivity when disabled', async () => {
+    const { cleanup, waitFor } = await coldLaunch({
+      [SESSION_STOPPED_KEY]: String(NOW - IDLE_LIMIT_MS), [SESSION_PLAYS_KEY]: '{"x":2}',
+    }, false, false);
+    const { api } = await import('./api');
+    await waitFor(() => expect(api.openFill).toHaveBeenCalled());
+    vi.setSystemTime(NOW + IDLE_LIMIT_MS * 2);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(api.clearQueue).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SESSION_PLAYS_KEY)).toBe('{"x":2}');
     expect(localStorage.getItem(SESSION_STOPPED_KEY)).toBeNull();
     cleanup();
   });

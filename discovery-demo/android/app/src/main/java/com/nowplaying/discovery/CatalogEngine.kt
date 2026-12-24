@@ -181,6 +181,9 @@ class CatalogEngine(private val context: Context) {
     @JavascriptInterface fun jobEvents(): Boolean = true
     @JavascriptInterface fun musicPaused(): Boolean = MusicPause.shared.updating
     @JavascriptInterface fun sessionDue(): Boolean = ListeningIdle.pending()
+    @JavascriptInterface fun setQueueAutoClear(enabled: Boolean) {
+      main.post { if (web === view && claimed) ListeningIdle.setQueueAutoClear(context, enabled) }
+    }
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
     @JavascriptInterface fun hubAvailable(): Boolean = true
 

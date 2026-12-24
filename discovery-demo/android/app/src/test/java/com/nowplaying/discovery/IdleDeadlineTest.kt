@@ -7,6 +7,29 @@ class IdleDeadlineTest {
   private val hour = 3_600_000L
   private val start = 1_700_000_000_000L
 
+  @Test fun disabledAtStartupIgnoresAnExpiredDeadlineAndAnEntireDrive() {
+    val clock = IdleDeadline(start, start + 2 * hour, enabled = false)
+    assertEquals(0L, clock.since)
+    assertFalse(NativeStateCodec.isNewSession(start, start + 2 * hour, clock.autoClear))
+    assertFalse(clock.due(start + 2 * hour))
+    clock.touch(start + 2 * hour)
+    clock.playback(true, start + 2 * hour)
+    clock.playback(false, start + 3 * hour)
+    assertFalse(clock.due(start + 5 * hour))
+  }
+
+  @Test fun disablingDropsPendingRefreshAndReenablingStartsOneFullHour() {
+    val clock = IdleDeadline(start, start)
+    assertTrue(clock.due(start + hour))
+    clock.setAutoClear(false, start + hour)
+    assertFalse(clock.due(start + hour))
+    assertEquals(0L, clock.since)
+    clock.setAutoClear(true, start + 3 * hour)
+    clock.setAutoClear(true, start + 3 * hour + 500)
+    assertFalse(clock.due(start + 4 * hour - 1))
+    assertTrue(clock.due(start + 4 * hour))
+  }
+
   @Test fun aReloadKeepsTheOriginalDeadlineAndTheRefreshRunsOnce() {
     val first = IdleDeadline(start, start)
     val resumed = IdleDeadline(first.since, start + hour - 1)

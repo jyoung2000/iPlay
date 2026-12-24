@@ -4,6 +4,7 @@ const {Transform}=require('node:stream');
 const {pipeline}=require('node:stream/promises');
 const {randomUUID,createHash}=require('node:crypto');
 const {State,hash}=require('./state.cjs');
+const {queueSources}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const root='/data', web=path.resolve(__dirname,'web');
@@ -46,12 +47,14 @@ const guests=new Map();
 network.onResume(()=>{dl.pump();for(const guest of guests.values())guest.dl.pump()});
 const guestRoot=join('Guests');
 fs.mkdirSync(guestRoot,{recursive:true});
-function guestWorker(secret){
-  const id=hash(secret);
+function personalWorker(secret,user){
+  // The server selects the account from the authenticated session. Two devices
+  // in that account must see the same files, including after a token rotation.
+  const id=user?user.cacheId||'account:'+user.id:hash(secret);
   if(!guests.has(id)){
     if(guests.size>=12)fail(429);
-    const dir=path.join(guestRoot,id);
-    fs.mkdirSync(dir,{recursive:true});
+    const dir=user&&!user.cacheId?join('Accounts',user.id,'Audio'):path.join(guestRoot,id);
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});
     const worker=downloader(dir);
     worker.handle({op:'cache-config',limitGb:1,parallel:10});
     guests.set(id,{dl:worker});
@@ -59,14 +62,19 @@ function guestWorker(secret){
   const item=guests.get(id);item.used=Date.now();
   return item;
 }
-const guestDownloads=secret=>guestWorker(secret).dl;
 function prune(){
   state.sessions();
+  for(const [id,item] of guests){
+    if(!id.startsWith('account:')||item.dl.busy()||Date.now()-item.used<1800000)continue;
+    // Release the idle worker. The account's size-limited cache survives restarts.
+    item.dl.shutdown();guests.delete(id);
+  }
   for(const id of fs.readdirSync(guestRoot)){
     if(!/^[a-f0-9]{64}$/.test(id))continue;
     const item=guests.get(id);
     if(item&&(item.dl.busy()||Date.now()-item.used<1800000))continue;
     item?.dl.shutdown();guests.delete(id);
+    if(accounts.claimedCache(id))continue;
     fs.rmSync(path.join(guestRoot,id),{recursive:true,force:true});
   }
 }
@@ -213,7 +221,7 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Content-Security-Policy',"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'");
   try{
     const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.126',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.127',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
     const privateDevice=['account','viewer','phone'].includes(device);
@@ -221,6 +229,8 @@ const server=http.createServer(async(req,res)=>{
     if(privateDevice&&!user)fail(401);
     const mode=user?'account-'+user.id:device;
     const personal=device==='guest'||privateDevice;
+    const libraryWorker=()=>personal?personalWorker(secret,user).dl:dl;
+    const canSetPassword=device==='account'||(user?.password_set===0&&user.name==='Android library');
     const browser=!!req.headers.origin;
     const native=device==='phone'||device==='android';
     const origin=req.headers.origin;
@@ -245,6 +255,7 @@ const server=http.createServer(async(req,res)=>{
       throttle('email:'+hash(String(input.email||input.name).trim().toLowerCase()),8);
       const result=await accounts.authenticate(input,req.headers['user-agent']);
       if(!result)return json(res,{error:input.action==='register'?'Could not create this account. Check your details or sign in.':'Name, email or password incorrect.'},401);
+      if(input.action==='register')accounts.adoptCache(result.id,secret);
       state.revoke(secret);
       cookie(res,result.secret,secure);
       return json(res,{mode:'account-'+result.id});
@@ -272,7 +283,7 @@ const server=http.createServer(async(req,res)=>{
     if(read){
       if(route==='/local-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
-        const file=personal?guestDownloads(secret).localFile(u):held(u);
+        const file=personal?libraryWorker().localFile(u):held(u);
         const media=url.searchParams.get('apple')==='1'?await compatible(file):file;
         if(state.device(secret)!==device)fail(401);
         return await send(req,res,media);
@@ -331,7 +342,7 @@ const server=http.createServer(async(req,res)=>{
          !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/password'].includes(route))&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
-         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke'].includes(route)))fail(403);
+         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload'].includes(route)))fail(403);
       throttle(address,600);
     }
     if(route==='/hub/audio'&&req.method==='PUT'&&device==='android')return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
@@ -340,7 +351,7 @@ const server=http.createServer(async(req,res)=>{
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
-      return json(res,{personal,enabled:!personal&&background.status().enabled});
+      return json(res,{personal,enabled:personal||background.status().enabled});
     }
     if(device==='account'){
       if(route==='/hub/ticket')return json(res,{code:accounts.ticket(user.id)});
@@ -351,10 +362,30 @@ const server=http.createServer(async(req,res)=>{
         return json(res,{ok:true,name:String(p.name).trim()});
       }
     }
-    // ANDROID-SYNC-CODE-GENERATE-001: a guest on the Docker website can generate a five-minute code for
-    // Android's Accept sync code too, without first creating an account.
-    if(route==='/hub/ticket'&&device==='guest')return json(res,{code:state.code()});
+    // A guest ticket must never pair the phone to the server owner's library.
+    // Import this browser's queue into a private library before issuing the code.
+    if(route==='/hub/ticket'&&device==='guest'){
+      if(!origin||(!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
+      throttle('accounts:'+address,12);
+      const result=accounts.privateBrowser(req.headers['user-agent']);
+      accounts.adoptCache(result.id,secret);
+      state.revoke(secret);
+      cookie(res,result.secret,secure);
+      return json(res,{upgraded:true,mode:'account-'+result.id});
+    }
     if(device==='phone'){
+      if(route==='/hub/preload'){
+        const worker=libraryWorker();
+        const urls=[...new Set(Array.isArray(p.urls)?p.urls.filter(allowed):[])].slice(0,background.plan().parallel);
+        let count=0;
+        for(const url of urls){
+          if(network.gate[0]||worker.localFile(url))continue;
+          if((await worker.handle({op:'local',url})).running)continue;
+          const result=await downloads({op:'start',url,tool:'yt-dlp',background:true},worker);
+          if(result.job)count++;
+        }
+        return json(res,{count});
+      }
       if(route==='/hub/sessions')return json(res,{sessions:accounts.sessions(user.id).filter(x=>x.kind==='viewer')});
       if(route==='/hub/rotate'){accounts.rotate(user,secret,p.syncKey);return json(res,{ok:true})}
       if(route==='/hub/revoke'){
@@ -364,7 +395,9 @@ const server=http.createServer(async(req,res)=>{
       if(!['/hub/sync','/hub/info','/hub/unlink','/hub/password'].includes(route))fail(403);
     }
     if(route==='/hub/password'&&user){
-      if(!await accounts.password(user.id,p.password))return json(res,{error:'Use a password between 10 and 256 characters.'},400);
+      if(!canSetPassword)fail(403);
+      throttle('password:'+user.id,8);
+      if(!await accounts.password(user.id,p.password,device!=='account'))return json(res,{error:'Use a password between 10 and 256 characters.'},400);
       return json(res,{ok:true});
     }
     if(route==='/hub/export'&&user){
@@ -376,7 +409,7 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/mp3'&&!native){
       throttle('mp3:'+address,30);
       if(!allowed(p.url))fail();
-      const source=personal?guestDownloads(secret).localFile(p.url):held(p.url);
+      const source=personal?libraryWorker().localFile(p.url):held(p.url);
       if(!source)fail(404);
       return await require('./browser-mp3.cjs').exportMp3(source,join('Work'),async file=>{
         if(state.device(secret)!==device)fail(401);
@@ -389,8 +422,10 @@ const server=http.createServer(async(req,res)=>{
       return json(res,searches.handle(hash(secret),p));
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,connected:true,library:s.library,
-      viewer:device!=='account',...(device==='account'?{email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
-    if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>s.sync(p)));
+      viewer:device!=='account',canSetPassword,
+      ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
+    if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>
+      queueSources(s,p,s.sync(p),url=>libraryWorker().localFile(url))));
     if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,plan:background.plan()}:{library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
     if(route==='/hub/unlink'){
       if(device==='phone')db.prepare("DELETE FROM devices WHERE kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(user.id);
@@ -404,10 +439,10 @@ const server=http.createServer(async(req,res)=>{
       background.client();
       const snapshot=state.sync(p);
       if(p.changes?.queue)background.schedule();
-      return json(res,snapshot);
+      return json(res,queueSources(state,p,snapshot,held));
     }
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&!admin.has(secret))fail(403);
-    if(route==='/hub/downloads')return json(res,await downloads(p,personal?guestDownloads(secret):dl));
+    if(route==='/hub/downloads')return json(res,await downloads(p,libraryWorker()));
     if(route==='/hub/preload'){
       const count=background.remember(p.urls);
       void background.tick().catch(()=>{});

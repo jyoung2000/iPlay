@@ -73,7 +73,7 @@ export function startLocal(): Promise<LocalApi> {
     if (window.AirwaveNative?.linked) {
       try {
         const saved = JSON.parse(localStorage.getItem('jplay.device-settings') || '{}');
-        const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode'];
+        const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode','queue_auto_clear'];
         await store.put('settings', Object.fromEntries(keys.filter(k => Object.hasOwn(saved,k)).map(k=>[k,saved[k]])));
       } catch { /* A damaged preference must not prevent loading the shared library. */ }
     }

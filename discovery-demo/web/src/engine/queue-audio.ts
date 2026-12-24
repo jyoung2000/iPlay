@@ -9,6 +9,7 @@ import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
 import { ownVideoId } from './explicit-pref';
 import { rememberedSource } from './yt-signed-in';
+import { hubSource } from './hub-sources';
 export { youtubeAgeRefusal } from './source-failure';
 
 export interface QueueSource {
@@ -27,6 +28,8 @@ export async function resolveQueueSourceDetailed(track: Track, retry = false, ex
   // EXPLICIT-PREFER-001: a clean own id is not used directly while the listener prefers explicit versions.
   const direct = (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
   if (direct && !exclude.includes(direct)) return { url: direct };
+  const cached = hubSource(track.key);
+  if (cached && !retry && !avoidYouTube && !exclude.includes(cached)) return { url: cached };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
     : await api.fullSong(track, retry, exclude);
@@ -52,7 +55,8 @@ function localQueue(): QueuePreloader {
   return new QueuePreloader({
     library: localLibrary,
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
-    known: track => rememberedSource(sources.get(track.key), ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null, (u) => localLibrary.status(u) === 'ready'),
+    known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready')
+      ?? hubSource(track.key),
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),

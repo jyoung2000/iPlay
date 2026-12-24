@@ -1,7 +1,7 @@
 name: jplay
 services:
   jplay:
-    image: jplay:0.20.126
+    image: jplay:0.20.127
     container_name: jplay
     build:
       context: ..

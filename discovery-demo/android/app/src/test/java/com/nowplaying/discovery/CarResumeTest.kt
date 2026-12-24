@@ -49,6 +49,16 @@ class CarResumeTest {
     assertEquals(0L, r.positionMs)
   }
 
+  @Test fun disablingAutoClearRetainsTheSongAndPlayheadWithoutEnablingCarAutoplay() {
+    val stopped = 1_000_000L
+    val now = stopped + 2 * NativeStateCodec.IDLE_LIMIT_MS
+    val saved = saved(1, 61_000, "a", "b", "c").put("savedAt", stopped)
+    val plan = CarResume.plan(saved, emptyList(), nowMs = now, autoClear = false)!!
+    assertEquals(1, plan.index)
+    assertEquals(61_000L, plan.positionMs)
+    assertEquals(true, StartPaused.holdPlay(true, stopped, now))
+  }
+
   @Test fun aSavedQueuePointingPastItsEndStartsAtTheFirstSong() {
     val r = CarResume.plan(saved(-1, 5_000, "a", "b"), emptyList())!!
     assertEquals(0, r.index)

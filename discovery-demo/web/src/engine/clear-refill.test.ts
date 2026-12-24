@@ -47,6 +47,15 @@ const done = async (api: LocalApi, id: string) => {
 const queueLength = (store: Store) => ((store.get('last_result') as { items?: unknown[] } | null)?.items ?? []).length;
 
 describe('Discover on return', () => {
+  it('blocks unattended clear requests when disabled and still accepts a manual clear', async () => {
+    const { api, store } = await listener({ queue_auto_clear: false });
+    await store.put('last_result', { items: [item(1)] });
+    expect((await api.handle('POST', '/api/queue/clear', { idle: true })).status).toBe(409);
+    expect(queueLength(store)).toBe(1);
+    expect((await api.handle('POST', '/api/queue/clear', {})).status).toBe(200);
+    expect(queueLength(store)).toBe(0);
+  });
+
   it('starts one small refresh even with 217 songs and keeps the queue intact on Stop', async () => {
     const { api, store } = await listener({ queue_size: 50 });
     const items = Array.from({ length: 217 }, (_, i) => item(i));

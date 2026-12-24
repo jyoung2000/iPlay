@@ -112,6 +112,17 @@ describe('Settings discovery controls', () => {
     expect(screen.getByText(`Up to ${value} new songs per discovery`)).toBeTruthy();
   });
 
+  it('lets listeners disable and re-enable automatic queue clearing independently', () => {
+    const onSettings = vi.fn();
+    const { rerender } = render(<SettingsView {...props(saved, onSettings)} />);
+    const toggle = () => screen.getByRole('checkbox', { name: /Auto-clear the queue after 60 minutes/ });
+    fireEvent.click(toggle());
+    expect(onSettings).toHaveBeenLastCalledWith({ queue_auto_clear: false });
+    rerender(<SettingsView {...props({ ...saved, queue_auto_clear: false }, onSettings)} />);
+    fireEvent.click(toggle());
+    expect(onSettings).toHaveBeenLastCalledWith({ queue_auto_clear: true });
+  });
+
   it('saves explicit opt-out and opt-in and explains the listening trigger', () => {
     const onSettings = vi.fn();
     const { rerender } = render(<SettingsView {...props(saved, onSettings)} />);

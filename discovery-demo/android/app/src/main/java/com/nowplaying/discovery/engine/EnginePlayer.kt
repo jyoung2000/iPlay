@@ -30,6 +30,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.nowplaying.discovery.Downloads
 import com.nowplaying.discovery.CarQueue
 import com.nowplaying.discovery.CarPanel
+import com.nowplaying.discovery.ListeningIdle
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
@@ -87,6 +88,8 @@ class EnginePlayer(
   private val streamResult: ((MediaHub.Song) -> StreamResult)? = null,
   /** SC-STREAM-001: opens a SoundCloud song page as a decoded network source. Null (tests): the old path only. */
   private val scStream: ((String) -> PcmSource)? = null,
+  /** An optional paired cache. Only consulted after the selected song fails to open locally. */
+  private val hubStream: ((String, () -> java.io.File?) -> PcmSource?)? = null,
 ) : SimpleBasePlayer(looper) {
 
   /** The page, when there is one. All calls are made on the player's looper. */
@@ -121,6 +124,7 @@ class EnginePlayer(
   )
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
   private var streamingKey: String? = null
+  private var streamingFromHub = false
   private var radioLive = false
   /** CAR-RADIO-NOWPLAYING-001: the station playing, kept on the car's screen beside the song and album. */
   private var radioStation = ""
@@ -510,11 +514,12 @@ class EnginePlayer(
     // A process that disappeared during playback never recorded a deliberate stop.
     // Keep its round and position, then start the normal idle timer on recovery.
     idleSince = if (q.wasPlaying) now else q.savedAtMs
-    if (NativeStateCodec.isNewSession(idleSince, now)) queue.newSession()
+    val autoClear = ListeningIdle.queueAutoClear(context)
+    if (NativeStateCodec.isNewSession(idleSince, now, autoClear)) queue.newSession()
     engine.setRepeatOne(queue.repeatsSong)
     // SESSION-RESET-001: a new session opens the song paused at its beginning, not where it stopped.
     playWhenReady = false
-    pendingStartMs = NativeStateCodec.restorePositionMs(idleSince, q.positionMs, now)
+    pendingStartMs = NativeStateCodec.restorePositionMs(idleSince, q.positionMs, now, autoClear)
     ended = false
     error = null
     restored = true
@@ -985,7 +990,10 @@ class EnginePlayer(
     // Car, lock-screen, focus and noisy-device controls share the phone radio pause state.
     // SESSION-PLAYED-001: audio stopped longer than the session window ends the session; playing again starts a new one.
     if (!play) { if (idleSince == 0L) idleSince = System.currentTimeMillis() } // a repeated pause keeps the first stop time
-    else { if (NativeStateCodec.isNewSession(idleSince, System.currentTimeMillis())) queue.newSession(); idleSince = 0L }
+    else {
+      if (NativeStateCodec.isNewSession(idleSince, System.currentTimeMillis()) && ListeningIdle.queueAutoClear(context)) queue.newSession()
+      idleSince = 0L
+    }
     if (radioLive) com.nowplaying.discovery.RadioNative.session?.paused = !play
     playWhenReady = play
     if (play) {
@@ -1257,12 +1265,24 @@ class EnginePlayer(
    * the end of the song, because moving to the file would restart it. A stream that cannot be had
    * leaves the song waiting for its file, as before.
    */
-  private fun playFromSource(song: MediaHub.Song, gen: Int) {
+  private fun playFromSource(song: MediaHub.Song, gen: Int, tryHub: Boolean = true) {
     if (!Streams.streamable(song.source)) return
     // Lookup and opening both stay on the stream's own thread: opening over the network takes
     // seconds, and the file opener must stay free for a download that lands first.
     streamer.execute {
-      if (gen != loadGeneration) return@execute
+      if (gen != loadGeneration || waitingFor != song.id) return@execute
+      val local = {
+        runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
+      }
+      val openHub = hubStream
+      if (tryHub && openHub != null) {
+        val opened = runCatching { openHub(song.source!!, local) }.getOrNull()
+        if (opened != null) {
+          startStream(song, gen, opened, fromHub = true)
+          return@execute
+        }
+        if (gen != loadGeneration || waitingFor != song.id) return@execute
+      }
       // SC-STREAM-001: SoundCloud offers only HLS now, which the yt-dlp step below can never name (4-5 s wasted
       // per song, then the full download). Ask SoundCloud directly and decode its pieces as they arrive. A
       // failure falls through to the old path, so nothing that streamed before stops streaming.
@@ -1295,11 +1315,7 @@ class EnginePlayer(
       val s = (outcome as StreamResult.Ok).stream
       if (gen != loadGeneration || waitingFor != song.id) return@execute
       val t0 = SystemClock.elapsedRealtime()
-      val progressive = runCatching {
-        ProgressiveAudio.open(s) {
-          runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
-        }
-      }.getOrNull()
+      val progressive = runCatching { ProgressiveAudio.open(s, local) }.getOrNull()
       if (gen != loadGeneration || waitingFor != song.id) { progressive?.close(); return@execute }
       val source = runCatching { DecodedSource(context, Uri.parse(s.url), s.headers, progressive) }
         .recoverCatching {
@@ -1314,7 +1330,7 @@ class EnginePlayer(
   }
 
   /** Play [source] (already open, or null when opening failed) for [song] if it is still the song waited for. */
-  private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?) {
+  private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?, fromHub: Boolean = false) {
       main.post {
         if (gen != loadGeneration || waitingFor != song.id) { source?.close(); return@post }
         if (source == null) return@post
@@ -1324,6 +1340,7 @@ class EnginePlayer(
         engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
         loadedKey = song.id
         streamingKey = song.id
+        streamingFromHub = fromHub
         invalidateState()
         prepareNext()
         emitSoon()
@@ -1443,6 +1460,8 @@ class EnginePlayer(
       waitingFor = key
       watchForFile()
       checkWaitingFile()
+      // Resume at the same playhead if the paired server goes away. Try its upstream source only once.
+      if (streamingFromHub) playFromSource(song, loadGeneration, tryHub = false)
       invalidateState()
       emit(null)
       return

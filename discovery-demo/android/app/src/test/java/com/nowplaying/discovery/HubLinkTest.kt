@@ -1,6 +1,15 @@
 package com.nowplaying.discovery
 
+import com.nowplaying.discovery.engine.AudioBlocks
+import java.io.IOException
+import java.net.URL
+import java.net.URLDecoder
+import java.security.cert.Certificate
+import javax.net.ssl.HttpsURLConnection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,6 +22,93 @@ class HubLinkTest {
     for (address in listOf("http://test.example","//host","https://user@host",
         "https://test.example/data","https://test.example?token=1","https://test.example#fragment")) {
       assertTrue(address,runCatching { HubLink.origin(address) }.isFailure)
+    }
+  }
+
+  private val source = "https://music.youtube.com/watch?v=fixture&list=A+B"
+  private val paired = mapOf("url" to "https://hub.example", "preload" to true, "secret" to "private-token")
+  private val bytes = ByteArray(AudioBlocks.BLOCK * 5) { (it % 127).toByte() }
+
+  private inner class Reply(url: URL, val status: Int = 206, val mime: String = "audio/mpeg",
+                            val format: String = "mp3", val range: String? = null) : HttpsURLConnection(url) {
+    val headers = mutableMapOf<String, String>()
+    val start get() = headers.getValue("Range").removePrefix("bytes=").removeSuffix("-").toInt()
+    val body by lazy { bytes.inputStream(start, bytes.size - start) }
+    var disconnected = false
+    override fun connect() {}
+    override fun disconnect() { disconnected = true }
+    override fun usingProxy() = false
+    override fun getCipherSuite() = "fixture"
+    override fun getLocalCertificates(): Array<Certificate>? = null
+    override fun getServerCertificates(): Array<Certificate> = emptyArray()
+    override fun setRequestProperty(key: String, value: String) { headers[key] = value }
+    override fun getResponseCode() = status
+    override fun getContentType() = mime
+    override fun getContentLengthLong() = (bytes.size - start).toLong()
+    override fun getHeaderField(name: String?) = when (name) {
+      "X-Jplay-Format" -> format
+      "Content-Range" -> range ?: "bytes $start-${bytes.lastIndex}/${bytes.size}"
+      else -> null
+    }
+    override fun getInputStream() = body
+  }
+
+  @Test fun pairedStreamStartsAfterOneBlockAndAuthenticatesEachSeekWithoutRedirects() {
+    val calls = mutableListOf<Reply>()
+    HubLink.streamBlocks(source, { null }, { paired }) { Reply(it).also(calls::add) }!!.use { reader ->
+      val first = calls.single()
+      assertEquals(0, first.start)
+      assertEquals(bytes.size - AudioBlocks.BLOCK, first.body.available())
+      val pos = 3 * AudioBlocks.BLOCK
+      val buffer = ByteArray(20)
+      assertEquals(buffer.size, reader.readAt(pos.toLong(), buffer, 0, buffer.size))
+      assertTrue(buffer.contentEquals(bytes.copyOfRange(pos, pos + buffer.size)))
+      assertEquals(listOf(0, pos), calls.map { it.start })
+    }
+    for (c in calls) {
+      assertEquals("https://hub.example/local-audio", c.url.toString().substringBefore('?'))
+      assertEquals(source, URLDecoder.decode(c.url.query.removePrefix("u="), "UTF-8"))
+      assertEquals("Bearer private-token", c.headers["Authorization"])
+      assertEquals("identity", c.headers["Accept-Encoding"])
+      assertFalse(c.instanceFollowRedirects)
+      assertFalse(c.useCaches)
+      assertTrue(c.connectTimeout in 1..1500 && c.readTimeout in 1..2000)
+      assertTrue(c.disconnected)
+    }
+  }
+
+  @Test fun noRequestsForOptOutUnpairedOrNonProviderSongs() {
+    for (state in listOf(paired - "preload", paired - "secret", paired - "url",
+                         paired + mapOf("preload" to false, "folders" to true))) {
+      assertNull(HubLink.streamBlocks(source, { null }, { state }) { error("unexpected request") })
+    }
+    assertNull(HubLink.streamBlocks("file:///song", { null }, { paired }) { error("unexpected request") })
+  }
+
+  @Test fun missesRedirectsAndInvalidAudioCloseImmediatelyForProviderFallback() {
+    val invalid = listOf<(URL) -> Reply>(
+      { Reply(it, 404) }, { Reply(it, 401) }, { Reply(it, 302) }, { Reply(it, 200) },
+      { Reply(it, mime = "text/html") }, { Reply(it, format = "json") },
+      { Reply(it, range = "bytes 1-199/200") }, { Reply(it, range = "bytes 0-1/999999999") },
+    )
+    for (reply in invalid) {
+      val calls = mutableListOf<Reply>()
+      assertThrows(IOException::class.java) {
+        HubLink.streamBlocks(source, { null }, { paired }) { reply(it).also(calls::add) }
+      }
+      assertTrue(calls.single().disconnected)
+    }
+  }
+
+  @Test fun seeksAfterUnlinkOrServerChangeCannotReuseCredentials() {
+    for (next in listOf(paired - "secret", paired + ("url" to "https://another.example"), paired + ("preload" to false))) {
+      var state = paired
+      var calls = 0
+      HubLink.streamBlocks(source, { null }, { state }) { calls++; Reply(it) }!!.use { reader ->
+        state = next
+        assertThrows(IOException::class.java) { reader.readAt(3L * AudioBlocks.BLOCK, ByteArray(1), 0, 1) }
+        assertEquals(1, calls)
+      }
     }
   }
 }

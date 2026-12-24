@@ -4,26 +4,34 @@ import android.content.Context
 import android.os.Handler
 
 /** Zero records a completed refresh. Only real interaction or playback arms another one. */
-internal class IdleDeadline(last: Long, now: Long) {
-  @Volatile var since = last.coerceIn(0L, now)
+internal class IdleDeadline(last: Long, now: Long, enabled: Boolean = true) {
+  @Volatile var autoClear = enabled
+    private set
+  @Volatile var since = if (enabled) last.coerceIn(0L, now) else 0L
     private set
   @Volatile var playing = false
     private set
-  fun due(now: Long) = !playing && NativeStateCodec.isNewSession(since, now)
+  fun due(now: Long) = autoClear && !playing && NativeStateCodec.isNewSession(since, now)
+  fun setAutoClear(enabled: Boolean, now: Long) {
+    if (enabled == autoClear) return
+    // Time spent with auto-clear off never counts toward the next deadline.
+    since = if (enabled) now else 0L
+    autoClear = enabled
+  }
   fun playback(active: Boolean, now: Long) {
     if (playing == active) return
     playing = active
-    since = now
+    if (autoClear) since = now
   }
   fun touch(now: Long) {
-    if (!playing && !due(now)) since = now
+    if (autoClear && !playing && !due(now)) since = now
   }
   fun refreshed() { if (!playing) since = 0L }
 }
 
 /** One timer belongs to the playback service, including when the phone WebView is suspended. */
 internal class ListeningIdle(context: Context, private val handler: Handler, private val refresh: ((Boolean) -> Unit) -> Unit) {
-  private val prefs = context.getSharedPreferences("listening-session", Context.MODE_PRIVATE)
+  private val prefs = preferences(context)
   private fun now() = System.currentTimeMillis()
   private val clock = IdleDeadline(prefs.getLong("since", -1L).let { saved ->
     val snapshot = NativeLibraryState.nativeState()
@@ -33,7 +41,7 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
       saved > 0 && snapshot?.optBoolean("wasPlaying") == true -> maxOf(last, saved)
       else -> saved
     }
-  }, now())
+  }, now(), prefs.getBoolean(AUTO_CLEAR, true))
   @Volatile private var busy = false
   private var closed = false
   private var written = -1L
@@ -68,7 +76,7 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
   }
   private fun tick(retry: Boolean = false) {
     handler.removeCallbacks(check)
-    if (closed || busy || clock.playing || clock.since == 0L) return
+    if (closed || !clock.autoClear || busy || clock.playing || clock.since == 0L) return
     val delay = clock.since + NativeStateCodec.IDLE_LIMIT_MS - now()
     if (delay > 0 || retry || MusicPause.shared.updating) {
       handler.postDelayed(check, if (delay > 0) delay.coerceAtMost(NativeStateCodec.IDLE_LIMIT_MS) else 15_000L)
@@ -83,9 +91,27 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
     }
   }
   companion object {
+    private const val AUTO_CLEAR = "queue-auto-clear"
+    private fun preferences(context: Context) = context.getSharedPreferences("listening-session", Context.MODE_PRIVATE)
+    fun queueAutoClear(context: Context) = preferences(context).getBoolean(AUTO_CLEAR, true)
     @Volatile private var current: ListeningIdle? = null
+    /** Both WebViews dispatch here on the service's main thread, even before service startup. */
+    fun setQueueAutoClear(context: Context, enabled: Boolean) {
+      val prefs = preferences(context)
+      if (prefs.getBoolean(AUTO_CLEAR, true) == enabled) return
+      val now = System.currentTimeMillis()
+      val since = if (enabled) now else 0L
+      prefs.edit().putBoolean(AUTO_CLEAR, enabled).putLong("since", since).apply()
+      current?.run {
+        clock.setAutoClear(enabled, now)
+        written = since
+        tick()
+      }
+    }
     fun interaction() { current?.touch() }
     fun resumed() { current?.tick() }
-    fun pending(): Boolean = current?.run { !clock.playing && (busy || clock.due(now())) } == true
+    // A queued request may still be busy after playback resumed or the switch was toggled.
+    // Only the current deadline can authorize clearing the native queue.
+    fun pending(): Boolean = current?.run { clock.due(now()) } == true
   }
 }

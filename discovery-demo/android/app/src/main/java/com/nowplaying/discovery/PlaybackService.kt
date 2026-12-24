@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.MoreExecutors
 import com.nowplaying.discovery.engine.EngineHub
+import com.nowplaying.discovery.engine.DecodedSource
 import com.nowplaying.discovery.engine.EnginePlayer
 import com.nowplaying.discovery.engine.TapOutput
 import com.nowplaying.discovery.engine.TrackOutput
@@ -349,6 +350,9 @@ class PlaybackService : MediaLibraryService() {
     val output = TapOutput.wrap(this, BuildConfig.DEBUG, TrackOutput())
     player = EnginePlayer(
       this, mainLooper, lookup = { id -> scopedSong(id) ?: MediaHub.findSong(id) }, output = output,
+      hubStream = { source, local ->
+        HubLink.stream(this, source, local)?.let { DecodedSource(this, Uri.parse(source), data = it) }
+      },
       // SC-STREAM-001: SoundCloud songs stream from their HLS pieces instead of waiting for the download.
       scStream = { page -> ScHls.open(this, page).let { opened -> runCatching { ScHlsSource(this, page, opened) }.onFailure { opened.close() }.getOrThrow() } },
     )
@@ -1603,7 +1607,8 @@ class PlaybackService : MediaLibraryService() {
       // is the queue as it is, the song where it is.
       if (listPick) { setPickFor(null); currentSongId()?.let { return Futures.immediateFuture(stayOnCurrent(it)) } }
       NativeLibraryState.init(this@PlaybackService)
-      val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::sourceAllowed)
+      val plan = CarResume.plan(NativeLibraryState.nativeState(), MediaHub.state.queue, Downloads::sourceAllowed,
+        autoClear = ListeningIdle.queueAutoClear(this@PlaybackService))
         ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing has been played yet."))
       player.offerResumed(plan.entries)
       // START-PAUSED-001: a resumption on a cold start opens the queue at its song, paused; only a listening

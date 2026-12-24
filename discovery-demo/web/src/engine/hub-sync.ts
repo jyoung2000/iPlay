@@ -1,6 +1,7 @@
 import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
+import { cachedSources, receiveSources, requestSources, type SourceUpdate } from './hub-sources';
 
 type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[] };
@@ -110,9 +111,18 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
 export function syncHub(store:Store,resolve?:unknown){
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
-    const info=await hubRequest<{library:string;connected:boolean}>('info');
+    const info=await hubRequest<{library:string;connected:boolean;preload?:boolean}>('info');
+    const library=info.connected&&info.preload ? info.library : '';
+    const request=requestSources(library);
     if(!info.connected||!info.library)throw Error('Connect a music server first');
-    return exchange(store,info.library,delta=>hubRequest<Reply>('sync',delta),resolve);
+    const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
+    return exchange(store,info.library,async delta=>{
+      const reply=await hubRequest<Reply & SourceUpdate>('sync',{
+        ...delta,...request,...(publish.length?{cachedSources:publish}:{}),
+      });
+      receiveSources(library,reply);
+      return reply;
+    },resolve);
   })().finally(()=>pending.delete(store));
   pending.set(store,work);
   return work;

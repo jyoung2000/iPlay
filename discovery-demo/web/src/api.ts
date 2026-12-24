@@ -494,6 +494,7 @@ export interface Settings {
   preload_count?: number;
   /** Replenish a nearly played-through list after a completed song. */
   discover_while_listening?: boolean;
+  queue_auto_clear?: boolean;
   /** MOOD-QUEUE-001: the now playing queue follows the listening mood (default on). */
   mood_queue?: boolean;
   /** EXPLICIT-PREFER-001: play a song's explicit version when one exists (default off); clean only when none does. */

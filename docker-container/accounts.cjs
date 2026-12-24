@@ -34,7 +34,13 @@ function accounts(state,root){
     db.exec("ALTER TABLE accounts ADD COLUMN display_name TEXT");
   }
   db.prepare("UPDATE accounts SET display_name=name WHERE display_name IS NULL OR trim(display_name)=''").run();
+  // Existing credentials are owned by the account. Only brand-new phone libraries
+  // have an unclaimed initial password, even if an older account has no handle.
+  if(!db.prepare('PRAGMA table_info(accounts)').all().some(c=>c.name==='password_set')){
+    db.exec('ALTER TABLE accounts ADD COLUMN password_set INTEGER NOT NULL DEFAULT 1');
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS phone_codes(code TEXT PRIMARY KEY, account TEXT UNIQUE,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS account_cache(account TEXT PRIMARY KEY, directory TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS phone_links(code TEXT PRIMARY KEY,account TEXT,device TEXT UNIQUE);
     CREATE TRIGGER IF NOT EXISTS drop_phone AFTER DELETE ON devices BEGIN DELETE FROM phone_links WHERE device=OLD.id; END;`);
   const validEmail=email=>email.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
@@ -76,14 +82,23 @@ function accounts(state,root){
     return {secret,id};
   }
   const profile=secret=>{
-    const row=db.prepare('SELECT id,name,email,display_name FROM accounts JOIN account_sessions ON id=account WHERE device=? AND disabled=0').get(hash(secret));
+    const row=db.prepare(`SELECT id,name,email,handle,display_name,password_set,directory AS cacheId
+      FROM accounts JOIN account_sessions ON id=account_sessions.account LEFT JOIN account_cache ON account_cache.account=id
+      WHERE device=? AND disabled=0`).get(hash(secret));
     return row?{...row,displayName:row.display_name||row.name}:row;
   };
-  async function password(id,value){
+  function adoptCache(id,guestSecret){
+    // Retain an in-flight guest preload in place. The old session is revoked
+    // on upgrade and the directory is never selected from client input.
+    db.prepare('INSERT OR IGNORE INTO account_cache VALUES(?,?)').run(id,hash(guestSecret));
+  }
+  const claimedCache=dir=>!!db.prepare('SELECT 1 FROM account_cache WHERE directory=?').get(dir);
+  async function password(id,value,initialOnly=false){
     if(typeof value!=='string'||value.length<10||value.length>256)return false;
     const salt=randomBytes(16);
     const verifier=await derive(value,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
-    return !!db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE id=? AND disabled=0').run(salt,verifier,id).changes;
+    return !!db.prepare('UPDATE accounts SET salt=?,verifier=?,password_set=1 WHERE id=? AND disabled=0 AND (?=0 OR password_set=0)')
+      .run(salt,verifier,id,Number(initialOnly)).changes;
   }
   function displayName(id,value){
     const name=String(value||'').trim();
@@ -105,11 +120,17 @@ function accounts(state,root){
     db.prepare('INSERT OR REPLACE INTO phone_links VALUES(?,?,?)').run(hash(syncKey),user.id,hash(secret));
     db.prepare("DELETE FROM devices WHERE kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(user.id);
   }
+  function privateLibrary(name){
+    const id=random();
+    db.prepare('INSERT INTO accounts(id,name,salt,verifier,password_set) VALUES(?,?,?,?,0)').run(id,name,randomBytes(16),randomBytes(32));
+    return id;
+  }
+  function privateBrowser(label){
+    return session(privateLibrary('My library'),'account',label);
+  }
   function privatePhone(syncKey,label){
     if(!/^[\w-]{43}$/.test(syncKey))return null;
-    const id=random();
-    db.prepare("INSERT INTO accounts(id,name,salt,verifier) VALUES(?,'Android library',?,?)").run(id,randomBytes(16),randomBytes(32));
-    return pair(ticket(id),syncKey,label);
+    return pair(ticket(privateLibrary('Android library')),syncKey,label);
   }
   function pair(code,syncKey,label){
     if(typeof code!=='string'||!code)return null;
@@ -141,6 +162,6 @@ function accounts(state,root){
     const personal=new State(dir);
     try{return fn(personal)}finally{personal.db.close()}
   }
-  return {authenticate,profile,password,displayName,library,ticket,pair,privatePhone,email,rotate,sessions,manage,list};
+  return {authenticate,profile,adoptCache,claimedCache,password,displayName,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
 }
 module.exports={accounts};

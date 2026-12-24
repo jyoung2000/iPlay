@@ -158,7 +158,8 @@ object NativeStateCodec {
   const val IDLE_LIMIT_MS = 60 * 60_000L
 
   /** The hour boundary belongs to the next session. Unknown timestamps cannot expire a queue. */
-  fun isNewSession(savedAtMs: Long, nowMs: Long): Boolean = savedAtMs > 0 && nowMs - savedAtMs >= IDLE_LIMIT_MS
+  fun isNewSession(savedAtMs: Long, nowMs: Long, autoClear: Boolean = true): Boolean =
+    autoClear && savedAtMs > 0 && nowMs - savedAtMs >= IDLE_LIMIT_MS
 
   /**
    * The stop time a save records: when audio stopped if it is stopped, else now (a save while playing is
@@ -171,8 +172,8 @@ object NativeStateCodec {
    * SESSION-RESET-001: where a restored song opens. A new session opens it at its beginning; within the
    * session it opens where the audio stopped. A save with no stop time keeps its place.
    */
-  fun restorePositionMs(savedAtMs: Long, positionMs: Long, nowMs: Long): Long =
-    if (isNewSession(savedAtMs, nowMs)) 0L else positionMs
+  fun restorePositionMs(savedAtMs: Long, positionMs: Long, nowMs: Long, autoClear: Boolean = true): Long =
+    if (isNewSession(savedAtMs, nowMs, autoClear)) 0L else positionMs
 
   /** Every saved entry comes back (none is silently dropped); an invalid state as a whole is null. */
   fun nativeOf(o: JSONObject, sourceAllowed: (String) -> Boolean): NativeQueue? {

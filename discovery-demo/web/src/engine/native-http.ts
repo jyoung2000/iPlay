@@ -19,6 +19,7 @@ declare global {
       cancelRequest?(id: number): void;
       musicPaused?(): boolean;
       sessionDue?(): boolean;
+      setQueueAutoClear?(enabled: boolean): void;
       sendToCodex?(environment: string, events: string[]): Promise<{ ok: boolean; missing?: boolean; cancelled?: boolean }>;
       version(): string;
       /** NATIVE-CLOCK-001 (newer bridges only): call window.__awDelay(id) once, no sooner than ms. */
