@@ -9,7 +9,7 @@ const scope='https://www.googleapis.com/auth/youtube.readonly';
 const nonce=()=>randomBytes(32).toString('base64url');
 const reject=()=>{throw Error('Could not connect YouTube')};
 
-function youtubeLibrary(db,root,request=fetch){
+function youtubeLibrary(db,root,request=fetch,now=Date.now){
   db.exec('CREATE TABLE IF NOT EXISTS youtube_credentials(id TEXT PRIMARY KEY, sealed BLOB NOT NULL)');
   const read=db.prepare('SELECT sealed FROM youtube_credentials WHERE id=?');
   let key;
@@ -42,18 +42,88 @@ function youtubeLibrary(db,root,request=fetch){
   // A damaged or missing secrets file must never prevent the music server starting.
   try{settings=get('server')||{}}catch{settings={}}
   const matching=createMatching(load);
+  // Public catalog searches are strictly API-key only. Never reuse any
+  // listener's access token, private videos, likes or watch history here.
+  const publicEnabled=()=>!!settings.apiKey&&settings.publicCatalog===true;
+  const catalog=new Map(),pending=new Map();
+  const pacific=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',dateStyle:'short'});
+  // Keep just timestamps and quota days on disk, never what anyone searched.
+  db.exec('CREATE TABLE IF NOT EXISTS youtube_public_requests(at INTEGER NOT NULL,day TEXT NOT NULL)');
+  const expire=db.prepare('DELETE FROM youtube_public_requests WHERE day<>? AND at<=?');
+  const reserve=db.prepare(`INSERT INTO youtube_public_requests SELECT ?,?
+    WHERE (SELECT count(*) FROM youtube_public_requests WHERE at>?)<8
+      AND (SELECT count(*) FROM youtube_public_requests WHERE day=?)<90`);
+  async function publicVideos(config,q){
+    const time=now(),day=pacific.format(time);
+    expire.run(day,time-60000);
+    if(!reserve.run(time,day,time-60000,day).changes)return [];
+    const options={headers:{'X-Goog-Api-Key':config.apiKey},redirect:'error',signal:AbortSignal.timeout(6500)};
+    async function page(resource,params){
+      const response=await request('https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),options);
+      if(!response.ok||config!==settings)return [];
+      const {items}=await response.json();
+      return Array.isArray(items)?items.slice(0,10):[];
+    }
+    const results=await page('search',{part:'snippet',type:'video',videoCategoryId:'10',q,
+      maxResults:'10',fields:'items(id/videoId)'});
+    const ids=new Set(results.map(row=>row?.id?.videoId).filter(id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)));
+    if(!ids.size||config!==settings)return [];
+    const videos=await page('videos',{part:'snippet,contentDetails,status',id:[...ids].join(','),
+      fields:'items(id,snippet(title,channelId,channelTitle,publishedAt,liveBroadcastContent),contentDetails(duration),status(privacyStatus,uploadStatus))'});
+    const rows=new Map();
+    for(const video of videos){
+      const {id,snippet:s,status,contentDetails}=video||{};
+      if(!ids.has(id)||status?.privacyStatus!=='public'||status.uploadStatus!=='processed'||
+        (s?.liveBroadcastContent&&s.liveBroadcastContent!=='none')||
+        typeof s?.title!=='string'||!s.title.trim()||typeof s.channelTitle!=='string'||!s.channelTitle.trim()||
+        typeof s.channelId!=='string'||!/^UC[\w-]{22}$/.test(s.channelId))continue;
+      const parts=/^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?(?:(\d{1,2})S)?$/.exec(contentDetails?.duration);
+      if(!parts)continue;
+      const duration=(Number(parts[1])||0)*3600+(Number(parts[2])||0)*60+(Number(parts[3])||0);
+      if(!duration)continue;
+      const publishedAt=typeof s.publishedAt==='string'&&Number.isFinite(Date.parse(s.publishedAt))?new Date(s.publishedAt).toISOString():'';
+      rows.set(id,{id,title:s.title.trim().slice(0,240),channelId:s.channelId,channelTitle:s.channelTitle.trim().slice(0,120),
+        publishedAt,duration,thumbnail:'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'});
+    }
+    return [...ids].filter(id=>rows.has(id)).map(id=>rows.get(id));
+  }
+  async function search(query,limit=10){
+    if(!publicEnabled()||typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return [];
+    const q=query.trim().replace(/\s+/g,' ');
+    if(!q||/[\x00-\x1f\x7f]/.test(q))return [];
+    const config=settings;
+    const key=createHash('sha256').update(q.toLowerCase()).digest('hex');
+    const hit=catalog.get(key);
+    if(hit?.until>now())return hit.rows.slice(0,limit);
+    let job=pending.get(key);
+    if(!job){
+      job=publicVideos(config,q).then(rows=>{
+        if(config!==settings)return [];
+        if(rows.length){
+          if(catalog.size>=256)catalog.delete(catalog.keys().next().value);
+          catalog.set(key,{rows,until:now()+900000});
+        }
+        return rows;
+      }).catch(()=>[]).finally(()=>{if(pending.get(key)===job)pending.delete(key)});
+      pending.set(key,job);
+    }
+    const rows=await job;
+    return config===settings?rows.slice(0,limit):[];
+  }
   function forget(id){
     put(id,null);access.delete(id);matching.clear(id);
     for(const [k,v] of attempts)if(v.id===id)attempts.delete(k);
   }
   function configure(input){
-    const {apiKey,clientId,clientSecret}=input;
-    if(apiKey!==undefined||clientId!==undefined||clientSecret!==undefined){
+    const {apiKey,clientId,clientSecret,publicCatalog}=input;
+    if(apiKey!==undefined||clientId!==undefined||clientSecret!==undefined||publicCatalog!==undefined){
       if((clientId===undefined)!==(clientSecret===undefined)||!!clientId!==!!clientSecret)reject();
       if(apiKey!==undefined&&(typeof apiKey!=='string'||(apiKey&&!/^[\w-]{16,200}$/.test(apiKey))))reject();
       if(clientId!==undefined&&(typeof clientId!=='string'||typeof clientSecret!=='string'||
         (clientId&&(!/^[\w-]{1,200}\.apps\.googleusercontent\.com$/.test(clientId)||!/^[\w.-]{8,256}$/.test(clientSecret)))))reject();
       const next={apiKey:apiKey??settings.apiKey,clientId:clientId??settings.clientId,clientSecret:clientSecret??settings.clientSecret};
+      if(publicCatalog!==undefined&&(typeof publicCatalog!=='boolean'||(publicCatalog&&!next.apiKey)))reject();
+      next.publicCatalog=!!next.apiKey&&(publicCatalog??settings.publicCatalog??false);
       const rotated=next.clientId!==settings.clientId||next.clientSecret!==settings.clientSecret;
       db.exec('BEGIN IMMEDIATE');
       try{
@@ -61,9 +131,10 @@ function youtubeLibrary(db,root,request=fetch){
         put('server',next);db.exec('COMMIT');
       }catch(e){db.exec('ROLLBACK');throw e}
       settings=next;
+      catalog.clear();pending.clear();
       attempts.clear();access.clear();matching.clear();
     }
-    return {key:!!settings.apiKey,oauth:!!settings.clientId};
+    return {key:!!settings.apiKey,oauth:!!settings.clientId,publicCatalog:publicEnabled()};
   }
   function account(action,id,origin,session){
     if(action==='disconnect')forget(id);
@@ -120,6 +191,6 @@ function youtubeLibrary(db,root,request=fetch){
     if(!settings.apiKey&&(!settings.clientId||!read.get(id)))return [];
     try{return matching.find(id,state,worker())}catch{return []}
   }
-  return {configure,account,callback,matches};
+  return {configure,account,callback,matches,publicEnabled,search};
 }
 module.exports={youtubeLibrary};

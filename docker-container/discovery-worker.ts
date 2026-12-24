@@ -2,7 +2,7 @@
  * can poll it. Never open the owner's database from a guest worker. */
 import {parentPort, workerData} from 'node:worker_threads';
 import {Store, MemoryBackend} from '../discovery-demo/web/src/engine/store';
-import {LocalApi} from '../discovery-demo/web/src/engine/local-api';
+import {LocalApi,type PublicYouTubeVideo} from '../discovery-demo/web/src/engine/local-api';
 import {SpotifySearch} from '../discovery-demo/web/src/engine/spotify-anon';
 const bridge = require('./bridge.cjs');
 const {publicLookup} = require('./access.cjs');
@@ -10,6 +10,22 @@ const {publicLookup} = require('./access.cjs');
 function idle(){
   const gate=workerData.gate;
   if(gate)while(Atomics.load(gate,0))Atomics.wait(gate,0,1,1000);
+}
+// Multiplex replies without adding a separate event listener per query.
+let nextQuery=0;
+const pendingQueries=new Map<number,(rows:PublicYouTubeVideo[])=>void>();
+if(workerData.publicCatalog)parentPort!.on('message',({catalogId,items})=>{
+  pendingQueries.get(catalogId)?.(Array.isArray(items)?items:[]);
+});
+async function publicYouTube(query:string,limit:number){
+  if(!workerData.publicCatalog||pendingQueries.size>=8)return [];
+  return new Promise<PublicYouTubeVideo[]>(resolve=>{
+    const catalogId=++nextQuery;
+    const finish=(items:PublicYouTubeVideo[])=>{clearTimeout(timer);pendingQueries.delete(catalogId);resolve(items)};
+    const timer=setTimeout(()=>finish([]),10000);
+    pendingQueries.set(catalogId,finish);
+    parentPort!.postMessage({catalogId,query,limit});
+  });
 }
 async function run(){
   idle();
@@ -22,7 +38,7 @@ async function run(){
   }
   await store.addSyncedEvents(feedback);
   const health=require('./catalog-health.cjs').catalogHealth();
-  const api=new LocalApi({store,encoder:null,catalogVariantsOnly:true,
+  const api=new LocalApi({store,encoder:null,catalogVariantsOnly:true,publicYouTube:workerData.publicCatalog?publicYouTube:undefined,
     spotifySearch:(http,s)=>{const search=new SpotifySearch(http,s);return (q,n)=>search.searchTracks(q,n)},
     port:{
       metered: async()=>false,

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('AirwaveNative', {
   localRanges: true,
   jobEvents: true,
   desktopHub: true,
+  exportAudioAvailable: () => true,
   updateInfo: () => ipcRenderer.sendSync('aw:update-info'),
   version: () => ipcRenderer.sendSync('aw:version'),
   request: (id, json) => {

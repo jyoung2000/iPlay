@@ -2,12 +2,105 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {randomBytes}=require('node:crypto');
+const {DatabaseSync}=require('node:sqlite');
+const fs=require('node:fs');
+const path=require('node:path');
+const {tmpdir}=require('node:os');
+const {youtubeLibrary}=require('./youtube-library.cjs');
 const {fixture}=require('./linked-audio.test.cjs');
 const {createMatching}=require('./youtube-matches.cjs');
 const key=()=>randomBytes(32).toString('base64url');
 const url='https://music.youtube.com/watch?v=fixture0001';
 const item={track:{key:'example',artist:'Studio',title:'Quiet',duration:120}};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+function catalogFixture(t,request,now){
+  const root=fs.mkdtempSync(path.join(tmpdir(),'jplay-youtube-'));
+  let db;
+  t.after(()=>{db?.close();fs.rmSync(root,{recursive:true,force:true})});
+  return ()=>{
+    db?.close();
+    db=new DatabaseSync(path.join(root,'test.db'));
+    return youtubeLibrary(db,root,request,now);
+  };
+}
+
+test('public search uses only the admin key and returns sanitized, verified public music to every session',async t=>{
+  const calls=[],apiKey=key();
+  const ids=['fixture0001','fixture0002','fixture0003','fixture0004','fixture0005','fixture0006'];
+  const open=catalogFixture(t,async(address,options)=>{
+    calls.push({url:new URL(address),options});
+    if(calls.at(-1).url.pathname.endsWith('/search'))return Response.json({items:ids.slice(0,-1).map(videoId=>({id:{videoId}}))});
+    return Response.json({items:ids.map((id,i)=>({
+      id,status:{privacyStatus:['public','private','unlisted','public','public','public'][i],uploadStatus:i===3?'failed':'processed'},
+      snippet:{channelTitle:'Studio',channelId:'UC'+'1'.repeat(22),title:'Example Mashup',liveBroadcastContent:i===4?'live':'none',
+        publishedAt:'2026-01-02T00:00:00Z',description:'private details',thumbnails:{high:{url:'https://example.invalid'}}},
+      contentDetails:{duration:'PT3M5S'},other:apiKey
+    }))});
+  });
+  const service=open();
+  assert.throws(()=>service.configure({publicCatalog:true}));
+  assert.throws(()=>service.configure({publicCatalog:1}));
+  service.configure({apiKey});
+  assert.equal(service.publicEnabled(),false);
+  assert.deepEqual(await service.search('Example Mashup'),[]);
+  assert.equal(calls.length,0);
+  assert.deepEqual(service.configure({publicCatalog:true}),{key:true,oauth:false,publicCatalog:true});
+  const fresh=open();
+  assert.equal(fresh.publicEnabled(),true);
+  const [first,second]=await Promise.all([fresh.search('Example Mashup'),fresh.search(' example   mashup ',1)]);
+  assert.deepEqual(first,[{id:ids[0],title:'Example Mashup',channelTitle:'Studio',channelId:'UC'+'1'.repeat(22),publishedAt:'2026-01-02T00:00:00.000Z',
+    duration:185,thumbnail:'https://i.ytimg.com/vi/fixture0001/hqdefault.jpg'}]);
+  assert.deepEqual(first,second);
+  assert.deepEqual(await fresh.search('Example Mashup'),first);
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].url.searchParams.get('type'),'video');
+  assert.equal(calls[0].url.searchParams.get('videoCategoryId'),'10');
+  for(const {url,options} of calls){
+    assert.equal(url.origin,'https://youtube.googleapis.com');
+    assert.ok(!url.href.includes(apiKey));
+    assert.deepEqual(options.headers,{'X-Goog-Api-Key':apiKey});
+    assert.equal(options.redirect,'error');
+  }
+  fresh.configure({publicCatalog:false});
+  assert.deepEqual(await fresh.search('Example Mashup'),[],'disabling access invalidates cached results');
+  fresh.configure({publicCatalog:true});
+  fresh.configure({apiKey:''});
+  assert.equal(fresh.publicEnabled(),false);
+  fresh.configure({apiKey:key()});
+  assert.equal(fresh.publicEnabled(),false,'replacing a removed key requires fresh consent');
+});
+
+test('quota guards survive restarts and a revoked key cannot finish a pending search',async t=>{
+  let reply,calls=0,time=Date.parse('2026-01-02T22:00:00Z');
+  const open=catalogFixture(t,async()=>{
+    calls++;
+    if(calls===1)return new Promise(resolve=>{reply=resolve});
+    return Response.json({items:[]});
+  },()=>time);
+  const initial=open();
+  initial.configure({apiKey:key(),publicCatalog:true});
+  const pending=initial.search('obsolete');
+  initial.configure({apiKey:key()});
+  reply(Response.json({items:[{id:{videoId:'fixture0001'}}]}));
+  assert.deepEqual(await pending,[]);
+  assert.equal(calls,1,'rotation prevents a second request with the old key');
+  for(let i=0;i<7;i++)await initial.search('test '+i);
+  const restarted=open();
+  await restarted.search('minute limit');
+  assert.equal(calls,8);
+  for(let i=8;i<90;i++){
+    if(i%8===0)time+=60001;
+    await restarted.search('test '+i);
+  }
+  assert.equal(calls,90);
+  time+=3600000;
+  await open().search('daily limit');
+  assert.equal(calls,90);
+  time=Date.parse('2026-01-03T08:00:01Z');
+  await open().search('next day');
+  assert.equal(calls,91);
+});
 
 test('YouTube matching is nonblocking, library-scoped, exact, and checks disk again after eviction',async()=>{
   let stored=true,now=0,calls=0;
@@ -66,7 +159,7 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   const cfg={action:'youtube',apiKey:key(),clientId:'fixture.apps.googleusercontent.com',clientSecret:key()};
   await post(other,'admin',cfg,403);
   await post(owner,'admin',{action:'unlock',password:lifecycle.admin});
-  assert.deepEqual(await post(owner,'admin',cfg),{key:true,oauth:true});
+  assert.deepEqual(await post(owner,'admin',cfg),{key:true,oauth:true,publicCatalog:false});
   await post(other,'youtube',{action:'connect'},403);
   const connect=await post(owner,'youtube',{action:'connect'});
   const page=new URL(connect.url);
@@ -83,9 +176,9 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
   await post(phone,'youtube',{action:'connect'},403);
   base=await lifecycle.restart();owner.origin=base;
-  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:true,oauth:true});
+  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:true,oauth:true,publicCatalog:false});
   // Updating the public key must preserve both the OAuth client and the owner's refresh token.
-  assert.deepEqual(await post(owner,'admin',{action:'youtube',apiKey:key()}),{key:true,oauth:true});
+  assert.deepEqual(await post(owner,'admin',{action:'youtube',apiKey:key()}),{key:true,oauth:true,publicCatalog:false});
   assert.deepEqual(await post(owner,'youtube',{action:'status'}),{enabled:true,connected:true});
   await post(owner,'downloads',{op:'start',url,tool:'yt-dlp',cache:true});
   const queue={result:{items:[item,{track:{...item.track,key:'public',title:'Public'}}]}};
@@ -102,6 +195,6 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   await post(owner,'admin',{action:'youtube',apiKey:''});
   assert.deepEqual((await sync(reply.rev)).cachedSources,[]);
   base=await lifecycle.restart();owner.origin=base;
-  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:false,oauth:true});
+  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:false,oauth:true,publicCatalog:false});
   assert.deepEqual(await post(owner,'youtube',{action:'status'}),{enabled:true,connected:false});
 });

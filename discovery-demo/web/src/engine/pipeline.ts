@@ -19,6 +19,7 @@ import { BudgetExceeded, CancelToken, Cancelled, type Http, Meter } from './net'
 import type { SoundCloud } from './soundcloud';
 import type { AppleMusic } from './apple';
 import type { Track } from './track';
+import { publicTracks, type PublicYouTubeSearch } from './public-youtube';
 import type { Store } from './store';
 import type { YouTubeMusic } from './ytmusic';
 import type { Dict } from './shape';
@@ -138,7 +139,41 @@ export class Pipeline {
     private readonly spotifySearch: ((q: string, limit: number) => Promise<Dict[]>) | null,
     private encoder: Embedder | null,
     readonly catalogVariantsOnly = false,
+    private readonly publicYouTube?: PublicYouTubeSearch,
   ) {}
+
+  // Keep a single run from consuming the entire shared service allowance.
+  // A weak key also releases its queries as soon as the discovery job leaves.
+  private readonly publicQueries = new WeakMap<Job, Map<string, Promise<Track[]>>>();
+
+  async searchVariants(job: Job, query: string, c: Ctx): Promise<Track[]> {
+    job.token.check();
+    if (!this.catalogVariantsOnly) return this.ytm.searchYouTube(query, UNOFFICIAL_PER_QUERY, c);
+    const catalog = this.ytm.search(query, UNOFFICIAL_PER_QUERY, c);
+    if (!this.publicYouTube || !/\b(?:remix|mashup)$/i.test(query)) return catalog;
+    let queries = this.publicQueries.get(job);
+    if (!queries) this.publicQueries.set(job, queries = new Map());
+    let extra = queries.get(query);
+    if (!extra) {
+      if (queries.size >= 4) return catalog;
+      const search = this.publicYouTube;
+      extra = Promise.resolve().then(() => search(query, UNOFFICIAL_PER_QUERY)).then(publicTracks);
+      queries.set(query, extra);
+    }
+    const [main, supplemental] = await Promise.allSettled([catalog,extra]);
+    job.token.check();
+    for (const result of [main, supplemental]) {
+      if (result.status === 'rejected' && (result.reason instanceof Cancelled || result.reason instanceof BudgetExceeded))
+        throw result.reason;
+    }
+    const more = supplemental.status === 'fulfilled' ? supplemental.value : [];
+    if (main.status === 'rejected') {
+      if (!more.length) throw main.reason;
+      return more;
+    }
+    const existing = new Set(main.value.map(t => t.platform_id));
+    return [...main.value, ...more.filter(t => !existing.has(t.platform_id))];
+  }
 
   setEncoder(encoder: Embedder): void { this.encoder = encoder; }
 
@@ -330,8 +365,7 @@ export class Pipeline {
           add('ytmusic-unofficial', s, async () => {
             job.token.check();
             // UNOFFICIAL-YT-001: youtube.com's own search, where the fan uploads are.
-            const found = this.catalogVariantsOnly ? await this.ytm.search(q, UNOFFICIAL_PER_QUERY, c) :
-              await this.ytm.searchYouTube(q, UNOFFICIAL_PER_QUERY, c);
+            const found = await this.searchVariants(job, q, c);
             // A user upload is not the catalogue's song, so it is asked for as a song deliberately:
             // the queue and the player would drop a `video`. Its own id is kept, so selecting it
             // plays that exact upload and never the original it was made from.
@@ -348,8 +382,7 @@ export class Pipeline {
       for (const ask of unofficialArtistQueries(seeds as never, this.catalogVariantsOnly)) {
         add('ytmusic-unofficial', ask.seed as Dict, async () => {
           job.token.check();
-          const found = this.catalogVariantsOnly ? await this.ytm.search(ask.query, UNOFFICIAL_PER_QUERY, c) :
-            await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
+          const found = await this.searchVariants(job, ask.query, c);
           const keep = found
             .filter((t) => keepVariant(t, seeds as never))
             .map((t) => ({ ...t, kind: 'song', unofficial: true }));

@@ -128,20 +128,54 @@ it('routes the actual Docker Settings button to account OAuth, opens before the 
 });
 
 it('explains missing Docker access and setup without exposing native sign-in or cookie controls',async()=>{
+  hubRequest.mockResolvedValueOnce({youtubePublic:false});
   const form=render(<YouTubeSignIn/>);
-  expect(screen.getByText(/Sign in to a jPlay account/)).toBeTruthy();
-  expect(hubRequest).not.toHaveBeenCalled();
+  await screen.findByText(/Sign in to a jPlay account/);
+  expect(hubRequest).toHaveBeenCalledWith('info');
   vi.stubGlobal('AirwaveNative',{docker:true,account:true});
   hubRequest.mockResolvedValueOnce({viewer:true});
   form.rerender(<YouTubeSignIn/>);
   await screen.findByText(/library owner/);
-  expect(hubRequest).toHaveBeenCalledTimes(1);
+  expect(hubRequest).toHaveBeenCalledTimes(2);
   form.unmount();
   hubRequest.mockResolvedValueOnce({viewer:false}).mockResolvedValueOnce({enabled:false,connected:false});
   render(<YouTubeSignIn/>);
   await screen.findByText(/add an OAuth client/);
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
+});
+
+it('lets an admin enable public discovery and disable it later without resending the key', async()=>{
+  hubRequest.mockResolvedValueOnce({key:false,oauth:false,publicCatalog:false});
+  await openCredentials();
+  const toggle=screen.getByRole('checkbox',{name:/public YouTube searches for everyone/});
+  const save=screen.getByRole('button',{name:'Save credentials'});
+  fireEvent.click(toggle);
+  fireEvent.click(save);
+  expect(screen.getByRole('alert').textContent).toContain('Enter a YouTube Data API key');
+  expect(hubRequest).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText('API key'),{target:{value:'test-public-fixture'}});
+  hubRequest.mockResolvedValueOnce({key:true,oauth:false,publicCatalog:true});
+  fireEvent.click(save);
+  await screen.findByText(/Public YouTube search is on/);
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube',apiKey:'test-public-fixture',publicCatalog:true});
+  expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('');
+  hubRequest.mockResolvedValueOnce({key:true,oauth:false,publicCatalog:false});
+  fireEvent.click(toggle);
+  fireEvent.click(save);
+  await screen.findByText(/Public YouTube search is off/);
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube',publicCatalog:false});
+});
+
+it.each(['guest','viewer','owner'])('shows shared public YouTube discovery to a %s without personal sign-in',async role=>{
+  vi.stubGlobal('AirwaveNative',{docker:true,account:role!=='guest'});
+  hubRequest.mockResolvedValueOnce({viewer:role==='viewer',youtubePublic:true});
+  if(role==='owner')hubRequest.mockResolvedValueOnce({enabled:false,connected:false});
+  await act(async()=>{render(<YouTubeSignIn/>)});
+  expect(screen.getByText(/Public YouTube search is available without signing in/)).toBeTruthy();
+  expect(screen.queryByText(/Sign in to a jPlay account|add an OAuth client|Sign in as the library owner/)).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(hubRequest.mock.calls.map(c=>c[0])).toEqual(role==='owner'?['info','youtube']:['info']);
 });
 
 it('disconnects the current account and restores its connect action', async () => {

@@ -65,6 +65,10 @@ test('a linked viewer can unlock Admin, retain songs for its Android phone, and 
   const phone={'X-jPlay':'1',authorization:'Bearer '+paired.secret};
   await post(viewer,'pair',{code:syncKey});
   assert.equal((await post(viewer,'info')).viewer,true);
+  await post(viewer,'queue-work',{library:paired.library,automatic:true,preload:true});
+  await post(viewer,'queue-work',{library:'unrelated',automatic:true,preload:true},400);
+  await post(viewer,'queue-work',{library:paired.library,automatic:false,preload:false});
+  await post(guest,'queue-work',{automatic:true,preload:true},403);
   await post(member,'account',{action:'register',name:'Member',password:key()});
   const retain={action:'retain',pairs},start={op:'start',tool:'yt-dlp',url,cache:true};
   for(const session of [viewer,member,guest]){

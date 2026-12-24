@@ -3,7 +3,7 @@ import './local-music.css';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type Track } from './api';
 import { DL_FORMATS, dl, downloadsAvailable, matchTarget, targetFor, urlAllowedFor, type DlFormat, type DlHealth, type DlJob, type DlTool } from './engine/downloads';
-import { queueAudio } from './engine/queue-audio';
+import { downloadMp3 } from './engine/queue-export';
 import { songSources } from './engine/song-sources';
 import { heldCopy } from './engine/held';
 import { classNames, fmtBytes } from './util';
@@ -239,24 +239,8 @@ export function useDownloads(flash: (m: string) => void) {
       const direct = targetFor(t);
       if (window.AirwaveNative?.docker) {
         try {
-          const url = queueAudio.sourceHint(t) ?? songSources.get(t.key) ?? direct?.url;
-          if (!url) throw Error('This track is not available locally yet.');
           flash('Preparing MP3…');
-          const res = await fetch('/hub/mp3', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-jPlay': window.AirwaveNative.hubMode ?? 'guest' },
-            body: JSON.stringify({ url, label }),
-          });
-          if (res.status === 404) throw Error('Wait for this song to finish caching in jPlay, then try again.');
-          if (res.status === 429) throw Error('The converter is busy. Try again shortly.');
-          if (!res.ok || !res.headers.get('Content-Type')?.startsWith('audio/mpeg')) throw Error('Could not prepare this MP3.');
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(await res.blob());
-          a.download = label.replace(/[^\p{L}\p{N} _.,()—-]/gu, ' ').slice(0, 155) + '.mp3';
-          document.body.append(a);
-          a.click();
-          a.remove();
-          window.setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+          await downloadMp3(t);
           flash('MP3 sent to your browser.');
           void api.feedback('keep', t, { event_id: 'keep:download:' + t.key, origin: 'download' }).catch(() => undefined);
           return true;

@@ -1,10 +1,12 @@
 /** UNOFFICIAL-YT-001: the persisted checkbox reaches real jobs and their output, not just a search helper.
  * Only HTTP responses are fixtures; parsing, gathering, filtering, ranking and queue serialization are production code. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LocalApi } from './local-api';
+import { Job } from './pipeline';
 import { MemoryBackend, Store } from './store';
 import type { HttpPort } from './net';
 import type { Dict } from './shape';
+import type { PublicYouTubeSearch } from './public-youtube';
 
 const seed = { key: 'lil uzi vert|just wanna rock|', title: 'Just Wanna Rock', artists: ['Lil Uzi Vert'], artist: 'Lil Uzi Vert', provider: 'ytmusic', platform_id: 'seed0000001', duration: 180, kind: 'song', tags: [] };
 const id = 'remix000001';
@@ -33,10 +35,10 @@ function transport(asks: string[], catalog?: string[]): HttpPort {
     },
   };
 }
-async function fixture(enabled: boolean, catalog?: string[]) {
+async function fixture(enabled: boolean, catalog?: string[], publicYouTube?: PublicYouTubeSearch) {
   const store = await Store.open(new MemoryBackend());
   const asks: string[] = [];
-  const api = new LocalApi({ store, port: transport(asks,catalog), encoder: null, spotifySearch: () => async () => [], catalogVariantsOnly:!!catalog });
+  const api = new LocalApi({ store, port: transport(asks,catalog), encoder: null, spotifySearch: () => async () => [], catalogVariantsOnly:!!catalog, publicYouTube });
   await api.handle('PUT', '/api/settings', { include_unofficial: enabled, audio: false, queue_size: 5 });
   await store.setSeeds([seed]);
   return { store, api, asks };
@@ -58,6 +60,56 @@ function uploads(store: Store) {
 }
 
 describe('Docker catalog discovery',()=>{
+  const mashup = { id: 'mashup00001', channelTitle: seed.artist + ' - Topic', channelId: 'UC'+'A'.repeat(22),
+    title:'Synthetic Mashup', duration:171, publishedAt:'2025-06-25T00:00:00Z', thumbnail:'https://invalid.example/image' };
+  it('uses the Docker web bridge for guests, sending only the public query once per job',async()=>{
+    const requests:unknown[]=[];
+    const browser:{AirwaveNative:object; __awDl?:(id:number,data:string)=>void}={
+      AirwaveNative:{docker:true,account:false,downloads(id:number,request:string){
+        requests.push(JSON.parse(request));
+        browser.__awDl!(id,JSON.stringify({items:[mashup]}));
+      }},
+    };
+    vi.stubGlobal('window',browser);
+    try{
+      const {api}=await fixture(true,[]);
+      const job=new Job('test'),query=seed.artist+' mashup';
+      const rows=await api.pipeline.searchVariants(job,query,{});
+      await api.pipeline.searchVariants(job,query,{});
+      expect(rows.map(row=>row.platform_id)).toEqual([mashup.id]);
+      expect(requests).toEqual([{op:'hub',action:'youtube-public',payload:{query,limit:8}}]);
+    }finally{vi.unstubAllGlobals()}
+  });
+  for (const custom of [false,true]) it(`public metadata reaches ${custom?'artist discovery':'the queue'} only for opted-in listeners`,async()=>{
+    for (const enabled of [false,true]) {
+      const queries:string[]=[];
+      const {api,asks,store}=await fixture(enabled,[],async(query,limit)=>{
+        queries.push(query);
+        if(limit>10||!query.endsWith('mashup'))return [];
+        return [mashup,{...mashup,id:'nomatch0001',channelTitle:'Unrelated Artist'},
+          {...mashup,id:'badlink0001',channelId:'bad'},{...mashup,id:'bootleg0001',title:'Unauthorized bootleg remix'}];
+      });
+      await finish(api,custom?'/api/discover/custom':'/api/recommend',
+        custom?{criteria:{artists:[{name:seed.artist,own:true}],count:5}}:{});
+      expect(asks).toEqual([]);
+      expect(queries.length).toBeLessThanOrEqual(4);
+      expect(queries.every(q=>/ (remix|mashup)$/.test(q))).toBe(true);
+      if (!enabled) { expect(queries).toEqual([]);expect(uploads(store)).toEqual([]);continue }
+      expect(queries).toContain(seed.artist+' mashup');
+      const found=uploads(store);
+      expect(found.map(t=>t['platform_id'])).toEqual([mashup.id]);
+      expect(found[0]).toMatchObject({kind:'song',artist:seed.artist,provider:'ytmusic',
+        artwork:'https://i.ytimg.com/vi/'+mashup.id+'/hqdefault.jpg',
+        release:{kind:'upload',date:'2025-06-25'}});
+    }
+  });
+  it('keeps the artist catalog available if public search fails or is out of quota',async()=>{
+    const catalog:string[]=[];
+    const {api,asks}=await fixture(true,catalog,async()=>{throw Error('offline')});
+    await finish(api,'/api/recommend',{});
+    expect(catalog).toContain(seed.artist+' mashup');
+    expect(asks).toEqual([]);
+  });
   for(const custom of [false,true])it(`filters the saved preference through the catalog (${custom?'custom':'normal'})`, async()=>{
     for(const enabled of [false,true]){
       const catalog:string[]=[];

@@ -75,6 +75,8 @@ class MainActivity : Activity() {
   private var pendingSignInId: Int? = null
   private data class JsonExport(val id: Int, val fileName: String)
   private var pendingJsonExport: JsonExport? = null
+  private data class AudioRequest(val id: Int, val view: WebView, val export: AudioExport)
+  private var pendingAudioExport: AudioRequest? = null
   private var jsonExportPreparing = false
   private val jsonExports by lazy { JsonExportStore(cacheDir) }
   @Volatile private var webAudioPlaying = false
@@ -488,6 +490,7 @@ class MainActivity : Activity() {
     fun jobEvents(): Boolean = true
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
     @JavascriptInterface fun hubAvailable(): Boolean = true
+    @JavascriptInterface fun exportAudioAvailable(): Boolean = true
     @JavascriptInterface fun updateInfo(): String = JSONObject().put("version", BuildConfig.VERSION_NAME)
       .put("code", BuildConfig.VERSION_CODE).put("kind", if (AppUpdate.arm) "arm64" else "universal").toString()
     @JavascriptInterface fun updateState(): String = AppUpdate.state
@@ -645,6 +648,27 @@ class MainActivity : Activity() {
           } catch (e: Exception) {
             pendingSignInId = null
             replyDownload(view, id, JSONObject().put("error", e.message ?: "Could not open the YouTube sign-in."))
+          }
+        }
+        return
+      }
+      if (req.optString("op") == "export-audio") {
+        val export = runCatching { AudioExport.parse(req) }.getOrNull()
+        view.post {
+          if (web !== view) return@post
+          if (export == null || pendingAudioExport != null) {
+            val error = if (export == null) "Select downloaded songs to export." else "Another audio export is open."
+            replyDownload(view, id, JSONObject().put("error", error))
+            return@post
+          }
+          pendingAudioExport = AudioRequest(id, view, export)
+          try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+              .setType(export.type).putExtra(Intent.EXTRA_TITLE, export.name), REQ_AUDIO_EXPORT)
+          } catch (_: Exception) {
+            pendingAudioExport = null
+            replyDownload(view, id, JSONObject().put("error", "Cannot open the system file picker."))
           }
         }
         return
@@ -828,6 +852,25 @@ class MainActivity : Activity() {
   @Deprecated("Deprecated in Java")
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == REQ_AUDIO_EXPORT) {
+      val pending = pendingAudioExport ?: return
+      val uri = if (resultCode == RESULT_OK) data?.data else null
+      if (uri == null) {
+        pendingAudioExport = null
+        replyDownload(pending.view, pending.id, pending.export.result(0, cancelled = true))
+      } else pool.execute {
+        val out = try {
+          pending.export.save(applicationContext, uri)
+        } catch (_: Exception) {
+          JSONObject().put("error", "Could not export audio. Check downloaded songs and available space.")
+        }
+        mainHandler.post {
+          pendingAudioExport = null
+          replyDownload(pending.view, pending.id, out)
+        }
+      }
+      return
+    }
     if (requestCode == REQ_EXPORT) {
       val pending = pendingJsonExport ?: return
       pendingJsonExport = null
@@ -964,5 +1007,6 @@ class MainActivity : Activity() {
     const val REQ_EXPORT = 45
     const val REQ_IMPORT = 46
     const val REQ_YT_SIGNIN = 47
+    const val REQ_AUDIO_EXPORT = 48
   }
 }

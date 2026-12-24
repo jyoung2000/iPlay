@@ -364,7 +364,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               'Include unreleased songs, remixes and mashups'}</span>
           </label>
           <p className="note" id="unofficial-help">
-            {window.AirwaveNative?.docker ? 'Only public YouTube Music catalog entries credited to your artists qualify. “Leak” and “unreleased” are release labels. This preference syncs with your linked library.' :
+            {window.AirwaveNative?.docker ? 'Find alternative versions related to your artists in the public music catalog. When an admin enables public YouTube search, guests and account holders can also find public uploads without signing in to Google. This preference syncs with your linked library.' :
               <>Also look through publicly available YouTube uploads — unreleased tracks, remixes and mashups
             related to the music you like. They are separate recordings, so choosing one plays that exact
             upload and never replaces the original. Availability and labels vary, and a search may find none.</>}

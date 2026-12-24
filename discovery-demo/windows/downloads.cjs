@@ -1019,6 +1019,14 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
 
   /** The file held for a link, for the shell to serve at the app origin; null when there is none. */
   const localFile = (url) => (urlAllowedFor('yt-dlp', url) ? library.get(url) || cachedFile(url) : null);
+  // An archive is a read-only lookup. Do not rewrite the whole cache index
+  // or move the playback eviction order for every track in a long queue.
+  const exportFile = (url) => {
+    if (!urlAllowedFor('yt-dlp',url) && !urlAllowedFor('spotdl',url)) return null;
+    const src = library.peek(url) || (cached.has(url) && path.join(cacheDir,cached.get(url).name));
+    return src && AUDIO_EXT.has(path.extname(src).slice(1).toLowerCase()) &&
+      fs.lstatSync(src, {throwIfNoEntry:false})?.isFile() ? src : null;
+  };
 
   const busy = () => active.foreground > 0 || active.background > 0;
   const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: limitBytes, count: cached.size, active: busy() });
@@ -1029,7 +1037,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     const entry = cached.get(url);
     if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }
   }
-  return { handle, health, shutdown, localFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold };
+  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

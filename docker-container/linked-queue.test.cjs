@@ -95,6 +95,31 @@ test('phone policy, global switch, network backoff and unlink gate each private 
   assert.equal(state.db.prepare('SELECT 1 FROM queue_work WHERE device=?').get(a.id),undefined);
 });
 
+test('an Android-code browser can preload its private queue when the phone sleeps, with no access after revocation',async t=>{
+  const {state,users,open,opts,owned,jobs}=setup(t);
+  const code=token(),phone=users.privatePhone(code,'phone');
+  const browser=users.pair(code,null,'web'),user=users.profile(browser.secret);
+  const service=open();
+  const update=i=>users.library(user,s=>write(s,{queue:from([song(i)])}));
+  update(1);
+  state.db.prepare('UPDATE sessions SET seen=? WHERE id=?').run(opts.now-3700000,hash(phone.secret));
+  await service.tick();
+  assert.equal(owned.size,0);
+  service.control(user,hash(browser.secret),enabled);
+  await service.tick();
+  const dl=owned.get(user.id);
+  assert.deepEqual(dl.starts,[media(1)]);
+  assert.equal(jobs.length,0);
+  update(2);
+  service.control(user,hash(phone.secret),{...enabled,preload:false});
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1)]);
+  state.revoke(browser.secret);
+  service.control(user,hash(phone.secret),enabled);
+  await service.tick();
+  assert.deepEqual(dl.starts,[media(1)]);
+});
+
 test('a consenting private browser can prepare its queue while a phone sleeps, never after phone opt-out or session expiry',async t=>{
   const {state,users,open,opts,owned,jobs}=setup(t);
   const account=users.privateBrowser('browser'),user=users.profile(account.secret),id=hash(account.secret);

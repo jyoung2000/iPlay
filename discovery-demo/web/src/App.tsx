@@ -31,6 +31,7 @@ import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery
 import { Player, type ListenTelemetry, type Playing } from './Player';
 import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
+import { exportQueueAudio } from './engine/queue-export';
 import { Search } from './Search';
 import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-targets';
 import type { ArtistTarget } from './api';
@@ -2580,6 +2581,16 @@ export function App() {
     };
   }, [docked, Boolean(playing), Boolean(radioStation)]);
 
+  // Export the visible queue order. Preloading may move the current song,
+  // prioritize upcoming tracks or include grid suggestions outside this list.
+  const nativeExport = useMemo(() => window.AirwaveNative?.exportAudioAvailable?.() === true, []);
+  const exportAudio = async (track?:Track) => {
+    const rows = discoverShuffle && showShuffleOrder ? queuePlayRows : queueBase;
+    flash(track ? 'Preparing MP3…' : 'Preparing queue ZIP…');
+    try { flash(await exportQueueAudio(track ? [track] : rows.map(row => row.track), !track)); }
+    catch (error) { flash((error as Error).message); }
+  };
+  const queueZip = nativeExport || window.AirwaveNative?.docker ? () => exportAudio() : undefined;
   const historyLabel = showHistory ? 'Back to queue' : 'History · 7 days';
   const queueTools = <>
     <button className="iconbtn" type="button" aria-label={historyLabel} title={historyLabel}
@@ -2912,7 +2923,7 @@ export function App() {
                       <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                         <Glyph name="play" size={14} />
                       </ListPlayButton>
-                      <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
+                      <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
                       <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                       {queueTools}
                       <button className="iconbtn" type="button" aria-label="Clear now playing queue" disabled={!visibleSeeds.length} title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>
@@ -2942,7 +2953,7 @@ export function App() {
                         <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                           <Glyph name="play" size={14} />
                         </ListPlayButton>
-                        <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty />
+                        <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
                         <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                         {queueTools}
                         <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>
@@ -2979,6 +2990,7 @@ export function App() {
                       onSimilar={sample ? undefined : (t) => void findSimilar(t)}
                       similarBusy={similarBusy}
                       onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}
+                      onMp3={nativeExport && !sample ? exportAudio : undefined}
                       cacheOf={cardCache}
                       lists={lists}
                       onLists={setLists}
@@ -3017,6 +3029,7 @@ export function App() {
                     onSimilar={(t) => void findSimilar(t)}
                     similarBusy={similarBusy}
                     onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}
+                    onMp3={nativeExport ? exportAudio : undefined}
                     cacheOf={cardCache}
                   />
                   <p className="queue__foot">Press “Find new music” to add songs to your now playing queue.</p>

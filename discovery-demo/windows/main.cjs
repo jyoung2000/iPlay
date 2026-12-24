@@ -9,6 +9,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { request } = require('./bridge.cjs');
 const { createDownloads } = require('./downloads.cjs');
+const { saveAudio } = require('./audio-export.cjs');
 const { createFolderImport } = require('./folder-import.cjs');
 const brandFolders = require('./brand-folders.cjs');
 const { createStreams } = require('./streams.cjs');
@@ -192,6 +193,11 @@ ipcMain.handle('aw:dl', async (event, json) => {
   try {
     const req = JSON.parse(json);
     if(req.op==='hub')return await desktopHub(req);
+    if (req.op === 'export-audio') return await saveAudio(req, {
+      resolve: dl().exportFile,
+      choose: options => dialog.showSaveDialog(win, options),
+      ffmpeg: path.join(TOOLS, 'ffmpeg.exe'),
+    });
     // YT-SIGNIN-001: YouTube's own sign-in in a private window; answers like a saved paste (status, never cookies).
     if (req.op === 'yt-sign-in') {
       const store = cookieStore();

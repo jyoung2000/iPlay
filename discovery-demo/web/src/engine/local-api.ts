@@ -49,7 +49,7 @@ import { fold, matchRecordings } from './identity';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
 import { ytSignedIn } from './yt-signed-in';
-import { reserveUnofficial, unofficialArtistQueries, isUnofficialCandidate, catalogVariant, UNOFFICIAL_ARTIST_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
+import { reserveUnofficial, unofficialArtistQueries, isUnofficialCandidate, catalogVariant, UNOFFICIAL_ARTIST_BUDGET } from './unofficial';
 
 /**
  * How long "no source has this song" stands before the engine asks again (SOURCE-CHAIN-001).
@@ -75,7 +75,9 @@ import { inferFromArtist, inferFromSeed, inferFromSound, needsSub, recordArtistG
 import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
 import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, CancelToken, type HttpPort, Meter } from './net';
-import { dl, downloadsAvailable, urlAllowedFor } from './downloads';
+import { dl, downloadsAvailable, hubRequest, urlAllowedFor } from './downloads';
+import type { PublicYouTubeSearch, PublicYouTubeVideo } from './public-youtube';
+export type { PublicYouTubeVideo } from './public-youtube';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
 import { serverDiscovery } from './server-discovery';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
@@ -111,6 +113,8 @@ export interface LocalDeps {
   port: HttpPort;
   /** Docker worker threads have no browser bridge. Keep this a host capability, not a synced preference. */
   catalogVariantsOnly?: boolean;
+  /** The Docker worker gets a message port backed by the server's public metadata service. */
+  publicYouTube?: PublicYouTubeSearch;
   /** Null when the audio model is not available; the engine then ranks on metadata alone. */
   encoder: Embedder | null;
   loadEncoder?: () => Promise<Embedder | null>;
@@ -514,8 +518,13 @@ export class LocalApi {
     this.genius = new Genius(this.http);
     this.shazam = new Shazam(this.http);
     this.spotifySearch = deps.spotifySearch ? deps.spotifySearch(this.http, this.store) : null;
-    const catalogOnly = deps.catalogVariantsOnly || (typeof window !== 'undefined' && !!window.AirwaveNative?.docker);
-    this.pipeline = new Pipeline(this.store, this.http, this.dz, this.ytm, this.sc, this.apple, this.spotifySearch, this.encoder, catalogOnly);
+    const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+    const publicSearch: PublicYouTubeSearch | undefined = deps.publicYouTube ?? (docker ? async (query, limit) => {
+      const result = await hubRequest<{items: PublicYouTubeVideo[]}>('youtube-public', {query,limit});
+      return result.items;
+    } : undefined);
+    this.pipeline = new Pipeline(this.store, this.http, this.dz, this.ytm, this.sc, this.apple, this.spotifySearch,
+      this.encoder, deps.catalogVariantsOnly || docker, publicSearch);
     this.store.expireImpressions(unixNow() - DEFAULT_ENGINE.exposureWindowDays * 86400 * 4);
   }
 
@@ -2315,8 +2324,7 @@ export class LocalApi {
           const seed = { title: '', artists: [name] };
           const rows = pmap(unofficialArtistQueries([seed], p.catalogVariantsOnly), 2, (ask) =>
             p.call(job, `custom-unofficial:${ask.query}`, async () => {
-              const found = p.catalogVariantsOnly ? await this.ytm.search(ask.query, UNOFFICIAL_PER_QUERY, c) :
-                await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
+              const found = await p.searchVariants(job, ask.query, c);
               const accept = p.catalogVariantsOnly ? catalogVariant : isUnofficialCandidate;
               return found.filter((t) => accept(t, [seed]))
                 .map((t) => ({ ...t, kind: 'song', unofficial: true }));

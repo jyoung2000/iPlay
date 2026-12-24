@@ -173,6 +173,8 @@ export interface YtCookieStatus { saved: boolean; count: number; saved_at: numbe
 export interface YtCookieTest { ok: boolean; verdict: string; message: string; tested_at: number }
 
 export const dl = {
+  exportAudio: (zip: boolean, songs: {url:string; title:string; artist:string; n:number}[], total: number) =>
+    call<{saved:number; total:number; cancelled?:boolean; name?:string}>({op:'export-audio',zip,songs,total}, 3600000),
   listeningHistory: (clear: boolean) => call<{ plays: import('./listening-history').HistoryRow[] }>({ op: 'listening-history', clear }),
   /** `tools: true` waits for the tool check (the Downloads screen); otherwise the shell answers at once. */
   health: (opts: { tools?: boolean } = {}) => call<DlHealth>(opts.tools ? { op: 'health', tools: true } : { op: 'health' }),

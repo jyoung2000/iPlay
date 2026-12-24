@@ -10,7 +10,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 // external connection. A second worker in the same directory can read the file.
 function createDownloads({cacheDir}){
   fs.mkdirSync(cacheDir,{recursive:true});
-  const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+'.bin');
+  const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+(url.endsWith('ziptest0001')?'.mp3':'.bin'));
   const localFile=url=>fs.existsSync(file(url))?file(url):null;
   let limitBytes=0;
   const health=()=>({tools:[],cache_limit_bytes:limitBytes});
@@ -50,7 +50,7 @@ async function fixture(t,webDir,lifecycle={}){
     await stop();
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
-  for(const name of ['bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
+  for(const name of ['zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
     copy(path.join(__dirname,'../discovery-demo/windows'),name+'.cjs');
   for(const file of fs.readdirSync(__dirname))
     if(file==='hub.js'||(file.endsWith('.cjs')&&!file.endsWith('.test.cjs')&&file!=='engine.dist.cjs'))copy(__dirname,file);

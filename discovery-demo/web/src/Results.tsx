@@ -106,6 +106,7 @@ interface Props {
   onPlayTrack: (track: Track) => void;
   onFeedback: (item: RecItem, kind: FeedbackKind) => void;
   onDownload?: (track: Track) => void;
+  onMp3?: (track: Track) => void | Promise<void>;
   /** Adds only new songs whose analysed audio clears Settings' similarity threshold. */
   onSimilar?: (track: Track) => void;
   similarBusy?: boolean;
@@ -125,7 +126,7 @@ interface Props {
  * diversified order; nothing here re-sorts it.
  * Arrow keys / j k move between rows; Enter plays; the row keeps focus when results refresh.
  */
-export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, focusKey, playingKey, flags, onFocus, onPlay, onPlayTrack, onFeedback, onDownload, onSimilar, similarBusy, cacheOf, lists, onLists, onOpenAlbum, onOpenArtist, plays }: Props) {
+export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, focusKey, playingKey, flags, onFocus, onPlay, onPlayTrack, onFeedback, onDownload, onMp3, onSimilar, similarBusy, cacheOf, lists, onLists, onOpenAlbum, onOpenArtist, plays }: Props) {
   /** Which row's save menu is showing, by song key. Only one opens at a time. */
   const [saving, setSaving] = useState<string | null>(null);
   /**
@@ -229,6 +230,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
     onPlayTrack: useRowAction(onPlayTrack),
     onFeedback: useRowAction(onFeedback),
     onDownload: useRowAction(onDownload),
+    onMp3: useRowAction(onMp3),
     onSimilar: useRowAction(onSimilar),
     onLists: useRowAction(onLists),
     onOpenAlbum: useRowAction(onOpenAlbum),
@@ -279,7 +281,7 @@ type RowActions = {
 
 const StartingRow = memo(function StartingRow({
   s, sf = {}, playing, saving, setSaving, cacheOf, lists, onLists, onFeedback, onPlayTrack, onRemoveSeed, onEmphasis,
-  onOpenAlbum, onOpenArtist, onSimilar, similarBusy, onDownload, warmIfNeeded, watchWarmRow,
+  onOpenAlbum, onOpenArtist, onSimilar, similarBusy, onDownload, onMp3, warmIfNeeded, watchWarmRow,
 }: RowActions & { s: Track; sf: FeedbackFlags | undefined }) {
   const strong = (s.emphasis ?? 1) > 1;
   const pb = playbackOfTrack(s);
@@ -347,7 +349,7 @@ const StartingRow = memo(function StartingRow({
         <button className="iconbtn" type="button" aria-label={`Remove ${s.title}`} title="Remove from the queue" onClick={() => onRemoveSeed(s.key)}>
           <Glyph name="close" size={14} />
         </button>
-        {onDownload && <RowDownloadButton track={s} cache={card} onDownload={onDownload} />}
+        {onDownload && <RowDownloadButton track={s} cache={card} onDownload={onDownload} onMp3={onMp3} />}
         {onSimilar && (
           <button className="iconbtn rec__similar" type="button" onClick={() => onSimilar(s)} disabled={similarBusy} aria-label={`Find similar sound to ${s.title}`} title="Find similar sound">
             <SimilarGlyph size={16} />
@@ -433,7 +435,7 @@ const QueueSlot = memo(function QueueSlot({ viewport, ...props }: QueueRowProps 
 const QueueRow = memo(function QueueRow({
   it, i, f = {}, seed, focused, tabStop, playing, saving, plays, setSaving, setConfirming, cacheOf, lists, onLists,
   onFeedback, onPlay, onFocus, onRemoveSeed, onEmphasis, onOpenAlbum, onOpenArtist, onSimilar, similarBusy,
-  onDownload, move, warmIfNeeded, watchWarmRow,
+  onDownload, onMp3, move, warmIfNeeded, watchWarmRow,
 }: QueueRowProps) {
   const t = it.track;
   const playable = canPlayHere(it.playback);
@@ -583,7 +585,7 @@ const QueueRow = memo(function QueueRow({
         >
           <Glyph name="close" size={14} />
         </button>
-        {onDownload && <RowDownloadButton track={t} cache={cache} onDownload={onDownload} />}
+        {onDownload && <RowDownloadButton track={t} cache={cache} onDownload={onDownload} onMp3={onMp3} />}
         {/* SIMILAR-ICON-001: Find similar sound is an icon in the row, not a line of words. */}
         {onSimilar && (
           <button className="iconbtn rec__similar" type="button" onClick={() => onSimilar(t)} disabled={similarBusy} aria-label={`Find similar sound to ${t.title}`} title="Find similar sound">

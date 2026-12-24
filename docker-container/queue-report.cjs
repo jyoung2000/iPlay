@@ -41,7 +41,7 @@ for(const row of [{},...users]){
  queueSources({db:s},{wantSources:true},r,url=>cached.has(url));
  const keys=new Set((r.cachedSources||[]).map(x=>x[0]));
  const flags=[...tracks.keys()].map(k=>keys.has(k));
- const browser=db.prepare("SELECT max(s.seen) AS seen FROM devices d JOIN sessions s ON s.id=d.id JOIN queue_work w ON w.device=d.id JOIN account_sessions a ON a.device=d.id WHERE d.kind='account' AND a.account=? AND w.preload=1 AND w.automatic=1").get(row.id||'');
+ const browser=db.prepare("SELECT max(s.seen) AS seen FROM devices d JOIN sessions s ON s.id=d.id JOIN queue_work w ON w.device=d.id JOIN account_sessions a ON a.device=d.id WHERE d.kind IN ('account','viewer') AND a.account=? AND w.preload=1 AND w.automatic=1").get(row.id||'');
  const head=JSON.parse(get(s,'listening_handoff_v1')||'null');
  result.libraries.push({scope:row.id?'private':'main',queue:tracks.size,webGrant:!!browser.seen&&now-browser.seen<3600000,limited:keys.size===1000,cachedFiles:cached.size,cacheMiB:cached.mib,missing:cached.missing,readyMatches:flags.filter(Boolean).length,readyPast51:flags.slice(51).filter(Boolean).length,first:flags[0]??null,phoneSeenSec:phone.seen?Math.round((now-phone.seen)/1000):null,autoSync:phone.automatic,preload:phone.preload,positionAgeSec:head?.updatedAt?Math.round((now-head.updatedAt)/1000):null,playing:!!head?.playing&&now-head.updatedAt<25000});
  } finally{if(row.id)s.close()}

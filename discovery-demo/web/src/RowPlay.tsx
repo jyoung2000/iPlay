@@ -1,4 +1,4 @@
-import { useContext, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useContext, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { Track } from './api';
 import type { CardCache } from './engine/queue-controls';
@@ -32,24 +32,34 @@ export function RowPlayButton({ track, cache, onPlay, size = 16 }: { track: Trac
  * downloading give it the same outline progress bar animation the play button has". One Download icon for every song
  * list: gone once the listener has saved the song for good, and ringed to the real percent while that download runs.
  */
-export function RowDownloadButton({ track, cache, kept = false, onDownload }: { track: Track; cache: CardCache | null | undefined; /** Known to be in the Music folder already. */ kept?: boolean; onDownload: (t: Track) => void }) {
+export function RowDownloadButton({ track, cache, kept = false, onDownload, onMp3 }: { track: Track; cache: CardCache | null | undefined; /** Known to be in the Music folder already. */ kept?: boolean; onDownload: (t: Track) => void; onMp3?: (t:Track)=>void | Promise<void> }) {
   // ROW-DL-KEPT-001 (owner, 2026-11-22): "the download button should only be removed when the download button is
   // explictly pressed and the user permanaently saved and downloaded the song, not just that the song is currently
   // downloaded to the device since the device might delete the song in the queue to conserve space eventually".
   // So a cached song keeps its Download icon; only a kept copy (or a file of the listener's own) removes it, and the
   // ring is the listener's own download, not the queue caching the song to play it.
-  if (isLocalTrack(track) || (!window.AirwaveNative?.docker && (kept || cache?.kept))) return null;
+  const [exporting,setExporting] = useState(false);
+  if (isLocalTrack(track)) return null;
+  const browser = window.AirwaveNative?.docker;
+  const offerKeep = browser || !(kept || cache?.kept);
   const saving = cache?.saving ?? null;
   const busy = saving !== null;
   const p = saving ? Math.max(0, Math.min(100, Math.round(saving.progress))) : 0;
-  return (
-    <button className="iconbtn rowdl" type="button" onClick={() => onDownload(track)} aria-label={`Download ${track.title}`}
-      title={busy ? (p > 0 ? `Downloading, ${p}%` : 'Downloading') : 'Download'} aria-busy={busy || undefined}
+  const mp3 = `Download ${track.title} as MP3`;
+  return <>
+    {onMp3 && <button className="iconbtn rowdl" type="button" aria-label={mp3} title={mp3}
+      disabled={exporting} aria-busy={exporting || undefined} onClick={async () => {
+        setExporting(true);
+        try { await onMp3(track); } finally { setExporting(false); }
+      }}><Glyph name="download" size={14} /></button>}
+    {offerKeep && <button className="iconbtn rowdl" type="button" onClick={() => onDownload(track)} disabled={browser && busy}
+      aria-label={onMp3 ? `Keep ${track.title} offline` : browser ? mp3 : `Download ${track.title}`}
+      title={busy ? (p > 0 ? `Downloading, ${p}%` : 'Downloading') : onMp3 ? 'Keep offline' : browser ? 'Download MP3' : 'Download'} aria-busy={busy || undefined}
       data-progress={busy || undefined} data-moving={(saving !== null && (saving.indeterminate || p === 0)) || undefined}
       style={busy ? ({ '--dl': String(p) } as CSSProperties) : undefined}>
-      <Glyph name="download" size={14} />
-    </button>
-  );
+      <Glyph name={onMp3 ? 'offline' : 'download'} size={14} />
+    </button>}
+  </>;
 }
 
 /**

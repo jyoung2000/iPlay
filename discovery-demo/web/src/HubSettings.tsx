@@ -65,7 +65,7 @@ function setAutomatic(enabled:boolean){
     void hubRequest('session-control',config).catch(()=>{});
     void hubRequest('queue-work',config).catch(()=>{});
     if(!enabled)requestSources('');
-  } else if(window.AirwaveNative?.docker && window.AirwaveNative.account && info.viewer===false){
+  } else if(window.AirwaveNative?.docker && window.AirwaveNative.account && info.connected && info.account){
     void hubRequest('queue-work',{library:info.library,automatic:enabled,preload:enabled}).catch(()=>{});
   }
   message=enabled?'Syncing…':'Automatic sync is off.';

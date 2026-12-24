@@ -1,3 +1,10 @@
+# jPlay 0.20.132 for Android, Windows and Docker
+
+- Use the download button in the Now playing header to save a ZIP of available MP3s in queue order. The button on a song saves one MP3. If tracks are missing, the export reports the gaps and keeps the original numbering.
+- Docker exports use audio already stored for your library. Android and Windows export local audio. For a track that only streams from Docker, use the Docker browser to export it or save it offline first. Export only music you have permission to copy.
+- An admin can enable shared public YouTube searches with a YouTube Data API v3 key. Guests and account holders can then opt into remixes, mashups and other versions in Settings → Discovery. The key stays on the server. Personal Google sign-ins remain private.
+- A browser linked by sync code can now keep its queue preloading while the phone is away. The server still respects sync and preload preferences.
+
 # jPlay 0.20.131 for Android, Windows and Docker
 
 - Queue preparation now includes starting songs and follows playback order. A failed link can yield to an alternate while later tracks continue loading. An active signed-in browser can keep its private queue loading when its linked phone is idle, subject to sync and preload settings.

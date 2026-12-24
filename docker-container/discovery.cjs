@@ -4,7 +4,7 @@ const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 
 // No cookies, pairing codes or database handles cross the worker boundary.
-function mobileSearches({gate,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
+function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
   workerData:{...input,gate},resourceLimits:{maxOldGenerationSizeMb:192}
 }),now=Date.now}={}){
   const jobs=new Map();
@@ -37,11 +37,20 @@ function mobileSearches({gate,workerFactory=input=>new Worker(path.join(__dirnam
           !input.fields||!input.body||input.feedback.length>2500||input.seeds.length>500)throw Error('Invalid request');
       // Only the internal cache scheduler may issue full-song resolution work.
       const {seeds,feedback,avoid,fields,body}=input;
-      const worker=workerFactory({seeds,feedback,avoid,fields,body});
+      const publicCatalog=!!youtube?.publicEnabled()&&fields?.settings?.include_unofficial===true;
+      const worker=workerFactory({seeds,feedback,avoid,fields,body,publicCatalog});
       job={id:randomUUID(),started:now(),checked:now(),worker,state:{phase:'starting',progress:'Finding music on jPlay',done:false},version:0};
       jobs.set(owner,job);
       worker.on('message',msg=>{
         if(job.worker!==worker)return;
+        if(msg?.catalogId){
+          // Worker threads get public search results only. Never serialize
+          // provider tokens, OAuth sessions or API keys to a worker or tab.
+          const reply=items=>{if(job.worker===worker)worker.postMessage({catalogId:msg.catalogId,items})};
+          if(!publicCatalog||!youtube.publicEnabled())reply([]);
+          else void youtube.search(msg.query,msg.limit).then(reply,()=>reply([]));
+          return;
+        }
         const {result,...progress}=msg;
         job.state=progress;
         if(result&&Array.isArray(result.items)){job.result=result;job.version++}

@@ -70,17 +70,28 @@ function SnapshotNote({ tracks }: { tracks: Track[] }) {
  * are asked for the same way. The caption moved into the accessible name and the tooltip; no state
  * is conveyed by the icon shape alone.
  */
-export function ListDownloadButton({ tracks, label, showEmpty }: { tracks: Track[]; label?: string; showEmpty?: boolean }) {
+export function ListDownloadButton({ tracks, label, showEmpty, onZip }: { tracks: Track[]; label?: string; showEmpty?: boolean; onZip?: () => Promise<void> }) {
   const status = useListStatus(tracks);
-  if (!downloadsAvailable() || (!showEmpty && !tracks.length)) return null;
+  const [preparing, setPreparing] = useState(false);
+  if ((!onZip && !downloadsAvailable()) || (!showEmpty && !tracks.length)) return null;
   const complete = status.total > 0 && status.ready === status.total;
   // LIST-FOLDER-002 (owner, 2026-11-19): a list that is all on the device has nothing to download; the
   // folder button beside this one opens it.
-  if (complete) return null;
+  if (complete && !onZip) return null;
   const busy = status.bulkActive && !status.blocked;
   const where = label ?? 'this list';
-  const name = busy ? `Downloading ${where}` : status.ready > 0 ? `Download the ${status.total - status.ready} missing songs in ${where}` : `Download all songs in ${where}`;
-  return (
+  const name = busy ? `Downloading ${where}` : onZip ? 'Keep missing queue songs offline' : status.ready > 0 ? `Download the ${status.total - status.ready} missing songs in ${where}` : `Download all songs in ${where}`;
+  const zipLabel = preparing ? 'Preparing queue ZIP' : 'Download now playing queue as ZIP';
+  return <>
+    {onZip && <button type="button" className="iconbtn" disabled={preparing || !tracks.length}
+      aria-label={zipLabel} aria-busy={preparing || undefined} title={zipLabel + ' · Includes all available songs in queue order'}
+      onClick={async () => {
+        setPreparing(true);
+        try { await onZip(); } finally { setPreparing(false); }
+      }}>
+      <Glyph name="download" size={14} />
+    </button>}
+    {!complete && (!onZip || !window.AirwaveNative?.docker) &&
     <button
       type="button"
       className="iconbtn"
@@ -90,9 +101,9 @@ export function ListDownloadButton({ tracks, label, showEmpty }: { tracks: Track
       aria-label={name}
       title={name}
     >
-      <Glyph name="download" size={14} />
-    </button>
-  );
+      <Glyph name={onZip ? 'offline' : 'download'} size={14} />
+    </button>}
+  </>;
 }
 
 /**

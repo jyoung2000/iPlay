@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && ln -s /usr/bin/ffmpeg /tools/ffmpeg.exe && ln -s /usr/bin/ffprobe /tools/ffprobe.exe && chown node:node /data
 FROM tools AS app
 WORKDIR /app
-COPY discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
+COPY discovery-demo/windows/zip-archive.cjs discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
 COPY docker-container/guard/sitecustomize.py ./guard/sitecustomize.py
 COPY docker-container/*.cjs docker-container/*.js ./
 COPY docker-container/.geo/city.mmdb ./.geo/city.mmdb

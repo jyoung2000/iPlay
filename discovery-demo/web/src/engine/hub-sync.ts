@@ -211,7 +211,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:2,
         queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
-          info.web && info.viewer===false && typeof window!=='undefined' && window.AirwaveNative?.account ?
+          info.web && typeof info.viewer==='boolean' && typeof window!=='undefined' && window.AirwaveNative?.account ?
             {automatic,preload:automatic,discovering} : {discovering},
         ...request,...(publish.length?{cachedSources:publish}:{}),
       });

@@ -53,7 +53,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     FROM queue_work w JOIN devices d ON d.id=w.device JOIN sessions s ON s.id=d.id
     JOIN account_sessions l ON l.device=d.id JOIN accounts a ON a.id=l.account
     LEFT JOIN account_cache c ON c.account=a.id
-    WHERE d.kind IN ('phone','account') AND a.disabled=0 AND w.automatic=1 AND w.preload=1 AND s.seen>?
+    WHERE d.kind IN ('phone','account','viewer') AND a.disabled=0 AND w.automatic=1 AND w.preload=1 AND s.seen>?
       AND (d.kind='phone' OR NOT EXISTS (
         SELECT 1 FROM account_sessions p JOIN devices pd ON pd.id=p.device JOIN queue_work pw ON pw.device=pd.id
         WHERE p.account=a.id AND pd.kind='phone' AND (pw.automatic=0 OR pw.preload=0)))
@@ -314,7 +314,8 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     if(linked()&&permitted(owner.get()?.id||''))active.set('',null);
     // Consenting account pages can finish preparing their own queue even
     // without a phone. Only active phones authorize background discovery.
-    // Phone opt-out still wins, and neither viewers nor guests get a grant.
+    // A sync-code browser can prepare its linked queue. Phone opt-out still
+    // wins, and a guest cannot grant background work to any account.
     for(const user of activeUsers())active.set(user.id,user);
     for(const [id,r] of scopes)if(!active.has(id))stop(r);
     if(network.gate[0]||!active.size)return;
