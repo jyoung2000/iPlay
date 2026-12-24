@@ -10,9 +10,18 @@ const target=new URL(fs.readFileSync(path.join(__dirname,'endpoint.txt'),'utf8')
 if(target.protocol!=='https:'||target.pathname!=='/mcp/diagnostics'||target.username||target.password||target.search||target.hash)
   throw Error('Invalid jPlay monitor endpoint');
 const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
-const token=execFileSync(ps,['-NoProfile','-NonInteractive','-Command',
-  "$ErrorActionPreference='Stop';$protected=Get-Content -LiteralPath './credential.dpapi' -Raw;[Console]::Write([Net.NetworkCredential]::new('',(ConvertTo-SecureString $protected)).Password)"],
-  {encoding:'utf8',windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','ignore']});
+// A parent running PowerShell 7 can pass its module directory to Windows
+// PowerShell 5.1. Scope discovery to the matching Windows modules here.
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toLowerCase()!=='psmodulepath'));
+env.PSModulePath=path.join(path.dirname(ps),'Modules');
+function credential(){
+  try{
+    return execFileSync(ps,['-NoProfile','-NonInteractive','-Command',
+      "$ErrorActionPreference='Stop';$protected=Get-Content -LiteralPath './credential.dpapi' -Raw;[Console]::Write([Net.NetworkCredential]::new('',(ConvertTo-SecureString $protected)).Password)"],
+      {encoding:'utf8',env,windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','ignore']});
+  }catch{throw Error('Could not open the Windows jPlay enrollment')}
+}
+const token=credential();
 if(!/^[\w-]{43}$/.test(token))throw Error('Invalid monitor enrollment');
 async function main(){
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
