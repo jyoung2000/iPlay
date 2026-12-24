@@ -1,0 +1,41 @@
+.adaptive-network { margin-block: 14px 4px; padding-top: 14px; border-top: 1px solid var(--hair); }
+.adaptive-network .chk { font-weight: 600; }
+.hub-panel { margin: 16px 0; padding: 18px; border: 1px solid #8e9eb64d; background: #4285ff09; border-radius: 16px; overflow-wrap: anywhere; }
+.hub-panel p, .hub-panel label { display: block; margin: 10px 0; line-height: 1.5; font-size: 14px; }
+.hub-panel input:not([type=checkbox]) { display:block; margin-top:6px; width:100%; max-width:440px; padding:11px; border:1px solid #8c98a880; border-radius:9px; background:transparent;color:inherit; }
+.hub-panel button { padding:10px 14px; margin:4px 7px 4px 0; border-radius:20px; border:1px solid #8c98a850; background:#1872d916; color:inherit; cursor:pointer; font-weight:600; }
+.hub-panel button.btn--primary { background:#1667cf;color:white; }
+.hub-panel button:disabled {opacity:.6}
+.hub-panel h4 { margin:18px 0 8px; }
+.hub-session { display:flex;gap:8px;align-items:center; justify-content:space-between; border-bottom:1px solid #8e9eb64d; padding:12px 0;}
+.hub-session small {display:block;opacity:.75;margin-top:3px}
+
+
+/* ACCOUNT-REDESIGN-001: a clear profile sheet instead of one long settings form. */
+.hub-panel.account-settings { padding: 0; border: 1px solid var(--hair, #8e9eb64d); background: var(--card, #fff); border-radius: 18px; overflow: hidden; }
+.acct-redesign { display: grid; }
+.acct-head { display: flex; align-items: center; gap: 14px; padding: 18px 20px; background: linear-gradient(135deg, #1667cf12, #1667cf04); border-bottom: 1px solid #8e9eb62e; }
+.acct-avatar { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--accent, #1667cf); color: #fff; font-weight: 700; font-size: 17px; letter-spacing: .02em; }
+.acct-id { min-width: 0; flex: 1; }
+.acct-id h3 { margin: 0; font-size: 18px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-id p { margin: 3px 0 0; opacity: .68; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-panel .acct-signout { margin: 0; flex: none; background: transparent; border-color: #c0392b55; color: #b33224; }
+.acct-status { margin: 0; padding: 10px 20px 0; font-size: 12px; opacity: .7; }
+.acct-alert { margin: 12px 20px 0; padding: 12px 14px; border-radius: 12px; background: #f0a02018; border: 1px solid #d7901b66; }
+.acct-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 14px 20px 20px; }
+.acct-card { border: 1px solid #8e9eb640; border-radius: 14px; padding: 14px 16px 10px; background: #4285ff06; min-width: 0; }
+.acct-card h4 { margin: 0 0 4px; font-size: 14px; letter-spacing: .01em; }
+.hub-panel .acct-hint { margin: 0 0 8px; font-size: 12.5px; opacity: .68; line-height: 1.45; }
+.acct-card form { padding-top: 6px; }
+.acct-card form + form { border-top: 1px dashed #8e9eb63d; margin-top: 10px; padding-top: 4px; }
+.hub-panel .acct-card label { margin: 6px 0 8px; font-size: 12.5px; font-weight: 600; }
+.hub-panel .acct-card input:not([type=checkbox]) { max-width: none; border-radius: 10px; padding: 9px 11px; background: var(--card, #fff); }
+.hub-panel .acct-card button { border-radius: 10px; padding: 8px 12px; margin: 2px 6px 8px 0; }
+.hub-panel .acct-card button.btn--primary { background: var(--accent, #1667cf); color: #fff; border-color: transparent; }
+.acct-actions { display: flex; flex-wrap: wrap; gap: 2px; padding-top: 4px; }
+.acct-error { color: #b33224; }
+@media (max-width: 700px) {
+  .acct-grid { grid-template-columns: 1fr; padding: 12px 14px 16px; }
+  .acct-head { padding: 14px; }
+  .acct-avatar { width: 40px; height: 40px; font-size: 15px; }
+}
