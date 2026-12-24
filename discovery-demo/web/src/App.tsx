@@ -16,7 +16,7 @@ import { useDockerSaved } from './useDockerSaved';
 import { cachedStart, pickedCount, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
 import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
@@ -272,6 +272,7 @@ export function App() {
   const [similarStatus, setSimilarStatus] = useState('');
   const setSimilarStatusState = setSimilarStatus;
   const similarRef = useRef(false);
+  const pendingSimilar = useRef<Track | null>(null);
   /** MOOD-DEFAULT-CAR-001: a car "Discover for my mood" run is in flight. */
   const moodDiscoverRef = useRef(false);
   /** SIMILAR-NOTICE-001: the Find similar card over every page, and the first song it added (for Show). */
@@ -863,7 +864,16 @@ export function App() {
    * from discovery's progressive job: only the final, audio-verified additions update the queue. */
   /** Returns what it found (or why not), for a caller that is not showing the queue's status line. */
   const findSimilar = async (track: Track): Promise<string | null> => {
-    if (finding()) return 'Another discovery is running.';
+    if (finding()) {
+      if (!similarRef.current && !pendingSimilar.current) {
+        pendingSimilar.current = track;
+        setSimilarBusy(true);
+        const progress = 'Waiting for the current discovery to finish…';
+        setSimilarStatusState(progress);
+        showSimilarNote({ phase:'busy', title:track.title, progress });
+      }
+      return 'Another discovery is running.';
+    }
     const generation = stopGeneration.current;
     activeSignalRef.current = { fit: moodFitState?.fit ?? null };
     let said = '';
@@ -902,7 +912,17 @@ export function App() {
     return said;
   };
 
+  // Finishing a discovery publishes a final status and releases the job.
+  // Run the explicit tap once, with the current queue, before any new top-up.
+  useEffect(() => {
+    const track = pendingSimilar.current;
+    if (!track || finding()) return;
+    pendingSimilar.current = null;
+    void findSimilar(track);
+  });
+
   const cancel = () => {
+    pendingSimilar.current = null;
     stopGeneration.current++;
     logEvent('discovery', 'stop');
     const wasCustom = customActive.current;
@@ -1456,7 +1476,11 @@ export function App() {
   // `ready` is a fresh closure every render but asks the preloader live, so only whether it exists matters here.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const orderReady = useMemo(() => inOrderReady(ready, activeItems, (t) => (queueAudio as { sourceHint?: (x: Track) => string | null }).sourceHint?.(t) ?? null), [ready !== undefined, activeItems]);
-  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, orderReady);
+  // A source hint alone can't keep the browser playback session alive while a
+  // new file is prepared. Prefer the next verified file on automatic advance.
+  // Explicit picks, searches and the order of the visible queue stay intact.
+  const heldFirst = !!window.AirwaveNative?.docker && playingContext === null && !queueList;
+  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle || heldFirst, ready, orderReady);
   /**
    * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
    * needing to wait to find more songs". Shuffle steps between held files (SHUFFLE-START-001), but once no held song
@@ -1464,7 +1488,7 @@ export function App() {
    * the looser test it falls back to then — the same one in-order playback uses, so the song streams while it
    * downloads. Held songs still go first, so nothing changes while the downloads keep up.
    */
-  const laterReady = stepReady && shuffle ? orderReady : undefined;
+  const laterReady = stepReady && (shuffle || heldFirst) ? orderReady : undefined;
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
   // SHUFFLE-ORDER-001: in the Discover queue playback walks a separate shuffle order.
@@ -1736,7 +1760,7 @@ export function App() {
     const rest = shuffle ? activeItems.filter((x) => x.track.key !== playingKey && (!heard.has(x.track.key) || x.track.key === nextKey) && !hidden.has(x.track.key)) : activeItems.slice(i + 1).filter(x => !hidden.has(x.track.key));
     const ordered = nextKey ? [...rest.filter((x) => x.track.key === nextKey), ...rest.filter((x) => x.track.key !== nextKey)] : rest;
     // PLAY-IN-ORDER-001: the same test as Next, so the cued and blended song is the list's own next song.
-    const follow = followReady(shuffle, ready, orderReady);
+    const follow = followReady(shuffle || heldFirst, ready, orderReady);
     /**
      * QUEUE-PLAY-ALL-001: the same two tiers the Next step uses (stepQueue), so the queue never promises a song the
      * button will not play (QUEUE-NEXT-001). Held songs are cued first; a song that can stream while it downloads is
@@ -1758,10 +1782,13 @@ export function App() {
   // song playing, then the unheard rows as the player will step through them, then the heard rows), not the result's
   // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
   // downloaded while the app was open, and the listener waited on a download when the queue reached them.
-  const queueTracks = useMemo(() => preloadOrder(queuePlayRows.map(row => row.track),
-    (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:true }),
+  // While idle, check the actual first row even if the UI can already
+  // offer a playable fallback or another device restored a paused song.
+  const prepareHead = !!window.AirwaveNative?.docker && canStartQueue;
+  const queueTracks = useMemo(() => preloadOrder((prepareHead ? queueOrder : queuePlayRows).map(row => row.track),
+    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:true }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
-  [queuePlayRows, playingKey, playingContext, heardOnRecord]);
+  [queuePlayRows, queueOrder, prepareHead, playingKey, playingContext, heardOnRecord]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
   const warmTracks=useMemo(()=>{
@@ -2505,14 +2532,18 @@ export function App() {
     const [fb, list, savedNow, prefs, mood] = await Promise.all([
       api.feedbackState(), api.playlists(), api.saved(), api.settings(), api.moodManual(),
     ]);
-    setFlags(fb.state);
-    setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
-    setTaste(fb.taste ?? null);
-    setLists(list.lists);
-    setSaved(savedNow.items);
-    setSettings(prefs);
-    setMoodSet(mood);
-    setMoodLead({ leading: mood.leading ?? [], confidence: mood.confidence ?? 0 });
+    // Keep transport, search and slider input ahead of a large background
+    // refresh. The queue above remains urgent so it can start immediately.
+    startTransition(() => {
+      setFlags(fb.state);
+      setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
+      setTaste(fb.taste ?? null);
+      setLists(list.lists);
+      setSaved(savedNow.items);
+      setSettings(prefs);
+      setMoodSet(mood);
+      setMoodLead({ leading: mood.leading ?? [], confidence: mood.confidence ?? 0 });
+    });
     await favArtistsStore.reload();
     nudgeMood();
   }, warmTracks, () => finding() || running, () => setCheckingLink(false), {

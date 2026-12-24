@@ -21,6 +21,16 @@ const held = (...keys: string[]) => {
 };
 const opts = (o: Partial<Parameters<typeof stepQueue>[4]> = {}) => ({ shuffle: false, repeat: 'off' as const, heard: new Set<string>(), ...o });
 
+it('prefers the next held song over a stale source hint in a browser, then falls back before wrapping', () => {
+  const rows = [row('a', null), row('b', null), row('c', null), row('d', yt('d'))];
+  const ready = held('a', 'c');
+  const options = opts({ ready, readyLater: inOrderReady(ready, rows, t => t.key === 'b' ? yt('b') : null) });
+  expect(stepQueue(rows, 'a', 1, new Set(), options)?.item.track.key).toBe('c');
+  expect(stepQueue(rows, 'c', 1, new Set(), options)?.item.track.key).toBe('d');
+  expect(stepQueue(rows, 'a', 1, new Set(['c']), options)?.item.track.key).toBe('b');
+  expect(stepQueue(rows, 'd', 1, new Set(), options)).toBeNull();
+});
+
 describe('streamableNow', () => {
   it('is true for a song with a YouTube or SoundCloud link, false for one with only a catalogue page', () => {
     expect(streamableNow({ url: yt('abc') }, null)).toBe(true);

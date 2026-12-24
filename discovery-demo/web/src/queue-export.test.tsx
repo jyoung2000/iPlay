@@ -87,6 +87,72 @@ it('a Docker row saves one MP3 using its track key even when the local URL hint 
   expect(play).not.toHaveBeenCalled();
 });
 
+it.each([0,5])('gives Mac and iPad desktop Safari (%i touch points) a real MP3 link and cancels without saving',async maxTouchPoints=>{
+  const links=browser();
+  vi.stubGlobal('navigator',{userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/17.6 Safari/605.1.15',maxTouchPoints});
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:fixture');
+  const revoke=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});
+  const send=vi.fn(async()=>new Response('fixture only',{headers:{'Content-Type':'audio/mpeg; charset=binary'}}));
+  vi.stubGlobal('fetch',send);
+  const pending=downloadMp3({...song('a'),title:'../Café / 午後'});
+  const save=await screen.findByRole('link',{name:'Download MP3'}) as HTMLAnchorElement;
+  expect(send).toHaveBeenCalledOnce();
+  expect(links).toEqual([]);
+  expect(save.download).toBe('Café 午後 — Artist.mp3');
+  expect(save.href).toBe('blob:fixture');
+  expect(create.mock.calls[0]![0]).toMatchObject({name:save.download,type:'audio/mpeg'});
+  expect(revoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+  expect(await pending).toBe('cancelled');
+  expect(revoke).toHaveBeenCalledWith('blob:fixture');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each(['Macintosh Chrome/132.0 Safari/537.36','Macintosh Firefox/132.0','Windows NT 10.0 Chrome/132.0 Safari/537.36'])(
+  'keeps the automatic MP3 download on %s',async userAgent=>{
+  const links=browser();
+  vi.stubGlobal('navigator',{userAgent,maxTouchPoints:0});
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:fixture');
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('fixture only',{headers:{'Content-Type':'audio/mpeg'}})));
+  expect(await downloadMp3(song('a'))).toBe('sent');
+  expect(links).toEqual([{href:'blob:fixture',name:'Song a — Artist.mp3'}]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('offers Save to Files with a named MP3, leaves the sheet on dismissal and retries without re-fetching',async()=>{
+  browser();
+  const share=vi.fn().mockRejectedValueOnce(new DOMException('dismissed','AbortError')).mockResolvedValue(undefined);
+  vi.stubGlobal('navigator',{userAgent:'iPhone Safari',canShare:()=>true,share});
+  vi.stubGlobal('isSecureContext',true);
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:fixture');
+  const send=vi.fn(async()=>new Response('fixture only',{headers:{'Content-Type':'audio/mpeg'}}));
+  vi.stubGlobal('fetch',send);
+  const pending=downloadMp3({...song('b'),title:'楽'.repeat(200)});
+  const button=await screen.findByRole('button',{name:'Share or save to Files'}) as HTMLButtonElement;
+  expect(share).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(()=>expect(button.disabled).toBe(false));
+  const file=share.mock.calls[0]![0].files[0] as File;
+  expect(file.type).toBe('audio/mpeg');
+  expect(file.name).toMatch(/\.mp3$/);
+  expect(new TextEncoder().encode(file.name).length).toBeLessThan(255);
+  fireEvent.click(button);
+  expect(await pending).toBe('shared');
+  expect(send).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('rejects unavailable or invalid Docker audio before offering a file to Safari',async()=>{
+  browser();
+  vi.stubGlobal('navigator',{userAgent:'iPad Safari'});
+  const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:404}))
+    .mockResolvedValueOnce(new Response('sign in',{headers:{'Content-Type':'text/html'}}))
+    .mockResolvedValueOnce(new Response(null,{headers:{'Content-Type':'audio/mpeg'}}));
+  vi.stubGlobal('fetch',send);
+  for (const expected of [/caching/,/prepare/,/empty/]) await expect(downloadMp3(song('a'))).rejects.toThrow(expected);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('keeps native offline actions separate and sends only local references with original positions',async()=>{
   vi.stubGlobal('AirwaveNative',{downloads:vi.fn(),exportAudioAvailable:()=>true});
   const tracks=[song('a'),song('b')];

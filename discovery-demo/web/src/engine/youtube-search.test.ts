@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { YouTubeMusic, parseYouTubeSearch } from './ytmusic';
-import { isUnofficialCandidate } from './unofficial';
+import { isUnofficialCandidate, UNOFFICIAL_PER_QUERY } from './unofficial';
+import { Job, Pipeline } from './pipeline';
+import { Cancelled } from './net';
 
 // The shape youtube.com's web client answers a search with (trimmed to what is read), as seen on 2026-12-06.
 const video = (videoId: string, title: string, owner: string, length = '3:21', uc = 'UCiZGB920hGNlaG6NxayQFNg') => ({
@@ -55,14 +57,47 @@ describe('youtube.com search (UNOFFICIAL-YT-001)', () => {
     expect(rows[0]!.platform_id).toBe('aaaaaaaaaa1');
   });
 
-  it('the pipeline’s unofficial searches ask youtube.com; the channel browse and the full-song fallbacks are unchanged', () => {
+  it('routes both variant searches through the provider policy while preserving channel and full-song fallbacks', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/engine/pipeline.ts'), 'utf8');
     const block = src.slice(src.indexOf('if (opts.includeUnofficial)'), src.indexOf("add('ytmusic-mashup-channel'"));
-    expect(block.match(/this\.ytm\.searchYouTube\(/g)).toHaveLength(2);
+    expect(block.match(/this\.searchVariants\(job, (?:q|ask\.query), c\)/g)).toHaveLength(2);
     expect(block).not.toMatch(/this\.ytm\.searchVideos\(/);
     expect(src).toMatch(/this\.ytm\.channelUploads\(ch\.id, c\)/);
     const api = readFileSync(resolve(process.cwd(), 'src/engine/local-api.ts'), 'utf8');
     expect(api.match(/this\.ytm\.searchVideos\(/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('routes native variants to YouTube and bounds public metadata supplements on catalog-only clients', async () => {
+    const tracks = [{platform_id:'aaaaaaaaaa1',title:'Catalog version'}];
+    const searchYouTube = vi.fn().mockResolvedValue(tracks);
+    const search = vi.fn().mockResolvedValue([tracks[0]]);
+    const valid = {id:'aaaaaaaaaa2',title:'Example remix',channelId:'UCiZGB920hGNlaG6NxayQFNg',
+      channelTitle:'Artist',publishedAt:'2025-02-01',duration:210,thumbnail:''};
+    const supplement = vi.fn().mockResolvedValue([valid,{...valid,id:'aaaaaaaaaa1'},
+      {...valid,id:'invalid'},{...valid,id:'aaaaaaaaaa3',duration:0}]);
+    const pipeline = (catalogOnly:boolean) => new Pipeline(null!,null!,null!,{searchYouTube,search} as unknown as YouTubeMusic,
+      null!,null!,null,null,catalogOnly,supplement);
+    const job = new Job('variants'), context = {} as Parameters<Pipeline['searchVariants']>[2];
+    const query = 'Example remix';
+    expect(await pipeline(false).searchVariants(job,query,context)).toEqual(tracks);
+    expect(searchYouTube).toHaveBeenCalledExactlyOnceWith(query,UNOFFICIAL_PER_QUERY,context);
+    expect(search).not.toHaveBeenCalled();
+    expect(supplement).not.toHaveBeenCalled();
+    const catalog = pipeline(true);
+    const ids = async (q:string) => (await catalog.searchVariants(job,q,context)).map(track=>track.platform_id);
+    expect(await ids('Example acoustic')).toEqual(['aaaaaaaaaa1']);
+    expect(supplement).not.toHaveBeenCalled();
+    expect(await ids(query)).toEqual(['aaaaaaaaaa1','aaaaaaaaaa2']);
+    expect(await ids(query)).toEqual(['aaaaaaaaaa1','aaaaaaaaaa2']);
+    expect(search).toHaveBeenCalledWith(query,UNOFFICIAL_PER_QUERY,context);
+    expect(supplement).toHaveBeenCalledExactlyOnceWith(query,UNOFFICIAL_PER_QUERY);
+    for (let i=1;i<=3;i++) await ids('Example '+i+' mashup');
+    expect(await ids('Over budget remix')).toEqual(['aaaaaaaaaa1']);
+    expect(supplement).toHaveBeenCalledTimes(4);
+    expect(searchYouTube).toHaveBeenCalledOnce();
+    job.token.cancel();
+    await expect(ids(query)).rejects.toBeInstanceOf(Cancelled);
+    expect(search).toHaveBeenCalledTimes(7);
   });
 });
 

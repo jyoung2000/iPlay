@@ -19,6 +19,7 @@ export interface QueueCacheStatus {
   retrying: number;
 }
 interface Library {
+  checkHeld?(urls: readonly string[]): Promise<void>;
   status(url: string): string;
   observe?(urls: readonly string[]): void;
   /** Ask the shell about one link now, without starting a download. */
@@ -36,6 +37,10 @@ interface Backend {
   /** A terminal refusal of this upload means the rest of signed-out YouTube is not a fallback. */
   avoidYouTube?(track: Track, url: string, error: string | null): boolean;
   known?(track: Track): string | null;
+  /** Read-only alternatives. Never pass a candidate to resolve, ensure or cache-config. */
+  aliases?(track: Track): readonly string[];
+  heldCopy?(track: Track): string | null;
+  probeCopy?(track: Track): Promise<string | null>;
   /** A linked cache is playable, but never counts as a completed local download. */
   linked?(track: Track): string | null;
   streamable?(key: string): boolean;
@@ -194,6 +199,8 @@ export class QueuePreloader {
     void this.configure().catch(() => undefined);
   }
   private served(key:string):boolean {
+    const e = this.entries.get(key);
+    if (e && this.backend.heldCopy?.(e.track)) return true;
     return this.manualKeys.get(key)!=='offline' && !!this.backend.streamable?.(key);
   }
   /**
@@ -232,6 +239,8 @@ export class QueuePreloader {
     return url && !e?.dead?.includes(url) ? url : null;
   }
   readyUrl(track: Track): string | null {
+    const copy = this.backend.heldCopy?.(track);
+    if (copy) return copy;
     const url = this.sourceHint(track);
     return url && this.backend.library.status(url) === 'ready' ? url : null;
   }
@@ -254,6 +263,18 @@ export class QueuePreloader {
   async look(tracks: readonly Track[]): Promise<void> {
     const library = this.backend.library;
     if (typeof library.refresh !== 'function') return;
+    // Keep the first song ahead of the rotating scan, including a previously
+    // failed answer. Only check the current library, never fetch from a hint.
+    if (this.backend.aliases && library.checkHeld && tracks[0]) {
+      const first = tracks[0];
+      const urls = new Set(this.backend.aliases(first));
+      const hint = this.sourceHint(first);
+      if (hint) urls.add(hint);
+      if (urls.size && !this.isReady(first)) {
+        await library.checkHeld([...urls]);
+        if (this.isReady(first)) { this.emit(); return; }
+      }
+    }
     const unknown = [...new Set(tracks.map(t => this.sourceHint(t)).filter((u): u is string => Boolean(u) && library.status(u!) === 'unknown'))];
     if (!unknown.length) return;
     const from = Math.floor(Math.random() * unknown.length);
@@ -294,7 +315,8 @@ export class QueuePreloader {
       const e = this.entries.get(track.key);
       // Count a completed local file even if an earlier failed attempt put
       // its URL on the resolver's temporary exclusion list.
-      const url = e?.url ?? this.resolvedUrls.get(track.key) ?? this.sourceHint(track);
+      const url = this.backend.heldCopy?.(track) ?? e?.url ?? this.resolvedUrls.get(track.key) ?? this.sourceHint(track);
+      if (this.backend.aliases) observe.push(...this.backend.aliases(track));
       if (url) observe.push(url);
       const state = url ? this.backend.library.status(url) : 'unknown';
       if (!this.blocked && this.manualKeys.has(track.key) && state !== 'ready' && e?.phase !== 'failed') result.bulkActive = true;
@@ -381,6 +403,17 @@ export class QueuePreloader {
     const changed = after.length !== before.length || after.some((k, i) => before[i] !== k);
     this.entries = next;
     this.recomputeTarget();
+    // Slot availability and a previous failed lookup must never block the
+    // head's disk check. Leave the remaining hydration work in its own batch.
+    const head = tracks[0];
+    if (head && before[0] !== head.key && this.backend.aliases && !this.isReady(head)) {
+      if (this.backend.aliases(head).length && this.backend.probeCopy) {
+        void this.backend.probeCopy(head).catch(() => null);
+      } else {
+        const hint = this.sourceHint(head);
+        if (hint) void this.backend.library.checkHeld?.([hint]).catch(() => undefined);
+      }
+    }
     if (changed) { if (!this.backend.capacity) this.unblock(); void this.configure().catch(() => undefined); }
     this.schedule(); this.emit();
   }
@@ -423,6 +456,9 @@ export class QueuePreloader {
   /** The loader's own half of a card (everything but the kept copy and job percent). */
   cardFacts(key: string): { status: LocalStatus; blocked: boolean; inTarget: boolean; error: string | null; givenUp: boolean } {
     const e = this.entries.get(key);
+    if (e && this.backend.heldCopy?.(e.track)) return {
+      status: 'ready', blocked: false, inTarget: this.wantedKeys.has(key), error: null, givenUp: false,
+    };
     const url = e?.url;
     return {
       status: e?.phase==='preparing' && (!url || this.backend.library.status(url)!=='ready')
@@ -586,6 +622,14 @@ export class QueuePreloader {
   }
   private pump(): void {
     if (this.stopped) return;
+    if (this.backend.heldCopy) for (const [key,e] of this.entries) {
+      if (!this.backend.heldCopy(e.track)) continue;
+      this.manualKeys.delete(key);
+      this.setExpired(key,false);
+      if (e.phase === 'expired' || e.phase === 'failed') {
+        e.phase='waiting'; e.after=0; e.attempts=0; e.firstTry=undefined;
+      }
+    }
     // A deadline must not wait for another failed attempt: busy download slots can starve a due
     // retry indefinitely. The live APK kept Plant Island failed for 16 minutes with this bug.
     const now = Date.now();
@@ -659,6 +703,14 @@ export class QueuePreloader {
     const live = () => !this.stopped && this.entries.get(e.track.key) === e;
     let timer: (() => void) | undefined;
     try {
+      // The normal batch scan may have answered already. Do not send a
+      // second probe per row for aliases confirmed absent from this library.
+      if (this.backend.probeCopy && this.backend.aliases?.(e.track).some(url =>
+          this.backend.library.status(url) !== 'missing')) {
+        const copy = await this.backend.probeCopy(e.track);
+        if (!live()) return;
+        if (copy || !this.wantedKeys.has(e.track.key)) { e.phase='waiting'; return; }
+      }
       // A valid remembered link is already the one dispatch would use. Do
       // not let an unrelated catalog lookup hold its place in the queue.
       if (e.url && e.attempts === 1 && !e.dead?.includes(e.url) && !this.backend.library.error(e.url)) {

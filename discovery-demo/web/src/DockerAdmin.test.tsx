@@ -191,6 +191,69 @@ it('filters user logs and exports all matching pages with short IDs and no priva
   });
 });
 
+it('starts a gesture-bound clipboard write before fetching every filtered page and copies only log fields',async()=>{
+  const scope='Account 123abc';
+  let finish!:()=>void;
+  const first = new Promise<void>(resolve=>{finish=resolve});
+  userLog=async({before,history})=>{
+    if (history && !before) await first;
+    return {admin:true,events:[{id:before?1:2,at:1730000000000,scope,source:'web',
+      event:before?'playback failed':'playback waiting',extra:'private'}],
+      scopes:[{scope,name:'Private name'}],more:!before};
+  };
+  const write=vi.fn(async ([item]:{data:Record<string,Promise<Blob>>}[])=>{await item!.data['text/plain']});
+  vi.stubGlobal('ClipboardItem',class { constructor(public data:Record<string,Promise<Blob>>){} });
+  const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{write}});
+  try {
+    await openAdmin();
+    await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
+    await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'10'}})});
+    fireEvent.change(screen.getByLabelText('Search log events'),{target:{value:'playback'}});
+    await advance(350);
+    fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}));
+    expect(write).toHaveBeenCalledOnce();
+    expect((screen.getByRole('button',{name:'Export JSON'}) as HTMLButtonElement).disabled).toBe(true);
+    await act(async()=>{finish()});
+    for (const before of [undefined,2]) {
+      expect(hubRequest).toHaveBeenCalledWith('admin',{action:'user-log',scope,minutes:10,search:'playback',history:true,before});
+    }
+    const content=await write.mock.calls[0]![0][0]!.data['text/plain']!;
+    expect(await content.text()).toEqual(['waiting','failed'].map(state=>
+      new Date(1730000000000).toISOString()+'  '+scope+'  web  playback '+state).join('\n'));
+    expect(screen.getByText('Copied 2 events.')).toBeTruthy();
+  } finally {
+    if(prior) Object.defineProperty(navigator,'clipboard',prior);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});
+
+it('offers sanitized manual copy on denial and never copies a partial failed page',async()=>{
+  const reply={admin:true,events:[{id:2,at:1730000001000,scope:'Guest 524abc',source:'web',event:'playback failed',extra:'private'}],more:false};
+  userLog=()=>reply;
+  const writeText=vi.fn().mockRejectedValue(Error('Denied'));
+  const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+  try {
+    await openAdmin();
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}))});
+    const fallback=screen.getByLabelText('Filtered logs to copy') as HTMLTextAreaElement;
+    expect(fallback.value).toContain('Guest 524abc  web  playback failed');
+    expect(fallback.value).not.toContain('private');
+    userLog=({before})=>{
+      if(before) throw Error('Not available');
+      return {...reply,more:true};
+    };
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}))});
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText('Filtered logs to copy')).toBeNull();
+    expect(screen.getByText('Could not copy the full log. Try again.')).toBeTruthy();
+  } finally {
+    if(prior) Object.defineProperty(navigator,'clipboard',prior);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});
+
 it('stops user log polls on pause and discards an export when admin access is revoked',async()=>{
   let finish!:(value:unknown)=>void;
   const reply={admin:true,events:[{id:1,at:1730000001000,scope:'Guest 524abc',source:'web',event:'playback failed'}],more:false};

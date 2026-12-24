@@ -390,10 +390,19 @@ describe('AUDIT 5 — starred artists', () => {
     { id: 402, artist: { id: 42, name: 'Neighbour' }, rank: 500000 },
   ];
 
-  it('NEXT-FAV-COLD-001: no star, no starting song, no history refuses — one star is enough', { timeout: 180_000 }, async () => {
+  it('uses public charts with no personal signals and switches to artist recommendations after one star', { timeout: 180_000 }, async () => {
     const cold = await oneRun(POOL, {}, { star: false });
     note('[5 favourites] no star ->', cold.out.status, cold.out.body['message'] ?? cold.out.body);
-    expect(cold.out.status).toBe(400);
+    expect(cold.out.status).toBe(200);
+    const chart = items(cold.out.body);
+    expect(chart.length).toBeGreaterThan(0);
+    expect(cold.out.body).toMatchObject({started_from:'Popular music from the public catalog',
+      discovery:{trigger:'search',added:chart.length}});
+    expect(cold.asked).toContain('/genre');
+    expect(cold.asked.some(path=>/^\/chart\/\d+\/tracks/.test(path))).toBe(true);
+    expect(cold.asked.some(path=>path.startsWith('/artist/'))).toBe(false);
+    expect(whoOf(chart).every(name=>name.endsWith(' Act'))).toBe(true);
+    expect(cold.out.body['mood']).toBeUndefined();
 
     const starred = await oneRun(POOL, {});
     expect(starred.out.status).toBe(200);

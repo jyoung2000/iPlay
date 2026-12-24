@@ -22,7 +22,14 @@ const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
   'queue_auto_clear','audio','local_mix'];
 const pending = new WeakMap<Store,Promise<SyncStatus>>();
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+// Store replaces a value on every write. Its read-only snapshots therefore
+// keep the same identity until edited, including during an in-flight sync.
+// Never hand a borrowed record to the transport or cache a mutable reply.
+const digests = new WeakMap<object,string>();
+const playlists = new WeakMap<object,ReturnType<typeof parsePlaylists>>();
+const queues = new WeakMap<Store,{seeds:Fields[];result:Readonly<Fields>|null;playlist:unknown}>();
 
 // Project both directions. A settings object may also contain device limits, account
 // details or credentials. Do not forward extensions nested inside an EQ or a preset.
@@ -49,37 +56,57 @@ function preferences(value: unknown): Fields {
 }
 function fields(store: Store) {
   const data: Fields = {};
-  for (const key of keys) if (store.peek(key) != null) data[key]=store.get(key);
+  for (const key of keys) {
+    const record=store.peek(key);
+    if(record!=null)data[key]=record;
+  }
   const shared = preferences(store.peek('settings'));
   if (Object.keys(shared).length) data.preferences=shared;
-  for (const list of parsePlaylists(store.get('playlists'))) data['playlist:'+list.id]=list;
-  const seeds = store.seeds(), result = store.get<Fields>('last_result');
-  if (seeds.length || (result && !result.sample)) {
-    data.queue={ seeds, result:result?.sample ? null : result??null, playlist:store.get('queue_playlist')??null };
+  const raw=store.peek('playlists');
+  if(Array.isArray(raw)){
+    const lists=playlists.get(raw)??parsePlaylists(raw);
+    playlists.set(raw,lists);
+    for(const list of lists)data['playlist:'+list.id]=list;
   }
+  const seeds=store.seeds(), stored=store.peek<Fields>('last_result');
+  const result=stored?.sample?null:stored??null;
+  if (seeds.length || result) {
+    const playlist=store.peek('queue_playlist')??null, previous=queues.get(store);
+    // Seeds are defensive copies, so compare their contents. In particular,
+    // a new emphasis can change the queue without touching last_result.
+    const queue=previous && previous.result===result && previous.playlist===playlist && same(previous.seeds,seeds)
+      ? previous : {seeds,result,playlist};
+    queues.set(store,queue);
+    data.queue=queue;
+  } else queues.delete(store);
   return data;
 }
-async function hashes(values: Fields) {
+async function hashes(values: Fields, remember=false) {
   const entries = await Promise.all(Object.entries(values).map(async ([k,v])=>{
+    const snapshot=v && typeof v==='object'?v:undefined;
+    const cached=snapshot && digests.get(snapshot);
+    if(cached)return [k,cached] as const;
     const bytes = new TextEncoder().encode(JSON.stringify(v));
     // A LAN Docker page over HTTP can lack SubtleCrypto. Keep the same cursor
     // format when saving its first nonempty queue and on every later exchange.
     const digest = globalThis.crypto?.subtle
       ? new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
       : (await import('@noble/hashes/sha2.js')).sha256(bytes);
-    return [k,Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('')] as const;
+    const hash=Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('');
+    if(remember&&snapshot)digests.set(snapshot,hash);
+    return [k,hash] as const;
   }));
   return Object.fromEntries(entries);
 }
 export async function exchange(store: Store, library: string, send:(d:Delta)=>Promise<Reply>, resolve?:unknown):Promise<SyncStatus> {
-  const old = store.get<Cursor>(cursorKey);
+  const old = store.peek<Cursor>(cursorKey);
   const cursor:Cursor = old?.library===library ? old : {library,rev:0,hashes:{},ids:[]};
   const known=new Set(cursor.ids);
   const {present,events}=store.feedbackDelta(known);
-  const values=fields(store), prints=await hashes(values);
+  const values=fields(store), prints=await hashes(values,true);
   const changes: Fields={};
   for(const key of new Set([...Object.keys(cursor.hashes),...Object.keys(prints)])){
-    if(prints[key]!==cursor.hashes[key]) changes[key]=values[key]??null;
+    if(prints[key]!==cursor.hashes[key]) changes[key]=structuredClone(values[key]??null);
   }
   const removed=cursor.ids.filter(id=>!present.has(id));
   const delta={library,since:cursor.rev,changes,events,removed};
@@ -120,13 +147,14 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
     reply.feedback.push(...next.feedback);reply.deleted.push(...next.deleted);reply.rev=next.rev;
   }
   if (reply.records.preferences != null) reply.records.preferences = preferences(reply.records.preferences);
-  const updates=Object.entries(reply.records).filter(([k,v])=>JSON.stringify(values[k]??null)!==JSON.stringify(v));
+  const updates=Object.entries(reply.records).filter(([k,v])=>!same(values[k]??null,v));
   // A queue edit made while the request was in flight must make the next delta.
-  const latest=fields(store);
+  const latest=updates.some(([key])=>key!=='preferences') ? fields(store) : values;
   for(const [key] of updates)if(key!=='preferences'&&!same(latest[key],values[key])){
     return {changed:false,rev:cursor.rev,conflicts:[key]};
   }
-  const lists=new Map(parsePlaylists(latest.playlists??store.get('playlists')).map(l=>[l.id,l]));
+  const lists=new Map((updates.some(([key])=>key.startsWith('playlist:'))
+    ? parsePlaylists(store.peek('playlists')) : []).map(l=>[l.id,l]));
   let listChanged=false;
   for(const [key,value] of updates){
     if(key.startsWith('playlist:')){

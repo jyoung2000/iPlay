@@ -12,6 +12,23 @@ function fixture(t){
 }
 const direct='https://music.youtube.com/watch?v=fixture0001';
 const saved='https://soundcloud.com/fixture/saved';
+test('exact recording hints are local to a library, prefer a held watch alias and disappear on eviction',t=>{
+  const state=fixture(t);
+  const known={key:'dz:1',title:'#FreePretti',artist:'prettifun',provider:'deezer'};
+  const items=[known,{...known,key:'other',artist:'Someone else'},{...known,key:'remix',versions:['remix']},
+    {...known,key:'imported:1',provider:'imported'},{key:'different',provider:'ytmusic',platform_id:'fixture0001'}]
+    .map(track=>({track}));
+  state.db.prepare("INSERT INTO records VALUES('queue',?)").run(JSON.stringify({result:{items}}));
+  const www='https://www.youtube.com/watch?v=dH7sgGK9gdM';
+  const other='https://www.youtube.com/watch?v=fixture0001';
+  const music='https://music.youtube.com/watch?v=dH7sgGK9gdM';
+  const lookup=files=>queueSources(state,{wantSources:true},{conflicts:[]},u=>files.includes(u),[[known.key,saved]]);
+  assert.deepEqual(lookup([www,other,saved]).cachedSources,[[known.key,www],['different',other]]);
+  assert.deepEqual(lookup([music]).cachedSources,[[known.key,music]]);
+  assert.deepEqual(lookup([saved]).cachedSources,[[known.key,saved]]);
+  assert.deepEqual(lookup([]).cachedSources,[]);
+  assert.equal(state.db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get(),undefined);
+});
 test('a linked queue uses another provider’s existing library copy without mixing edits, previews or accounts',t=>{
   const state=fixture(t);
   const track={key:'album:1',artist:'Fixture',title:'One',duration:181,explicit:true,isrc:'US-ABC-23-12345'};

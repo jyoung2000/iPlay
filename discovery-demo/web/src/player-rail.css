@@ -219,8 +219,10 @@
     height: 44px;
     border-radius: 50%;
   }
-  .rail .np.radio-player .radio-player__actions button:hover:not(:disabled) {
-    background-color: rgb(127 136 150 / 12%);
+  @media (hover: hover) {
+    .rail .np.radio-player .radio-player__actions button:hover:not(:disabled) {
+      background-color: rgb(127 136 150 / 12%);
+    }
   }
   .rail .np.radio-player .radio-player__close {
     position: static;

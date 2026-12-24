@@ -100,6 +100,8 @@
   display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0;
 }
 .admin-logs header button,.admin-logs footer button { margin:0; }
+.admin-logs .admin-logs__copy { display:inline-flex; align-items:center; gap:7px; }
+.admin-logs textarea { width:100%; margin-bottom:12px; resize:vertical; font:13px/1.5 ui-monospace,monospace; }
 .admin-logs h3 span,.admin-logs small,.admin-logs footer,.admin-logs p { color:var(--ink-2); font-size:13px; }
 .admin-logs h3 .is-live::before {
   content:''; display:inline-block; width:7px; height:7px; border-radius:50%;
@@ -189,6 +191,7 @@
 .account-dialog h3 { padding-right:40px; }
 .account-close { position:absolute; top:12px; right:12px; font-size:22px; }
 @media (hover:hover) {
+  .admin-logs .admin-logs__copy:hover:not(:disabled) { color:var(--accent); border-color:var(--accent); }
   .admin-users .admin-user-toggle:enabled:hover { color:var(--accent); border-color:var(--accent); }
   .account-icon:hover,.account-close:hover,.docker-admin button:hover { background-color:var(--btn-hover-tint); }
 }

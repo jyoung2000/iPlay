@@ -61,6 +61,7 @@ describe('the taste line spinner', () => {
     expect(app).toMatch(/onPausedChange=\{\(p\) => setSongPlaying\(!p\)\}/);
     const player = src('Player.tsx');
     expect(player).toMatch(/onPausedChange\?: \(paused: boolean\) => void/);
-    expect(player).toMatch(/useEffect\(\(\) => \{ onPausedChange\?\.\(paused\); \}, \[paused\]\)/);
+    expect(player).toContain('const inactive = paused || (!!window.AirwaveNative?.docker && loading)');
+    expect(player).toMatch(/useEffect\(\(\) => \{ onPausedChange\?\.\(inactive\); \}, \[inactive\]\)/);
   });
 });

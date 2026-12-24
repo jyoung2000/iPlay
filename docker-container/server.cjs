@@ -332,7 +332,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.140',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.141',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -428,7 +428,8 @@ const server=http.createServer(async(req,res)=>{
         const u=url.searchParams.get('u');if(!allowed(u))fail();
         const own=locate(u);
         const file=own||(device==='guest'&&guestStart.lookup(hash(secret))(u)?.file);
-        const media=url.searchParams.get('apple')==='1'?await compatible(file):file;
+        const media=url.searchParams.get('apple')==='1'?await compatible(file,{warm:req.method==='HEAD',response:res}):file;
+        if(res.destroyed)return;
         if(state.device(secret)!==device)fail(401);
         if(!own&&file&&guestStart.lookup(hash(secret))(u)?.file!==file)fail(404);
         await send(req,res,media);

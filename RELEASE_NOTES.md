@@ -1,3 +1,11 @@
+# jPlay 0.20.141 for Android, Windows and Docker
+
+- On Android browsers, iPhone, iPad and desktop, the player retries a stalled or busy queue file. Docker checks the first row before the rotating cache scan and gives playback priority over background preparation.
+- Sync reuses unchanged library records and lets controls take priority over background updates. Find similar can wait for an active discovery to finish. Radio resumes interrupted browser audio on a tap and explains when audio permission is needed.
+- In Safari, tap Download MP3 when your file is ready. Share or save to Files is available where the browser supports file sharing. Canceling leaves the song unsaved.
+- Docker checks for exact YouTube and YouTube Music recording IDs in your connected library before falling back to catalog matching. Linked Android devices can use a verified match even when the original queue row came from another catalog.
+- In Admin → User logs, Copy to clipboard copies all pages matching your filters. Export JSON remains available.
+
 # jPlay 0.20.140 for Android, Windows and Docker
 
 - Discover and Radio share a centered timeline and playback controls on desktop and tablet. The current song and source stay together. The right side shows the next song or station and its controls.

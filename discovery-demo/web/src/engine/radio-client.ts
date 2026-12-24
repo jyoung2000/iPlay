@@ -25,6 +25,24 @@ export const RADIO_AHEAD_S = 2.5;
  *  stream follow those instead, the moment the audio reaches them. */
 export const RADIO_META_EVERY_MS = 5000;
 const foldTitle = (s: string | null | undefined) => fold(s || '');
+const dockerRadioOutput = () => typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+const noRadioOutput = 'Radio needs Web Audio. Try reopening this page in a browser with Web Audio enabled.';
+const blockedRadioOutput = 'Allow audio for this site, then try again.';
+
+/** Wake on the original tap, before any request or outstanding audio pull.
+ * WebKit can report "interrupted" after calls and backgrounding, and a
+ * permission-blocked resume may stay pending instead of rejecting. */
+async function wakeRadioOutput(ctx: AudioContext): Promise<void> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([ctx.resume(), new Promise<never>((_,reject) => {
+      timeout = setTimeout(reject, 3000);
+    })]);
+    if (ctx.state !== 'running') throw Error();
+  } catch {
+    throw Error(blockedRadioOutput);
+  } finally { clearTimeout(timeout); }
+}
 /** The same song or item, however each source spells it ("Womack & Womack" / "Womack And Womack", case). */
 function sameItem(a: Broadcast, b: Broadcast): boolean { return a.kind === b.kind && foldTitle(a.title) === foldTitle(b.title) && foldTitle(a.artist) === foldTitle(b.artist); }
 export const radioWantsPull = (scheduledAhead: number) => scheduledAhead < RADIO_AHEAD_S;
@@ -171,8 +189,17 @@ class RadioSession {
     this.identifyAfter = Infinity; this.overrunAfter = 0;
     this.put({ station: s, snapshot: null, broadcast: null, track: null, identified: false, characteristics: null, error: null, analysis: 'Waiting for broadcast metadata', identifying: false, songStart: null, publishedStart: null, timeshifted: false });
     // Resume/create WebAudio inside the station click, before any asynchronous network operation.
-    this.graph = radioOutput();
     try {
+      this.graph = radioOutput();
+      const ctx = this.graph?.ctx;
+      // Native Android plays its own output and does not require Web Audio.
+      if (dockerRadioOutput() && (!ctx || ctx.state === 'closed')) throw Error(noRadioOutput);
+      if (ctx?.state === 'suspended' || ctx?.state === 'interrupted') {
+        if (dockerRadioOutput()) {
+          await wakeRadioOutput(ctx);
+          if (gen !== this.generation) return;
+        } else void ctx.resume().catch(() => undefined);
+      }
       const snap = await radioNative({ op: 'start', stationId: s.id, name: s.name, title: s.name, url: s.url, station: s, stations: this.stationList });
       if (gen !== this.generation) return;
       this.put({ snapshot: snap }); if (snap.native) { this.graph?.dispose(); this.graph = null; }
@@ -196,6 +223,14 @@ class RadioSession {
     const ahead = !s.native && this.graph ? Math.max(0, this.nextAt - this.graph.ctx.currentTime) : 0;
     this.flushAudio();
     try {
+      if (!s.native && this.graph && (op === 'live' || (op === 'pause' && s.paused))) {
+        const ctx = this.graph.ctx;
+        if (ctx.state === 'closed') throw Error(noRadioOutput);
+        if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          await wakeRadioOutput(ctx);
+          if (gen !== this.generation) return;
+        }
+      }
       // A pull already in flight advances the server cursor too. Discard
       // its PCM and put all unread frames back before resuming or seeking.
       const pending = this.pulling ? await this.pulling.catch(() => undefined) : undefined;

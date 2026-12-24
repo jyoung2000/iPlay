@@ -15,7 +15,9 @@ import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
 import { localLibrary } from './engine/local-audio';
 import { mediaAction } from './engine/mobile-browser';
 
-const { lookedUp, held, readyUrls, sourceHints, answers } = vi.hoisted(() => ({
+const { lookedUp, held, readyUrls, sourceHints, answers, recordingProbe, recordingUrl } = vi.hoisted(() => ({
+  recordingProbe: vi.fn(async ():Promise<string|null> => null),
+  recordingUrl: vi.fn(():string|null => null),
   lookedUp: [] as string[],
   /** What the catalogue answers for a song key: an id, or 'hang' for a lookup that never returns. */
   answers: new Map<string, { id: string } | 'hang'>(),
@@ -41,6 +43,8 @@ vi.mock('./engine/downloads', async (importOriginal) => {
   };
 });
 vi.mock('./engine/queue-audio', () => ({
+  cachedRecordingUrl: recordingUrl,
+  probeCachedRecording: recordingProbe,
   queueAudio: {
     /** The parent's public readiness API: the verified local link, or null. */
     readyUrl: (t: { key: string }) => readyUrls.get(t.key) ?? null,
@@ -117,6 +121,7 @@ const song = (key: string): Playing => ({
 const settle = async () => { await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); }); };
 
 beforeEach(() => {
+  recordingProbe.mockReset(); recordingUrl.mockReset();
   lookedUp.length = 0; held.clear(); readyUrls.clear(); sourceHints.clear(); answers.clear();
   stubMedia();
   const g = globalThis as unknown as Record<string, unknown>;
@@ -129,7 +134,54 @@ beforeEach(() => {
   setMixSlider(0);
   setLocalMix(true);
 });
-afterEach(() => { cleanup(); resetEngineForTests(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetEngineForTests(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('checks the exact authorized recording before using a stale hint or asking the catalog', async () => {
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  const selection=song('known-id');
+  selection.track.title='#FreePretti';
+  selection.track.artist='prettifun';
+  const url='https://www.youtube.com/watch?v=dH7sgGK9gdM';
+  sourceHints.set(selection.track.key,'https://soundcloud.com/fixture/stale');
+  const ensure=vi.spyOn(localLibrary,'ensure');
+  recordingProbe.mockImplementationOnce(async()=>{
+    recordingUrl.mockReturnValue(url);
+    localLibrary.markReady(url);
+    return url;
+  });
+  render(createElement(Player,{...props,playing:selection}));
+  await settle();
+  expect(recordingProbe).toHaveBeenCalledOnce();
+  expect(document.querySelector('audio')?.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(url));
+  expect(lookedUp).toEqual([]);
+  expect(ensure).not.toHaveBeenCalled();
+});
+
+it('reopens the second range when Safari reports failure without pausing, and cancels work on a new selection', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator',{userAgent:'iPad',maxTouchPoints:5});
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  for (const key of ['one','two','three']) {
+    const url='https://soundcloud.com/fixture/'+key;
+    held.add(url);readyUrls.set(key,url);localLibrary.markReady(url);
+  }
+  const view=render(createElement(Player,{...props,playing:song('one')}));
+  const a=document.querySelector('audio')!;
+  const load=vi.spyOn(a,'load'), play=vi.spyOn(a,'play');
+  view.rerender(createElement(Player,{...props,playing:song('two')}));
+  act(()=>{a.dispatchEvent(new Event('play'));a.dispatchEvent(new Event('error'));});
+  expect(a.paused).toBe(false);
+  act(()=>{vi.advanceTimersByTime(800);});
+  expect(load).toHaveBeenCalledOnce();
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(a.src).toContain(encodeURIComponent(readyUrls.get('two')!));
+  act(()=>{a.dispatchEvent(new Event('playing'));a.dispatchEvent(new Event('error'));});
+  view.rerender(createElement(Player,{...props,playing:song('three')}));
+  act(()=>{a.dispatchEvent(new Event('playing'));vi.advanceTimersByTime(3000);});
+  expect(load).toHaveBeenCalledOnce();
+  expect(play).toHaveBeenCalledTimes(3);
+  expect(a.src).toContain(encodeURIComponent(readyUrls.get('three')!));
+});
 
 it('an iPad in desktop mode can tap the same paused or blocked song and resume within the gesture', async()=>{
   vi.stubGlobal('navigator',{userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/17.0 Safari',maxTouchPoints:5});

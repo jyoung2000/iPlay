@@ -40,6 +40,24 @@ beforeEach(() => {
 const card = () => screen.findByRole('status', { name: 'Find similar songs' });
 
 describe('Find similar shows what it found in a card over the page', () => {
+  it('queues a tap during background discovery and starts it once the active job finishes', async () => {
+    let finish!: () => void;
+    vi.mocked(api.recommend).mockResolvedValueOnce({job:'background'} as never);
+    vi.mocked(api.job).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({done:true,result:result(3)} as never);
+    })).mockResolvedValue({done:true,result:{added:1,minimum:65,queue:result(4)}} as never);
+    render(<App />);
+    const row=await screen.findByRole('button',{name:'Find similar sound to Song 1'});
+    fireEvent.click(screen.getByRole('button',{name:'Find new music'}));
+    await waitFor(()=>expect(finish).toBeTypeOf('function'));
+    fireEvent.click(row);
+    expect((await card()).textContent).toContain('Waiting for the current discovery');
+    expect(api.similar).not.toHaveBeenCalled();
+    finish();
+    await waitFor(()=>expect(api.similar).toHaveBeenCalledOnce());
+    expect(api.similar).toHaveBeenCalledWith(expect.objectContaining({key:'k1'}));
+    expect(api.cancelJob).not.toHaveBeenCalled();
+  });
   it('says it is looking, then how many new songs it added; the card is not inside the queue', async () => {
     vi.mocked(api.job)
       .mockResolvedValueOnce({ done: false, progress: 'Comparing song 2 of 9' } as never)

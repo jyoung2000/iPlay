@@ -2,6 +2,8 @@
 // Read-only local operator report. Output contains counts, coarse statuses and timings only.
 // Match queue cache files, not permanent playlist files. The hint response is bounded at 1,000.
 const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
+const {recordingUrls}=require('./recording-id.js');
+const watch=process.argv[2]?.match(/^--watch=([\w-]{11})$/)?.[1];
 const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const open=base=>new DatabaseSync(base+'/jplay.db',{readOnly:true,timeout:3000});
 const db=open('/data');
@@ -48,6 +50,26 @@ for(const row of [{},...users]){
  const urls=t=>[...new Set([hints.get(t.key),...directSources(t)].filter(Boolean))];
  const first=tracks.values().next().value;
  const probe={firstReadyRow:flags.indexOf(true)+1,knownSources:0,firstSources:0,events:[]};
+ // Optional operator check for one recording in a linked queue. No user
+ // names, titles, paths, URLs or audio bytes are printed or sent anywhere.
+ if(watch && phone.seen){
+   const aliases=recordingUrls({provider:'ytmusic',platform_id:watch});
+   const matches=[...tracks.values()].filter(t=>recordingUrls(t).some(url=>aliases.includes(url)));
+   if(matches.length){
+     const dir=row.id?(row.cache?'Guests/'+row.cache:'Accounts/'+row.id+'/Audio'):'';
+     const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
+     const saved=aliases.some(url=>{
+       const entry=row.id?db.prepare('SELECT ext FROM saved_audio WHERE scope=? AND url=?').get(hash(dir),url)
+         :db.prepare('SELECT ext FROM media WHERE id=?').get(hash(url));
+       if(!entry||!/^\w{2,5}$/.test(entry.ext))return false;
+       const file=path.join('/data',dir,row.id?'Saved':'Inbox',hash(url)+'.'+entry.ext);
+       const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+       return !!stat?.isFile()&&stat.size>0;
+     });
+     probe.recording={matched:matches.length,cache:aliases.some(url=>cached.has(url)),saved,
+       playable:matches.some(t=>keys.has(t.key))||saved};
+   }
+ }
  if(first){
    const label=(value,n)=>crypto.createHmac('sha256',get(db,'preload_log_key')).update(value).digest('hex').slice(0,n);
    const scope=row.id?'Account '+label(row.id,6):'Shared';

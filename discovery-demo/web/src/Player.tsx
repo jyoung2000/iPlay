@@ -27,6 +27,7 @@ import { PlayerActions, type TrackActionProps } from './PlayerActions';
 import { Wheel } from './Wheel';
 import { loadYouTube, youtubeEmbedUrl, type YTPlayer } from './youtube';
 import { directAudio, mediaAction, playbackSession, prepareAppleNext } from './engine/mobile-browser';
+import { rangePlayback } from './engine/range-playback';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
@@ -39,7 +40,8 @@ import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers, 
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineRev, engineSend, engineSong, engineState, markEngineEvent, subscribeEngineState, type EngineState } from './engine/native-engine';
 import { heardForNext } from './engine/play-state';
-import { queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSource } from './engine/queue-audio';
+import { cachedRecordingUrl, probeCachedRecording, queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSource } from './engine/queue-audio';
+import { recordingUrls } from '../../../docker-container/recording-id.js';
 import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
@@ -211,7 +213,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   useEffect(() => localLibrary.subscribe(() => setLibraryTick((n) => n + 1)), []);
   const meter = useRef(new ListenMeter());
   const [paused, setPaused] = useState(true);
-  useEffect(() => { onPausedChange?.(paused); }, [paused]);
+  const rangePlayer = useRef<ReturnType<typeof rangePlayback> | null>(null);
   /**
    * TRANSPORT-INTENT-001: what the listener last asked for, from the tap to the moment the engine
    * confirms it. A native report is a snapshot the engine sampled BEFORE the command reached it; the
@@ -253,6 +255,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const [dur, setDur] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Safari dispatches play before it knows that the next file can play.
+  const inactive = paused || (!!window.AirwaveNative?.docker && loading);
+  useEffect(() => { onPausedChange?.(inactive); }, [inactive]);
   // VOLUME-SETTINGS-001: the level is the app's (set at the top of Settings), not this player's own.
   const volValue = useSyncExternalStore(volumeStore.subscribe, volumeStore.level);
   const volMuted = useSyncExternalStore(volumeStore.subscribe, volumeStore.muted);
@@ -417,7 +422,20 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // replace the user's file, even when the cached copy is already ready.
   const importedSource = String(playing?.track.provider) === 'imported' && playing?.track.url?.startsWith('imported:') ? playing.track.url : null;
   // FAST-PLAY-001: a song whose file the queue already holds needs no resolution at all.
-  const readySource = playing && downloadsAvailable() && !importedSource ? readyLocalUrl(playing.track) : null;
+  const aliases = useMemo(() => playing && window.AirwaveNative?.docker && !importedSource
+    ? recordingUrls(playing.track) : [], [playing, importedSource]);
+  const recording = playing && aliases.length ? cachedRecordingUrl(playing.track) : null;
+  const readySource = playing && downloadsAvailable() && !importedSource ? recording ?? readyLocalUrl(playing.track) : null;
+  const deferRestored = (!allowPreload || (!native && !!playing?.handoffAt)) && holdRestored();
+  const [checkedRecording, setCheckedRecording] = useState<Playing | null>(null);
+  const checkingRecording = !deferRestored && !readySource && !!aliases.length && checkedRecording !== playing;
+  useEffect(() => {
+    if (!playing || !checkingRecording) return;
+    let current = true;
+    const finish = () => { if (current) setCheckedRecording(playing); };
+    void probeCachedRecording(playing.track).then(finish, finish);
+    return () => { current = false; };
+  }, [playing, checkingRecording]);
   // A previously verified link is worth a direct native disk check on cold start. It is NOT
   // considered ready for shuffle until that check succeeds; don't repeat a catalog search first.
   const hintedSource = playing && downloadsAvailable() && !importedSource && !readySource ? hubStream(playing.track.key) ?? knownLocalUrl(playing.track) : null;
@@ -431,10 +449,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
   const heldGuess = guessStatus === 'ready' ? directGuess : null;
   const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
-  const deferRestored = (!allowPreload || (!native && !!playing?.handoffAt)) && holdRestored();
-  const needsLookup = !deferRestored && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
+  const needsLookup = !deferRestored && !checkingRecording && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
-  const lookingUp = needsLookup && !lookedUp;
+  const lookingUp = checkingRecording || (needsLookup && !lookedUp);
   const candidate = stayPreview ? null : knownId ?? (lookedUp ? found.id : null);
   const videoId = candidate && candidate !== badVideo ? candidate : null;
   // In the installed apps, every added/discovered song is a full local file. A search preview
@@ -470,7 +487,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // FULL-SONG-ONLY-001: a shell that can hold the whole recording (Docker, Windows, Android) must
   // play the full song and never substitute a 30-second catalogue preview; the queue and player
   // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
-  const localSource = deferRestored ? null : replacement?.key === key ? replacement.url : originalSource;
+  const localSource = deferRestored || checkingRecording ? null : replacement?.key === key ? replacement.url : originalSource;
   const linkedStream = native && !!key && !!localSource && !readySource && hubStream(key)===localSource;
   const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
@@ -517,10 +534,10 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     void queueAudio.protect(cacheGb, protectedUrls).catch((e) => setErr('Queue cache: ' + e.message));
   }, [canLocal, localSource, upcomingSource, cacheGb]);
   useEffect(() => {
-    if (canLocal && localSource && playing && !linkedStream && !deferRestored) {
+    if (canLocal && localSource && playing && !linkedStream && !deferRestored && recording !== localSource) {
       void localLibrary.ensure(localSource, playing.track.title + ' — ' + playing.track.artist, true);
     }
-  }, [canLocal, key, localSource, linkedStream, deferRestored]);
+  }, [canLocal, key, localSource, linkedStream, deferRestored, recording]);
   useEffect(() => {
     if (!localSource || !playing || canLocal || linkedStream || deferRestored) return;
     void localLibrary.ensure(localSource, `${playing.track.title} — ${playing.track.artist}`, true);
@@ -845,6 +862,12 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       // about fifteen minutes, so one is fetched now. A late answer for a song the user has already
       // moved past must not take over the element, hence the live check.
       let live = true;
+      const recovery = src === localSrc && src.startsWith('/local-audio?')
+        ? rangePlayback(a, {
+          loading() { setLoading(true); setErr(null); },
+          stopped(message) { setLoading(false); setPaused(true); setErr(message); },
+        }) : null;
+      rangePlayer.current = recovery;
       const begin = (url: string) => {
         // A prepared local deck starts synchronously and already has the right source.
         if (!prepared) {
@@ -876,6 +899,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         playbackSession();
+        if (recovery) { recovery.play(); return; }
         a.play().catch((error: unknown) => {
           if (!live) return;
           // If a cold file arrived after Safari's activation expired, explain
@@ -903,6 +927,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       } else begin(src);
       return () => {
         live = false;
+        recovery?.cancel();
+        rangePlayer.current = null;
       };
     } else {
       a.pause();
@@ -920,12 +946,13 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     const before = lastSelection.current;
     lastSelection.current = {playing,src};
     if (!playing || playing.restored || before.playing === playing || !src ||
-        before.src !== src || before.playing?.track.key !== key || !directAudio()) return;
+        before.src !== src || before.playing?.track.key !== key || (!directAudio() && !rangePlayer.current)) return;
     const a = audio.current;
-    if (!a || !a.paused) return;
+    if (!a || (!a.paused && !a.error && !(rangePlayer.current && a.readyState < 2))) return;
     playbackSession();
     told(true);
     playedRestored.current = key;
+    if (rangePlayer.current) { rangePlayer.current.play(); return; }
     if (a.error) a.load();
     let live = true;
     void a.play().catch(() => {
@@ -1076,6 +1103,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     if(!window.AirwaveNative?.docker)return;
     const yieldPlayback=()=>{
       told(false);
+      rangePlayer.current?.cancel();
       deckA.current?.pause();
       deckB.current?.pause();
       setPaused(true);
@@ -1149,10 +1177,12 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     // A browser only lets an AudioContext run from a gesture, and this is one.
     if (directAudio()) playbackSession();
     else resumeEngine();
-    told(a.paused);
-    if (a.paused) playedRestored.current = key;
-    if (a.paused) void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
-    else a.pause();
+    const start = a.paused || (!!rangePlayer.current && (paused || !!a.error));
+    told(start);
+    if (start) playedRestored.current = key;
+    if (start && rangePlayer.current) rangePlayer.current.play();
+    else if (start) void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
+    else { rangePlayer.current?.cancel(); a.pause(); }
   };
 
   const seek = (s: number) => {
@@ -1217,7 +1247,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         yt.current?.playVideo();
       } else if (audio.current) {
         audio.current.currentTime = 0;
-        void audio.current.play().catch(() => setPaused(true));
+        if (rangePlayer.current) rangePlayer.current.play();
+        else void audio.current.play().catch(() => setPaused(true));
       }
       return;
     }
@@ -1736,7 +1767,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
           onPlay={() => { if (id === deck) { playbackSession(); setPaused(false); } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
-            if (directAudio()) setErr(null);
+            if (rangePlayer.current) { rangePlayer.current.playing(); setPaused(false); }
+            if (directAudio() || rangePlayer.current) setErr(null);
             publishProgress(e.currentTarget);
             logSound();
             if (key && mode === 'local') markSound(key, !!streamSrc);
@@ -1745,12 +1777,15 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             if (streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key && !streamNow?.started) setStreamOf({ key, url: streamSrc, started: true, failed: false, hls: streamNow?.hls });
           }}
           onPause={e => { if (id === deck) {
+            if (rangePlayer.current && !e.currentTarget.paused) return;
+            rangePlayer.current?.pause();
             setPaused(true);
             publishProgress(e.currentTarget);
             if(playing && mode==='local' && !holdRestored() && !e.currentTarget.ended)
               writeResume(playing.track,playing.playback,e.currentTarget.currentTime,e.currentTarget.duration,Date.now(),true);
           } syncPlayback(); }}
-          onWaiting={() => id === deck && setLoading(true)}
+          onWaiting={() => { if (id === deck) { rangePlayer.current?.waiting(); setLoading(true); } }}
+          onStalled={() => { if (id === deck) rangePlayer.current?.waiting(); }}
           onLoadedMetadata={(e) => id === deck && setDur(e.currentTarget.duration || 0)}
           onTimeUpdate={(e) => {
             const a = e.currentTarget;
@@ -1775,12 +1810,14 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
           onSeeked={(e) => { if(id===deck){meter.current.seeked(e.currentTarget.currentTime);publishProgress(e.currentTarget,true)} }}
           onEnded={() => {
             if (id !== deck) return;
+            rangePlayer.current?.cancel();
             ended.current = true;
             setPaused(true);
             syncPlayback();
             mediaAction(() => { void onEndRef.current(); });
           }}
           onError={(e) => {
+            if (id === deck && rangePlayer.current) { rangePlayer.current.error(); return; }
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file
             // that fails is an error the listener needs to hear about.
             if (id === deck && streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key) {

@@ -196,7 +196,7 @@ export function stepQueue(
   const choosable = o.ready ? playable.filter((x) => o.ready!(x.track)) : playable;
   const ok = o.ready ? playable.filter((x) => x.track.key === fromKey || o.ready!(x.track)) : playable;
   // A restored current song may be outside the page's snapshot. Still check unheard streams.
-  if (!ok.length && !(o.shuffle && dir === 1 && o.readyLater)) return null;
+  if (!ok.length && !(dir === 1 && o.readyLater)) return null;
   const rand = o.rand ?? Math.random;
   // MOOD-SHUFFLE-001: with a listening mood, shuffle is weighted by how well each song fits it (every
   // song keeps a chance; the round rule below still plays each song once before any repeats).
@@ -250,6 +250,14 @@ export function stepQueue(
     return { item, wrapped: true };
   }
   const i = fromKey ? ok.findIndex((x) => x.track.key === fromKey) : -1;
+  // In a two-tier sequential queue, exhaust the held files ahead of the
+  // playhead first, then consider a cold row before wrapping to the top.
+  if (dir === 1 && o.readyLater && !ok[i + 1]) {
+    const after = playable.findIndex(x => x.track.key === fromKey) + 1;
+    const item = playable.slice(after).find(x => o.readyLater!(x.track));
+    if (item) return { item, wrapped: false };
+    if (!ok.length) return null;
+  }
   if (i === -1) return { item: dir === 1 ? ok[0]! : ok[ok.length - 1]!, wrapped: false };
   const n = ok[i + dir];
   if (n) return { item: n, wrapped: false };

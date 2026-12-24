@@ -3,6 +3,8 @@ import { dl, targetFor, urlAllowedFor } from './downloads';
 import { queueAudio } from './queue-audio';
 import { readySources } from './ready-source';
 import { songSources } from './song-sources';
+import { appleBrowser } from './apple-touch';
+import { saveAppleMp3, type Mp3Result } from './apple-download';
 
 // These are identifiers for files the current library already holds. Never
 // send a local file path, signed stream, private sharing URL or bearer token.
@@ -50,16 +52,38 @@ function save(href: string, name: string) {
   try { link.click(); } finally { link.remove(); }
 }
 
-export async function downloadMp3(track: Track) {
+function mp3Name(label:string) {
+  const safe = label.normalize().replace(/[^\p{L}\p{M}\p{N} _.,()—-]+/gu,' ').replace(/\s+/g,' ')
+    .replace(/^[ .]+/,'').replace(/\.mp3$/i,'');
+  // Files limits path components in bytes. Never truncate inside a codepoint.
+  const encoder = new TextEncoder();
+  let name = '', bytes = 0;
+  for (const point of safe) {
+    bytes += encoder.encode(point).length;
+    if (bytes > 240 || name.length + point.length > 155) break;
+    name += point;
+  }
+  return (name.replace(/[ .]+$/,'') || 'Song') + '.mp3';
+}
+
+export async function downloadMp3(track: Track): Promise<Mp3Result> {
   const item = entry(track);
   const res = await request('/hub/mp3', item);
   if (!/^audio\/mpeg(?:\s*;|$)/i.test(res.headers.get('Content-Type') ?? '')) throw Error('Could not prepare this MP3.');
   const blob = await res.blob();
   if (!blob.size) throw Error('The MP3 was empty. Please try again.');
-  const href = URL.createObjectURL(blob);
-  const name = item.label.replace(/[^\p{L}\p{N} _.,()—-]/gu, ' ').slice(0, 155).trim() || 'Song';
-  try { save(href, name + '.mp3'); }
-  finally { window.setTimeout(() => URL.revokeObjectURL(href), 60000); }
+  const name = mp3Name(item.label);
+  const appleFile = appleBrowser() ? new File([blob],name,{type:'audio/mpeg'}) : null;
+  const href = URL.createObjectURL(appleFile ?? blob);
+  let result: Mp3Result = 'cancelled';
+  try {
+    if (appleFile) result = await saveAppleMp3(appleFile,href);
+    else { save(href,name); result = 'sent'; }
+    return result;
+  } finally {
+    if (result === 'sent') window.setTimeout(() => URL.revokeObjectURL(href), 60000);
+    else URL.revokeObjectURL(href);
+  }
 }
 
 export async function exportQueueAudio(tracks: Track[], zip: boolean) {
@@ -81,8 +105,8 @@ export async function exportQueueAudio(tracks: Track[], zip: boolean) {
       : 'Saved ' + result.saved + ' of ' + tracks.length + ' songs. Keep missing songs offline and retry to include them.';
   }
   if (!zip) {
-    await downloadMp3(tracks[0]!);
-    return 'MP3 sent to your browser.';
+    const result = await downloadMp3(tracks[0]!);
+    return result==='cancelled' ? 'Export cancelled.' : result==='shared' ? 'MP3 shared.' : 'MP3 sent to your browser.';
   }
   const res = await request('/hub/queue-zip', { tracks: tracks.map(entry) });
   const info = await res.json().catch(() => null);

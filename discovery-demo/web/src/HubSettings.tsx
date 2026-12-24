@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { relayDiagnostics } from './engine/hub-diagnostics';
@@ -128,7 +128,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
   const latest=useRef({refresh,tracks,initialSyncDone,busy});
   latest.current={refresh,tracks,initialSyncDone,busy};
   const deferred=useRef('');
-  const signature=tracks.map(t=>t.key).join('\n');
+  const signature=useMemo(()=>tracks.map(t=>t.key).join('\n'),[tracks]);
   const discovering=busy();
   const lastQueue=useRef(signature);
   const wasBusy=useRef(discovering);

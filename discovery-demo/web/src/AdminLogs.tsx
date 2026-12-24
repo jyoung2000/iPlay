@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { Glyph } from '@now-playing/aqua-ui/icons';
+import { copyLogText } from './engine/copy-log-text';
 import { saveJsonFile } from './engine/save-json';
 
 type LogEntry = {
@@ -14,14 +16,14 @@ type ReadLogs = (query:Record<string,unknown>) => Promise<UserLogPage>;
 const sourceNames = {web:'Web', android:'Android', windows:'Windows', server:'Server'};
 const label = ({scope,name}:LogScope) => scope === name ? scope : name + ' · ' + scope;
 
-// Display names stay in the admin view. Build the downloaded file from the
+// Display names stay in the admin view. Build both exports from the
 // fixed event fields only, even if the server adds private fields in future.
-async function exportLogs(read:ReadLogs, filters:Record<string,unknown>, current:()=>boolean) {
+async function collectLogs(read:ReadLogs, filters:Record<string,unknown>, current:()=>boolean) {
   const rows = [];
   let before: number | undefined;
   do {
     const page = await read({...filters, history:true, before});
-    if (!current()) return;
+    if (!current()) throw Error('Admin unavailable');
     for (const {at,scope,source,event} of page.events) {
       rows.push({at:new Date(at).toISOString(),scope,source,event});
     }
@@ -30,8 +32,20 @@ async function exportLogs(read:ReadLogs, filters:Record<string,unknown>, current
     if (!next || next >= (before ?? Infinity) || rows.length >= 100000) throw Error('Incomplete export');
     before = next;
   } while (true);
-  await saveJsonFile('jPlay-user-logs.json',JSON.stringify({events:rows},null,2));
-  return rows.length;
+  return rows;
+}
+
+// WebKit needs the clipboard request to start during the tap, before any
+// server round trips. Resolve the text only when all pages have arrived.
+async function startCopy(text:Promise<string>) {
+  try {
+    if (!window.isSecureContext || !navigator.clipboard?.write || typeof ClipboardItem==='undefined') return false;
+    const contents = text.then(value=>new Blob([value],{type:'text/plain'}));
+    // Some browsers reject the item before consuming its promise.
+    void contents.catch(()=>{});
+    await navigator.clipboard.write([new ClipboardItem({'text/plain':contents})]);
+    return true;
+  } catch { return false; }
 }
 
 export function AdminLogs({read}:{read:ReadLogs}) {
@@ -44,12 +58,14 @@ export function AdminLogs({read}:{read:ReadLogs}) {
   const [revision,setRevision] = useState(0);
   const [history,setHistory] = useState<number[]>([]);
   const [error,setError] = useState(false);
-  const [exporting,setExporting] = useState(false);
+  const [action,setAction] = useState<'copy'|'export'>();
+  const busy = !!action;
+  const [manual,setManual] = useState('');
   const [message,setMessage] = useState('');
   const [visible,setVisible] = useState(!document.hidden);
   const active = useRef(false);
   const before = history.at(-1);
-  const live = !before && !paused && !exporting;
+  const live = !before && !paused && !busy;
   useEffect(() => {
     active.current = true;
     const update = () => setVisible(!document.hidden);
@@ -63,7 +79,7 @@ export function AdminLogs({read}:{read:ReadLogs}) {
   useEffect(() => {
     // Pause holds the exact snapshot on screen. Navigation and a manual
     // refresh clear it before requesting a single replacement page.
-    if (!visible || exporting || (!live && page)) return;
+    if (!visible || busy || (!live && page)) return;
     let listening = true;
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
@@ -84,63 +100,89 @@ export function AdminLogs({read}:{read:ReadLogs}) {
     if (search) timer = setTimeout(load,300);
     else void load();
     return () => { listening = false; clearTimeout(timer); };
-  },[read,scope,minutes,search,before,revision,visible,live,exporting]);
+  },[read,scope,minutes,search,before,revision,visible,live,busy]);
 
   function changePage(next:number[]) {
     setPage(undefined);
     setHistory(next);
     setError(false);
     setMessage('');
+    setManual('');
   }
-  async function download() {
-    if (exporting) return;
-    setExporting(true);
+  async function share(kind:'copy'|'export') {
+    if (busy) return;
+    setAction(kind);
     setMessage('');
+    setManual('');
+    const current = () => active.current && !document.hidden;
     try {
-      const count = await exportLogs(read,{scope,minutes,search:search.trim()},()=>active.current && !document.hidden);
-      if (active.current && count !== undefined) setMessage('Exported ' + count + (count===1?' event.':' events.'));
+      const loading = collectLogs(read,{scope,minutes,search:search.trim()},current);
+      if (kind==='copy') {
+        const pending = loading.then(rows=>{
+          if (!rows.length || !current()) throw Error('No events');
+          return rows.map(row=>[row.at,row.scope,row.source,row.event].join('  ')).join('\n');
+        });
+        const writing = startCopy(pending);
+        const text = await pending;
+        if (!await writing && current() && !await copyLogText(text)) {
+          if (current()) {
+            setManual(text);
+            setMessage('Clipboard unavailable. Select and copy the filtered logs below.');
+          }
+          return;
+        }
+      } else {
+        const events = await loading;
+        if (!current()) return;
+        await saveJsonFile('jPlay-user-logs.json',JSON.stringify({events},null,2));
+      }
+      const count = (await loading).length;
+      if (current()) setMessage((kind==='copy'?'Copied ':'Exported ') + count + (count===1?' event.':' events.'));
     } catch {
-      if (active.current) setMessage('Could not export the full log. Try again.');
+      if (active.current) setMessage('Could not '+kind+' the full log. Try again.');
     } finally {
-      if (active.current) setExporting(false);
+      if (active.current) setAction(undefined);
     }
   }
 
   if (!visible) return null;
   const names = new Map(scopes.map(s => [s.scope,s.name]));
   const entries = page?.events ?? [];
-  const state = error ? 'Unavailable' : exporting ? 'Exporting' : before ? 'History' : paused ? 'Paused' : page ? 'Live' : 'Loading';
+  const state = error ? 'Unavailable' : action==='copy' ? 'Copying' : busy ? 'Exporting' : before ? 'History' : paused ? 'Paused' : page ? 'Live' : 'Loading';
   return <section className="hub-panel admin-logs" aria-labelledby="user-log-title">
     <header>
       <h3 id="user-log-title">User logs <span className={state==='Live'?'is-live':''}>{state}</span></h3>
       <div>
-        <button type="button" disabled={exporting} onClick={()=>{
+        <button type="button" disabled={busy} onClick={()=>{
           if (before) { changePage([]); setPaused(false); }
           else setPaused(!paused);
         }}>{before?'Back to latest':paused?'Resume live':'Pause live'}</button>
-        <button type="button" disabled={exporting} onClick={()=>{setPage(undefined);setRevision(n=>n+1);}}>Refresh logs</button>
-        <button type="button" className="btn--primary" disabled={exporting || !entries.length || error}
-          onClick={()=>void download()}>{exporting?'Exporting…':'Export JSON'}</button>
+        <button type="button" disabled={busy} onClick={()=>{changePage(history);setRevision(n=>n+1);}}>Refresh logs</button>
+        <button type="button" className="admin-logs__copy" title="Copy all matching log events" disabled={busy || !entries.length || error}
+          onClick={()=>void share('copy')}><Glyph name="copy" size={16}/> {action==='copy'?'Copying…':'Copy to clipboard'}</button>
+        <button type="button" className="btn--primary" disabled={busy || !entries.length || error}
+          onClick={()=>void share('export')}>{action==='export'?'Exporting…':'Export JSON'}</button>
       </div>
     </header>
-    <p>Browser, linked device and server events from the last 24 hours. Export includes every matching page and uses short IDs in place of names.</p>
+    <p>Browser, linked device and server events from the last 24 hours. Copy and export include every matching page and use short IDs in place of names.</p>
     <div className="admin-logs__filters">
-      <select className="field" aria-label="User log account" disabled={exporting} value={scope}
+      <select className="field" aria-label="User log account" disabled={busy} value={scope}
         onChange={e=>{setScope(e.target.value); changePage([]);}}>
         <option value="">All users and guests</option>
         {scope && !names.has(scope) && <option value={scope}>{scope}</option>}
         {scopes.map(s=><option key={s.scope} value={s.scope}>{label(s)}</option>)}
       </select>
-      <select className="field" aria-label="User log period" disabled={exporting} value={minutes}
+      <select className="field" aria-label="User log period" disabled={busy} value={minutes}
         onChange={e=>{setMinutes(Number(e.target.value)); changePage([]);}}>
         <option value={10}>Last 10 minutes</option>
         <option value={60}>Last hour</option>
         <option value={1440}>Last 24 hours</option>
       </select>
       <input type="search" aria-label="Search log events" placeholder="Search events or error codes" maxLength={80}
-        autoComplete="off" disabled={exporting} value={search} onChange={e=>{setSearch(e.target.value); changePage([]);}}/>
+        autoComplete="off" disabled={busy} value={search} onChange={e=>{setSearch(e.target.value); changePage([]);}}/>
     </div>
     {message && <p role="status">{message}</p>}
+    {manual && <textarea readOnly aria-label="Filtered logs to copy" rows={5} value={manual} onFocus={e=>e.currentTarget.select()}/>}
     {error && <p role="status">{live ? 'Could not refresh user logs. Retrying automatically.' : 'Could not load user logs. Try Refresh logs.'}</p>}
     {entries.length ? <>
       <div className="admin-logs__table" tabIndex={0} key={before??0}>
@@ -161,8 +203,8 @@ export function AdminLogs({read}:{read:ReadLogs}) {
       <footer>
         <span>Page {history.length+1} · {entries.length} {entries.length===1?'event':'events'}</span>
         <div>
-          {before && <button type="button" disabled={exporting} onClick={()=>changePage(history.slice(0,-1))}>Newer events</button>}
-          {page?.more && <button type="button" disabled={exporting} onClick={()=>changePage([...history,entries.at(-1)!.id])}>Older events</button>}
+          {before && <button type="button" disabled={busy} onClick={()=>changePage(history.slice(0,-1))}>Newer events</button>}
+          {page?.more && <button type="button" disabled={busy} onClick={()=>changePage([...history,entries.at(-1)!.id])}>Older events</button>}
         </div>
       </footer>
     </> : !error && <p>{page ? 'No events match these filters.' : 'Loading user logs…'}</p>}

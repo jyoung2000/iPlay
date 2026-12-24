@@ -1,6 +1,7 @@
 /** MOOD-DEFAULT-001: an ordinary Discover run (POST /api/recommend with no trigger) starts from the current mood. No provider calls. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalApi } from './local-api';
+import { PRESS_MIN_SONGS } from './discovery';
 import { MemoryBackend, Store } from './store';
 import type { HttpPort } from './net';
 
@@ -39,12 +40,20 @@ describe('POST /api/recommend with no trigger (ordinary Discover)', () => {
     expect(startedFrom(run)).toEqual(expect.arrayContaining(['rap-one', 'elec-one']));
   });
 
-  it('insufficient mood history: no mood lead, run is unchanged from before', async () => {
-    const { api, run } = await open();
+  it('a first press with no listening evidence starts one popular-chart job without a mood lead', async () => {
+    const { api, run, store } = await open({queue_size:10});
+    const popular = vi.spyOn(api as unknown as { runPopularFallback: (...args: unknown[]) => Promise<void> },
+      'runPopularFallback').mockResolvedValue(undefined);
     const res = await discover(api);
-    expect(res.status).toBe(400); // no history, no seeds, no stars: the existing cold-start message
+    expect(res.status).toBe(200);
+    const {job} = res.body as {job:string};
+    expect(job).toBeTruthy();
+    expect(popular).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id:job}),
+      expect.objectContaining({queue_size:10,adventurous:0.3}), PRESS_MIN_SONGS, 'press');
     expect(run).not.toHaveBeenCalled();
     expect((res.body as { mood?: unknown }).mood).toBeUndefined();
+    expect(store.feedback()).toEqual([]);
+    expect(store.seeds()).toEqual([]);
   });
 
   it('opt-out: mood_queue=false keeps mood out of an ordinary Discover run', async () => {

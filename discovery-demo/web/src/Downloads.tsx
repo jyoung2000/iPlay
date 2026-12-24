@@ -240,8 +240,9 @@ export function useDownloads(flash: (m: string) => void) {
       if (window.AirwaveNative?.docker) {
         try {
           flash('Preparing MP3…');
-          await downloadMp3(t);
-          flash('MP3 sent to your browser.');
+          const result = await downloadMp3(t);
+          if (result==='cancelled') { flash('Download cancelled.'); return false; }
+          flash(result==='shared' ? 'MP3 shared.' : 'MP3 sent to your browser.');
           void api.feedback('keep', t, { event_id: 'keep:download:' + t.key, origin: 'download' }).catch(() => undefined);
           return true;
         } catch (e) {

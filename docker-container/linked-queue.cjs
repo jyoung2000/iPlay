@@ -4,6 +4,7 @@ const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
 const {queueSources,queueTracks,directSources,libraryAlternates}=require('./queue-sources.cjs');
+const {recordingUrls}=require('./recording-id.js');
 
 const array=value=>Array.isArray(value)?value:[];
 const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.value;
@@ -245,6 +246,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       unresolved=true;
       if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
     }
+    const localOnly=new Set();
     const settings=r.library(s=>{
       const plan=queuePlan(s.db,now());
       if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
@@ -258,6 +260,10 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       let alternate;
       function choose(track){
         const key=track.key, bad=excluded(r,key);
+        // Different watch hosts name the same recording. Match already held
+        // files only, even if the file disappears before dispatch.
+        const local=recordingUrls(track).find(r.held);
+        if(local){localOnly.add(local);return local}
         const links=[...new Set([r.resolved.get(key),hints.get(key),saved.get(key),...directSources(track)])]
           .filter(u=>publicSource(u)&&allowed(u));
         // A failed catalogue lookup only delays the next lookup. A newly
@@ -326,7 +332,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     let attempts=0;
     for(const url of wanted){
       if(r.jobs.size>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
-      if(r.held(url)||r.jobs.has(url)||r.retry.get(url)>now())continue;
+      if(localOnly.has(url)||r.held(url)||r.jobs.has(url)||r.retry.get(url)>now())continue;
       if(!automatic())break;
       try{
         const row=await r.worker.handle({op:'local',url});

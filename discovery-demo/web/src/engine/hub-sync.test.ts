@@ -10,6 +10,67 @@ const mk=()=>Store.open(new MemoryBackend());
 const reply={rev:1,records:{},feedback:[],deleted:[],conflicts:[]};
 
 describe('jPlay music server',()=>{
+  it('skips cloning and encoding unchanged library records while sending every actual edit',async()=>{
+    const store=await mk();
+    const tracks=Array.from({length:350},(_,i)=>({key:'k'+i,title:'Song '+i,notes:'x'.repeat(2800)}));
+    await store.put('last_result',{items:tracks.map(track=>({track}))});
+    await store.put('list_tracks',Object.fromEntries(tracks.map(track=>[track.key,track])));
+    await store.put('playlists',[{id:'saved',name:'Saved',created:1,entries:tracks.map(t=>({key:t.key,added:1}))}]);
+    await store.setSeeds([{key:'k0',emphasis:1}]);
+    let rev=0;
+    const sync=async()=>{
+      let keys:string[]=[];
+      await exchange(store,'library',async delta=>{
+        keys=Object.keys(delta.changes).sort();
+        if(keys.length)rev++;
+        return {...reply,rev};
+      });
+      return keys;
+    };
+    const encode=vi.spyOn(TextEncoder.prototype,'encode'), get=vi.spyOn(store,'get');
+    const large=()=>encode.mock.calls.filter(([text])=>(text?.length??0)>5000).length;
+    try{
+      expect(await sync()).toEqual(['list_tracks','playlist:saved','queue']);
+      expect(large()).toBe(3);
+      encode.mockClear();
+      expect(await sync()).toEqual([]);
+      await store.put('settings',{adventurous:0.8});
+      expect(await sync()).toEqual(['preferences']);
+      expect(large()).toBe(0);
+      expect(get.mock.calls.map(([key])=>key)).not.toContain('last_result');
+      expect(get.mock.calls.map(([key])=>key)).not.toContain('list_tracks');
+      await store.setSeeds([{key:'k0',emphasis:2}]);
+      expect(await sync()).toEqual(['queue']);
+      await store.put('queue_playlist',{id:'saved'});
+      expect(await sync()).toEqual(['queue']);
+      await store.update<{items:{track:{title:string}}[]}>('last_result',value=>{
+        value!.items[0]!.track.title='Edited';
+        return value;
+      });
+      expect(await sync()).toEqual(['queue']);
+      store.drop('list_tracks');
+      expect(await sync()).toEqual(['list_tracks']);
+      expect(large()).toBe(3);
+    }finally{encode.mockRestore();get.mockRestore()}
+  });
+
+  it('isolates borrowed records from the sender and notices a concurrent queue edit',async()=>{
+    const store=await mk();
+    await store.put('last_result',{items:[{key:'first'}]});
+    const status=await exchange(store,'library',async delta=>{
+      const sent=delta.changes.queue as {result:{items:{key:string}[]}};
+      sent.result.items[0]!.key='sender';
+      expect(store.get('last_result')).toEqual({items:[{key:'first'}]});
+      await store.put('last_result',{items:[{key:'local'}]});
+      return {...reply,records:{queue:sent}};
+    });
+    expect(status.conflicts).toEqual(['queue']);
+    await exchange(store,'library',async delta=>{
+      expect(delta.changes.queue).toMatchObject({result:{items:[{key:'local'}]}});
+      return reply;
+    });
+  });
+
   it('restores a 212-song library with 2,197 actions in bounded transactions, including HTTP LAN browsers', async () => {
     const backend = new MemoryBackend();
     const quota = vi.fn(async () => 100_000_000);

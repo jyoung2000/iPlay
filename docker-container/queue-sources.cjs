@@ -2,6 +2,7 @@
 // Cache metadata is kept out of the library revision stream. A finished download
 // must never produce a queue edit or conflict with a listener rearranging songs.
 const {publicSource:shareable}=require('./saved-audio.cjs');
+const {recordingUrls}=require('./recording-id.js');
 const MAX_HINTS=1000;
 const MAX_STORED=10000;
 const validKey=key=>typeof key==='string'&&key.length>0&&key.length<=512;
@@ -127,7 +128,9 @@ function queueSources(state,request,reply,held,matched=[]) {
       if(ready.size===MAX_HINTS)break;
       const t=tracks.get(key);
       if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
-      let candidate=[cache.get(key),...directSources(t),matches.get(key)].find(available);
+      // Alias checks are session-local. Never publish a URL merely because
+      // a matching video ID exists in the catalogue.
+      let candidate=[...recordingUrls(t),cache.get(key),...directSources(t),matches.get(key)].find(available);
       if(!candidate&&t){
         alternate??=libraryAlternates(db,tracks,cache,matches,available);
         candidate=alternate(t);

@@ -241,7 +241,9 @@ export function resetEngineForTests(): void {
  * implementation/settings as the song decks, without a second player or bypassing the EQ. Android
  * uses the native engine and immediately disposes this graph after the native start handshake. */
 export function radioOutput(): { ctx: AudioContext; input: AudioNode; volume(v: number): void; peek(): ReturnType<ReturnType<typeof createEqGraph>['peek']>; dispose(): void } | null {
-  startEngine(); resumeEngine();
+  // RadioSession wakes this context during the station or Resume press. It
+  // must know if the browser blocks playback before opening a Docker stream.
+  startEngine();
   if (!state.ctx) return null;
   const ctx = state.ctx, out = ctx.createGain(), input = ctx.createGain(); out.connect(ctx.destination);
   const graph = createEqGraph(ctx as never, input, state.eq, out);

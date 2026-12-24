@@ -1,5 +1,5 @@
 import { phoneTimer } from './native-http';
-import { appleTouch } from './apple-touch';
+import { appleBrowser } from './apple-touch';
 /**
  * Full songs the decks can play.
  *
@@ -144,17 +144,19 @@ export class LocalLibrary {
 
   private async checkBatch(batch: string[]): Promise<void> {
     const before = new Map(batch.map(url => [url, this.entries.get(url)]));
+    const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     try {
       const { items } = await this.api.localBatch!(batch);
+      if (typeof window !== 'undefined' && window.AirwaveNative?.hubMode !== mode) return;
       if (!items || typeof items !== 'object') throw new Error('Invalid local-batch response');
       let changed = false;
       for (const url of batch) {
         // An explicit refresh/download wins over this older badge-only answer.
         if (this.entries.get(url) !== before.get(url) || this.inFlight.has(url)) continue;
         const answer = items[url];
-        this.unverified.delete(url);
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
         const here = answer.cached || answer.kept;
+        if (this.unverified.delete(url) && here) changed = true;
         if (this.entries.get(url)?.status === (here ? 'ready' : 'missing')) continue;
         this.entries.set(url, { status: here ? 'ready' : 'missing', error: null });
         if (here) this.memo.remember(url); else this.memo.forget(url);
@@ -224,6 +226,19 @@ export class LocalLibrary {
     return this.entries.get(url)?.status ?? 'unknown';
   }
 
+  /** An old browser memo alone is never proof of access to an alternate file. */
+  verified(url: string): boolean {
+    return this.status(url) === 'ready' && !this.unverified.has(url);
+  }
+
+  /** A foreground, read-only batch. Missing aliases never reach ensure/start. */
+  async checkHeld(urls: readonly string[]): Promise<void> {
+    if (!this.api.localBatch || !urls.length || urls.length > 100) return;
+    this.seed();
+    for (const url of urls) this.unhydrated.delete(url);
+    await this.checkBatch([...urls]);
+  }
+
   error(url: string): string | null {
     return this.entries.get(url)?.error ?? null;
   }
@@ -274,7 +289,7 @@ export class LocalLibrary {
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
     if (this.api === shellApi && typeof window !== 'undefined' &&
         (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) {
-      const apple=window.AirwaveNative?.docker && appleTouch();
+      const apple=window.AirwaveNative?.docker && appleBrowser();
       return localAudioUrl(url)+(apple?'&apple=1':'');
     }
     const have = this.blobs.get(url);
@@ -355,9 +370,13 @@ export class LocalLibrary {
   refresh(url: string): Promise<void> {
     const pending = this.inFlight.get(url);
     if (pending) return pending;
+    const before = this.entries.get(url);
     const p = this.api
       .local(url)
       .then((r) => {
+        // A guest snapshot or job completion may have landed while the
+        // older status request was in flight. Keep the newer file ready.
+        if (this.dockerWatch && before !== this.entries.get(url) && this.verified(url)) return;
         const status: LocalStatus = r.file ? 'ready' : r.running ? 'running' : 'missing';
         this.unverified.delete(url);
         // The shell's own answer about a link is what the memory is for; an error is not one (see catch).
@@ -395,10 +414,22 @@ export class LocalLibrary {
       if (this.status(url) !== 'missing' || (this.error(url) && !retry)) return;
       try {
         if (background) this.backgroundJobs.add(url);
-        if (offline) await this.api.start(url,label,background,true);
-        else await this.api.start(url, label, background);
+        const reply = offline ? await this.api.start(url,label,background,true)
+          : await this.api.start(url,label,background);
+        if (this.dockerWatch) {
+          if (this.verified(url)) return;
+          // Docker can find an existing guest or saved file between local
+          // and start. In that case there is no job to poll for completion.
+          const result = reply as {job?: unknown; cached?: boolean; kept?: boolean; file?: DlFile} | null;
+          if (result?.job === null && (result.cached === true || result.kept === true) &&
+              result.file && result.file.bytes > 0) {
+            this.acceptGuestFiles([url]);
+            return;
+          }
+        }
         this.set(url, 'running');
       } catch (e) {
+        if (this.dockerWatch && this.verified(url)) return;
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       }
     })().finally(() => this.starting.delete(url));

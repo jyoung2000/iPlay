@@ -46,6 +46,8 @@ html {
 :where(
     :is(button, [role='button'], [role='tab'], a.openlink):not(.album-row__open, .upnext__row, .sound__head, .artistlink, .song-credits__album, .linkbtn)
   ):active:where(:not(:disabled)) {
+  /* A short tap should reach its pressed state immediately. Animate release only. */
+  transition-duration: 0s;
   transform: scale(var(--btn-press-scale));
 }
 .album-row__open:active,

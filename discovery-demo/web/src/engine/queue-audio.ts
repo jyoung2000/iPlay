@@ -11,7 +11,51 @@ import { ownVideoId } from './explicit-pref';
 import { rememberedSource } from './yt-signed-in';
 import { streamingCard } from './queue-controls';
 import { hubSource, hubStream, onHubSources } from './hub-sources';
+import { recordingUrls } from '../../../../docker-container/recording-id.js';
 export { youtubeAgeRefusal } from './source-failure';
+
+const docker = () => typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+const aliases = new WeakMap<Track, readonly string[]>();
+function recordingAliases(track: Track): readonly string[] {
+  if (!docker()) return [];
+  let urls = aliases.get(track);
+  if (!urls) {
+    urls = recordingUrls(track);
+    aliases.set(track,urls);
+  }
+  return urls;
+}
+
+/** A library hit is playable locally. Never return an unverified URL as a hint. */
+export function cachedRecordingUrl(track: Track): string | null {
+  return recordingAliases(track).find(url => localLibrary.verified(url)) ?? null;
+}
+
+const pendingChecks = new Map<string,Promise<string | null>>();
+export async function probeCachedRecording(track: Track): Promise<string | null> {
+  const urls = recordingAliases(track);
+  if (!urls.length) return null;
+  const ready = cachedRecordingUrl(track);
+  if (ready) return ready;
+  const mode = window.AirwaveNative?.hubMode;
+  const key = mode + ':' + urls[0];
+  const pending = pendingChecks.get(key);
+  if (pending) return pending;
+  const check = (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([localLibrary.checkHeld(urls),new Promise<void>(resolve => {
+        timer = setTimeout(resolve,1200);
+      })]);
+      return window.AirwaveNative?.hubMode === mode ? cachedRecordingUrl(track) : null;
+    } finally {
+      clearTimeout(timer);
+      pendingChecks.delete(key);
+    }
+  })();
+  pendingChecks.set(key,check);
+  return check;
+}
 
 export interface QueueSource {
   url: string | null;
@@ -56,6 +100,7 @@ function localQueue(): QueuePreloader {
   const unavailable = new DiscoveryExpiryMap(storage);
   return new QueuePreloader({
     library: localLibrary,
+    ...(docker() ? {heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
     known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready'),
     linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),

@@ -66,6 +66,22 @@ function setup(t){
   return {state,dl,opts,gate,phone,open,jobs,resolvers,users,owned};
 }
 
+test('an exact cached watch page satisfies the linked queue without becoming a download candidate for any user',async t=>{
+  const {phone,open,resolvers}=setup(t),owner=phone(),other=phone(),service=open();
+  const url='https://www.youtube.com/watch?v=dH7sgGK9gdM';
+  const first={track:{key:'other:1',title:'#FreePretti',artist:'prettifun',provider:'deezer'}};
+  owner.dl.local.add(url);
+  for(const session of [owner,other]){
+    session.library(s=>write(s,{queue:from([first]),preferences:{discover_while_listening:false}}));
+    service.control(session.user,session.id,enabled);
+    const ready=session.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},session.dl.hasLocal).cachedSources);
+    assert.deepEqual(ready,session===owner?[[first.track.key,url]]:[]);
+    await service.tick();
+    assert.deepEqual(session.dl.starts,[]);
+    assert.equal(resolvers.length,session===owner?0:1);
+  }
+});
+
 test('an owned full recording satisfies the first missing provider key before later rows in original order',async t=>{
   const {phone,open,resolvers}=setup(t),a=phone(),service=open();
   const saved={key:'local:1',title:'Example',artist:'Example artist',duration:186};

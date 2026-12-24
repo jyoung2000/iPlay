@@ -1,0 +1,18 @@
+.mp3-sheet {
+  box-sizing:border-box; width:min(390px,92vw); margin:auto; padding:22px;
+  max-height:90dvh; overflow:auto; border:1px solid var(--hair);
+  border-radius:18px; background:var(--panel); color:var(--ink);
+  box-shadow:0 15px 56px #0003; text-align:center;
+}
+.mp3-sheet::backdrop { background:rgba(18,26,40,.38); }
+.mp3-sheet h2 { margin:0; font-size:18px; }
+.mp3-sheet p { margin:8px 0 18px; color:var(--ink-2); line-height:1.45; overflow-wrap:anywhere; }
+.mp3-sheet p:empty { display:none; }
+.mp3-sheet :is(a,button) {
+  display:flex; align-items:center; justify-content:center; box-sizing:border-box;
+  margin-top:9px; width:100%; min-height:46px; padding:10px; border:0;
+  border-radius:12px; color:var(--ink); background:var(--pearl);
+  font:inherit; font-weight:600; text-decoration:none; cursor:pointer;
+}
+.mp3-sheet a { background:var(--accent); color:white; }
+.mp3-sheet button:last-child { background:transparent; color:var(--accent); margin-bottom:-8px; }
