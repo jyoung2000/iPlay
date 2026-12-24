@@ -5,31 +5,97 @@ import { shellPlatform } from './shell';
 // Diagnostics are constructed from known events and numbers only. Never record free-form
 // provider messages, track names, searches, native arguments, URLs or exception text.
 const events = ['app', 'playback', 'downloads', 'discovery', 'queue', 'settings', 'api', 'runtime',
-  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history'] as const;
+  'audio-cache', 'preview', 'full-song', 'library', 'album', 'history', 'sync'] as const;
 const states = ['started', 'request', 'stop', 'playing', 'paused', 'active', 'failed', 'cancelled', 'done',
   'busy', 'queue-full', 'cooldown', 'auto-off', 'no-seeds', 'data-paused', 'stopped', 'resuming',
   'profiling', 'gathering', 'listening', 'enriching', 'progress', 'sources-failed', 'error', 'rejection',
-  'timeout', 'network', 'storage', 'blocked', 'empty', 'ready', 'cleared', 'waiting', 'buffering', 'streaming', 'ended'] as const;
+  'timeout', 'network', 'storage', 'blocked', 'empty', 'ready', 'cleared', 'waiting', 'buffering', 'streaming', 'ended',
+  'link-expired', 'too-large', 'invalid-data', 'conflict'] as const;
 type Area = typeof events[number];
 type State = typeof states[number];
 const listeners = new Set<() => void>();
 let lines: string[] = [];
+const day = 86_400_000;
+let archive: IDBDatabase | undefined;
+let opening: Promise<void> | undefined;
+let cleared = false;
+let lastPrune = 0;
+let snapshot: string[] | undefined;
+const tab = Math.random().toString(36).slice(2);
+let serial = 0;
+function trim(now = Date.now()) {
+  const since = new Date(now - day).toISOString();
+  let expired = 0;
+  while (expired < lines.length && lines[expired]!.slice(0,24) <= since) expired++;
+  if (expired) { lines.splice(0,expired); snapshot = undefined; }
+}
+function valid(line: unknown): line is string {
+  if (typeof line !== 'string' || line.length > 128 ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z [a-z-]+ [a-z-]+(?: \d{1,9}){0,4}$/.test(line)) return false;
+  const [,area,state] = line.split(' ');
+  return events.includes(area as Area) && states.includes(state as State) &&
+    Date.parse(line.slice(0,24)) <= Date.now();
+}
+// One append per event. Keep the hot path independent of the size of the archive.
+function persist(batch: string[], clear = false) {
+  if (!archive) return;
+  try {
+    const store = archive.transaction('events','readwrite').objectStore('events');
+    if (clear) store.clear();
+    const now = Date.now();
+    if (now - lastPrune > 60000) {
+      store.delete(IDBKeyRange.upperBound([now - day + 1],true));
+      lastPrune = now;
+    }
+    for (const line of batch) store.put(line,[Date.parse(line.slice(0,24)),tab,serial++]);
+  } catch { /* Private browsing and quota restrictions must never block playback. */ }
+}
+export function restoreDiagnostics() {
+  return opening ??= new Promise<void>(resolve => {
+    try {
+      const request = indexedDB.open('jplay-diagnostics-' + (window.AirwaveNative?.hubMode ?? 'device'),1);
+      request.onupgradeneeded = () => request.result.createObjectStore('events');
+      request.onerror = () => resolve();
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => db.close();
+        const read = db.transaction('events').objectStore('events').getAll(IDBKeyRange.lowerBound([Date.now()-day]));
+        read.onerror = () => resolve();
+        read.onsuccess = () => {
+          archive = db;
+          persist(lines,cleared);
+          if (!cleared) lines = [...read.result.filter(valid),...lines];
+          trim();
+          notify();
+          resolve();
+        };
+      };
+    } catch { resolve(); }
+  });
+}
 let lastProgress = '';
 let lastPlayback = '';
-const notify = () => listeners.forEach(listener => listener());
+const notify = () => { snapshot = undefined; listeners.forEach(listener => listener()); };
 
 export function logEvent(area: Area, state: State, ...counts: number[]) {
   if (!events.includes(area) || !states.includes(state)) return;
   const numbers = counts.slice(0, 4).filter(n => Number.isSafeInteger(n) && n >= 0 && n <= 999999999);
   const text = [area, state, ...numbers].join(' ');
-  lines = [...lines.slice(-199), new Date().toISOString() + ' ' + text];
+  const line = new Date().toISOString() + ' ' + text;
+  trim();
+  lines.push(line);
+  persist([line]);
   notify();
 }
 
 export const liveLog = {
-  snapshot: () => lines,
-  subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-  clear() { lines = []; lastProgress = ''; lastPlayback = ''; notify(); },
+  snapshot: () => { trim(); return snapshot ??= lines.slice(); },
+  subscribe(listener: () => void) {
+    listeners.add(listener);
+    const timer = setInterval(() => { trim(); if (!snapshot) listener(); },60000);
+    return () => { clearInterval(timer); listeners.delete(listener); };
+  },
+  clear() { cleared = true; lines = []; persist([],true); lastProgress = ''; lastPlayback = ''; notify(); },
 };
 
 export function logNativePlayback(s: EngineState) {
@@ -54,11 +120,35 @@ export function logJob(job: JobStatus) {
   const key = [job.job, state, ...counts].join('/');
   if (key === lastProgress) return;
   lastProgress = key;
+  if (job.done && failed) {
+    const breakdown = [0,0,0,0];
+    for (const source of Object.values(job.sources ?? {})) {
+      if (source?.state !== 'failed') continue;
+      const message=source.detail??'';
+      const category=/\b429\b|rate limit/i.test(message)?0:/\b40[13]\b|forbidden/i.test(message)?1:
+        /timeout|timed out|network|ECONN|ENOTFOUND|fetch failed/i.test(message)?2:3;
+      breakdown[category] = (breakdown[category]??0)+1;
+    }
+    logEvent('discovery','sources-failed',...breakdown);
+  }
   logEvent('discovery', state, ...counts);
 }
 
 export function logFailure(path: string, error: unknown, status = 0) {
   if (error instanceof Error && error.name === 'AbortError') return;
+  if (path === '/api/hub/sync') {
+    const reason = error instanceof Error ? error.message : '';
+    const code = Number(/\bHTTP (\d{3})\b/.exec(reason)?.[1]) || status;
+    const state = code === 401 || code === 403 || /pairing|link changed|connect a music server/i.test(reason) ? 'link-expired'
+      : code === 413 || /too large|too big|exceeds/i.test(reason) ? 'too-large'
+      : code === 409 || /restored server/i.test(reason) ? 'conflict'
+      : /timed? ?out|timeout/i.test(reason) ? 'timeout'
+      : /network|fetch|server unavailable|connection/i.test(reason) ? 'network'
+      : /storage|quota|disk|indexeddb/i.test(reason) ? 'storage'
+      : /invalid|json|unencodable/i.test(reason) ? 'invalid-data' : 'failed';
+    logEvent('sync',state,code);
+    return;
+  }
   const area = path === '/api/embed-local' ? 'audio-cache'
     : path.startsWith('/api/preview-url/') ? 'preview'
     : path === '/api/full-song' ? 'full-song'
@@ -76,7 +166,7 @@ export function logFailure(path: string, error: unknown, status = 0) {
 export function report() {
   let version = '';
   try { version = window.AirwaveNative?.version?.() ?? ''; } catch { /* browser */ }
-  return { version: /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) ? version : 'dev', platform: shellPlatform(), events: lines };
+  return { version: /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) ? version : 'dev', platform: shellPlatform(), events: liveLog.snapshot() };
 }
 
 export function codexPrompt() {
@@ -84,6 +174,7 @@ export function codexPrompt() {
 }
 
 export function monitorRuntime() {
+  void restoreDiagnostics();
   const error = (event: ErrorEvent) => logEvent('runtime', 'error', event.lineno, event.colno);
   const rejection = () => logEvent('runtime', 'rejection');
   window.addEventListener('error', error);

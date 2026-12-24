@@ -224,7 +224,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       <div className="card__head">
         {place === 'profile' && <span className="card__icon" aria-hidden="true"><Glyph name="gear" size={16} /></span>}
         <Heading level={at.level} id={at.heading}>{at.title}</Heading>
-        <span className="note">Ranks every discovery · the same form as in {place === 'profile' ? 'Settings' : 'Profile'}</span>
+        <span className="note">Ranks every discovery · the same form as in {place === 'profile' ? 'Settings' : 'Algorithm'}</span>
       </div>
       <div className="algo__toolbar">
         <label htmlFor={`${id}-select`} className="algo__label">Algorithm</label>

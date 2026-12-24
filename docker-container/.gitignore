@@ -4,3 +4,4 @@ secrets/
 *.tar
 *.tar.gz
 engine.dist.cjs
+.geo/

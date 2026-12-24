@@ -1,6 +1,8 @@
 **
 !docker-container/*.js
 !docker-container/*.cjs
+!docker-container/.geo/city.mmdb
+!docker-container/.geo/node_modules/mmdb-lib/**
 docker-container/*.test.cjs
 !discovery-demo/windows/*.cjs
 !discovery-demo/web/dist/**

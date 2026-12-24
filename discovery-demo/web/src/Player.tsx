@@ -25,7 +25,7 @@ import { VOLUME_MAX, elementVolume } from './engine/volume-boost';
 import { PlayerActions, type TrackActionProps } from './PlayerActions';
 import { Wheel } from './Wheel';
 import { loadYouTube, youtubeEmbedUrl, type YTPlayer } from './youtube';
-import { directAudio, playbackSession } from './engine/mobile-browser';
+import { directAudio, mediaAction, playbackSession, prepareAppleNext } from './engine/mobile-browser';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
@@ -922,6 +922,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
   const cueSource = allowPreload ? nextReady ?? upcomingSource : null;
   useEffect(() => {
+    if (!native && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {
+      return prepareAppleNext(localLibrary.src(nextReady));
+    }
+  }, [native, allowPreload, nextReady, onDeck, paused, repeatingThis]);
+  useEffect(() => {
     if (!native && canLocal && onDeck && !repeatingThis && cueSource && localLibrary.status(cueSource) === 'unknown') {
       void localLibrary.refresh(cueSource);
     }
@@ -1046,7 +1051,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       retryPreviewForFullSong();
       return;
     }
-    if (canLocal && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
+    if (canLocal && !streamSrc && (localStatus === 'missing' || (replacement?.key === key && !replacement.url))) {
       recoverSelected(localError ?? 'Source failed', true);
       return;
     }
@@ -1060,7 +1065,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     const a = audio.current;
     if (!a || !src) return;
     // A browser only lets an AudioContext run from a gesture, and this is one.
-    resumeEngine();
+    if (directAudio()) playbackSession();
+    else resumeEngine();
     told(a.paused);
     if (a.paused) playedRestored.current = key;
     if (a.paused) void a.play().catch(() => setErr('This preview could not start.'));
@@ -1136,7 +1142,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     // If a blend ran, the next song is already playing on the other deck. Hand the deck over so
     // the load effect leaves it running instead of restarting it from zero.
     const endedKey = keyRef.current;
-    const blended = native ? null : await mixer.current?.handoff(mix) ?? null;
+    const blended = native || directAudio() ? null : await mixer.current?.handoff(mix) ?? null;
     if (keyRef.current !== endedKey) return; // a manual skip won while play() was pending
     if (blended) {
       promoted.current = blended.key;
@@ -1664,7 +1670,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             ended.current = true;
             setPaused(true);
             syncPlayback();
-            onEndRef.current();
+            mediaAction(() => { void onEndRef.current(); });
           }}
           onError={(e) => {
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file

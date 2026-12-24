@@ -64,6 +64,27 @@ test('leaves efficient, tiny, invalid and cancelled files intact without a parti
   assert.deepEqual(fs.readdirSync(dir).sort(), ['efficient.mp3', 'invalid.flac', 'tiny.wav']);
 });
 
+test('admin modes keep originals, compare decoded PCM, and skip double compression',async t=>{
+  const dir=setup(t);
+  const pcm=silence(dir,'original.wav',8,[]);
+  const mp3=silence(dir,'high.mp3',50,['-b:a','192k']);
+  let mode='original';
+  const compress=createCacheCompressor(()=>mode);
+  assert.equal(await compress(pcm),null);
+  mode='lossless';
+  const exact=await compress(pcm);
+  assert.ok(exact);
+  assert.equal(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name','-of','csv=p=0',exact],{windowsHide:true}).toString().trim(),'alac');
+  assert.equal(await compress(mp3),null);
+  mode='balanced';
+  assert.equal(await compress(mp3),null);
+  mode='compact';
+  const compact=await compress(mp3);
+  assert.ok(compact);
+  assert.equal(await compress(compact),null);
+  assert.ok(fs.existsSync(pcm)&&fs.existsSync(mp3));
+});
+
 function staged(t, compressCache, data = Buffer.alloc(200)) {
   const dir = setup(t), log = [];
   for (const binary of ['yt-dlp.exe','ffmpeg.exe']) fs.writeFileSync(path.join(dir, binary), '');

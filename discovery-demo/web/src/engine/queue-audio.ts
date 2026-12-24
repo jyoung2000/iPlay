@@ -9,7 +9,7 @@ import { onSwitchToLocal, serviceClient } from './service-client';
 import { youtubeAgeRefusal } from './source-failure';
 import { ownVideoId } from './explicit-pref';
 import { rememberedSource } from './yt-signed-in';
-import { hubSource } from './hub-sources';
+import { hubSource, onHubSources } from './hub-sources';
 export { youtubeAgeRefusal } from './source-failure';
 
 export interface QueueSource {
@@ -27,9 +27,10 @@ export async function resolveQueueSourceDetailed(track: Track, retry = false, ex
   // is the one that keeps failing, in which case it has to go looking like any other (SOURCE-SWAP-001).
   // EXPLICIT-PREFER-001: a clean own id is not used directly while the listener prefers explicit versions.
   const direct = (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
+  const cached = String(track.provider) === 'imported' ? null : hubSource(track.key);
+  if (cached && !retry && !avoidYouTube && !exclude.includes(cached) &&
+      (!direct || exclude.includes(direct) || localLibrary.status(direct)!=='ready')) return { url: cached };
   if (direct && !exclude.includes(direct)) return { url: direct };
-  const cached = hubSource(track.key);
-  if (cached && !retry && !avoidYouTube && !exclude.includes(cached)) return { url: cached };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
     : await api.fullSong(track, retry, exclude);
@@ -55,8 +56,9 @@ function localQueue(): QueuePreloader {
   return new QueuePreloader({
     library: localLibrary,
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
-    known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready')
-      ?? hubSource(track.key),
+    known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready'),
+    linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),
+    onLinkedChange: onHubSources,
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),
@@ -67,7 +69,8 @@ function localQueue(): QueuePreloader {
       if (bytes === undefined || limit === undefined || !Number.isFinite(bytes) || !Number.isFinite(limit) || bytes < 0 || limit <= 0) {
         throw new Error('Queue cache capacity is unavailable');
       }
-      return { bytes, limit };
+      const reclaimable = h.cache_reclaimable_bytes ?? 0;
+      return { bytes: Number.isFinite(reclaimable) && reclaimable > 0 ? Math.max(0,bytes-reclaimable) : bytes, limit };
     },
     resolve: resolveQueueSource,
     avoidYouTube: (_track, url, error) => youtubeAgeRefusal(url, error),
@@ -82,11 +85,13 @@ function localQueue(): QueuePreloader {
 export class SwitchingQueue implements QueueAudioPort {
   private target: QueueAudioPort;
   private off: () => void;
+  private offHub: () => void;
   private readonly listeners = new Set<() => void>();
 
   constructor(first: QueueAudioPort) {
     this.target = first;
     this.off = first.subscribe(() => this.fire());
+    this.offHub = onHubSources(() => { for (const fn of this.listeners) fn(); });
   }
 
   get current(): QueueAudioPort { return this.target; }
@@ -115,6 +120,7 @@ export class SwitchingQueue implements QueueAudioPort {
     for (const t of this.shown) {
       const url = this.target.sourceHint(t) ?? readySources.get(t.key);
       if (!url) continue;
+      if (url === hubSource(t.key) && !this.target.readyUrl(t)) continue;
       pairs.push({ key: t.key, url });
       if (this.target.cardOf(t.key, { kept: false, percent: null }).state === 'ready') localLibrary.markReady(url);
     }
@@ -124,7 +130,7 @@ export class SwitchingQueue implements QueueAudioPort {
   private fire(): void { this.memorize(); for (const f of this.listeners) f(); }
 
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
-  sourceHint(t: Track) { return this.target.sourceHint(t); }
+  sourceHint(t: Track) { return this.target.readyUrl(t) ?? (String(t.provider) === 'imported' ? null : hubSource(t.key)) ?? this.target.sourceHint(t); }
   readyUrl(t: Track) { return this.target.readyUrl(t); }
   isReady(t: Track) { return this.target.isReady(t); }
   look(tracks: readonly Track[]) { this.shown = tracks; return this.target.look(tracks); }
@@ -137,7 +143,7 @@ export class SwitchingQueue implements QueueAudioPort {
   limits(...a: Parameters<QueueAudioPort['limits']>) { return this.target.limits(...a); }
   cardOf(...a: Parameters<QueueAudioPort['cardOf']>) { return this.target.cardOf(...a); }
   retryFailed(opts?: { signIn?: boolean }) { return this.target.retryFailed(opts); }
-  dispose() { this.off(); this.target.dispose(); this.listeners.clear(); }
+  dispose() { this.off(); this.offHub(); this.target.dispose(); this.listeners.clear(); }
 }
 
 const client = serviceClient();

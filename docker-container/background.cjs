@@ -77,7 +77,7 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   network.setAdaptive(read('adaptive_network')==='on');
   const savedBytes=()=>db.prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM media').get().bytes;
   const canStore=bytes=>!limits.savedGb||savedBytes()+bytes<=limits.savedGb*1024**3;
-  const status=()=>({...network.status(),savedGb:0,...limits,savedBytes:savedBytes(),enabled:automatic(),linked:linked(),searching:!!search,downloading:network.slots?.count()??jobs.size});
+  const status=()=>({...network.status(),compression:'balanced',savedGb:0,...limits,savedBytes:savedBytes(),enabled:automatic(),linked:linked(),searching:!!search,downloading:network.slots?.count()??jobs.size});
   function setAdaptive(value){
     if(typeof value!=='boolean')throw Error('Invalid adaptive network preference');
     save('adaptive_network',value?'on':'off');
@@ -94,6 +94,10 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   }
   function setLimits(p){
     const next={...limits};
+    if(Object.hasOwn(p,'compression')){
+      if(!['original','lossless','balanced','compact'].includes(p.compression))throw Error('Invalid compression setting');
+      next.compression=p.compression;
+    }
     for(const [key,min,max,scale] of [['limitGb',0.25,defaults.limitGb,4],['savedGb',0,10000,4],['parallel',1,10,1],['songs',1,500,1]]){
       if(!Object.hasOwn(p,key))continue;
       const n=p[key];
@@ -216,7 +220,7 @@ function background({state,dl,held,allowed,network,searches,fastSetup=false,now=
   const off=network.onResume(wake);
   schedule();
   return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,prioritize,
-    cacheLimit:()=>limits.limitGb,
+    cacheLimit:()=>limits.limitGb,compression:()=>limits.compression||'balanced',
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
     client(){lastClient=now()},close(){closed=true;clearTimeout(queued);clearInterval(timer);off();stop()}};
 }

@@ -92,6 +92,7 @@ export interface DlHealth {
   saves_to: string;
   /** Bytes in the shell's private queue-audio cache. Absent on shells older than this contract. */
   cache_bytes?: number;
+  cache_reclaimable_bytes?: number;
   /** The size limit that cache is held under, in bytes. */
   cache_limit_bytes?: number;
   /** STREAM-DL-001: the shell serves /stream-audio. Absent on shells that cannot stream. */
@@ -188,7 +189,7 @@ export const dl = {
   /** RESET-APP-001: empty the evictable audio cache. Kept copies in the Music folder are untouched. */
   cacheClear: () => call<{ removed: number; bytes: number }>({ op: 'cache-clear' }, 120_000),
   /** REMOVE-FOREVER-001: drop one song's cached copy (a copy kept in the Music folder stays). */
-  evict: (url: string) => call<{ removed: boolean }>({ op: 'evict', url }),
+  evict: (url: string, ifNeeded = false) => call<{ removed: boolean }>({ op: 'evict', url, ...(ifNeeded ? { ifNeeded } : {}) }),
   cacheConfig: (limitGb: number, protectedUrls: string[], wanted?: string[], parallel?: number, manualOnly?: boolean) =>
     call<{ bytes: number; limitBytes: number }>({ op: 'cache-config', limitGb, protected: protectedUrls,
       ...(wanted ? { wanted } : {}), ...(parallel ? { parallel } : {}), ...(manualOnly ? { manualOnly } : {}) }),

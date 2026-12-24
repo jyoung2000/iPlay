@@ -30,7 +30,7 @@ export interface SettingEntry {
 
 /** The section menu, in the order the page draws them. A heading not listed here is still found by search. */
 export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: SettingsIcon }[] = [
-  { test: /^account settings$/i, short: 'Account', icon: 'account' },
+  { test: /^(profile|account settings)$/i, short: 'Profile', icon: 'account' },
   { test: /^app updates$/i, short: 'Updates', icon: 'storage' },
   { test: /^android app$/i, short: 'Android', icon: 'storage' },
   { test: /^volume$/i, short: 'Volume', icon: 'volume' },

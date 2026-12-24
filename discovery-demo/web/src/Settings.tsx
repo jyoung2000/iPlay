@@ -7,7 +7,7 @@ import './settings-buttons.css';
 import './settings-rhythm.css';
 import { UpdateSettings } from './UpdateSettings';
 import { AndroidAppDownload } from './AndroidAppDownload';
-import { HubSettings } from './HubSettings';
+import { HubSettings, useAndroidLinked } from './HubSettings';
 import { SettingsNav } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
@@ -88,6 +88,7 @@ function SavedMusicLimit() {
 }
 
 export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
+  const androidLinked = useAndroidLinked();
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
    * provider, drop the query, and cap the list: the useful fact is WHICH provider went quiet, not
@@ -276,7 +277,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
         <HubSettings />
-        {window.AirwaveNative?.docker && <AndroidAppDownload />}
+        {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
@@ -358,12 +359,14 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               onChange={(e) => onSettings({ include_unofficial: e.target.checked })}
             />
             <span className="box" aria-hidden="true" />
-            <span>Include unreleased songs, remixes and mashups</span>
+            <span>{window.AirwaveNative?.docker ? 'Include artist previews, demos, unreleased songs, leaks, remixes and mashups' :
+              'Include unreleased songs, remixes and mashups'}</span>
           </label>
           <p className="note" id="unofficial-help">
-            Also look through publicly available YouTube uploads — unreleased tracks, remixes and mashups
+            {window.AirwaveNative?.docker ? 'Only public YouTube Music catalog entries credited to your artists qualify. “Leak” and “unreleased” are release labels. This preference syncs with your linked library.' :
+              <>Also look through publicly available YouTube uploads — unreleased tracks, remixes and mashups
             related to the music you like. They are separate recordings, so choosing one plays that exact
-            upload and never replaces the original. Availability and labels vary, and a search may find none.
+            upload and never replaces the original. Availability and labels vary, and a search may find none.</>}
           </p>
           <label className="chk discovery-settings__toggle">
             <input

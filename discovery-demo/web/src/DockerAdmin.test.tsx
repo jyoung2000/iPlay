@@ -16,6 +16,8 @@ const snapshot = {
   })),
 };
 let admin = false;
+let allowSaved = false;
+let sharedDiscovery = false;
 let activity:()=>unknown;
 let users:()=>unknown;
 const calls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'preload-log').length;
@@ -43,12 +45,16 @@ beforeEach(() => {
   vi.stubGlobal('isSecureContext', true);
   vi.stubGlobal('AirwaveNative',{docker:true});
   admin = false;
+  allowSaved = false;
+  sharedDiscovery = false;
   activity = () => snapshot;
   users = () => [];
-  hubRequest.mockImplementation(async (_op:string,{action}) => {
+  hubRequest.mockImplementation(async (_op:string,{action,allowSaved:next,sharedDiscovery:shared}) => {
     if (action === 'unlock') admin = true;
     if (action === 'lock') admin = false;
-    if (action === 'users') return {users:await users(),work:{limitGb:50,savedGb:0,savedBytes:0,parallel:10,songs:500,adaptive:false,enabled:true}};
+    if (action === 'work'&&typeof next==='boolean') allowSaved=next;
+    if (action === 'work'&&typeof shared==='boolean') sharedDiscovery=shared;
+    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestGb:1,personalGb:null,limitGb:50,savedGb:0,savedBytes:0,parallel:10,songs:500,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
     return {admin,configured:true};
   });
@@ -61,6 +67,35 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   hubRequest.mockReset();
+});
+
+it('starts with admin-only playlist storage and reflects the server permission after each change',async()=>{
+  await openAdmin();
+  const box=screen.getByRole('checkbox',{name:/allow guests and non-admins/i}) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  for(const next of [true,false]){
+    await act(async()=>{fireEvent.click(box)});
+    expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',allowSaved:next});
+    expect(box.checked).toBe(next);
+  }
+});
+
+it('controls the shared discovery pool separately from default and individual limits',async()=>{
+  users=()=>[{...user,queueGb:8}];
+  await openAdmin();
+  const change=async(label:string,value:string)=>{
+    await act(async()=>{fireEvent.change(screen.getByLabelText(label),{target:{value}})});
+  };
+  await change('Guest queue limit','2');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',guestGb:2});
+  await change('Default account queue limit','6');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',personalGb:6});
+  fireEvent.click(screen.getByRole('button',{name:/Show details/}));
+  await change('Private queue limit','');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'quota',id:user.id,limitGb:null});
+  await act(async()=>{fireEvent.click(screen.getByRole('checkbox',{name:/Share discovery storage/}))});
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',sharedDiscovery:true});
+  expect(screen.queryByLabelText('Guest queue limit')).toBeNull();
 });
 
 it('does not poll activity without admin access or outside Docker', async () => {

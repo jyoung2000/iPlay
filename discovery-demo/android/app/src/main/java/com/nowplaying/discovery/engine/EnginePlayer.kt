@@ -90,6 +90,7 @@ class EnginePlayer(
   private val scStream: ((String) -> PcmSource)? = null,
   /** An optional paired cache. Only consulted after the selected song fails to open locally. */
   private val hubStream: ((String, () -> java.io.File?) -> PcmSource?)? = null,
+  private val hubSource: (String) -> String? = { null },
 ) : SimpleBasePlayer(looper) {
 
   /** The page, when there is one. All calls are made on the player's looper. */
@@ -189,7 +190,7 @@ class EnginePlayer(
     keyOf = { it.mediaId }, isPlayable = { it.song.source != null && it.song.ready }, heardBefore = { it.song.heard },
     artistOf = { it.song.artist }, identityOf = { it.song.id },
     // PLAY-IN-ORDER-001: in order, a song still downloading plays in its turn, streamed from its platform.
-    canStream = { Streams.streamable(it.song.source) },
+    canStream = { Streams.streamable(it.song.source) || hubSource(it.song.id) != null },
     // SHUFFLE-WINDOW-001: what played under shuffle in the last twenty-five minutes, and where that is recorded.
     shuffledAt = { playedWindow.lastAt(it.song.id) },
     onShuffled = { playedWindow.mark(it.song.id); savePlayedWindow() },
@@ -1078,7 +1079,7 @@ class EnginePlayer(
   }
 
   /** AA-NEXT-DRY-001: a song can still be had (streamed while its file downloads), not only one already on the phone. */
-  private fun canFetch(e: Entry): Boolean = e.song.source != null
+  private fun canFetch(e: Entry): Boolean = e.song.source != null || hubSource(e.song.id) != null
 
   /**
    * AA-NEXT-DRY-001: the song a Next press (or a song's end) found nothing after. When songs are appended while it is
@@ -1100,7 +1101,7 @@ class EnginePlayer(
     if (pageLive) { page?.command(JSONObject().put("type", "leave").put("id", cur.song.id)); Log.i(TAG, "leave ${id.take(60)}: page"); return true }
     val heard = heardNow()
     val size = queue.items.size
-    if (queue.leave(cur.mediaId, avoid = { avoid(it.song) }, canFetch = { it.song.source != null }) == null) {
+    if (queue.leave(cur.mediaId, avoid = { avoid(it.song) }, canFetch = ::canFetch) == null) {
       Log.i(TAG, "leave ${id.take(60)}: nothing to follow in $size (heard ${queue.items.count { it.song.heard }}, ready ${queue.items.count { it.song.ready }}, playsOnce=${queue.playsOnce}, shuffle=${queue.shuffle}) " +
         queue.items.joinToString { "${it.song.id.take(24)}[avoid=${avoid(it.song)},ready=${it.song.ready},src=${it.song.source != null},pageHeard=${it.song.heard}]" })
       changePlayWhenReady(false)
@@ -1224,11 +1225,14 @@ class EnginePlayer(
         openingGeneration = -1
         if (source == null) {
           // Shuffle can select a stream once local files run out. Open that selection before advancing again.
-          if (chosen || Streams.streamable(song.source)) {
+          if (chosen || Streams.streamable(song.source) || hubSource(song.id) != null) {
             waitingFor = song.id
             Log.i(TAG, "waiting for the file of ${song.id.take(60)} (link=${song.source != null})")
             watchForFile()
-            val latest = queue.current?.song?.takeIf { it.id == song.id } ?: song
+            val selected = queue.current?.song?.takeIf { it.id == song.id } ?: song
+            // Car browse rows often carry only a track key. A cache match is
+            // streamable immediately, without claiming the phone has a copy.
+            val latest = if (selected.source == null) selected.copy(source = hubSource(selected.id)) else selected
             waitingSource = latest.source
             playFromSource(latest, gen)
             invalidateState()

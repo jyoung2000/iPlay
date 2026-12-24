@@ -24,7 +24,7 @@ it('requests an automatic refresh on open and reports only new songs from a rest
   const { job } = await api.openFill();
   expect(job).toBe('refresh');
   await api.job(job!);
-  expect(report().events.map(e => e.slice(25))).toEqual(['discovery started', 'discovery done 3 10 1 1']);
+  expect(report().events.map(e => e.slice(25))).toEqual(['discovery started', 'discovery sources-failed 0 0 0 1', 'discovery done 3 10 1 1']);
 });
 
 it('records why a discovery did not start without logging request or provider details', async () => {
@@ -60,18 +60,18 @@ it('counts returned matches independently of queue size and identifies audio loo
   logFailure('/api/embed-local', new Error('hidden'), 404);
   logFailure('/api/preview-url/deezer/123456', new Error('hidden'), 404);
   expect(report().events.map(s => s.slice(25))).toEqual([
-    'discovery done 16 50 0 2', 'discovery done 100 0 0 0', 'audio-cache failed 404', 'preview failed 404',
+    'discovery sources-failed 0 0 0 2', 'discovery done 16 50 0 2', 'discovery done 100 0 0 0', 'audio-cache failed 404', 'preview failed 404',
   ]);
 });
 
-it('bounds the live log and omits provider messages, search terms and identifiers', () => {
+it('keeps more than 200 events and omits provider messages, search terms and identifiers', () => {
   for (let n = 0; n < 240; n++) logEvent('downloads', 'active', n);
   logFailure('/api/search?q=PRIVATE', new Error('https://PRIVATE'), 500);
   const job = { job: 'PRIVATE', phase: 'gathering', progress: 'PRIVATE', sources: { a: { state: 'failed', detail: 'PRIVATE' } },
     done: false, result: null, elapsed_ms: 10, error: null };
   logJob(job);
   logJob(job);
-  expect(report().events).toHaveLength(200);
+  expect(report().events).toHaveLength(242);
   expect(report().events.at(-1)).toContain('discovery gathering 0 0 0 1');
   expect(report().events.at(-2)).toContain('api failed 500');
   expect(JSON.stringify(report())).not.toContain('PRIVATE');

@@ -83,6 +83,9 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
   await post(phone,'youtube',{action:'connect'},403);
   base=await lifecycle.restart();owner.origin=base;
+  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:true,oauth:true});
+  // Updating the public key must preserve both the OAuth client and the owner's refresh token.
+  assert.deepEqual(await post(owner,'admin',{action:'youtube',apiKey:key()}),{key:true,oauth:true});
   assert.deepEqual(await post(owner,'youtube',{action:'status'}),{enabled:true,connected:true});
   await post(owner,'downloads',{op:'start',url,tool:'yt-dlp',cache:true});
   const queue={result:{items:[item,{track:{...item.track,key:'public',title:'Public'}}]}};
@@ -98,4 +101,7 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   assert.deepEqual((await sync(reply.rev)).cachedSources,[['public',url]]);
   await post(owner,'admin',{action:'youtube',apiKey:''});
   assert.deepEqual((await sync(reply.rev)).cachedSources,[]);
+  base=await lifecycle.restart();owner.origin=base;
+  assert.deepEqual(await post(owner,'admin',{action:'youtube'}),{key:false,oauth:true});
+  assert.deepEqual(await post(owner,'youtube',{action:'status'}),{enabled:true,connected:false});
 });

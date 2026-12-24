@@ -12,6 +12,7 @@ export function Diagnostics() {
   const [status, setStatus] = useState('');
   const [manual, setManual] = useState('');
   const [busy, setBusy] = useState(false);
+  const [visible, setVisible] = useState(500);
   const send = window.AirwaveNative?.sendToCodex;
   const direct = !!send && !!env;
   const exportLog = async () => {
@@ -26,7 +27,7 @@ export function Diagnostics() {
     try {
       if (direct) {
         setStatus('Submitting a Codex Cloud task…');
-        const result = await send(env, events);
+        const result = await send(env, events.slice(-200));
         setStatus(result.cancelled ? 'Submission cancelled.' : result.ok ? 'Task submitted. View it in Codex.' : result.missing
           ? 'Install the npm Codex CLI and sign in, or use Copy and open Codex.'
           : 'Submission unconfirmed. Check Codex before retrying, then verify sign-in and the environment ID.');
@@ -51,8 +52,9 @@ export function Diagnostics() {
       <h2 id="logs-title">Live logs</h2>
       <button type="button" className="push" onClick={() => { liveLog.clear(); setManual(''); setStatus('Log cleared.'); }}>Clear logs</button>
     </div>
-    <p>Last 200 events in this session, newest first. No song names, links or account details. Discovery shows songs, target, pass and failed sources.</p>
-    <pre aria-label="Live events" tabIndex={0}>{events.length ? [...events].reverse().map(line => line.slice(11, 23) + ' ' + line.slice(25)).join('\n') : 'Waiting for events…'}</pre>
+    <p>Last 24 hours on this device · {events.length} events, newest first (UTC). No song names, links or account details. Discovery shows songs, target, pass and failed sources. Sources-failed counts rate limits, access denials, network errors and other failures.</p>
+    <pre aria-label="Live events" tabIndex={0}>{events.length ? events.slice(-visible).reverse().map(line => line.slice(5,10) + ' ' + line.slice(11, 23) + ' ' + line.slice(25)).join('\n') : 'Waiting for events…'}</pre>
+    {events.length > visible && <button className="push" onClick={() => setVisible(n => n + 500)}>Show older events</button>}
     {send && <details open={!!env || undefined}>
       <summary>Direct submission to Codex Cloud</summary>
       <p>Sign in with the npm Codex CLI. Enter the environment ID for jyoung2000/iPlay. Sending creates a task using your Codex account.</p>
@@ -64,7 +66,7 @@ export function Diagnostics() {
         }} />
       </label>
     </details>}
-    <p>{direct ? 'Send shares these events and the app version with Codex for a fix.' : 'Copy the report, then paste it into Codex to request a fix.'}</p>
+    <p>{direct ? 'Send shares the latest 200 events and the app version with Codex. Export includes the full day.' : 'Copy the report, then paste it into Codex to request a fix.'}</p>
     <div className="diagnostics__actions">
       <button className="push" type="button" onClick={exportLog}>Export logs</button>
       <button className="push push--default" type="button" disabled={busy || !events.length || (direct && !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$/.test(env))} onClick={submit}>

@@ -64,7 +64,9 @@ export function startLocal(): Promise<LocalApi> {
     const store = await Store.open(idb, {
       deferCache: true,
       cacheBudget: 150_000_000,
-      freeBytes: async () => {
+      // Linked browsers use a memory-only store. Querying browser disk quota
+      // on each imported event adds latency and can reject valid remote data.
+      freeBytes: window.AirwaveNative?.linked ? undefined : async () => {
         const e = await navigator.storage?.estimate?.();
         return e?.quota != null && e.usage != null ? e.quota - e.usage : null;
       },

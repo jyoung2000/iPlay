@@ -57,7 +57,7 @@ const meanings = (el: HTMLElement) => [...el.querySelector('table.algo__table')!
 async function renderBoth() {
   const fresh = (await call('GET', '/api/settings')) as Settings;
   render(<><ProfileView /><SettingsView settings={fresh} onSettings={vi.fn()} onReset={vi.fn()} onResetTaste={vi.fn()} /></>);
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your profile', level: 2 })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your algorithm', level: 2 })).toBeTruthy());
   await waitFor(() => expect((within(onProfile()).getByRole('combobox', { name: 'Algorithm' }) as HTMLSelectElement).disabled).toBe(false));
 }
 

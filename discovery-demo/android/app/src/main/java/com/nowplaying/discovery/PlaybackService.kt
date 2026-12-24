@@ -350,6 +350,7 @@ class PlaybackService : MediaLibraryService() {
     val output = TapOutput.wrap(this, BuildConfig.DEBUG, TrackOutput())
     player = EnginePlayer(
       this, mainLooper, lookup = { id -> scopedSong(id) ?: MediaHub.findSong(id) }, output = output,
+      hubSource = HubLink::cachedSource,
       hubStream = { source, local ->
         HubLink.stream(this, source, local)?.let { DecodedSource(this, Uri.parse(source), data = it) }
       },

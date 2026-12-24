@@ -10,11 +10,13 @@ const bridge=require('./bridge.cjs');
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
-const usage=require('./account-usage.cjs').accountUsage(db);
+const tunnel=require('./tunnel.cjs').verifiedTunnel({enabled:process.env.JPLAY_VERIFY_TUNNEL==='1'});
+const lookup=require('./city.cjs').cityDatabase();
+const usage=require('./account-usage.cjs').accountUsage(db,{tunnel,lookup});
 const listening=require('./listening-status.cjs').listeningStatus(db);
 const admin=require('./admin.cjs').admin(state);
 const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root);
-const compressCache=require('./cache-compression.cjs').createCacheCompressor();
+const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
 const preloadLog=require('./preload-log.cjs').createPreloadLog(db);
 const {accountScope,guestScope}=preloadLog;
 const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR,
@@ -22,17 +24,21 @@ const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR
 const searches=require('./discovery.cjs').mobileSearches({gate:network.gate});
 const join=(...parts)=>path.join(root,...parts);
 const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
+const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.status());
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
-function downloader(dir,scope='Shared'){
+function downloader(dir,scope='Shared',onEvent){
   const options={
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
-    cacheScope:scope,compressCache,onCacheEvent:(action,details)=>preloadLog.event(action,options.cacheScope,details),
+    cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
+      preloadLog.event(action,options.cacheScope,details);
+      onEvent?.(action,details);
+    },
     network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:dir===root?()=>background.schedule():undefined,
     tempRoot:path.join(dir,'Work'),cacheDir:path.join(dir,'Cache'),spawnImpl:spawnTool,
   };
   const worker=createDownloads(options);
   worker.setCacheScope=next=>{options.cacheScope=next};
-  return worker;
+  return savedAudio.attach(worker,dir);
 }
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
 // playback starts in seconds instead of waiting for the full file.
@@ -59,8 +65,11 @@ async function pipeResponse(res,r){
   finally{res.end()}
 }
 const dl=downloader(root);
+const discoveryStorage=require('./discovery-storage.cjs').discoveryStorage(db,
+  onEvent=>downloader(join('DiscoveryPool'),'Discovery pool',onEvent),()=>background.cacheLimit());
+const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config()});
 const guests=new Map();
-network.onResume(()=>{dl.pump();for(const guest of guests.values())guest.dl.pump()});
+network.onResume(()=>{dl.pump();discoveryStorage.active()?.pump();for(const guest of guests.values())guest.dl.pump()});
 const guestRoot=join('Guests');
 fs.mkdirSync(guestRoot,{recursive:true});
 function personalWorker(secret,user){
@@ -81,12 +90,13 @@ function personalWorker(secret,user){
   }
   // A guest can claim an existing cache on sign-up. Adopt the same server
   // quota as a signed-in browser or linked phone without losing those files.
-  const limitGb=user?background.cacheLimit():1;
+  const unlocked=admin.has(secret);
+  const limitGb=discoveryStorage.allowance(user?.id,unlocked);
   if(item.limitGb!==limitGb){
     item.dl.handle({op:'cache-config',limitGb,parallel:10,keepQueued:true});
     item.limitGb=limitGb;
   }
-  return item;
+  return {dl:discoveryStorage.view(item.dl,id,unlocked,limitGb)};
 }
 function prune(){
   state.sessions();
@@ -104,11 +114,12 @@ function prune(){
     // A worker may be idle or the server may have just restarted. Neither
     // expires the guest cookie. State.sessions() removes expired sessions.
     if(accounts.claimedCache(id)||validGuest.get(id))continue;
+    discoveryStorage.clear(id);
+    savedAudio.forgetGuest(path.join(guestRoot,id));
     preloadLog.event('expired',guestScope(id),{reason:'Guest inactive'});
     fs.rmSync(path.join(guestRoot,id),{recursive:true,force:true});
   }
 }
-prune();setInterval(prune,300000).unref();
 const mime={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',json:'application/json',
   png:'image/png',svg:'image/svg+xml',jpg:'image/jpeg',ico:'image/x-icon',webp:'image/webp',wasm:'application/wasm',mp3:'audio/mpeg',m4a:'audio/mp4',ogg:'audio/ogg',opus:'audio/ogg',webm:'audio/webm',flac:'audio/flac',wav:'audio/wav',aac:'audio/aac'};
 const ext=file=>path.extname(file).slice(1).toLowerCase();
@@ -160,7 +171,8 @@ async function upload(req,res,u,format){
     // One permanent file per source. Keep existing playlist hard links intact.
     const row=db.prepare('SELECT * FROM media WHERE id=?').get(id);
     if(row&&fs.existsSync(join('Inbox',id+'.'+row.ext)))return json(res,{ok:true,bytes:row.size,digest:row.digest});
-    if(!background.canStore(size-(row?.size||0)))fail(507);
+    if(!savedAudio.allowed())fail(403);
+    if(!savedAudio.fits(size-(row?.size||0)))fail(507);
     fs.renameSync(tmp,dest);
     db.prepare('INSERT OR REPLACE INTO media VALUES(?,?,?,?)').run(id,format,size,digest);
     json(res,{ok:true,bytes:size,digest});
@@ -179,7 +191,7 @@ async function folder(p){
     const permanent=join('Inbox',id+'.'+format);
     if(source!==permanent){
       // No await between the quota check and registration of the hard link.
-      if(!background.canStore(fs.statSync(source).size))fail(507);
+      if(!savedAudio.fits(fs.statSync(source).size))fail(507);
       try{fs.linkSync(source,permanent)}catch(e){if(e.code!=='EEXIST')throw e}
       db.prepare('INSERT OR IGNORE INTO media VALUES(?,?,?,?)').run(id,format,fs.statSync(permanent).size,null);
       source=permanent;
@@ -204,9 +216,8 @@ async function downloads(p,worker=dl,user=null){
     if(p.op==='listening-history')return {plays:[]};
     // The container slot pool enforces the admin limit for all libraries.
     if(p.op==='cache-config'){
-      p.limitGb=user?background.cacheLimit():1;
       p.parallel=10;
-      p.keepQueued=!!user;
+      p.keepQueued=true;
     }
     if(p.op==='start'){
       if(!worker.busy() && Array.from(guests.values()).filter(g=>g.dl.busy()).length>=4)fail(429);
@@ -219,6 +230,10 @@ async function downloads(p,worker=dl,user=null){
   }
   if(p.op==='save-list'||p.op==='open-list')return folder(p);
   if(p.op==='open-saved')return {ok:true,folder:'Docker Music'};
+  if(guest&&['local','start'].includes(p.op)){
+    const file=worker.savedFile(p.url);
+    if(file)return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null};
+  }
   if(!guest&&['local','keep','start'].includes(p.op)){
     const file=held(p.url);
     if(file && file.startsWith(join('Inbox')+'/'))return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null,saved_to:'Docker Music'};
@@ -231,10 +246,13 @@ async function downloads(p,worker=dl,user=null){
   }
   const answer=await worker.handle(p);
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
-  if(!guest&&p.op==='local-batch')for(const [url,row] of Object.entries(answer.items))if(!row.kept&&!row.cached&&held(url))row.kept=true;
+  if(p.op==='local-batch')for(const [url,row] of Object.entries(answer.items)){
+    if(!row.kept&&worker.savedFile(url))row.kept=true;
+  }
   return answer;
 }
 const background=require('./background.cjs').background({state,dl,held,allowed,network,searches,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
+prune();setInterval(prune,300000).unref();
 const page=fs.readFileSync(path.join(web,'index.html'),'utf8').replace('<head>','<head><script src="/hub.js"></script>');
 function cookie(res,secret,secure){
   res.setHeader('Set-Cookie','jp='+secret+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':''));
@@ -254,7 +272,13 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Content-Security-Policy',"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'");
   try{
     const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.128',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
+    if(route===tunnel.route){
+      const receipt=tunnel.accept(req);
+      if(!receipt)fail(404);
+      return json(res,receipt);
+    }
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.129',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+      ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
     const privateDevice=['account','viewer','phone'].includes(device);
@@ -263,13 +287,14 @@ const server=http.createServer(async(req,res)=>{
     if(user)usage.track(req,res,user.id);
     const mode=user?'account-'+user.id:device;
     const personal=device==='guest'||privateDevice;
-    const libraryWorker=()=>personal?personalWorker(secret,user).dl:dl;
-    const canSetPassword=device==='account'||(user?.password_set===0&&user.name==='Android library');
+    let selectedWorker;
+    const libraryWorker=()=>selectedWorker??=(personal?personalWorker(secret,user).dl:dl);
+    const canSetPassword=device==='account'||accounts.canClaim(user);
     const browser=!!req.headers.origin;
     const native=device==='phone'||device==='android';
     const origin=req.headers.origin;
     const secure=req.headers['x-forwarded-proto']==='https'||origin?.startsWith('https:');
-    const address=req.headers['cf-connecting-ip']||req.socket.remoteAddress;
+    const address=usage.clientIp(req);
     if(!read&&(!req.headers['x-jplay']||(origin&&new URL(origin).host!==req.headers.host)))fail(403);
     if(req.method==='GET'&&route==='/hub/youtube/return'){
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
@@ -376,16 +401,28 @@ const server=http.createServer(async(req,res)=>{
         if(!admin.has(secret))fail(403);
         if(input.action==='youtube')return json(res,youtube.configure(input));
         if(input.action==='preload-log'){
-          const workers=[dl,...Array.from(guests.values(),item=>item.dl)];
-          return json(res,{admin:true,events:preloadLog.latest(),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
+          const workers=[dl,...Array.from(guests.values(),item=>item.dl),discoveryStorage.active()].filter(Boolean);
+          return json(res,{admin:true,events:preloadLog.latest(Number.isSafeInteger(input.before)&&input.before>0?input.before:undefined,input.history===true?500:60),caches:workers.map(w=>w.cacheStatus?.()).filter(Boolean)});
         }
-        if(input.action==='users')return json(res,{users:listening.users(accounts.list(),usage),work:background.status()});
+        if(input.action==='users')return json(res,{users:discoveryStorage.users(listening.users(accounts.list(),usage)),work:storageStatus()});
+        if(input.action==='quota'){
+          discoveryStorage.setQuota(input.id,input.limitGb);
+          return json(res,{ok:true});
+        }
         if(input.action==='change'){
           throttle('admin:'+address,6);
           if(!admin.change(secret,input.current,input.password))return json(res,{error:'Check the current password and choose a different password of at least 12 characters.'},400);
           return json(res,{ok:true});
         }
         if(input.action==='work'){
+          if(['sharedDiscovery','guestGb','personalGb'].some(key=>Object.hasOwn(input,key))){
+            discoveryStorage.configure(input);
+            return json(res,storageStatus());
+          }
+          if(Object.hasOwn(input,'allowSaved')){
+            savedAudio.setAllowed(input.allowSaved);
+            return json(res,storageStatus());
+          }
           if(typeof input.adaptive==='boolean')return json(res,background.setAdaptive(input.adaptive));
           if(typeof input.enabled==='boolean')return json(res,background.configure(input.enabled));
           return json(res,background.setLimits(input));
@@ -408,17 +445,54 @@ const server=http.createServer(async(req,res)=>{
       return json(res,{ok:true});
     }
     if(personal){
-      if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery'].includes(route)&&
-         !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/password'].includes(route))&&
+      if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
+         !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
+         !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload'].includes(route)))fail(403);
-      throttle(address,600);
+      // A full queue generates many status requests. Keep sync and discovery
+      // independent of those polls and of other devices behind the same NAT.
+      const lane=route==='/hub/sync'?'sync':route==='/hub/downloads'?'downloads':route==='/hub/request'?'catalog':'control';
+      throttle(lane+':'+hash(secret),lane==='downloads'?1800:lane==='sync'?60:600);
     }
-    if(route==='/hub/audio'&&req.method==='PUT'&&device==='android')return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
+    if(route==='/hub/audio'&&req.method==='PUT'&&device==='android'){
+      if(!savedAudio.allowed())fail(403);
+      return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
+    }
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'?12*1024*1024:route==='/hub/avatar'?50000:2*1024*1024);
+    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/saved-cache'){
+      const enabled=savedAudio.allowed()||admin.has(secret);
+      if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources():[]});
+      if(!enabled)fail(403);
+      if(p.action!=='retain')fail();
+      throttle('save:'+hash(secret),60);
+      return json(res,libraryWorker().retainSaved(p.pairs,device==='guest'));
+    }
+    if(route==='/hub/profile'){
+      if(!user)fail(403);
+      if(['signin','claim'].includes(p.action)){
+        if(device!=='viewer'||!origin||(!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
+        throttle('accounts:'+address,12);
+        throttle('password:'+user.id,8);
+        const result=await accounts.signInViewer(secret,p,req.headers['user-agent']);
+        if(!result)return json(res,{error:'Check the password or current Android sync code and try again.'},403);
+        cookie(res,result.secret,secure);
+        return json(res,{ok:true});
+      }
+      if(p.action==='name'){
+        if(!accounts.displayName(user.id,p.name))return json(res,{error:'Enter a display name up to 80 characters.'},400);
+      }else if(p.action==='avatar'){
+        throttle('avatar:'+user.id,40);
+        if(!accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose a profile icon or a valid photo.'},400);
+      }else if(p.action!=='read')fail(403);
+      const updated=accounts.profile(secret);
+      const avatar=updated.avatar||null;
+      const photo=device==='phone'&&avatar?.startsWith('photo-')?accounts.photo(avatar):null;
+      return json(res,{name:updated.displayName,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})});
+    }
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
       return json(res,{personal,enabled:personal||background.status().enabled});
@@ -514,8 +588,11 @@ const server=http.createServer(async(req,res)=>{
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
         snapshot.profile={name:user.displayName||user.name,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})};
       }
-      const matched=native&&p.wantSources&&!snapshot.conflicts.length?youtube.matches(user.id,s,libraryWorker):[];
-      return queueSources(s,p,snapshot,url=>libraryWorker().localFile(url),matched);
+      const matched=p.wantSources&&!snapshot.conflicts.length?[
+        ...(libraryWorker().savedSources?.()||[]),
+        ...(native?youtube.matches(user.id,s,libraryWorker):[])
+      ]:[];
+      return queueSources(s,p,snapshot,url=>libraryWorker().hasLocal(url),matched);
     }));
     if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,plan:background.plan()}:{library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
     if(route==='/hub/unlink'){
@@ -530,11 +607,21 @@ const server=http.createServer(async(req,res)=>{
       background.client();
       const snapshot=state.sync(p);
       if(p.changes?.queue)background.schedule();
-      const matched=native&&p.wantSources&&!snapshot.conflicts.length?youtube.matches('shared',state,()=>dl):[];
+      const matched=p.wantSources&&!snapshot.conflicts.length?[
+        ...(dl.savedSources?.()||[]),
+        ...(native?youtube.matches('shared',state,()=>dl):[])
+      ]:[];
       return json(res,queueSources(state,p,snapshot,held,matched));
     }
-    if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&!admin.has(secret))fail(403);
-    if(route==='/hub/downloads')return json(res,await downloads(p,libraryWorker(),user));
+    if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&
+      !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);
+    if(route==='/hub/downloads'){
+      if(!personal&&!savedAudio.allowed()&&!admin.has(secret)){
+        if(['save-list','open-list','keep'].includes(p.op))fail(403);
+        if(p.op==='start')p.cache=true;
+      }
+      return json(res,await downloads(p,libraryWorker(),user));
+    }
     if(route==='/hub/preload'){
       const count=background.remember(p.urls);
       void background.tick().catch(()=>{});
@@ -553,8 +640,10 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     if(res.headersSent)return res.destroy();
     const status=Number.isInteger(e.code)?e.code:400;
-    json(res,{error:status===507?'Saved music limit reached. Increase it in Settings to save more songs.':status===401?'Pair this device again.':'Could not complete the jPlay request.'},status);
+    json(res,{error:status===507?(e.message==='Queue cache limit reached.'?e.message:'Saved music limit reached. Increase it in Settings to save more songs.'):status===401?'Pair this device again.':'Could not complete the jPlay request.'},status);
   }
 });
+server.once('listening',tunnel.start);
+server.once('close',tunnel.close);
 server.listen(4546,'0.0.0.0');
-process.once('SIGTERM',()=>{server.close();network.close();background.close();searches.close();dl.shutdown();server.closeAllConnections();db.close();process.exit(0)});
+process.once('SIGTERM',()=>{server.close();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

@@ -1,3 +1,13 @@
+# jPlay 0.20.129 for Android, Windows and Docker
+
+- Open Profile in Settings or tap your name or icon to edit a linked profile. The main taste tab is now Algorithm. The Android download button hides after linking.
+- Automatic sync continues during discovery. Large listening histories restore in batches. Android checks for ready Docker audio before starting another lookup.
+- Docker keeps unplayed queue files when space runs low. Removing a song releases its queue copy. Playback and skips make space available when needed. The default preparation plan covers the full queue. Concurrent transfers can finish out of order.
+- Admin controls shared or separate discovery storage, guest and account limits, saved playlist access and queue compression. Playlist storage starts with admins only. Choose Original or Lossless for unchanged audio samples, or Balanced or Compact for smaller AAC files.
+- Live logs keep the last 24 hours. Discovery reports rate limits, denied requests, network problems and other failures separately. Admin can review earlier preload activity and see approximate locations from verified proxy connections.
+- Docker supports alternate versions from artist-credited public catalog listings. Linked YouTube metadata settings survive restarts. The iPhone browser player reuses its audio session for track changes, including shuffle and repeat. Background playback depends on iOS and browser media policies.
+- Install the matching Docker update for server features. Keep the existing /data volume.
+
 # jPlay 0.20.128 for Android, Windows and Docker
 
 - Saved now places the playlist picker beside a full-height song queue with track numbers, durations and the same layout as Discover. Phones and short windows keep one scrolling page.

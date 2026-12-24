@@ -8,10 +8,11 @@
  * the preloader can name the ready file, nothing is looked up: the deck loads it straight away.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
+import { localLibrary } from './engine/local-audio';
 
 const { lookedUp, held, readyUrls, sourceHints, answers } = vi.hoisted(() => ({
   lookedUp: [] as string[],
@@ -128,6 +129,46 @@ beforeEach(() => {
   setLocalMix(true);
 });
 afterEach(() => { cleanup(); resetEngineForTests(); vi.unstubAllGlobals(); });
+
+it('advances a hidden iPhone page on the existing audio element and respects a one-time repeat before shuffle', async () => {
+  const audioSession={type:'auto'};
+  vi.stubGlobal('navigator',{userAgent:'iPhone',maxTouchPoints:5,audioSession});
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true});
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+  const first='https://music.youtube.com/watch?v=fixture0010', next='https://music.youtube.com/watch?v=fixture0020';
+  for (const [key,source] of [['first',first],['shuffled',next]] as const) {
+    held.add(source); readyUrls.set(key,source); localLibrary.markReady(source);
+  }
+  const advance=vi.fn();
+  function Queue(){
+    const [key,setKey]=useState('first');
+    const [repeat,setRepeat]=useState<'once'|'off'>('once');
+    return createElement(Player,{...props,playing:song(key),shuffle:true,repeat,
+      onRepeatConsumed:()=>setRepeat('off'),onNext:()=>{advance();setKey('shuffled');},
+      upNext:key==='first'?[{key:'shuffled',title:'Shuffled',artist:'Fixture',track:song('shuffled').track}]:[],
+    });
+  }
+  try {
+    render(createElement(Queue));
+    await settle();
+    const deck=document.querySelector('audio')!;
+    expect(deck.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(first)+'&apple=1');
+    expect(audioSession.type).toBe('playback');
+    act(()=>{deck.dispatchEvent(new Event('ended'));});
+    expect(advance).not.toHaveBeenCalled();
+    act(()=>{deck.dispatchEvent(new Event('play'));});
+    expect(fetch).toHaveBeenCalledWith('/local-audio?u='+encodeURIComponent(next)+'&apple=1',expect.objectContaining({method:'HEAD'}));
+    act(()=>{
+      deck.dispatchEvent(new Event('ended'));
+      // No timers or later React turn are needed to start the next track.
+      expect(deck.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(next)+'&apple=1');
+    });
+    expect(document.querySelector('audio')).toBe(deck);
+    expect(advance).toHaveBeenCalledOnce();
+    expect(deck.paused).toBe(false);
+    expect(lookedUp).toEqual([]);
+  } finally { Reflect.deleteProperty(document,'visibilityState'); }
+});
 
 it('plays the file the queue already holds without asking any source for it again', async () => {
   readyUrls.set('one', SRC);

@@ -56,6 +56,8 @@
 .admin-taste-meter meter::-webkit-meter-bar { background:var(--hair); border:0; }
 .admin-taste-meter meter::-webkit-meter-optimum-value { background:var(--accent); }
 .admin-taste-meter meter::-moz-meter-bar { background:var(--accent); }
+.admin-user-quota { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-right:auto; }
+.admin-user-quota .field { width:auto; max-width:100%; min-height:36px; }
 .admin-user-actions {
   display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end;
   border-top:1px solid var(--hair); padding-top:12px; margin-top:14px;

@@ -161,7 +161,8 @@ function createDownloads(cfg) {
       if (urlAllowedFor('yt-dlp', url) && entry && typeof entry.name === 'string' && /^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(entry.name)) {
         const file = path.join(cacheDir, entry.name);
         const stat = fs.statSync(file, { throwIfNoEntry: false });
-        if (stat?.isFile()) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0 });
+        if (stat?.isFile()) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0,
+          ...(cfg.retainQueue && entry.released === true ? { released: true, releasedAbsent: entry.releasedAbsent === true } : {}) });
         else cfg.onCacheEvent?.('missing', { url, reason: 'File missing on disk' });
       }
     }
@@ -220,10 +221,14 @@ function createDownloads(cfg) {
    * two background songs evict each other forever. A FOREGROUND song may evict any wanted song.
    */
   function prune(extra = 0, background = false, forUrl = null) {
+    // Docker may receive a shorter queue or a lower quota from a different
+    // session. Neither event grants permission to remove a loaded track.
+    if (cfg.retainQueue && !extra) return;
     const rankOf = (url) => (wantedRank.has(url) ? wantedRank.get(url) : -1);
     const mine = forUrl !== null && wantedRank.has(forUrl) ? wantedRank.get(forUrl) : null;
     const evictable = (url) => {
       if (protectedUrls.has(url) || url === forUrl) return false;
+      if (cfg.retainQueue) return cached.get(url)?.released === true;
       if (!wantedRank.has(url)) return true;
       if (!background) return true;
       return mine !== null && wantedRank.get(url) > mine;
@@ -373,7 +378,13 @@ function createDownloads(cfg) {
     // The queue cache is the app's real audio footprint. The page shows it next to the limit the
     // owner sets, so it must come from disk here, not from the WebView's own storage estimate.
     // `stream`: main.cjs serves /stream-audio, so the page may play a song while it downloads (STREAM-DL-001).
-    return { ready: tools.every((t) => t.present), runs_spotdl: true, tools, saves_to: saveDir, cache_bytes: cacheBytes(), cache_limit_bytes: limitBytes, stream: Boolean(cfg.streams) };
+    let reclaimable = 0;
+    if (cfg.retainQueue) for (const [url, entry] of cached) {
+      if (entry.released && !protectedUrls.has(url)) reclaimable += entry.bytes;
+    }
+    return { ready: tools.every((t) => t.present), runs_spotdl: true, tools, saves_to: saveDir,
+      ...(cfg.retainQueue ? { cache_reclaimable_bytes: reclaimable } : {}),
+      cache_bytes: cacheBytes(), cache_limit_bytes: limitBytes, stream: Boolean(cfg.streams) };
   }
 
   async function keep(url) {
@@ -574,6 +585,10 @@ function createDownloads(cfg) {
       return view(existing);
     }
     const running = [...jobs.values()].filter((x) => x.state === 'queued' || x.state === 'running').length;
+    if (cfg.retainQueue && cache && cacheBytes() >= limitBytes &&
+        ![...cached].some(([key, entry]) => entry.released && !protectedUrls.has(key))) {
+      throw Object.assign(new Error('Queue cache limit reached.'), { code: 507 });
+    }
     if (running >= 20) throw new Error('Too many downloads are waiting. Let some finish first.');
     const id = crypto.randomUUID();
     const j = { id, url, tool, format, cache: Boolean(cache), background: Boolean(background), label: String(label || '').slice(0, 200), state: 'queued', stage: 'queued', percent: null, message: null, error: null, files: [], saved_to: null, cancelled: false, child: null, errText: '', dir: path.join(cfg.tempRoot, id) };
@@ -709,6 +724,19 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         // The new list is in force for the plan: songs the listener just left behind are the first
         // to go when a lowered limit has to be met, ahead of any song still on the new list.
         wantedRank = nextWanted;
+        if (cfg.retainQueue && req.wanted) {
+          let changed = false;
+          // A played song may stay visible in the queue through restarts.
+          // Only an actual removal followed by a re-add restores its hold.
+          for (const [url, entry] of cached) {
+            if (!entry.released) continue;
+            if (!entry.releasedAbsent && !nextWanted.has(url)) { entry.releasedAbsent = true; changed = true; }
+            else if (entry.releasedAbsent && nextWanted.has(url)) {
+              delete entry.released; delete entry.releasedAbsent; changed = true;
+            }
+          }
+          if (changed) persistCache();
+        }
         try { prune(); } catch (e) { limitBytes = previousLimit; protectedUrls = previousProtected; wantedRank = previousWanted; throw e; }
         if (previousLimit !== limitBytes) cfg.onCacheEvent?.('limit', { bytes: limitBytes });
         backgroundParallel = nextParallel;
@@ -774,6 +802,10 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const url = String(req.url || '');
         const entry = cached.get(url);
         if (!entry) return { removed: false };
+        if (cfg.retainQueue && req.ifNeeded === true) {
+          if (!entry.released) { entry.released = true; persistCache(); }
+          return { removed: false, released: true };
+        }
         try { fs.unlinkSync(path.join(cacheDir, entry.name)); } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
         dropCache(url);
         persistCache();
@@ -993,7 +1025,11 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   // Internal Docker metadata lookups must not count as plays or change eviction order.
   function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
   const hasLocal = url => Boolean(library.peek(url) || (cached.has(url) && fs.statSync(path.join(cacheDir, cached.get(url).name), { throwIfNoEntry: false })?.isFile()));
-  return { handle, health, shutdown, localFile, pump, busy, cacheStatus, knownUrls, hasLocal };
+  function hold(url) {
+    const entry = cached.get(url);
+    if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }
+  }
+  return { handle, health, shutdown, localFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

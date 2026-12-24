@@ -4,6 +4,8 @@
  * whenever that bridge is present; otherwise Android would run two sessions and double every command.
  */
 
+import { mediaAction } from './mobile-browser';
+
 type Action = 'play' | 'pause' | 'previoustrack' | 'nexttrack' | 'seekto';
 const ACTIONS: readonly Action[] = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto'];
 
@@ -41,6 +43,8 @@ const RESTART_THRESHOLD_MS = 3000;
 
 let state: BrowserMediaState = {};
 let handlers: BrowserMediaHandlers = {};
+let installed: SessionLike | undefined;
+let metadataKey = '';
 
 const session = (): SessionLike | undefined =>
   typeof navigator === 'undefined' ? undefined : (navigator as unknown as { mediaSession?: SessionLike }).mediaSession;
@@ -57,22 +61,27 @@ export function applyBrowserMediaState(partial: BrowserMediaState): void {
   state = { ...state, ...partial };
   const s = browserMediaAvailable() ? session() : undefined;
   if (!s) return;
+  try { s.playbackState = !state.hasTrack ? 'none' : state.playing ? 'playing' : 'paused'; }
+  catch { /* Some platforms expose a read-only state. */ }
+  if (!state.hasTrack) {
+    metadataKey = '';
+    try { s.metadata = null; } catch { /* no metadata support */ }
+    return;
+  }
+  // A new metadata object on each timeupdate can make WebKit keep requesting
+  // cover art. Bad artwork must not interfere with the transport or seek bar.
+  const Meta = (globalThis as unknown as { MediaMetadata?: MetadataCtor }).MediaMetadata;
+  const key = JSON.stringify([state.title,state.artist,state.album,state.artwork]);
+  if (Meta && (key !== metadataKey || !s.metadata)) {
+    const details = {title:state.title || 'jPlay',artist:state.artist ?? '',album:state.album ?? ''};
+    try {
+      s.metadata = new Meta({...details,artwork:state.artwork ? [{src:state.artwork}] : []});
+      metadataKey = key;
+    } catch {
+      try { s.metadata = new Meta({...details,artwork:[]}); metadataKey = key; } catch { /* no metadata support */ }
+    }
+  }
   try {
-    if (!state.hasTrack) {
-      s.metadata = null;
-      s.playbackState = 'none';
-      return;
-    }
-    const Meta = (globalThis as unknown as { MediaMetadata?: MetadataCtor }).MediaMetadata;
-    if (Meta) {
-      s.metadata = new Meta({
-        title: state.title || 'jPlay',
-        artist: state.artist ?? '',
-        album: state.album ?? '',
-        artwork: state.artwork ? [{ src: state.artwork }] : [],
-      });
-    }
-    s.playbackState = state.playing ? 'playing' : 'paused';
     const duration = (state.durationMs ?? -1) / 1000;
     if (duration > 0 && s.setPositionState) {
       const position = Math.min(Math.max((state.positionMs ?? 0) / 1000, 0), duration);
@@ -87,18 +96,19 @@ export function applyBrowserMediaState(partial: BrowserMediaState): void {
 export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
   handlers = { ...handlers, ...partial };
   const s = browserMediaAvailable() ? session() : undefined;
-  if (!s) return;
+  if (!s || s === installed) return;
+  installed = s;
   const on: Record<Action, (details?: { seekTime?: number }) => void> = {
-    play: () => handlers.play?.(),
-    pause: () => handlers.pause?.(),
+    play: () => mediaAction(() => handlers.play?.()),
+    pause: () => mediaAction(() => handlers.pause?.()),
     // BROWSER-MEDIA-PREV-001: as the Android engine does (EnginePlayer RESTART_THRESHOLD_MS), more than 3 s into a
     // song the OS Previous key restarts it; earlier it goes back a song.
     previoustrack: () => {
       const ms = handlers.getPositionMs?.() ?? state.positionMs ?? 0;
       if (ms > RESTART_THRESHOLD_MS && handlers.seek) handlers.seek(0);
-      else handlers.prev?.();
+      else mediaAction(() => handlers.prev?.());
     },
-    nexttrack: () => handlers.next?.(),
+    nexttrack: () => mediaAction(() => handlers.next?.()),
     seekto: (details) => {
       const t = details?.seekTime;
       if (typeof t === 'number' && Number.isFinite(t)) handlers.seek?.(Math.max(0, t) * 1000);
@@ -117,4 +127,6 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
 export function resetBrowserMediaForTests(): void {
   state = {};
   handlers = {};
+  installed = undefined;
+  metadataKey = '';
 }

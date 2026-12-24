@@ -23,10 +23,10 @@ test('wanted retains far playlist jobs; invalid configuration leaves the previou
 });
 
 
-function controlled(t, network) {
+function controlled(t, network, retainQueue=false) {
   const { dir } = fixture(t);
   const active = [];
-  const dl = createDownloads({ network, toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'), tempRoot: path.join(dir, 'work'),
+  const options = { network, retainQueue, toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'), tempRoot: path.join(dir, 'work'),
     spawnImpl(_exe, args) {
       const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       active.push({ url: args.at(-1), finish(bytes = 20) {
@@ -34,8 +34,8 @@ function controlled(t, network) {
         fs.writeFileSync(file, ''); fs.truncateSync(file, bytes); child.emit('close', 0);
       } });
       return child;
-    } });
-  return { dl, active, dir };
+    } };
+  return { dl:createDownloads(options), active, dir, options };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const start = (dl, id, background = true) => dl.handle({ op: 'start', url: url(id), tool: 'yt-dlp', format: 'original', cache: true, background }).job;
@@ -190,6 +190,44 @@ test('parallel is rejected rather than clamped, and an absent parallel keeps the
   await settle();
   assert.equal(active.length, 1);
   for (let i = 0; i < 3; i++) { active[i].finish(); await settle(); }
+});
+
+test('Docker quota changes keep unplayed files and only reclaim a released song under pressure after restart', async t => {
+  const network=require('../../docker-container/network.cjs').networkGate();
+  t.after(()=>network.close());
+  const {dl,active,options}=controlled(t,network,true);
+  const config={op:'cache-config',limitGb:0.5,wanted:[url('first')],keepQueued:true};
+  dl.handle(config);
+  const first=start(dl,'first');
+  await settle();
+  const bytes=270*1024*1024;
+  active[0].finish(bytes);
+  assert.equal((await done(dl,first.id)).state,'done');
+  dl.handle({...config,limitGb:0.25,wanted:[]});
+  assert.ok(dl.localFile(url('first')));
+  assert.throws(()=>start(dl,'blocked'),/cache limit/i);
+  assert.equal(dl.health().cache_reclaimable_bytes,0);
+  assert.equal(dl.handle({op:'evict',url:url('first'),ifNeeded:true}).removed,false);
+  assert.ok(dl.localFile(url('first')));
+  assert.equal(dl.health().cache_reclaimable_bytes,bytes);
+  dl.shutdown();
+  const reopened=createDownloads(options);
+  reopened.handle({...config,limitGb:0.25});
+  reopened.handle({...config,limitGb:0.25});
+  assert.equal(reopened.health().cache_reclaimable_bytes,bytes,'a played song still listed after restart stays released');
+  reopened.handle({...config,limitGb:0.25,wanted:[url('second')]});
+  assert.equal(reopened.health().cache_reclaimable_bytes,bytes);
+  const second=start(reopened,'second');
+  await settle();active[1].finish();
+  assert.equal((await done(reopened,second.id)).state,'done');
+  assert.equal(reopened.localFile(url('first')),null);
+  assert.ok(reopened.localFile(url('second')));
+  reopened.handle({op:'evict',url:url('second'),ifNeeded:true});
+  reopened.handle({...config,wanted:[]});
+  reopened.handle({...config,wanted:[url('second')]});
+  assert.equal(reopened.health().cache_reclaimable_bytes,0);
+  assert.equal(reopened.handle({op:'evict',url:url('second')}).removed,true);
+  reopened.shutdown();
 });
 
 test('Docker supports a 50 GB queue without raising the desktop ceiling', t => {

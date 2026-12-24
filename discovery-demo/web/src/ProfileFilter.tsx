@@ -62,7 +62,7 @@ export function ProfileFilter({ query, onQuery, selected, onToggle }: {
   const id = useId();
   return (
     <div className="pfilter">
-      <SearchField id={`${id}-q`} label="Search your profile" placeholder="Search your profile" value={query} onChange={onQuery} className="pfilter__form" />
+      <SearchField id={`${id}-q`} label="Search your algorithm" placeholder="Search your algorithm" value={query} onChange={onQuery} className="pfilter__form" />
       <div className="typefilter pfilter__row" role="group" aria-label="Show only">
         {PROFILE_SECTIONS.map((s) => {
           const on = selected.has(s);

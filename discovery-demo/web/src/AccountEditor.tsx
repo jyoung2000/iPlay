@@ -39,7 +39,7 @@ async function pixels(file:File) {
   finally { URL.revokeObjectURL(url) }
 }
 
-export function PasswordForm({viewer, initial, busy, save}:{viewer:boolean; initial:boolean; busy:boolean; save:(password:string)=>Promise<boolean>}) {
+export function PasswordForm({viewer, initial, busy, save}:{viewer:boolean; initial:boolean; busy:boolean; save:(password:string,code?:string)=>Promise<boolean>}) {
   const [mismatch,setMismatch]=useState(false);
   const [visible,setVisible]=useState(false);
   return <details className="acct-password" onToggle={e=>{
@@ -48,15 +48,16 @@ export function PasswordForm({viewer, initial, busy, save}:{viewer:boolean; init
       setMismatch(false);setVisible(false);
     }
   }}>
-    <summary><LockGlyph/>{viewer?'Set a password for your sync code':initial?'Set password':'Change password'}</summary>
+    <summary><LockGlyph/>{viewer?'Claim this library':initial?'Set password':'Change password'}</summary>
     <form onSubmit={async e=>{
       e.preventDefault();
       const form=e.currentTarget, fields=new FormData(form);
       const password=String(fields.get('password'));
       if(password!==fields.get('confirm'))return setMismatch(true);
-      if(await save(password)){form.reset();form.closest('details')?.removeAttribute('open')}
+      if(await save(password,viewer?String(fields.get('code')??'').trim():undefined)){form.reset();form.closest('details')?.removeAttribute('open')}
     }} onChange={()=>setMismatch(false)}>
-      <p>Use at least 10 characters. {viewer && 'Sign in on another browser with this password and your sync code.'}</p>
+      <p>{viewer && 'Enter the current sync code from your Android phone and choose a password to sign in as the owner. '}Use at least 10 characters.</p>
+      {viewer && <label>Android sync code<input name="code" type="password" autoComplete="off" maxLength={80} required/></label>}
       <div className="acct-fields">
         <label>{viewer?'Password for sync code':'New password'}<input type={visible?'text':'password'} name="password" minLength={10} maxLength={256} required autoComplete="new-password"/></label>
         <label>Confirm password<input type={visible?'text':'password'} name="confirm" maxLength={256} required autoComplete="new-password" aria-invalid={mismatch}/></label>
@@ -71,7 +72,7 @@ export function PasswordForm({viewer, initial, busy, save}:{viewer:boolean; init
 }
 
 const confirmation={name:'Display name saved.',email:'Email saved.',avatar:'Profile icon saved.',password:'Password saved.'};
-export function AccountEditor({profile,save}:{profile:AccountDetails;save:Save}) {
+export function AccountEditor({profile,save,displayOnly=false}:{profile:AccountDetails;save:Save;displayOnly?:boolean}) {
   const [name,setName]=useState(profile.account??'');
   const [email,setEmail]=useState(profile.email??'');
   const [busy,setBusy]=useState<Change>();
@@ -83,7 +84,7 @@ export function AccountEditor({profile,save}:{profile:AccountDetails;save:Save})
   useEffect(()=>{setEmail(profile.email??'')},[profile.email]);
   const login=profile.signInName;
   const nameEdited=name.trim()!==profile.account;
-  const emailEdited=email.trim()!==(profile.email??'');
+  const emailEdited=!displayOnly && email.trim()!==(profile.email??'');
   const removable=!!login&&!!profile.email;
   async function update(field:Change,value:string|null|File){
     setBusy(field);setNotice(undefined);
@@ -122,7 +123,7 @@ export function AccountEditor({profile,save}:{profile:AccountDetails;save:Save})
         <small id={formats}>PNG, JPG or JPEG · Up to 10 MB</small>
       </div>
       {status('avatar')}
-      <div className="acct-fields">
+      <div className={displayOnly?'profile-display-only':'acct-fields'}>
         <form onSubmit={e=>{e.preventDefault();if(nameEdited&&name.trim())void update('name',name.trim())}}>
           <label>Display name<input value={name} maxLength={80} required autoComplete="nickname" aria-describedby={hint}
             onChange={e=>{setName(e.target.value);setNotice(undefined)}}/></label>
@@ -130,7 +131,7 @@ export function AccountEditor({profile,save}:{profile:AccountDetails;save:Save})
           {nameEdited&&<button className="btn--primary" disabled={!!busy||!name.trim()}>Save display name</button>}
           {status('name')}
         </form>
-        <form onSubmit={e=>{e.preventDefault();if(emailEdited&&(email.trim()||removable))void update('email',email.trim())}}>
+        {!displayOnly && <form onSubmit={e=>{e.preventDefault();if(emailEdited&&(email.trim()||removable))void update('email',email.trim())}}>
           <label>{profile.email?'Email':'Add email (optional)'}<input type="email" autoComplete="email" value={email}
             placeholder="you@example.com" maxLength={254} required={!removable} onChange={e=>{setEmail(e.target.value);setNotice(undefined)}}/></label>
           {!login&&<p>{profile.email?'Use this email to sign in.':'Add an email and password to sign in without your phone.'}</p>}
@@ -138,12 +139,12 @@ export function AccountEditor({profile,save}:{profile:AccountDetails;save:Save})
             {!profile.email?'Save email':email.trim()?'Update email':'Remove email'}
           </button>}
           {status('email')}
-        </form>
+        </form>}
       </div>
     </section>
-    <div className="acct-block profile-password">
+    {!displayOnly && <div className="acct-block profile-password">
       <PasswordForm viewer={false} initial={profile.hasPassword===false} busy={!!busy} save={value=>update('password',value)}/>
       {status('password')}
-    </div>
+    </div>}
   </>;
 }

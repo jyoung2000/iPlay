@@ -1,13 +1,14 @@
 // ANDROID-SYNC-CODE-GENERATE-001: the Docker web Settings can generate a code for Android too.
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const { hubRequest } = vi.hoisted(() => ({ hubRequest: vi.fn() }));
 vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('./engine/downloads')>()), hubRequest }));
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
 import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
+import { SettingsView } from './Settings';
 import { api } from './api';
 
 beforeEach(() => {
@@ -187,7 +188,7 @@ it('checks for newer queue changes before pairing and stops for conflicts', asyn
   await waitFor(() => expect(api.hubSync).toHaveBeenCalledWith('server'));
 });
 
-it('keeps profile and account password controls out of a linked viewer session', async () => {
+it('keeps account password controls out of a linked viewer session', async () => {
   mockAccount(true);
   render(<SyncedSettings/>);
   await waitFor(() => expect(hubRequest).toHaveBeenCalledWith('info'));
@@ -196,4 +197,81 @@ it('keeps profile and account password controls out of a linked viewer session',
   expect(screen.queryByLabelText('Password for sync code')).toBeNull();
   expect(screen.queryByRole('button',{name:'Generate Android code'})).toBeNull();
   expect(screen.getByRole('button',{name:'Sync now'})).toBeTruthy();
+});
+
+function linkedViewer(claim=false) {
+  vi.stubGlobal('AirwaveNative',{docker:true,linked:true,account:true,downloads:()=>undefined});
+  const profile={connected:true,web:true,library:'paired-browser',account:'Android library',viewer:true,canSetPassword:claim,phones:1};
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
+  hubRequest.mockImplementation(async (route:string,body)=>{
+    if(route==='info')return {...profile};
+    if(route!=='profile')return {};
+    if(body.action==='name')profile.account=body.name;
+    if(body.action==='signin'||body.action==='claim'){
+      if(body.password!=='test-owner-pass')throw Error();
+      profile.viewer=false;
+      return {ok:true};
+    }
+    return {name:profile.account,avatar:null};
+  });
+  return profile;
+}
+
+it('opens the linked profile from Settings, hides the Android download and requires the owner password for account access',async()=>{
+  linkedViewer();
+  const onSettings=vi.fn();
+  vi.spyOn(api,'health').mockImplementation(()=>new Promise(()=>{}));
+  vi.spyOn(api,'status').mockImplementation(()=>new Promise(()=>{}));
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false}));
+  function LinkedSettings(){
+    useHubSync(async()=>{},[],()=>false);
+    return <SettingsView settings={null} onSettings={onSettings} onReset={vi.fn()} onResetTaste={vi.fn()}/>;
+  }
+  render(<LinkedSettings/>);
+  await screen.findByRole('button',{name:'Open profile for Android library'});
+  expect(screen.queryByText('Download Android app')).toBeNull();
+  const tile=await screen.findByRole('button',{name:'Go to Profile'});
+  expect(tile.querySelector('svg')).toBeTruthy();
+  fireEvent.click(tile);
+  const editor=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  fireEvent.change(editor.getByLabelText('Display name'),{target:{value:'New listener'}});
+  fireEvent.click(editor.getByRole('button',{name:'Save display name'}));
+  await editor.findByText('Display name saved.');
+  expect(hubRequest).toHaveBeenCalledWith('profile',{action:'name',name:'New listener'});
+  expect(screen.getByRole('button',{name:'Open profile for New listener'})).toBeTruthy();
+  fireEvent.click(editor.getByText('Sign in as owner'));
+  const password=editor.getByLabelText('Owner password');
+  fireEvent.change(password,{target:{value:'incorrect-test'}});
+  fireEvent.click(editor.getByRole('button',{name:'Sign in'}));
+  await editor.findByRole('alert');
+  expect(editor.queryByLabelText('Add email (optional)')).toBeNull();
+  expect(editor.queryByText('Change password')).toBeNull();
+  fireEvent.change(password,{target:{value:'test-owner-pass'}});
+  fireEvent.click(editor.getByRole('button',{name:'Sign in'}));
+  await editor.findByLabelText('Add email (optional)');
+  expect(editor.getByText('Change password')).toBeTruthy();
+  expect(screen.queryByText('Download Android app')).toBeNull();
+  fireEvent.click(editor.getByRole('button',{name:'Done'}));
+  const versions=await screen.findByRole('checkbox',{name:'Include artist previews, demos, unreleased songs, leaks, remixes and mashups'});
+  expect((versions as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(versions);
+  expect(onSettings).toHaveBeenCalledWith({include_unofficial:true});
+});
+
+it('requires the active phone code and matching passwords to claim an Android library from the profile modal',async()=>{
+  linkedViewer(true);
+  render(<SyncedSettings/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Open profile for Android library'}));
+  const editor=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  fireEvent.click(editor.getByText('Claim this library'));
+  fireEvent.change(editor.getByLabelText('Android sync code'),{target:{value:' phone-code '}});
+  fireEvent.change(editor.getByLabelText('Password for sync code'),{target:{value:'test-owner-pass'}});
+  fireEvent.change(editor.getByLabelText('Confirm password'),{target:{value:'does not match'}});
+  fireEvent.click(editor.getByRole('button',{name:'Set password'}));
+  expect(editor.getByRole('alert').textContent).toContain('don’t match');
+  expect(hubRequest).not.toHaveBeenCalledWith('profile',expect.anything());
+  fireEvent.change(editor.getByLabelText('Confirm password'),{target:{value:'test-owner-pass'}});
+  fireEvent.click(editor.getByRole('button',{name:'Set password'}));
+  await editor.findByLabelText('Add email (optional)');
+  expect(hubRequest).toHaveBeenCalledWith('profile',{action:'claim',password:'test-owner-pass',code:'phone-code'});
 });

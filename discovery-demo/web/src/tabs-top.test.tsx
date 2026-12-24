@@ -92,7 +92,7 @@ describe('Back to the top on the Saved tab (SAVED-TOP-001)', () => {
 });
 
 describe('Back to the top on the Profile tab (PROFILE-TOP-001)', () => {
-  it('waits until the Your profile heading has scrolled away, then appears and works', async () => {
+  it('waits until the Your algorithm heading has scrolled away, then appears and works', async () => {
     render(<ProfileView />);
     await waitFor(() => expect(document.getElementById('pf-h')).not.toBeNull());
     expect(button()).toBeNull();

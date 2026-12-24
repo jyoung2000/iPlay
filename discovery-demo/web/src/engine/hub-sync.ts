@@ -1,7 +1,7 @@
 import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
-import { cachedSources, receiveSources, requestSources, type SourceUpdate } from './hub-sources';
+import { cachedSources, receiveSources, requestSources, sourceSnapshot, type SourceUpdate } from './hub-sources';
 import { validateAlgorithmList } from './algorithms';
 import { clampPlayThrough, clampSlider } from './crossfade';
 import { parseEq } from './eq';
@@ -12,7 +12,8 @@ type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
 type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[] };
 type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[] };
-export type SyncStatus = { changed:boolean; rev:number; conflicts:string[] };
+type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile};
+export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
@@ -58,21 +59,25 @@ function fields(store: Store) {
 async function hashes(values: Fields) {
   const entries = await Promise.all(Object.entries(values).map(async ([k,v])=>{
     const bytes = new TextEncoder().encode(JSON.stringify(v));
-    const digest = await crypto.subtle.digest('SHA-256',bytes);
-    return [k,Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')] as const;
+    // A LAN Docker page over HTTP can lack SubtleCrypto. Keep the same cursor
+    // format when saving its first nonempty queue and on every later exchange.
+    const digest = globalThis.crypto?.subtle
+      ? new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
+      : (await import('@noble/hashes/sha2.js')).sha256(bytes);
+    return [k,Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('')] as const;
   }));
   return Object.fromEntries(entries);
 }
 export async function exchange(store: Store, library: string, send:(d:Delta)=>Promise<Reply>, resolve?:unknown):Promise<SyncStatus> {
   const old = store.get<Cursor>(cursorKey);
   const cursor:Cursor = old?.library===library ? old : {library,rev:0,hashes:{},ids:[]};
-  const values=fields(store), feedback=store.feedback(), prints=await hashes(values);
+  const known=new Set(cursor.ids);
+  const {present,events}=store.feedbackDelta(known);
+  const values=fields(store), prints=await hashes(values);
   const changes: Fields={};
   for(const key of new Set([...Object.keys(cursor.hashes),...Object.keys(prints)])){
     if(prints[key]!==cursor.hashes[key]) changes[key]=values[key]??null;
   }
-  const known=new Set(cursor.ids), present=new Set(feedback.map(e=>e.event_id));
-  const events=feedback.filter(e=>!known.has(e.event_id));
   const removed=cursor.ids.filter(id=>!present.has(id));
   const delta={library,since:cursor.rev,changes,events,removed};
   const reply=await send(delta);
@@ -153,13 +158,14 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   if(listChanged)await store.put('playlists',Array.from(lists.values()));
   let changed=updates.length>0;
+  const incoming:FeedbackRow[]=[];
   for(const e of reply.feedback){
     if(!present.has(e.event_id)&&!known.has(e.event_id)){
-      const {duration,coverage,medium,session,origin,confidence}=e;
-      await store.addFeedback(e.event_id,e.key,e.kind,e.artist,e.track,e.listened,e.ts,{duration,coverage,medium,session,origin,confidence});
+      incoming.push(e);
       present.add(e.event_id);changed=true;
     }
   }
+  if(incoming.length)await store.addSyncedEvents(incoming);
   if(reply.deleted.length){
     store.dropSyncedEvents(new Set(reply.deleted));
     for(const id of reply.deleted)present.delete(id);
@@ -171,16 +177,32 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   return {changed,rev:reply.rev,conflicts:[]};
 }
+type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean};
+
+/** Android's foreground page and playback service have different JS heaps.
+ * A cold foreground page needs a snapshot even when the service's hint
+ * version hasn't changed. Check the native link again before accepting it. */
+export async function applyPhoneUpdate(update:PhoneUpdate) {
+  const link = await hubRequest<LinkInfo>('info');
+  if (!link.connected || link.library !== update.library) {
+    requestSources('');
+    return;
+  }
+  requestSources(link.preload ? link.library : '');
+  if (link.preload) receiveSources(link.library, update.sources);
+  if (update.profile) receiveProfile(link.library, update.profile);
+}
+
 export function syncHub(store:Store,resolve?:unknown){
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
-    const info=await hubRequest<{library:string;connected:boolean;preload?:boolean}>('info');
-    const library=info.connected&&info.preload ? info.library : '';
+    const info=await hubRequest<LinkInfo>('info');
+    const library=info.connected&&(info.preload || info.web) ? info.library : '';
     const request=requestSources(library);
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
-    return exchange(store,info.library,async delta=>{
-      const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+    const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+    const status=await exchange(store,info.library,async delta=>{
       const avatar=phone ? phoneProfile(info.library) : undefined;
       const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile}>('sync',{
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
@@ -190,6 +212,8 @@ export function syncHub(store:Store,resolve?:unknown){
       receiveSources(library,reply);
       return reply;
     },resolve);
+    if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
+    return status;
   })().finally(()=>pending.delete(store));
   pending.set(store,work);
   return work;

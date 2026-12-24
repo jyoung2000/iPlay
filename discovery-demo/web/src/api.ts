@@ -857,8 +857,11 @@ export const api = {
   playlistMix: (id: string) => call<PlaylistMix>(`/api/playlists/mix?id=${encodeURIComponent(id)}`),
   putSeeds: (seeds: Track[]) => call<{ seeds: Track[] }>('/api/seeds', { method: 'PUT', body: json({ seeds }) }),
   settings: () => call<Settings>('/api/settings'),
-  hubSync: (resolve?: 'server' | 'local') =>
-    call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve }) }),
+  hubSync: async (resolve?: 'server' | 'local') => {
+    const status = await call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve }) });
+    if (status.phone) await (await import('./engine/hub-sync')).applyPhoneUpdate(status.phone);
+    return status;
+  },
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; active_job?: string; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),

@@ -156,7 +156,12 @@ export function SettingsNav() {
             <ul>
               {sections.map((s) => (
                 <li key={s.key}>
-                  <button type="button" className="snav__tile" aria-label={`Go to ${s.label}`} title={s.label} onClick={() => { returnTo.current = window.scrollY; revealSetting(s.el, null, 'start'); }}>
+                  <button type="button" className="snav__tile" aria-label={`Go to ${s.label}`} title={s.label} onClick={() => {
+                    const opener = s.icon === 'account' && s.el.closest('#music-server')?.querySelector<HTMLButtonElement>('[data-profile-open]');
+                    if (opener) { opener.click(); return }
+                    returnTo.current = window.scrollY;
+                    revealSetting(s.el, null, 'start');
+                  }}>
                     <Icon name={s.icon} />
                     <span>{s.short}</span>
                   </button>

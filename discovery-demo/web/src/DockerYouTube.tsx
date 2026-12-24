@@ -7,6 +7,7 @@ type Connection = {enabled: boolean; connected: boolean; url?: string};
 
 const configure = (settings: Credentials = {}) =>
   hubRequest<Configuration>('admin', {action:'youtube', ...settings});
+const changed = 'jplay-youtube-settings-saved';
 
 function CredentialForm() {
   const [config, setConfig] = useState<Configuration>();
@@ -28,6 +29,7 @@ function CredentialForm() {
     try {
       const result = await configure(settings);
       setConfig({key:result.key, oauth:result.oauth});
+      window.dispatchEvent(new Event(changed));
     } catch {
       setError('Could not update YouTube credentials. Check the values and try again.');
     } finally {
@@ -55,7 +57,7 @@ function CredentialForm() {
       <label>Client ID<input name="clientId" type="password" maxLength={227} autoComplete="new-password" disabled={!config || busy}/></label>
       <label>Client secret<input name="clientSecret" type="password" maxLength={256} autoComplete="new-password" disabled={!config || busy}/></label>
     </div>
-    <p>Leave fields blank to keep the saved credentials.</p>
+    <p>Credentials stay encrypted in Docker’s data folder across restarts. Leave fields blank to keep saved values.</p>
     <button className="btn--primary" type="submit" disabled={!config || busy}>Save credentials</button>
     {config?.key && <button type="button" disabled={busy} onClick={() => {
       if (confirm('Remove the saved YouTube API key?')) void save({apiKey:''});
@@ -86,11 +88,16 @@ export function DockerYouTubeAccount() {
   const [error, setError] = useState('');
   useEffect(() => {
     if (!window.AirwaveNative?.docker || !window.isSecureContext) return;
-    let live = true;
-    void hubRequest<Connection>('youtube', {action:'status'}).then(({enabled,connected}) => {
-      if (live) setConnection({enabled,connected});
-    }, () => { /* Older Docker servers have no optional YouTube integration. */ });
-    return () => { live = false };
+    let revision = 0;
+    const refresh = () => {
+      const current = ++revision;
+      void hubRequest<Connection>('youtube', {action:'status'}).then(({enabled,connected}) => {
+        if (current === revision) setConnection({enabled,connected});
+      }, () => { /* Older Docker servers have no optional YouTube integration. */ });
+    };
+    refresh();
+    window.addEventListener(changed,refresh);
+    return () => { revision++; window.removeEventListener(changed,refresh) };
   }, []);
   if (!connection?.enabled && !connection?.connected) return null;
 

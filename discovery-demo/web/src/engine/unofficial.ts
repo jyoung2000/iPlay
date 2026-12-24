@@ -19,7 +19,7 @@
  * filter (the questions and the two rules A and B live in both; the mashup-channel source and the
  * reserved place are the web engine's own).
  */
-import { matchRecordings, parseTitle, splitArtists } from './identity';
+import { artistKey, matchRecordings, parseTitle, splitArtists } from './identity';
 
 /** At most this many starting songs are asked about in one run. */
 export const UNOFFICIAL_SEED_BUDGET = 6;
@@ -113,7 +113,7 @@ export function unofficialQueries(seed: UnofficialSeed): string[] {
  * Carti" and "playboi carti" do not ask twice), and the seed is carried so the pipeline can pin the
  * ask to a starting song for provenance.
  */
-export function unofficialArtistQueries(seeds: UnofficialSeed[]): { artist: string; seed: UnofficialSeed; query: string }[] {
+export function unofficialArtistQueries(seeds: UnofficialSeed[], catalogOnly = false): { artist: string; seed: UnofficialSeed; query: string }[] {
   const seen = new Set<string>();
   const out: { artist: string; seed: UnofficialSeed; query: string }[] = [];
   for (const seed of seeds) {
@@ -124,7 +124,8 @@ export function unofficialArtistQueries(seeds: UnofficialSeed[]): { artist: stri
     const key = words(artist).join(' ');
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    for (const term of UNOFFICIAL_ARTIST_TERMS) out.push({ artist, seed, query: `${artist} ${term}` });
+    const terms = catalogOnly ? ['preview', 'demo', 'remix', 'mashup'] : UNOFFICIAL_ARTIST_TERMS;
+    for (const term of terms) out.push({ artist, seed, query: `${artist} ${term}` });
     if (seen.size >= UNOFFICIAL_ARTIST_BUDGET) break;
   }
   return out;
@@ -169,6 +170,27 @@ export type UnofficialRelation = 'seed' | 'variant' | 'leak' | 'mashup' | 'remix
 /** Every name that credits the seed: its artists and the featured artists its own title names. */
 function seedArtistSet(seed: UnofficialSeed): Set<string> {
   return new Set([...splitArtists(seed.artists ?? []), ...parseTitle(String(seed.title ?? ''), seed.version ?? '').featured]);
+}
+
+type CatalogSeed = UnofficialSeed & {artist_ids?:Record<string,string>};
+/** Docker reads only song catalog metadata. Require a linked artist page and an exact
+ * credit. Release labels never trigger searches for leaked recordings or video uploads. */
+export function catalogVariant(track: CatalogSeed & {provider?:string;kind?:string;video_type?:unknown}, seeds: CatalogSeed[]): boolean {
+  if (track.provider !== 'ytmusic' || track.kind !== 'song' || !track.title) return false;
+  if (track.video_type && track.video_type !== 'MUSIC_VIDEO_TYPE_ATV') return false;
+  const page = track.artist_ids?.ytmusic;
+  if (!page || !/^UC[\w-]{22}$/.test(page)) return false;
+  const text = [track.title,track.version].join(' ');
+  if (!/\b(?:remix(?:ed|es)?|rmx|mash[ -]?up|preview|unreleased|demo|leak(?:ed|s)?)\b/i.test(text) ||
+    /\b(?:bootleg|unofficial|unauthori[sz]ed|pirated)\b/i.test(text) ||
+    NOT_MUSIC.test(text) || parseTitle(track.title, track.version ?? '').versions.has('live')) return false;
+  if (track.duration != null && (track.duration < 10 || track.duration > 20 * 60)) return false;
+  const credits = new Set((track.artists ?? []).map(artistKey).filter(name => name && name !== 'unknown artist'));
+  return seeds.some(seed => {
+    if (seed.artist_ids?.ytmusic && seed.artist_ids.ytmusic !== page) return false;
+    return seed.artists?.some(name => credits.has(artistKey(name))) &&
+      (!seed.title || matchRecordings(seed,track).verdict === 'different');
+  });
 }
 
 /**

@@ -11,7 +11,8 @@ import { DockerYouTubeAccount } from './DockerYouTube';
 import { RefreshGlyph } from './icons';
 import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
 import { ProfileIcon } from './ProfileIcon';
-import { phoneProfile, forgetPhoneProfile } from './engine/phone-profile';
+import { phoneProfile, forgetPhoneProfile, receiveProfile, type PhoneProfile } from './engine/phone-profile';
+import { requestSources } from './engine/hub-sources';
 import { createPortal } from 'react-dom';
 import './hub.css';
 
@@ -33,6 +34,20 @@ async function saveProfile(action:Change,value:string|null) {
   profileRevision++;
   window.dispatchEvent(new Event('jplay-profile-saved'));
   info=await hubRequest<Status>('info');
+  notify();
+}
+async function linkedProfile(action:Change|'read',value?:string|null) {
+  if (action!=='read' && action!=='name' && action!=='avatar') throw Error('Sign in to manage your account.');
+  const {library} = info;
+  const result = await hubRequest<PhoneProfile>('profile',action==='read'?{action}:{action,[action]:value});
+  if (!result.name || library!==info.library || !info.connected) throw Error('Reconnect to the linked library and try again.');
+  if (window.AirwaveNative?.docker) info={...info,account:result.name,avatar:result.avatar};
+  else if (library) {
+    receiveProfile(library,result);
+    info={...info};
+  }
+  profileRevision++;
+  if (action!=='read') window.dispatchEvent(new Event('jplay-profile-saved'));
   notify();
 }
 let syncNow: ((choice?:Choice,manual?:boolean)=>Promise<void>) | undefined;
@@ -92,8 +107,8 @@ function useListeningStatus(activity?:Activity) {
 
 export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
   useListeningStatus(activity);
-  const latest=useRef({refresh,tracks,busy,initialSyncDone});
-  latest.current={refresh,tracks,busy,initialSyncDone};
+  const latest=useRef({refresh,tracks,initialSyncDone});
+  latest.current={refresh,tracks,initialSyncDone};
   const signature=tracks.map(t=>t.key).join('\n');
   const discovering=busy();
   const lastQueue=useRef(signature);
@@ -136,12 +151,19 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
           }
         }
         const current=latest.current;
-        if(!manual&&current.busy()){message='Sync will resume after discovery finishes.';return}
+        // Discovery batches suppress the per-edit trigger above, never the minute tick.
+        // The regular exchange checks for local edits in flight before replacing a queue.
         const status=await api.hubSync(choice);
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
-        if(status.changed)await latest.current.refresh();
+        if(status.changed){
+          try { await latest.current.refresh() }
+          catch {
+            if(live && info.library===link.library)message='Sync complete. Reopen jPlay to refresh your library.';
+            return;
+          }
+        }
         if(!status.changed&&!conflicts.length&&!info.account && info.work?.enabled!==false && (info.preload||info.web) && !window.AirwaveNative?.musicPaused?.()){
           const urls=latest.current.tracks.slice(0,info.plan?.songs??100).map(t=>queueAudio.sourceHint(t)??sourceUrlFor(ownVideoId(t))).filter(Boolean);
           const key=JSON.stringify(urls);
@@ -202,6 +224,10 @@ function subscribeAccount(listener:()=>void) {
   window.addEventListener(signal,listener);
   return ()=>window.removeEventListener(signal,listener);
 }
+export function useAndroidLinked(){
+  return useSyncExternalStore(subscribeAccount,()=>!!(info.phones || info.viewer ||
+    (window.AirwaveNative?.linked && !info.account)));
+}
 // Keep the Docker scheduler in step with Admin without a second polling loop.
 export function useDockerPreload(){
   const current=useSyncExternalStore(subscribeAccount,()=>info.plan?.parallel);
@@ -219,7 +245,6 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
   const linked = phone ? current.connected : shell?.linked;
   const profile=phone && linked ? phoneProfile(current.library) : undefined;
   const displayName = linked ? profile?.name || current.account || 'Linked library' : 'Guest';
-  const owner=linked && !!current.account && !current.viewer;
   function settings(devices=false) {
     setOpen(false);
     openSettings();
@@ -229,12 +254,8 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
       target?.scrollIntoView?.({block:'start'});
     });
   }
-  function showAccount() {
-    if (phone || (linked && !owner)) return settings();
-    setOpen(true);
-  }
   return <>
-    <button type="button" className="account-icon" aria-label={linked ? 'My account' : phone ? 'Link to Docker' : 'Sign in'} title={displayName} onClick={showAccount}>
+    <button type="button" className="account-icon" aria-label={linked ? 'My account' : phone ? 'Link to Docker' : 'Sign in'} title={displayName} onClick={()=>setOpen(true)}>
       <span className="account-avatar" aria-hidden="true">
         {linked && (current.account || profile) ? <ProfileIcon avatar={profile?.avatar ?? current.avatar} png={profile?.png} name={displayName} size={32}/> :
         <svg width="32" height="32" viewBox="0 0 32 32" fill="currentColor">
@@ -244,15 +265,68 @@ export function AccountMenu({openSettings}:{openSettings:()=>void}) {
       </span>
       <span className="account-name">{displayName}</span>
     </button>
-    {open && createPortal(owner ?
-      <ProfileDialog profile={current} settings={()=>settings(true)} close={()=>setOpen(false)}/> :
+    {open && createPortal(linked || phone ?
+      <ProfileDialog profile={current} settings={()=>settings(!!linked)} close={()=>setOpen(false)}/> :
       <AccountDialog close={() => setOpen(false)}/>,document.body)}
   </>;
 }
 
+function OwnerAccess({claim}:{claim:boolean}) {
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function authenticate(password:string,code?:string){
+    setBusy(true);setError('');
+    try {
+      await hubRequest('profile',claim?{action:'claim',password,code}:{action:'signin',password});
+      profileRevision++;
+      const current=await hubRequest<Status>('info');
+      if (!current.connected || current.viewer || !current.account || current.library!==info.library) throw Error();
+      info=current;
+      notify();
+      return true;
+    } catch {
+      setError(claim?'Check the current Android sync code and try again.':'Check the owner password and try again.');
+      return false;
+    } finally {setBusy(false)}
+  }
+  return <div className="acct-block profile-password" aria-busy={busy}>
+    {claim ? <PasswordForm viewer initial busy={busy} save={authenticate}/> :
+      <details className="acct-password" onToggle={e=>{
+        if(!e.currentTarget.open){e.currentTarget.querySelector('form')?.reset();setError('')}
+      }}>
+        <summary>Sign in as owner</summary>
+        <form onSubmit={e=>{
+          e.preventDefault();
+          const form=e.currentTarget;
+          const password=String(new FormData(form).get('password'));
+          form.reset();
+          void authenticate(password);
+        }}>
+          <p>Use this library’s password to manage email, security and linked devices.</p>
+          <div className="acct-row">
+            <label>Owner password<input type="password" name="password" autoComplete="current-password" minLength={10} maxLength={256} required/></label>
+            <button className="btn--primary" type="submit" disabled={busy}>Sign in</button>
+          </div>
+        </form>
+      </details>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>void; close:()=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
+  const mobile=!window.AirwaveNative?.docker;
+  const phone=mobile && profile.connected ? phoneProfile(profile.library) : undefined;
+  const [readError,setReadError]=useState(false);
+  const editable=mobile ? !!phone : !!profile.account;
+  const limited=mobile || !!profile.viewer;
+  const details=phone ? {account:phone.name,avatar:phone.avatar} : profile;
   useEffect(()=>{dialog.current?.showModal()},[]);
+  useEffect(()=>{
+    if (mobile && profile.connected && !phone && profile.work?.personal!==false) {
+      void linkedProfile('read').catch(()=>setReadError(true));
+    }
+  },[mobile,profile.connected,profile.library,profile.work?.personal,!!phone]);
   function canClose(){
     const root=dialog.current;
     if(!root||root.querySelector('[aria-busy=true]'))return false;
@@ -266,12 +340,15 @@ function ProfileDialog({profile,settings,close}:{profile:Status; settings:()=>vo
     <button type="button" className="account-close" aria-label="Close" onClick={dismiss}>&times;</button>
     <div className="hub-panel acct">
       <header className="acct-block acct-head">
-        <ProfileIcon name={profile.account??''} avatar={profile.avatar} size={48}/>
-        <div><h3>Account settings</h3><p>{profile.account}</p></div>
+        <ProfileIcon name={details.account??'Guest'} avatar={details.avatar} png={phone?.png} size={48}/>
+        <div><h3>Profile</h3><p>{details.account || (profile.connected?'Linked library':'Guest')}</p></div>
       </header>
-      <AccountEditor profile={profile} save={saveProfile}/>
+      {editable ? <AccountEditor profile={details} displayOnly={limited} save={limited?linkedProfile:saveProfile}/> :
+        <div className="acct-block"><p>{!profile.connected ? 'Link this phone to your jPlay library to set your name and icon.' :
+          readError || profile.work?.personal===false || !mobile ? 'This server has no editable profile. Check your link in Settings.' : 'Loading profile…'}</p></div>}
+      {!mobile && profile.viewer && <OwnerAccess claim={!!profile.canSetPassword}/>}
       <footer className="acct-block profile-footer">
-        <button type="button" onClick={()=>{if(canClose())settings()}}>Sync and devices</button>
+        <button type="button" onClick={()=>{if(canClose())settings()}}>{profile.connected?'Sync and devices':'Link to Docker'}</button>
         <button type="button" className="btn--primary" onClick={dismiss}>Done</button>
       </footer>
     </div>
@@ -371,6 +448,7 @@ export function HubSettings() {
   const [notice, setNotice] = useState<{action:string; text:string; error?:boolean}>();
   const [working, setWorking] = useState(false);
   const [signIn, setSignIn] = useState(false);
+  const [editProfile, setEditProfile] = useState(false);
   const [total, setTotal] = useState(0);
   const desktop = !!window.AirwaveNative?.desktopHub;
   const docker = !!window.AirwaveNative?.docker;
@@ -445,14 +523,13 @@ export function HubSettings() {
       if (out.sessions) setSessions(out.sessions);
       if (action === 'revoke' || action === 'rotate') setSessions((await hubRequest<{sessions:Session[]}>('sessions')).sessions);
       if (action === 'rotate' || action === 'disconnect') setKey('');
-      if (action === 'password' || action === 'disconnect') {
-        const text = action === 'password' ? 'Password saved.' : 'Android links disconnected.';
-        setNotice({action, text});
+      if (action === 'disconnect') {
+        setNotice({action, text:'Android links disconnected.'});
         info = await hubRequest('info');
         notify();
       }
       if (action === 'unlink' || action === 'forget') {
-        if(!web)forgetPhoneProfile();
+        if(!web){forgetPhoneProfile();requestSources('')}
         setKey('');
         setSessions(null);
         info = {connected:false};
@@ -463,6 +540,7 @@ export function HubSettings() {
       setCode('');
       if (['connect','config','pair'].includes(action)) {
         info = await hubRequest('info');
+        if(!web && action==='config' && payload.preload===false)requestSources('');
         notify();
         await syncNow?.(undefined,action!=='config');
       }
@@ -483,8 +561,8 @@ export function HubSettings() {
   const account = docker && !!info.account;
   const phone=!web && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
-  const title = owner || (docker && !info.connected) ? 'Account settings' : account ? 'Linked library' : web ? info.connected ? 'Synced with Android' : 'Link to Android' :
-    info.connected ? 'Synced with Docker' : 'Accept sync code';
+  const title = desktop ? info.connected ? 'Synced with Android' : 'Link to Android' : 'Profile';
+  const displayName = phone?.name || info.account || (info.connected ? 'Linked library' : 'Guest');
   const issueTicket = <section className="acct-block" aria-labelledby="acct-link-h">
     <div className="acct-row">
       <div>
@@ -504,15 +582,16 @@ export function HubSettings() {
   return <>
     <section id="music-server" className="hub-panel acct" tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
       <header className="acct-block acct-head">
-        {account && <ProfileIcon avatar={info.avatar} name={info.account!} size={48}/>}
-        {phone && <ProfileIcon {...phone} size={48}/>}
         <div>
           <h3 id="acct-title">{title}</h3>
-          {phone && <p>Linked as <strong>{phone.name}</strong></p>}
+          {!desktop && <button type="button" className="profile-open" data-profile-open="" aria-haspopup="dialog"
+            aria-label={'Open profile for '+displayName} onClick={()=>docker && !info.connected ? setSignIn(true) : setEditProfile(true)}>
+            <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} size={42}/>
+            <span>{owner ? 'Signed in as ' : info.connected ? 'Linked as ' : ''}<strong>{displayName}</strong></span>
+          </button>}
           {account ? <>
-            <p>Signed in as <strong>{info.account}</strong></p>
-            {info.viewer && <p>Sign in as the owner to edit this account.</p>}
-            {info.email && <p>Email · {info.email}</p>}
+            {info.viewer && <p>Open your profile to edit the shared name and icon. Only the owner can manage account details.</p>}
+            {owner && info.email && <p>Email · {info.email}</p>}
           </> : info.connected ? <p>{info.url || 'Your library syncs with this device.'}</p> :
             <p>{desktop ? 'Enter the code from Android to sync this PC with jplay.jymedia.cc. Disconnecting keeps a local copy.' :
               docker ? 'You’re listening as a guest. Your music stays in this browser until you sign in or link a device.' :
@@ -521,14 +600,22 @@ export function HubSettings() {
         {docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
         {signIn && <AccountDialog close={() => setSignIn(false)}/>}
       </header>
+      {editProfile && createPortal(<ProfileDialog profile={info} close={()=>setEditProfile(false)} settings={()=>{
+        setEditProfile(false);
+        const target=document.getElementById('acct-sync') || document.getElementById('acct-link-form');
+        target?.focus();
+        target?.scrollIntoView?.({block:'start'});
+      }}/>,document.body)}
       {owner && <AccountEditor profile={info} save={saveProfile}/>}
+      {account && info.viewer && <OwnerAccess claim={!!info.canSetPassword}/>}
       {!info.connected ? <>
         {docker && issueTicket}
-        <form className="acct-block" onSubmit={e => {
+        <form className="acct-block" id="acct-link-form" tabIndex={-1} onSubmit={e => {
           e.preventDefault();
           void run(web ? 'pair' : 'connect', {url:url.trim(), code:code.trim()});
         }}>
           {docker && <h4>Already have an Android library?</h4>}
+          {!web && <h4>Accept sync code</h4>}
           {!secure && <p>Open jPlay over HTTPS to link an Android library.</p>}
           <div className="acct-row">
             <label>{web ? 'Android sync code' : 'Sync code'}<input required disabled={!secure} autoComplete="off" type="password" maxLength={80} value={code}
@@ -571,10 +658,6 @@ export function HubSettings() {
         </div>
         {owner && issueTicket}
         {owner && <DockerYouTubeAccount/>}
-        {account && !owner && (info.canSetPassword || notice?.action === 'password') && <div className="acct-block">
-          {info.canSetPassword && <PasswordForm viewer initial busy={working} save={password => run('password', {password})}/>}
-          {feedback('password')}
-        </div>}
         {!web && <>
           <section className="acct-block" aria-labelledby="acct-audio-h">
             <h4 id="acct-audio-h">Music on Docker</h4>

@@ -27,16 +27,40 @@ const channelUploads = [
   { provider: 'ytmusic', platform_id: 'ch2', title: 'Nothing To Do With It', artists: ['Some Producer'], url: 'u-ch2', duration: 180, kind: 'song' },
 ];
 
-async function gather(opts: { includeUnofficial?: boolean }, searchVideos = vi.fn(async () => uploads), channelFn = vi.fn(async () => channelUploads)) {
+async function gather(opts: { includeUnofficial?: boolean }, searchVideos = vi.fn(async () => uploads), channelFn = vi.fn(async () => channelUploads), catalogOnly=false) {
   const store = await Store.open(new MemoryBackend());
   // UNOFFICIAL-YT-001: the unofficial questions go to youtube.com's own search (`searchYouTube`); the test's stub keeps its name.
-  const ytm = { related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchYouTube: searchVideos, searchVideos: vi.fn(async () => []), channelUploads: channelFn };
+  const credit={kind:'song',artist_ids:{ytmusic:'UC'+'a'.repeat(22)},video_type:'MUSIC_VIDEO_TYPE_ATV'};
+  const release={...uploads[0],...credit};
+  const search=vi.fn(async (_query:string)=>[
+    ...uploads.map(track=>({...track,...credit})),
+    {...release,title:'New recording (Preview)',platform_id:'preview',duration:30},
+    {...release,title:'Song (Mashup)',platform_id:'mixed'},
+    {...release,title:'Early Cut (Demo)',platform_id:'demo'},
+    {...release,title:'Spring Archive (Leaks)',platform_id:'archive'},
+    {...release,title:'A - Song (Remix)',artists:['Other'],platform_id:'uncredited'},
+    {...release,title:'A - Spring Archive (Leaks)',artists:['Other'],platform_id:'title-only'},
+    {...release,title:'Unverified release (Unreleased)',artist_ids:{},platform_id:'unverified'},
+    {...release,title:'Song (Bootleg Remix)',platform_id:'forbidden'},
+    {...release,title:'Song (Remix)',video_type:'MUSIC_VIDEO_TYPE_UGC',platform_id:'video'},
+  ]);
+  const ytm = { search, related: vi.fn(async () => ({ songs: [], artists: [] })), radio: vi.fn(async () => []), searchYouTube: searchVideos, searchVideos: vi.fn(async () => []), channelUploads: channelFn };
   const apple = { search: vi.fn(async () => []) };
   const spotify = vi.fn(async () => []);
-  const p = new Pipeline(store, null as never, {} as never, ytm as never, null as never, apple as never, spotify as never, null);
+  const p = new Pipeline(store, null as never, {} as never, ytm as never, null as never, apple as never, spotify as never, null,catalogOnly);
   const out = await p.gather(new Job('t'), [seed], profiles, { ...DEFAULT_ENGINE }, true, undefined, undefined, { colours: [], cursor: 0 }, opts);
-  return { out, searchVideos, channelUploads: ytm.channelUploads };
+  return { out, searchVideos, channelUploads: ytm.channelUploads, search };
 }
+
+it('Docker uses catalog song metadata only when enabled and requires a matching artist credit',async()=>{
+  const disabled=await gather({},undefined,undefined,true);
+  expect(disabled.search).not.toHaveBeenCalled();
+  const {out,search,searchVideos,channelUploads}=await gather({includeUnofficial:true},undefined,undefined,true);
+  expect(searchVideos).not.toHaveBeenCalled();
+  expect(channelUploads).not.toHaveBeenCalled();
+  expect(search.mock.calls.map(([query])=>query).sort()).toEqual(['A Song mashup','A Song remix','A demo','A mashup','A preview','A remix']);
+  expect(out.cands.map(t=>t.platform_id).sort()).toEqual(['archive','demo','mixed','n1','preview','r1']);
+});
 
 describe('include_unofficial off (the default)', () => {
   it('asks YouTube videos nothing at all', async () => {

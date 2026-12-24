@@ -59,7 +59,7 @@ afterEach(cleanup);
 
 async function renderProfile() {
   render(<ProfileView />);
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your profile', level: 2 })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your algorithm', level: 2 })).toBeTruthy());
   await waitFor(() => expect(profileSelect().disabled).toBe(false));
 }
 

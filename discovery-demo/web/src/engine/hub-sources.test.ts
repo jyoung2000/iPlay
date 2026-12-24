@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cachedSources, hubSource, receiveSources, requestSources } from './hub-sources';
+import { cachedSources, hubSource, receiveSources, requestSources, sourceSnapshot } from './hub-sources';
+import { applyPhoneUpdate } from './hub-sync';
+import * as downloads from './downloads';
+import { queueAudio } from './queue-audio';
 import { MemoryBackend, Store } from './store';
 import { readySources } from './ready-source';
 import { localLibrary } from './local-audio';
@@ -14,6 +17,24 @@ afterEach(() => {
 });
 
 describe('Docker cache matches', () => {
+  it('rehydrates a fresh Android foreground page from the service without confusing cache hints with local bytes', async()=>{
+    const local=vi.spyOn(localLibrary,'status').mockReturnValue('missing');
+    const info=vi.spyOn(downloads,'hubRequest').mockResolvedValue({library:'active',connected:true,preload:true});
+    const direct = {...track,provider:'ytmusic',platform_id:'fixture0002'} as Track;
+    requestSources('active');
+    receiveSources('active',{cachedSources:[[track.key,url]],sourceVersion:'one'});
+    const sources=sourceSnapshot('active');
+    requestSources('');
+    await applyPhoneUpdate({library:'active',sources});
+    expect(queueAudio.sourceHint(direct)).toBe(url);
+    expect(queueAudio.isReady(direct)).toBe(false);
+    expect((await resolveQueueSourceDetailed(direct)).url).toBe(url);
+    local.mockImplementation(link=>link.endsWith('2') ? 'ready':'missing');
+    expect(queueAudio.readyUrl(direct)).toMatch(/fixture0002$/);
+    info.mockResolvedValue({library:'another',connected:true,preload:true});
+    await applyPhoneUpdate({library:'active',sources});
+    expect(hubSource(track.key)).toBeNull();
+  });
   it('publishes ready public matches for queue and playlist items only', async () => {
     const store = await Store.open(new MemoryBackend());
     await store.put('last_result', { items: [{ track }, { track: {key:'private'} }, { track: {key:'waiting'} }] });

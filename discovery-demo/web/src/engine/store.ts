@@ -312,6 +312,33 @@ export class Store {
   feedback(): FeedbackRow[] {
     return this.fb.map(({ id: _id, ...r }) => structuredClone(r));
   }
+  /** A normal sync only needs new rows, not a second copy of the whole listening history. */
+  feedbackDelta(known: ReadonlySet<string>): { present: Set<string>; events: FeedbackRow[] } {
+    const present = new Set(this.fbIds);
+    const events = this.fb.filter(r => !known.has(r.event_id)).map(({id: _id, ...r}) => structuredClone(r));
+    return {present,events};
+  }
+  /** Import immutable events in bounded transactions, with one storage check
+   * per batch. The backend preserves normal write ordering and deduplication. */
+  async addSyncedEvents(events: readonly FeedbackRow[]): Promise<void> {
+    for (let start = 0; start < events.length; start += 256) {
+      await this.guard();
+      const entries: [string, unknown][] = [];
+      for (const e of events.slice(start,start + 256)) {
+        if (this.fbIds.has(e.event_id)) continue;
+        const {event_id,key,kind,artist,track,listened,ts,duration,coverage,medium,session,origin,confidence} = e;
+        const row = {id:this.nextFb++,event_id,key,kind,artist,track:track ? structuredClone(track) : null,
+          listened,ts:ts || this.now(),schema:2,duration,coverage,medium,session,origin,confidence};
+        this.fb.push(row);
+        this.fbIds.add(event_id);
+        entries.push([String(row.id),row]);
+      }
+      if (entries.length) this.write(async () => {
+        if (this.be.putMany) await this.be.putMany('feedback', entries);
+        else for (const [key,value] of entries) await this.be.put('feedback',key,value);
+      });
+    }
+  }
   hasFeedback(eventId: string): boolean {
     return this.fbIds.has(eventId);
   }

@@ -34,6 +34,15 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it('dispatches remembered links in queue order without waiting on fresh source searches', async()=>{
+  const r=rig();
+  const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,known:t=>'url:'+t.key});
+  loader.update(tracks(2));
+  await tick();
+  expect(r.started).toEqual(['url:t0','url:t1']);
+  expect(r.resolve).not.toHaveBeenCalled();
+  loader.dispose(); r.loader.dispose();
+});
 it('gets both grids ready before a tap and keeps cached tracks through a refresh',async()=>{
   const r=rig();
   const pool=tracks(170);

@@ -11,6 +11,7 @@ import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
 import { AccountMenu, useDockerPreload, useHubSync } from './HubSettings';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
+import { useDockerSaved } from './useDockerSaved';
 import { pickedCount, requestedRun, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
@@ -1679,13 +1680,15 @@ export function App() {
     // Resolve aliases to the same queue row playPick will use when tapped.
     const byKey=new Map(items.map(x=>[x.track.key,x.track]));
     const match=(t:Track)=>byKey.get(t.key) ?? items.find(x=>sameRecording(x.track,t))?.track ?? t;
-    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match));
+    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match),!!window.AirwaveNative?.docker);
   },[autoPreload, result?.sample, loaded, items, queueTracks, quickRows, artistRows]);
+  const savedPlan=useDockerSaved(saved,lists,admin,loaded&&autoPreload&&!result?.sample);
   const listedTracks = useMemo(() => preparationTracks(null, [],
+    ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(8,Math.max(0,(dockerPreload?.songs??500)-1))),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
     warmTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
-    tab === 'saved' ? savedTracks(saved, lists, visibleSavedList) : []),
-    [playingContext, activeItems, hidden, warmTracks, tab, saved, lists, visibleSavedList]);
+    tab === 'saved' && (!window.AirwaveNative?.docker||savedPlan.enabled) ? savedTracks(saved, lists, visibleSavedList) : []),
+    [playingContext, activeItems, hidden, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
   // A skip within the existing list does not change its cache membership.
   const cacheTracks = useMemo(() => playing && !listedTracks.some(t => t.key === playing.track.key)
     ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
@@ -2074,6 +2077,10 @@ export function App() {
 
   const onListen = (kind: 'complete' | 'skip' | 'partial' | 'replay', t: Track, listened: number, meta: ListenTelemetry) => {
     const sample = Boolean(result?.sample);
+    if (!sample && window.AirwaveNative?.docker && (kind === 'complete' || kind === 'skip')) {
+      const url = queueAudio.sourceHint(t);
+      if (url) void dl.evict(url,true).catch(() => undefined);
+    }
     // SHUFFLE-ONCE-001: heard now is heard for good, whichever list it was heard from.
     if ((kind === 'complete' || kind === 'skip' || kind === 'partial') && !heardOnRecord.has(t.key)) setHeardOnRecord((h) => new Set(h).add(t.key));
     const eventId = `${kind}:${t.key.slice(0, 40)}:${meta.instance}`.slice(0, 80);
@@ -2519,7 +2526,7 @@ export function App() {
               ['discover', 'Discover', 'discover'],
               ['radio', 'Radio', 'note'],
               ['saved', 'Saved', tab === 'saved' ? 'heart-filled' : 'heart'],
-              ['profile', 'Profile', 'eq'],
+              ['profile', 'Algorithm', 'eq'],
               ['settings', 'Settings', 'gear'],
             ] as const
           ).map(([id, label, g]) => (
@@ -2862,7 +2869,7 @@ export function App() {
                     )}
                   </div>
                   {/* TASTE-LINE-OFF-001 (owner, 2026-12-06, circled "Learned from 1041 songs you played: ..."): not shown above the
-                      queue. What jPlay learned stays on Profile and in Your sound. */}
+                      queue. What jPlay learned stays on Algorithm and in Your sound. */}
                   {(result.count - (result.items ?? []).filter(x => expired.has(x.track.key)).length) < result.asked && !sample && (
                     <p className="note">
                       Found {result.count - (result.items ?? []).filter(x => expired.has(x.track.key)).length} songs worth suggesting{result.empty_reason ? ` — ${result.empty_reason}` : '.'} Airwave does not pad the list.
@@ -3048,7 +3055,7 @@ export function App() {
       <aside className="rail" aria-label="Player">
         {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
-          preload={{ target: dockerPreload ? 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
+          preload={{ target: dockerPreload ? dockerPreload.songs >= 500 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
           allowPreload={autoPreload}

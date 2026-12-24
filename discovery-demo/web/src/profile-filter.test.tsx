@@ -54,14 +54,14 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 
-const search = () => screen.getByRole('searchbox', { name: 'Search your profile' }) as HTMLInputElement;
+const search = () => screen.getByRole('searchbox', { name: 'Search your algorithm' }) as HTMLInputElement;
 const profileCalls: number[] = [];
 const icon = (name: RegExp) => within(screen.getByRole('group', { name: 'Show only' })).getByRole('button', { name });
 const headings = () => screen.getAllByRole('heading', { level: 2 }).map((x) => x.textContent);
 
 async function open() {
   render(<ProfileView />);
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your profile', level: 2 })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your algorithm', level: 2 })).toBeTruthy());
   await waitFor(() => expect(screen.getByText('OsamaSon')).toBeTruthy());
 }
 
@@ -112,7 +112,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
   it('nothing chosen shows every card; a chosen kind shows only its cards; tapping again shows everything', async () => {
     await open();
     const all = headings();
-    expect(all).toEqual(expect.arrayContaining(['Recommendation algorithm', 'Your profile', 'Listening taste', 'Taste map', 'Your artists', 'Recommendation formula', 'How songs are scored', 'Starting songs', 'Last discovery run', 'Recent activity', 'Raw data']));
+    expect(all).toEqual(expect.arrayContaining(['Recommendation algorithm', 'Your algorithm', 'Listening taste', 'Taste map', 'Your artists', 'Recommendation formula', 'How songs are scored', 'Starting songs', 'Last discovery run', 'Recent activity', 'Raw data']));
     fireEvent.click(icon(/^Artists/));
     expect(icon(/^Artists/).getAttribute('aria-pressed')).toBe('true');
     expect(headings()).toEqual(['Your artists', 'Artists']);
@@ -126,7 +126,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
     fireEvent.click(icon(/^Activity/));
     expect(headings()).toContain('Recent activity');
     expect(headings()).toContain('Raw data');
-    expect(headings()).toContain('Your profile');
+    expect(headings()).toContain('Your algorithm');
   });
 
   it('typed words narrow every list to the rows that carry them and hide a card with nothing left', async () => {
@@ -146,7 +146,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
     expect(headings()).not.toContain('Raw data');
     expect(headings()).not.toContain('Recommendation algorithm');
     // Clear brings everything back.
-    fireEvent.click(screen.getByRole('button', { name: 'Clear search your profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search your algorithm' }));
     expect(search().value).toBe('');
     expect(headings()).toContain('Raw data');
   });
@@ -158,7 +158,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
     const formula = screen.getByRole('heading', { name: 'Recommendation formula', level: 2 }).closest('section')!;
     expect(within(formula).getAllByRole('row').filter((r) => r.querySelector('th[scope="row"]')).map((r) => r.querySelector('th')!.textContent)).toEqual(['Coverage floor', 'Final step']);
     fireEvent.change(search(), { target: { value: 'zzzz nothing' } });
-    expect(screen.getByRole('status', { name: '' }).textContent ?? screen.getByText(/Nothing in your profile matches/).textContent).toMatch(/Nothing in your profile matches “zzzz nothing”/);
+    expect(screen.getByRole('status', { name: '' }).textContent ?? screen.getByText(/Nothing in your algorithm matches/).textContent).toMatch(/Nothing in your algorithm matches “zzzz nothing”/);
     expect(screen.queryAllByRole('heading', { level: 2 })).toHaveLength(0);
   });
 

@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:80000},async(t)=>{
-  const name='jplay-check-128';
+  const name='jplay-check-129';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -31,9 +31,10 @@ test('guest, Android ownership, browser linking, private media and session contr
   assert.ok((await post('sync',data)).rev>0);
   const u=encodeURIComponent('https://music.youtube.com/watch?v=abcdefghijk');
   const audio=Buffer.from('RIFF0123WAVEtestaudio');
-  const put=await fetch(base+'/hub/audio?u='+u+'&ext=wav',{method:'PUT',headers:{'X-jPlay':'1',authorization:'Bearer '+token},body:audio});
-  assert.equal(put.status,200);
-  assert.equal((await post('downloads',{op:'save-list',kind:'list',name:'Example',songs:[{url:decodeURIComponent(u),n:1,title:'Test'}]})).held,1);
+  const put=()=>fetch(base+'/hub/audio?u='+u+'&ext=wav',{method:'PUT',headers:{'X-jPlay':'1',authorization:'Bearer '+token},body:audio});
+  const playlist={op:'save-list',kind:'list',name:'Example',songs:[{url:decodeURIComponent(u),n:1,title:'Test'}]};
+  assert.equal((await put()).status,403);
+  await post('downloads',playlist,403);
   const health=await post('downloads',{op:'health',tools:true});
   t.diagnostic(JSON.stringify(health.tools.map(x=>[x.id,x.present])));
   assert.ok(health.ready);
@@ -83,6 +84,13 @@ test('guest, Android ownership, browser linking, private media and session contr
   const shared=page.getByRole('checkbox',{name:'Find and preload the shared queue automatically'});
   await shared.waitFor();
   assert.ok(await shared.isChecked());
+  const storage=page.getByRole('checkbox',{name:/Allow guests and non-admins/});
+  assert.equal(await storage.isChecked(),false);
+  await storage.click();
+  await page.waitForFunction(()=>document.querySelector('[aria-describedby="saved-access-help"]')?.checked);
+  assert.equal((await put()).status,200);
+  assert.equal((await post('downloads',playlist)).held,1);
+  assert.equal((await media(guest))[0],404);
   assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'50');
   assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'500');
   assert.equal(await page.getByLabel('Docker download slots').inputValue(),'10');

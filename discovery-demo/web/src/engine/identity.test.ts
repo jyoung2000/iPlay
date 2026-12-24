@@ -18,6 +18,15 @@ describe('identity (port of test_identity.py)', () => {
     }
   });
 
+  it('keeps a catalog mashup, preview and full recording distinct even with the same credited artist', () => {
+    const names=['Song','Song (Mashup)','Song - Preview'];
+    expect(new Set(names.map(name=>recordingKey(name,['Artist']))).size).toBe(3);
+    for(const title of names.slice(1)){
+      expect(matchRecordings(t('Song',['Artist'],180),t(title,['Artist'],180)).verdict).toBe('different');
+    }
+    expect(recordingKey('Song (Mash-up)',['Artist'])).toBe(recordingKey('Song (Mashup)',['Artist']));
+  });
+
   it('folds editions and features together', () => {
     const a = recordingKey('Levitating (feat. DaBaby)', ['Dua Lipa']);
     const b = recordingKey('Levitating', ['Dua Lipa', 'DaBaby']);

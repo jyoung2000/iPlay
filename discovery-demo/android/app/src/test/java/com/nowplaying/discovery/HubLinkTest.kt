@@ -6,6 +6,7 @@ import java.net.URL
 import java.net.URLDecoder
 import java.security.cert.Certificate
 import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,6 +15,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubLinkTest {
+  @Test fun keyOnlyCarSelectionUsesOneAuthenticatedRangeAndForgetsTheLinkOnEviction() {
+    val hints = HubSources()
+    val page = "https://music.youtube.com/watch?v=fixture0001"
+    hints.receive(JSONObject("""{"cachedSources":[["key","$page"],["private","$page&token=x"],["other","file:///private"]]}"""))
+    assertNull(hints.get("private"))
+    assertNull(hints.get("other"))
+    hints.receive(JSONObject("{}"))
+    val calls = mutableListOf<Reply>()
+    HubLink.streamBlocks(checkNotNull(hints.get("key")), { null }, { paired }) { Reply(it).also(calls::add) }!!.use {
+      assertEquals(0, calls.single().start)
+      assertEquals("Bearer private-token", calls.single().headers["Authorization"])
+      assertEquals(page, URLDecoder.decode(calls.single().url.query.removePrefix("u="), "UTF-8"))
+    }
+    hints.receive(JSONObject("""{"cachedSources":[]}"""))
+    assertNull(hints.get("key"))
+    hints.receive(JSONObject("""{"cachedSources":[["key","https://soundcloud.com/artist/track"]]}"""))
+    assertEquals("https://soundcloud.com/artist/track", hints.get("key"))
+    hints.clear()
+    assertNull(hints.get("key"))
+  }
+
   @Test fun acceptsAnHttpsOrigin() {
     assertEquals("https://jplay.jymedia.cc",HubLink.origin("https://jplay.jymedia.cc/"))
     assertEquals("https://server.example:8443",HubLink.origin("https://server.example:8443"))

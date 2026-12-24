@@ -25,7 +25,7 @@ function findCli() {
   }
 }
 
-const event = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (app|playback|downloads|discovery|queue|settings|api|runtime) (started|request|stop|playing|paused|active|failed|cancelled|done|profiling|gathering|listening|enriching|progress|sources-failed|error|rejection|timeout|network|storage|blocked|empty|ready)( \d{1,9}){0,4}$/;
+const event = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (app|playback|downloads|discovery|queue|settings|api|runtime|audio-cache|preview|full-song|library|album|history) (started|request|stop|playing|paused|active|failed|cancelled|done|profiling|gathering|listening|enriching|progress|sources-failed|error|rejection|timeout|network|storage|blocked|empty|ready|busy|queue-full|cooldown|auto-off|no-seeds|data-paused|stopped|resuming|cleared|waiting|buffering|streaming|ended)( \d{1,9}){0,4}$/;
 
 async function submit(env, events, version, run = execFile, exe = findCli()) {
   if (typeof env !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(env) || env.startsWith('-') ||

@@ -1,5 +1,6 @@
 import { readySources } from './ready-source';
-import { localLibrary } from './local-audio';
+import { localLibrary, sourceUrlFor } from './local-audio';
+import type { Track } from '../api';
 import type { Store } from './store';
 
 type Pair = [string, string];
@@ -13,15 +14,17 @@ function shareable(url: unknown): url is string {
 }
 
 export function cachedSources(store: Store): Pair[] {
-  const queue = store.peek<{items?: {track?: {key?: string}}[]}>('last_result');
-  const keys = new Set(queue?.items?.map(row => row.track?.key) ?? []);
-  for (const key of Object.keys(store.peek('list_tracks') ?? {})) keys.add(key);
+  const queue = store.peek<{items?: {track?: Track}[]}>('last_result');
+  const tracks = new Map<string, Track>();
+  for (const {track} of queue?.items ?? []) if (track?.key) tracks.set(track.key,track);
+  for (const [key,track] of Object.entries(store.peek<Record<string,Track>>('list_tracks') ?? {})) if (!tracks.has(key)) tracks.set(key,track);
   const pairs: Pair[] = [];
-  for (const key of keys) {
-    if (!key) continue;
-    const url = readySources.get(key);
-    if (shareable(url) && localLibrary.status(url) === 'ready') pairs.push([key, url]);
-    if (pairs.length === 500) break;
+  for (const [key,track] of tracks) {
+    if (!key || key.length>512 || String(track?.provider)==='imported') continue;
+    const direct = track?.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : track?.url;
+    const url = [readySources.get(key),direct].find(candidate=>shareable(candidate) && localLibrary.status(candidate)==='ready');
+    if (url) pairs.push([key, url]);
+    if (pairs.length === 1000) break;
   }
   return pairs;
 }
@@ -29,22 +32,37 @@ export function cachedSources(store: Store): Pair[] {
 // Only a hint for the current link. Never mark the phone's local cache ready.
 let active = '', version = '';
 const hints = new Map<string, string>();
+const listeners = new Set<(before:ReadonlyMap<string,string>)=>void>();
+export function onHubSources(fn:(before:ReadonlyMap<string,string>)=>void) {
+  listeners.add(fn);
+  return ()=>{ listeners.delete(fn); };
+}
+export function sourceSnapshot(library: string): SourceUpdate {
+  return library && active===library ? {cachedSources:[...hints],sourceVersion:version} : {};
+}
 export function requestSources(library: string) {
   if (active !== library) {
+    const before = new Map(hints);
     active = library;
     version = '';
     hints.clear();
+    if (before.size) for (const fn of listeners) fn(before);
   }
   return library ? { wantSources: version || true } : {};
 }
 export function receiveSources(library: string, reply: SourceUpdate) {
   if (!library || active !== library || !Array.isArray(reply.cachedSources)) return;
+  if (version && version === reply.sourceVersion) return;
+  const before = new Map(hints);
   hints.clear();
-  for (const pair of reply.cachedSources.slice(0, 500)) {
+  for (const pair of reply.cachedSources.slice(0, 1000)) {
     if (!Array.isArray(pair)) continue;
     const [key, url] = pair;
-    if (typeof key === 'string' && key && key.length <= 200 && shareable(url)) hints.set(key, url);
+    if (typeof key === 'string' && key && key.length <= 512 && shareable(url)) hints.set(key, url);
   }
-  version = reply.sourceVersion ?? '';
+  version = typeof reply.sourceVersion==='string' ? reply.sourceVersion : '';
+  if (before.size !== hints.size || [...hints].some(([key,url])=>before.get(key)!==url)) {
+    for (const fn of listeners) fn(before);
+  }
 }
 export function hubSource(key: string) { return hints.get(key) ?? null; }

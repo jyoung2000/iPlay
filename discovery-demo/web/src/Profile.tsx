@@ -102,7 +102,7 @@ function engineNow(p: Profile, path: string): number | undefined {
   return ({ bestSeedShare: f.affinity.best_seed_share, tasteWeight: f.taste.weight, coverageFloor: f.coverage.floor, exposurePerShow: f.exposure.per_show, exposureMax: f.exposure.max } as Record<string, number>)[path];
 }
 
-/** "Your profile": everything the recommender tracks, what it learned, and how it uses it. Read-only. */
+/** "Your algorithm": everything the recommender tracks, what it learned, and how it uses it. Read-only. */
 export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTarget) => void } = {}) {
   const [p, setP] = useState<Profile | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -149,7 +149,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
         {filter}
         {manager}
         <section className="card" aria-labelledby="pf-h">
-          <div className="card__head"><CardIcon section="activity" /><h2 id="pf-h">Your profile</h2></div>
+          <div className="card__head"><CardIcon section="activity" /><h2 id="pf-h">Your algorithm</h2></div>
           {err ? <p className="state state--bad">{err}</p> : <p className="state">Loading what the recommender knows…</p>}
         </section>
       </div>
@@ -226,7 +226,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
     ['Excluded or hidden', p.excluded + p.hidden],
   ] as const).filter(([k]) => matchesQuery(q, k));
   const kinds = Object.entries(KIND_LABEL).filter(([, l]) => matchesQuery(q, l));
-  const summaryShown = show('activity') && (tiles.length > 0 || kinds.length > 0 || matchesQuery(q, 'your profile', 'events', 'songs shown'));
+  const summaryShown = show('activity') && (tiles.length > 0 || kinds.length > 0 || matchesQuery(q, 'your algorithm', 'events', 'songs shown'));
   const genresShown = p.taste.genres.filter((g) => matchesQuery(q, g.label, g.name));
   const tasteShown = show('taste') && (!q || genresShown.length > 0 || matchesQuery(q, 'listening taste', 'tempo', 'bpm'));
   const playedShown = playedOldestFirst.filter((s) => matchesQuery(q, s.title, s.artist, ...s.genres));
@@ -291,11 +291,11 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
 
   return (
     <div className="profile">
-      {/* PROFILE-TOP-001: the same button once the Your profile heading has scrolled away. */}
+      {/* PROFILE-TOP-001: the same button once the Your algorithm heading has scrolled away. */}
       <QueueTop headingId="pf-h" />
       {filter}
       {manager}
-      {!anyShown && q && <p className="pfilter__none" role="status">Nothing in your profile matches “{q}”.</p>}
+      {!anyShown && q && <p className="pfilter__none" role="status">Nothing in your algorithm matches “{q}”.</p>}
       {emptyKinds.map((k) => (
         <section className="card" key={k} aria-labelledby={`pf-empty-${k}`}>
           <div className="card__head"><CardIcon section={k} /><h2 id={`pf-empty-${k}`}>{SECTION_LABEL[k].name}</h2></div>
@@ -305,7 +305,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       {summaryShown && (
       <section className="card" aria-labelledby="pf-h">
         <div className="card__head">
-          <CardIcon section="activity" /><h2 id="pf-h">Your profile</h2>
+          <CardIcon section="activity" /><h2 id="pf-h">Your algorithm</h2>
           <span className="note">On this device only</span>
         </div>
         {tiles.length > 0 && (

@@ -36,6 +36,9 @@ interface Backend {
   /** A terminal refusal of this upload means the rest of signed-out YouTube is not a fallback. */
   avoidYouTube?(track: Track, url: string, error: string | null): boolean;
   known?(track: Track): string | null;
+  /** A linked cache is playable, but never counts as a completed local download. */
+  linked?(track: Track): string | null;
+  onLinkedChange?(fn: (before: ReadonlyMap<string,string>) => void): () => void;
   /** Previously expired discovery keys, scoped to recent failed searches, not owner-kept files. */
   expiredKeys?(): readonly string[];
   rememberExpired?(key: string, expired: boolean): void;
@@ -155,9 +158,26 @@ export class QueuePreloader {
   private blocked = false;
   private config: Promise<unknown> = Promise.resolve();
   private unsubscribe: () => void;
+  private unsubscribeLinked?: () => void;
   constructor(private readonly backend: Backend) {
     this.expired = new Set(backend.expiredKeys?.() ?? []);
     this.unsubscribe = backend.library.subscribe(() => this.schedule());
+    this.unsubscribeLinked = backend.onLinkedChange?.(before => {
+      for (const [key,e] of this.entries) {
+        const linked = backend.linked?.(e.track);
+        if (linked === before.get(key) || (!linked && !before.has(key))) continue;
+        if (e.url && backend.library.status(e.url) === 'ready') continue;
+        if (before.get(key) === this.resolvedUrls.get(key)) this.resolvedUrls.delete(key);
+        if (e.phase === 'downloading') continue;
+        if (!linked && e.url !== before.get(key)) continue;
+        // Replace the entry so a stale in-flight lookup cannot undo the new hint.
+        const url = linked ?? this.resolvedUrls.get(key) ?? backend.known?.(e.track);
+        this.entries.set(key,{ track:e.track, url:url ?? undefined, phase:'waiting', attempts:0, after:0 });
+        if (linked) this.setExpired(key,false);
+      }
+      this.schedule();
+      this.emit();
+    });
   }
   /**
    * One beat: reconsider every entry, then re-state the wanted set so the shell can unload songs
@@ -199,6 +219,8 @@ export class QueuePreloader {
   sourceHint(track: Track): string | null {
     const e = this.entries.get(track.key);
     const url = e?.url ?? this.resolvedUrls.get(track.key) ?? this.backend.known?.(track) ?? null;
+    const linked = this.backend.linked?.(track);
+    if (linked && !e?.dead?.includes(linked) && (!url || this.backend.library.status(url) !== 'ready')) return linked;
     return url && !e?.dead?.includes(url) ? url : null;
   }
   readyUrl(track: Track): string | null {
@@ -262,7 +284,9 @@ export class QueuePreloader {
     for (const track of new Map(tracks.map(t => [t.key, t])).values()) {
       result.total++;
       const e = this.entries.get(track.key);
-      const url = e?.url ?? this.resolvedUrls.get(track.key) ?? this.backend.known?.(track);
+      // Count a completed local file even if an earlier failed attempt put
+      // its URL on the resolver's temporary exclusion list.
+      const url = e?.url ?? this.resolvedUrls.get(track.key) ?? this.sourceHint(track);
       if (url) observe.push(url);
       const state = url ? this.backend.library.status(url) : 'unknown';
       if (!this.blocked && this.manualKeys.has(track.key) && state !== 'ready' && e?.phase !== 'failed') result.bulkActive = true;
@@ -289,7 +313,7 @@ export class QueuePreloader {
     for (const track of tracks) {
       let e = this.entries.get(track.key);
       if (!e) {
-        e = { track, url: this.resolvedUrls.get(track.key) ?? this.backend.known?.(track) ?? undefined, phase: 'waiting', attempts: 0, after: 0 };
+        e = { track, url: this.sourceHint(track) ?? undefined, phase: 'waiting', attempts: 0, after: 0 };
         this.entries.set(track.key, e);
       }
       this.manualKeys.add(track.key);
@@ -328,7 +352,7 @@ export class QueuePreloader {
     const tracks = this.manualOnly ? [] : this.background.length ? [...this.background, ...this.lastList] : this.lastList;
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
-    for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.resolvedUrls.get(track.key) ?? this.backend.known?.(track) ?? undefined, phase: this.expired.has(track.key) ? 'expired' : 'waiting', attempts: 0, after: 0 });
+    for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.sourceHint(track) ?? undefined, phase: this.expired.has(track.key) && !this.backend.linked?.(track) ? 'expired' : 'waiting', attempts: 0, after: 0 });
     for (const key of this.manualKeys) {
       const e = this.entries.get(key);
       if (e && !next.has(key)) next.set(key, e);
@@ -622,6 +646,12 @@ export class QueuePreloader {
     const live = () => !this.stopped && this.entries.get(e.track.key) === e;
     let timer: (() => void) | undefined;
     try {
+      // A valid remembered link is already the one dispatch would use. Do
+      // not let an unrelated catalog lookup hold its place in the queue.
+      if (e.url && e.attempts === 1 && !e.dead?.includes(e.url) && !this.backend.library.error(e.url)) {
+        this.resolvedUrls.set(e.track.key,e.url);
+        return;
+      }
       const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
       const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
       if (deadUrl && this.backend.avoidYouTube?.(e.track, deadUrl, failureText)) e.avoidYouTube = true;
@@ -692,7 +722,7 @@ export class QueuePreloader {
     }
   }
   dispose(): void {
-    this.stopped = true; this.unsubscribe(); this.timer?.();
+    this.stopped = true; this.unsubscribe(); this.unsubscribeLinked?.(); this.timer?.();
     this.beat?.(); this.beat = undefined;
     this.listeners.clear();
   }

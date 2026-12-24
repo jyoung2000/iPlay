@@ -14,9 +14,31 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import javax.net.ssl.HttpsURLConnection
 
-/** The admin credential stays in Android private storage. Only the separate, revocable
+/** Only public, server-confirmed track pages, never tokens or filesystem paths.
+ * Keep these in memory for Android Auto when the UI WebView isn't running. */
+internal class HubSources {
+  @Volatile private var links: Map<String,String> = emptyMap()
+  private val publicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
+  fun get(key: String): String? = links[key]
+  fun clear() { links = emptyMap() }
+  fun receive(reply: JSONObject) {
+    val rows = reply.optJSONArray("cachedSources") ?: return // unchanged version
+    links = buildMap {
+      for (i in 0 until minOf(rows.length(), 1000)) {
+        val row = rows.optJSONArray(i) ?: continue
+        val key = row.opt(0) as? String ?: continue
+        val url = row.opt(1) as? String ?: continue
+        if (key.length in 1..512 && url.length <= 500 && publicPage.matches(url)) put(key,url)
+      }
+    }
+  }
+}
+
+/** The account credential stays in Android private storage. Only the separate, revocable
  * browser code is ever returned to the settings view. */
 internal object HubLink {
+  private val sources = HubSources()
+  fun cachedSource(key: String) = sources.get(key)
   private const val MAX_AUDIO = 96L * 1024 * 1024
   private val formats = setOf("m4a","mp3","webm","flac","opus","ogg","wav","aac")
   private fun prefs(context: Context) = context.getSharedPreferences("jplay-hub", Context.MODE_PRIVATE)
@@ -97,6 +119,7 @@ internal object HubLink {
       check(p.edit().clear().putString("url",base).putString("secret",secret)
         .putString("library",reply.getString("library")).putString("sync",sync)
         .putBoolean("preload",true).commit())
+      sources.clear()
       return info(p)
     }
     require(p.contains("secret")) { "Connect your music server first." }
@@ -106,6 +129,7 @@ internal object HubLink {
         val edit = p.edit()
         for (flag in listOf("folders","preload")) if (data.has(flag)) edit.putBoolean(flag,data.getBoolean(flag))
         check(edit.commit())
+        if (!p.getBoolean("preload",false)) sources.clear()
       }
       "rotate" -> {
         val sync = key()
@@ -115,9 +139,19 @@ internal object HubLink {
       "unlink" -> {
         post(open(p,"/hub/unlink"),JSONObject(),true)
         check(p.edit().clear().commit())
+        sources.clear()
       }
-      "forget" -> check(p.edit().clear().commit())
-      "sync","preload","revoke","sessions","work","presence" -> return post(open(p,"/hub/$action"),data)
+      "forget" -> { check(p.edit().clear().commit()); sources.clear() }
+      "sync" -> {
+        val link = p.all
+        check(link["library"] == data.optString("library")) { "Music server link changed" }
+        val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data)
+        check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
+        if (p.getBoolean("preload",false)) sources.receive(reply)
+        else { sources.clear(); reply.remove("cachedSources"); reply.remove("sourceVersion") }
+        return reply
+      }
+      "preload","revoke","sessions","work","presence","profile" -> return post(open(p,"/hub/$action"),data)
       else -> error("Unknown music server action")
     }
     return info(p)

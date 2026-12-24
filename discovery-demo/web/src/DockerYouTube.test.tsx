@@ -104,3 +104,29 @@ it('disconnects the current account and restores its connect action', async () =
   await screen.findByRole('button',{name:'Connect YouTube'});
   expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'disconnect'});
 });
+
+it('updates an open profile after saving OAuth credentials and never redisplays them on reopen',async()=>{
+  let configured=false;
+  hubRequest.mockImplementation(async (route,body)=>{
+    if(route==='admin'){
+      if(body.clientId && body.clientSecret)configured=true;
+      return {key:false,oauth:configured};
+    }
+    return {enabled:configured,connected:false};
+  });
+  render(<><DockerYouTubeAdmin/><DockerYouTubeAccount/></>);
+  const open=screen.getByText('YouTube metadata (optional)');
+  fireEvent.click(open);
+  await screen.findByRole('status');
+  expect(screen.queryByRole('button',{name:'Connect YouTube'})).toBeNull();
+  fireEvent.change(screen.getByLabelText('Client ID'),{target:{value:'fixture.apps.googleusercontent.com'}});
+  fireEvent.change(screen.getByLabelText('Client secret'),{target:{value:'fixture-only'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save credentials'}));
+  await screen.findByRole('button',{name:'Connect YouTube'});
+  fireEvent.click(open);
+  await waitFor(()=>expect(screen.queryByLabelText('Client secret')).toBeNull());
+  fireEvent.click(open);
+  await screen.findByText(/OAuth client saved/);
+  expect((screen.getByLabelText('Client secret') as HTMLInputElement).value).toBe('');
+  expect(document.body.innerHTML).not.toContain('fixture-only');
+});

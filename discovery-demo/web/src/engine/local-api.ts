@@ -49,7 +49,7 @@ import { fold, matchRecordings } from './identity';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
 import { ytSignedIn } from './yt-signed-in';
-import { reserveUnofficial, unofficialArtistQueries, isUnofficialCandidate, UNOFFICIAL_ARTIST_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
+import { reserveUnofficial, unofficialArtistQueries, isUnofficialCandidate, catalogVariant, UNOFFICIAL_ARTIST_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
 
 /**
  * How long "no source has this song" stands before the engine asks again (SOURCE-CHAIN-001).
@@ -109,6 +109,8 @@ import { canMatch, confidentMatch, enrichImported, statedTags, uniqueTags } from
 export interface LocalDeps {
   store: Store;
   port: HttpPort;
+  /** Docker worker threads have no browser bridge. Keep this a host capability, not a synced preference. */
+  catalogVariantsOnly?: boolean;
   /** Null when the audio model is not available; the engine then ranks on metadata alone. */
   encoder: Embedder | null;
   loadEncoder?: () => Promise<Embedder | null>;
@@ -512,7 +514,8 @@ export class LocalApi {
     this.genius = new Genius(this.http);
     this.shazam = new Shazam(this.http);
     this.spotifySearch = deps.spotifySearch ? deps.spotifySearch(this.http, this.store) : null;
-    this.pipeline = new Pipeline(this.store, this.http, this.dz, this.ytm, this.sc, this.apple, this.spotifySearch, this.encoder);
+    const catalogOnly = deps.catalogVariantsOnly || (typeof window !== 'undefined' && !!window.AirwaveNative?.docker);
+    this.pipeline = new Pipeline(this.store, this.http, this.dz, this.ytm, this.sc, this.apple, this.spotifySearch, this.encoder, catalogOnly);
     this.store.expireImpressions(unixNow() - DEFAULT_ENGINE.exposureWindowDays * 86400 * 4);
   }
 
@@ -2309,10 +2312,12 @@ export class LocalApi {
           if (prior) return prior;
           if (!key || unofficial.size >= UNOFFICIAL_ARTIST_BUDGET) return Promise.resolve([]);
           const seed = { title: '', artists: [name] };
-          const rows = pmap(unofficialArtistQueries([seed]), 2, (ask) =>
+          const rows = pmap(unofficialArtistQueries([seed], p.catalogVariantsOnly), 2, (ask) =>
             p.call(job, `custom-unofficial:${ask.query}`, async () => {
-              const found = await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
-              return found.filter((t) => isUnofficialCandidate(t, [seed]))
+              const found = p.catalogVariantsOnly ? await this.ytm.search(ask.query, UNOFFICIAL_PER_QUERY, c) :
+                await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
+              const accept = p.catalogVariantsOnly ? catalogVariant : isUnofficialCandidate;
+              return found.filter((t) => accept(t, [seed]))
                 .map((t) => ({ ...t, kind: 'song', unofficial: true }));
             }, [] as NativeTrack[])).then((lists) =>
               [...new Map(lists.flat().map((t) => [t['platform_id'], t])).values()] as unknown as CandidateTrack[]);

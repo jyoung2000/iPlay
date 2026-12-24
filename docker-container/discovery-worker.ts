@@ -19,12 +19,9 @@ async function run(){
     if(['last_result','settings','mood_manual','mood_log','favourite_artists','queue_playlist','seed_cursor'].includes(key))
       await store.put(key,value);
   }
-  for(const row of feedback){
-    const {duration,coverage,medium,session,origin,confidence}=row;
-    await store.addFeedback(row.event_id,row.key,row.kind,row.artist,row.track,row.listened,row.ts,
-      {duration,coverage,medium,session,origin,confidence});
-  }
-  const api=new LocalApi({store,encoder:null,
+  await store.addSyncedEvents(feedback);
+  const health=require('./catalog-health.cjs').catalogHealth();
+  const api=new LocalApi({store,encoder:null,catalogVariantsOnly:true,
     spotifySearch:(http,s)=>{const search=new SpotifySearch(http,s);return (q,n)=>search.searchTracks(q,n)},
     port:{
       metered: async()=>false,
@@ -32,7 +29,8 @@ async function run(){
         idle();
         const url=new URL(req.url);
         if(url.protocol!=='https:'||url.port||url.username||url.password)throw Error('Invalid source address');
-        const response=await bridge.request(JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:20000}),signal);
+        const response=await health.request(url.hostname,()=>bridge.request(
+          JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:workerData.resolveTracks?20000:12000}),signal));
         if(response.error)throw Error(response.error);
         return {status:response.status,headers:response.headers,body:Buffer.from(response.body,'base64'),wireBytes:response.wire};
       }

@@ -14,13 +14,14 @@ type Access = {admin:boolean;configured:boolean};
  */
 type User = {
   id:string; name:string; displayName?:string|null; email?:string|null; avatar?:string|null;
-  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null;
+  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null;
   usage?:{totalBytes:number;dayBytes:number;tenMinuteBytes:number;since:number|null;lastSeen:number|null;ip:string|null;location:string|null};
   nowPlaying?:{title:string;artist:string;state:'playing'|'paused'|'recent';at:number}|null;
   taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
 };
-type Work = {enabled:boolean;linked:boolean;adaptive:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
-type Snapshot = {users:User[];work:Work};
+type Work = {compression?:string;enabled:boolean;linked:boolean;adaptive:boolean;allowSaved:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
+type Snapshot = {users:User[];work:Work & {sharedDiscovery:boolean;guestGb:number;personalGb:number|null}};
+const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50];
 type PreloadEvent = {id:number;at:number;action:string;scope:string;track?:string;reason?:string;bytes?:number};
 type PreloadCache = {scope:string;bytes:number;limit:number;count:number;active:boolean};
 type Activity = {admin:true; events:PreloadEvent[]; caches:PreloadCache[]};
@@ -108,6 +109,23 @@ function PreloadActivity() {
   const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
   const [paused,setPaused] = useState(false);
   const [activity,setActivity] = useState<Activity>();
+  const [history,setHistory] = useState<PreloadEvent[]>();
+  const [reading,setReading] = useState(false);
+  const [more,setMore] = useState(false);
+  async function older() {
+    if (reading) return;
+    const id=generation;
+    setReading(true);
+    try {
+      const result=await request<Activity | {admin:false}>('preload-log',{history:true,before:history?.at(-1)?.id});
+      if (id!==generation) return;
+      if (!result.admin) { publish({...access,admin:false}); return }
+      setHistory([...(history??[]), ...result.events]);
+      setMore(result.events.length===500);
+      setUnavailable(false);
+    } catch { setUnavailable(true); }
+    finally { setReading(false); }
+  }
   const [unavailable,setUnavailable] = useState(false);
   useEffect(() => {
     if (!visible || paused) return;
@@ -137,19 +155,21 @@ function PreloadActivity() {
   },[visible,paused]);
   if (!visible) return null;
   const caches = activity?.caches ?? [];
-  const events = activity?.events ?? [];
+  const events = history ?? activity?.events ?? [];
   const total = caches.reduce((n,c) => n + c.count,0);
   const bytes = caches.reduce((n,c) => n + c.bytes,0);
-  const state = paused ? 'Paused' : unavailable ? 'Retrying' : activity ? 'Live' : 'Loading';
+  const state = history ? 'Last 24 hours' : paused ? 'Paused' : unavailable ? 'Retrying' : activity ? 'Live' : 'Loading';
   return <section className="hub-panel preload-activity" aria-labelledby="preload-title">
     <header>
       <h3 id="preload-title">Preload activity <span role="status" className={state === 'Live' ? 'is-live' : ''}>{state}</span></h3>
       <div>
-        <button type="button" onClick={() => setPaused(p => !p)}>{paused ? 'Resume log' : 'Pause log'}</button>
+        {history ? <button type="button" disabled={reading} onClick={()=>{setHistory(undefined);setPaused(false)}}>Back to live</button> :
+          <button type="button" onClick={() => setPaused(p => !p)}>{paused ? 'Resume log' : 'Pause log'}</button>}
+        {(!history || more) && <button type="button" disabled={reading} onClick={()=>void older()}>{history?'Show older events':'Last 24 hours'}</button>}
         <button type="button" disabled={!events.length} onClick={() => exportActivity(events)}>Export log</button>
       </div>
     </header>
-    {paused ? <p>Only this view is paused. Downloads continue.</p> :
+    {history && !unavailable ? <p>Showing the last 24 hours. Export includes the events currently shown.</p> : paused ? <p>Only this view is paused. Downloads continue.</p> :
       unavailable && <p>Couldn’t refresh activity. jPlay will retry automatically.</p>}
     {caches.length > 0 && <details>
       <summary>{total} {total === 1 ? 'song' : 'songs'} cached · {cacheSize(bytes)} used · {caches.filter(c => c.active).length} of {caches.length} {caches.length === 1 ? 'cache' : 'caches'} active</summary>
@@ -226,6 +246,7 @@ function UserDetails({user,busy,run,label}:{user:User;label:string} & UserContro
           <dt>Approx. location</dt><dd>{usage?.location || 'Unknown'}</dd>
           {user.nowPlaying && <><dt>Song reported</dt><dd>{userTime(user.nowPlaying.at)}</dd></>}
         </dl>
+        <small>IP geolocation by <a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">DB-IP</a>. VPNs can change the region shown.</small>
       </div>
       <div>
         <h4><UserIcon kind="taste"/>Listening taste</h4>
@@ -240,6 +261,13 @@ function UserDetails({user,busy,run,label}:{user:User;label:string} & UserContro
       </div>
     </div>
     <div className="admin-user-actions">
+      <label className="admin-user-quota">Private queue limit
+        <select className="field" disabled={busy} value={user.queueGb??''}
+          onChange={e=>void run('quota',{id:user.id,limitGb:e.target.value?Number(e.target.value):null})}>
+          <option value="">Account default</option>
+          {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
+        </select>
+      </label>
       {!user.disabled && <button type="button" disabled={busy} onClick={()=>{
         if (confirm('Sign out all sessions for '+label+'?')) void run('disconnect',{id:user.id});
       }}>Sign out all</button>}
@@ -380,13 +408,14 @@ function AdminPanel(){
     setBusy(true);setError('');generation++;
     try{
       await request(action,payload);
+      if('allowSaved' in payload)window.dispatchEvent(new Event('jplay-saved-policy'));
       if(action==='change'||action==='lock'){publish({...access,admin:false});return}
       await refresh(true);
     }catch(e){setError((e as Error).message);void check()}
     finally{setBusy(false)}
   }
   const w=data?.work;
-  function select(label:string,key:'limitGb'|'savedGb'|'parallel'|'songs',values:number[],unit=''){
+  function select(label:string,key:'limitGb'|'savedGb'|'parallel'|'songs'|'guestGb',values:number[],unit=''){
     return <label>{label}<select className="field" disabled={busy} value={w?.[key]} onChange={e=>void run('work',{[key]:Number(e.target.value)})}>
       {values.map(n=><option key={n} value={n}>{n?n+unit:'Unlimited'}</option>)}
     </select></label>;
@@ -399,19 +428,45 @@ function AdminPanel(){
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
       {w.enabled&&!w.linked&&<p>Waiting for a shared Android queue. Guests and accounts preload their own music while jPlay is open.</p>}
+      <label><input type="checkbox" checked={!!w.allowSaved} disabled={busy} aria-describedby="saved-access-help"
+        onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on Docker</label>
+      <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only unlocked admins can store new playlist music.'}
+        {' '}Existing files stay available. Private libraries can store up to 50 GB each. Guest storage lasts for the session and is limited to 1 GB.</p>
       <label><input type="checkbox" checked={w.adaptive} disabled={busy} aria-describedby="adaptive-network-help"
         onChange={e=>void run('work',{adaptive:e.target.checked})}/> Adaptive network speeds</label>
       <p id="adaptive-network-help">{!w.adaptive?'Full speed. Docker uses all configured download slots even when other apps are using the network.':
         !w.monitored?'No host traffic monitor is connected. Docker runs at full speed.':
         'Pause background discovery and downloads for other traffic. Resume after five quiet seconds.'}</p>
       <p role="status">{w.waiting?'Waiting for a quiet network':w.searching?'Finding music':w.downloading?w.downloading+' downloads':'Ready'}{w.speed>0?' · '+w.speed+' Mbps link':''}</p>
+      <label><input type="checkbox" checked={!!w.sharedDiscovery} disabled={busy} aria-describedby="discovery-storage-help"
+        onChange={e=>void run('work',{sharedDiscovery:e.target.checked})}/> Share discovery storage between guests and non-admins</label>
+      <p id="discovery-storage-help">{w.sharedDiscovery?
+        'One discovery cache uses the Docker queue limit. Each library can reuse public songs it requests. Saved music, queue order and profiles stay private.':
+        'Each guest and account has a separate cache. Set a different limit for an account under Users.'} Admin storage stays separate.</p>
       <div className="admin-limits">
-        {select('Docker queue cache','limitGb',[0.25,0.5,1,2,4,6,8,10,12,16,20,50],' GB')}
+        <label>Queue audio
+          <select value={w.compression??'balanced'} disabled={busy} onChange={e=>void run('work',{compression:e.target.value})}>
+            <option value="original">Keep original</option>
+            <option value="lossless">Lossless · ALAC for PCM</option>
+            <option value="balanced">Balanced · AAC 160 kbps</option>
+            <option value="compact">Compact · AAC 128 kbps</option>
+          </select>
+        </label>
+        {select('Docker queue cache','limitGb',queueLimits,' GB')}
+        {!w.sharedDiscovery&&<>
+          {select('Guest queue limit','guestGb',queueLimits,' GB')}
+          <label>Default account queue limit<select className="field" disabled={busy} value={w.personalGb??''}
+            onChange={e=>void run('work',{personalGb:e.target.value?Number(e.target.value):null})}>
+            <option value="">Use Docker queue limit</option>
+            {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
+          </select></label>
+        </>}
         {select('Saved playlist music limit','savedGb',[0,0.25,0.5,1,2,4,5,8,10,20,25,50,100,250,500,1000,2000,5000,10000],' GB')}
         {select('Docker download slots','parallel',[1,2,3,4,5,6,7,8,9,10])}
         {select('Upcoming songs to prepare','songs',[1,5,10,25,50,100,150,200,300,500])}
       </div>
-      <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering the saved music limit keeps existing playlist files. The queue cache limit applies separately to the shared library and each account. Guest caches are limited to 1 GB each.</p>
+      <p>Applies to new background downloads. AAC is lossy. Lossless preserves the audio samples. jPlay keeps the source format if the conversion saves less than 20%.</p>
+      <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering a limit keeps existing files. A full queue pauses new downloads until a song is removed or a played or skipped song can make room.</p>
     </section>}
     <PreloadActivity/>
     <DockerYouTubeAdmin/>

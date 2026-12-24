@@ -39,7 +39,7 @@ test('personal taste, mood and playlists survive restart, stay private and survi
 });
 
 test('responsive Settings history and account registration, sign out and sign in',{skip:process.env.JPLAY_SMOKE!=='1',timeout:65000},async t=>{
-  const name='jplay-check-128';
+  const name='jplay-check-129';
   assert.ok(JSON.parse(execFileSync('docker',['inspect','--format','{{json .HostConfig.Tmpfs}}',name]))['/data']);
   assert.equal(execFileSync('docker',['port',name,'4546/tcp']).toString().trim(),'127.0.0.1:14546');
   const browser=await chromium.launch({executablePath:chromium.executablePath()});
@@ -62,7 +62,7 @@ test('responsive Settings history and account registration, sign out and sign in
       assert.ok(Math.abs(icon.x-count.x-(width>=1220?10:4))<2 && icon.y+icon.height<=count.y);
       assert.ok(label.x>=icon.x+icon.width && label.width>0);
     }
-    await page.getByRole('button',{name:'Profile',exact:true}).first().click();
+    await page.getByRole('button',{name:'Algorithm',exact:true}).first().click();
     await page.locator('.profile .card__icon').first().waitFor();
     const aligned=await page.locator('.profile .card__icon').evaluateAll(icons=>icons.every(icon=>{
       const i=icon.getBoundingClientRect(),h=icon.nextElementSibling.getBoundingClientRect();

@@ -12,12 +12,16 @@ const video = (videoId: string, title: string) => ({ videoRenderer: {
   videoId, title: { runs: [{ text: title }] }, ownerText: { runs: [{ text: 'blaccmass' }] }, lengthText: { simpleText: '3:00' },
   thumbnail: { thumbnails: [{ url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` }] },
 } });
-function transport(asks: string[]): HttpPort {
+function transport(asks: string[], catalog?: string[]): HttpPort {
   const json = (o: unknown) => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(o)) });
   return {
     async delay() {},
     async request(req) {
       const u = new URL(req.url);
+      if (catalog && u.hostname === 'music.youtube.com' && u.pathname === '/youtubei/v1/search') {
+        const {query}=JSON.parse(req.body!);
+        if(query)catalog.push(query);
+      }
       if (u.hostname === 'www.youtube.com' && u.pathname === '/youtubei/v1/search') {
         const body = JSON.parse(req.body!);
         expect(body.context.client.clientName).toBe('WEB');
@@ -29,10 +33,10 @@ function transport(asks: string[]): HttpPort {
     },
   };
 }
-async function fixture(enabled: boolean) {
+async function fixture(enabled: boolean, catalog?: string[]) {
   const store = await Store.open(new MemoryBackend());
   const asks: string[] = [];
-  const api = new LocalApi({ store, port: transport(asks), encoder: null, spotifySearch: () => async () => [] });
+  const api = new LocalApi({ store, port: transport(asks,catalog), encoder: null, spotifySearch: () => async () => [], catalogVariantsOnly:!!catalog });
   await api.handle('PUT', '/api/settings', { include_unofficial: enabled, audio: false, queue_size: 5 });
   await store.setSeeds([seed]);
   return { store, api, asks };
@@ -52,6 +56,21 @@ async function finish(api: LocalApi, route: string, body: Dict) {
 function uploads(store: Store) {
   return ((store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]).map((r) => r.track).filter((t) => t['unofficial']);
 }
+
+describe('Docker catalog discovery',()=>{
+  for(const custom of [false,true])it(`filters the saved preference through the catalog (${custom?'custom':'normal'})`, async()=>{
+    for(const enabled of [false,true]){
+      const catalog:string[]=[];
+      const {api,asks}=await fixture(enabled,catalog);
+      await finish(api,custom?'/api/discover/custom':'/api/recommend',
+        custom?{criteria:{artists:[{name:'Lil Uzi Vert',own:true}],count:5}}:{});
+      expect(asks).toEqual([]);
+      const variants=catalog.filter(q=>/^Lil Uzi Vert (preview|demo|remix|mashup)$/.test(q));
+      expect(variants.sort()).toEqual(enabled?['Lil Uzi Vert demo','Lil Uzi Vert mashup','Lil Uzi Vert preview','Lil Uzi Vert remix']:[]);
+      expect(catalog.some(q=>/\b(leak|unreleased)\b/i.test(q))).toBe(false);
+    }
+  });
+});
 
 describe('checkbox → youtube.com → discovery/recommendation queue', () => {
   for (const mode of ['manual', 'active', 'queue', 'custom'] as const) {

@@ -18,16 +18,18 @@ function place(value){
   try{value=decodeURIComponent(value).trim()}catch{return null}
   return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .’'-]{0,63}$/u.test(value)?value:null;
 }
-function peer(req,proxies){
+function peer(req,proxies,tunnel,lookup){
   const direct=address(req.socket?.remoteAddress);
-  if(!proxies.has(direct))return {ip:direct,location:direct&&local(direct)?'Local network':null};
+  if(!proxies.has(direct)&&!tunnel?.trusts(req))return {ip:direct,location:direct&&local(direct)?'Local network':direct&&lookup?.(direct)||null};
   const headers=req.headers||{};
-  const ip=address(headers['cf-connecting-ip']);
+  const client=address(headers['cf-connecting-ip']);
+  const ip=client && isIP(client)===4 && Number(client.split('.')[0])>=240
+    ?address(headers['cf-connecting-ipv6'])||client:client;
   if(!ip)return {ip:null,location:null};
   const country=headers['cf-ipcountry'];
   const code=typeof country==='string'&&/^[A-Z]{2}$/.test(country)&&country!=='XX'?country:null;
   const city=place(headers['cf-ipcity']),region=place(headers['cf-region'])||place(headers['cf-region-code']);
-  return {ip,location:[...new Set([city,region,code].filter(Boolean))].join(', ')||null};
+  return {ip,location:lookup?.(ip)||[...new Set([city,region,code].filter(Boolean))].join(', ')||null};
 }
 
 const size=(value,encoding)=>typeof value==='string'?Buffer.byteLength(value,typeof encoding==='string'?encoding:undefined)
@@ -79,7 +81,7 @@ function observe(req,res,add,flush){
 
 // Each window includes this partial minute and 9 or 1,439 preceding minutes.
 // Lifetime totals survive bucket expiry. No URL, body, cookie, or IP history.
-function accountUsage(db,{now=Date.now,trustedProxies=process.env.JPLAY_TRUSTED_PROXIES||''}={}){
+function accountUsage(db,{now=Date.now,trustedProxies=process.env.JPLAY_TRUSTED_PROXIES||'',tunnel,lookup}={}){
   const proxies=new Set(trustedProxies.split(',').map(s=>address(s.trim())).filter(Boolean));
   const tracked=new WeakSet(),pending=new Map();
   db.exec(`CREATE TABLE IF NOT EXISTS account_usage(
@@ -116,7 +118,7 @@ function accountUsage(db,{now=Date.now,trustedProxies=process.env.JPLAY_TRUSTED_
   function track(req,res,id){
     if(typeof id!=='string'||!id||id.length>128||tracked.has(res))return;
     tracked.add(res);
-    const {ip,location}=peer(req,proxies);
+    const {ip,location}=peer(req,proxies,tunnel,lookup);
     function add(bytes){
       const at=now(),minute=Math.floor(at/60000);
       let row=pending.get(id);
@@ -137,6 +139,6 @@ function accountUsage(db,{now=Date.now,trustedProxies=process.env.JPLAY_TRUSTED_
     const row=get.get(minute-9,minute-1439,minute,id);
     return row?{...row}:{totalBytes:0,dayBytes:0,tenMinuteBytes:0,since:null,lastSeen:null,ip:null,location:null};
   }
-  return {track,status};
+  return {track,status,clientIp:req=>peer(req,proxies,tunnel).ip||req.socket.remoteAddress};
 }
 module.exports={accountUsage};

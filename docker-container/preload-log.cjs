@@ -23,19 +23,23 @@ function createPreloadLog(db){
   const key=db.prepare("SELECT value FROM meta WHERE id='preload_log_key'").get().value;
   const label=(s,n)=>createHmac('sha256',key).update(s).digest('hex').slice(0,n);
   const save=db.prepare('INSERT INTO preload_events(at,action,scope,track,reason,bytes) VALUES(?,?,?,?,?,?)');
-  const trim=db.prepare('DELETE FROM preload_events WHERE id<=?');
-  const read=db.prepare('SELECT * FROM preload_events ORDER BY id DESC LIMIT 60');
+  db.exec('CREATE INDEX IF NOT EXISTS preload_time ON preload_events(at)');
+  const trim=db.prepare('DELETE FROM preload_events WHERE at<=?');
+  const read=db.prepare('SELECT * FROM preload_events WHERE at>? AND id<? ORDER BY id DESC LIMIT ?');
+  const day=86400000;
+  let lastTrim=0;
   function event(action,scope,details={}){
-    if(!actions.has(action)||!/^(Shared|(?:Guest|Account) [a-f0-9]{6})$/.test(scope))return;
+    if(!actions.has(action)||!/^(Shared|Discovery pool|(?:Guest|Account) [a-f0-9]{6})$/.test(scope))return;
     try{
       const track=details.url?label(scope+'\n'+details.url,8):null;
       const reason=action==='failed'?failure(details.error):reasons.has(details.reason)?details.reason:null;
       const bytes=Number.isSafeInteger(details.bytes)&&details.bytes>=0?details.bytes:null;
-      const row=save.run(Date.now(),action,scope,track,reason,bytes);
-      if(row.lastInsertRowid>240)trim.run(row.lastInsertRowid-240);
+      const now=Date.now();
+      if(now-lastTrim>=60000){trim.run(now-day);lastTrim=now}
+      save.run(now,action,scope,track,reason,bytes);
     }catch{ /* A full diagnostics database must never interrupt playback or a cache write. */ }
   }
-  return {event,latest:()=>read.all().map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),
+  return {event,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),
     guestScope:id=>'Guest '+label(id,6),accountScope:id=>'Account '+label(id,6)};
 }
 module.exports={createPreloadLog};

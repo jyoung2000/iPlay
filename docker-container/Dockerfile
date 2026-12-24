@@ -8,6 +8,8 @@ FROM tools AS app
 WORKDIR /app
 COPY discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
 COPY docker-container/*.cjs docker-container/*.js ./
+COPY docker-container/.geo/city.mmdb ./.geo/city.mmdb
+COPY docker-container/.geo/node_modules/mmdb-lib ./.geo/node_modules/mmdb-lib
 RUN test -s ./engine.dist.cjs || (echo 'Run node docker-container/build-engine.cjs before building the image.' >&2 && exit 1)
 COPY discovery-demo/.data/models/model_epoch_36.onnx* ./web/models/
 COPY discovery-demo/.data/models/whisper-tiny.en/ ./web/models/whisper-tiny.en/

@@ -27,7 +27,7 @@ import * as G from './genres';
 import { cheapestFirst } from './queue-data-flow';
 
 import { walkCollaborators, collabSeedBudget, COLLAB_RUN_BUDGET } from './collab-walk';
-import { unofficialQueries, unofficialArtistQueries, isUnofficialCandidate, isUnofficialChannelUpload, MASHUP_CHANNELS, UNOFFICIAL_SEED_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
+import { unofficialQueries, unofficialArtistQueries, isUnofficialCandidate, isUnofficialChannelUpload, catalogVariant, MASHUP_CHANNELS, UNOFFICIAL_SEED_BUDGET, UNOFFICIAL_PER_QUERY } from './unofficial';
 export interface Embedder {
   /** Trim, tempo and optionally the embedding for one decoded clip; may run on another thread. */
   analyse(
@@ -137,6 +137,7 @@ export class Pipeline {
     private readonly apple: AppleMusic,
     private readonly spotifySearch: ((q: string, limit: number) => Promise<Dict[]>) | null,
     private encoder: Embedder | null,
+    readonly catalogVariantsOnly = false,
   ) {}
 
   setEncoder(encoder: Embedder): void { this.encoder = encoder; }
@@ -323,17 +324,19 @@ export class Pipeline {
     // so a default run makes exactly the requests it made before. The filter keeps only uploads that
     // are recognisably one of the starting songs, so no unrelated video joins the queue.
     if (opts.includeUnofficial) {
+      const keepVariant = this.catalogVariantsOnly ? catalogVariant : isUnofficialCandidate;
       for (const s of seeds.slice(0, UNOFFICIAL_SEED_BUDGET)) {
         for (const q of unofficialQueries(s as never)) {
           add('ytmusic-unofficial', s, async () => {
             job.token.check();
             // UNOFFICIAL-YT-001: youtube.com's own search, where the fan uploads are.
-            const found = (await this.ytm.searchYouTube(q, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+            const found = this.catalogVariantsOnly ? await this.ytm.search(q, UNOFFICIAL_PER_QUERY, c) :
+              await this.ytm.searchYouTube(q, UNOFFICIAL_PER_QUERY, c);
             // A user upload is not the catalogue's song, so it is asked for as a song deliberately:
             // the queue and the player would drop a `video`. Its own id is kept, so selecting it
             // plays that exact upload and never the original it was made from.
             const keep = found
-              .filter((t) => isUnofficialCandidate(t, seeds as never))
+              .filter((t) => keepVariant(t, seeds as never))
               .map((t) => ({ ...t, kind: 'song', unofficial: true }));
             return rel(keep, 'unofficial', q);
           });
@@ -342,12 +345,13 @@ export class Pipeline {
       // UNOFFICIAL-SONGS-001 (rule A): one "<artist> unreleased" question per distinct lead artist,
       // on top of the per-song ones — the ask that finds a leak titled after the artist but no
       // starting song. Bounded by artist (not by seed) so the run's request count stays small.
-      for (const ask of unofficialArtistQueries(seeds as never)) {
+      for (const ask of unofficialArtistQueries(seeds as never, this.catalogVariantsOnly)) {
         add('ytmusic-unofficial', ask.seed as Dict, async () => {
           job.token.check();
-          const found = (await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c)) as unknown as Dict[];
+          const found = this.catalogVariantsOnly ? await this.ytm.search(ask.query, UNOFFICIAL_PER_QUERY, c) :
+            await this.ytm.searchYouTube(ask.query, UNOFFICIAL_PER_QUERY, c);
           const keep = found
-            .filter((t) => isUnofficialCandidate(t, seeds as never))
+            .filter((t) => keepVariant(t, seeds as never))
             .map((t) => ({ ...t, kind: 'song', unofficial: true }));
           return rel(keep, 'unofficial', ask.query);
         });
@@ -355,7 +359,7 @@ export class Pipeline {
       // UNOFFICIAL-SONGS-001: the mashup producers' own channels, read one browse each. A producer
       // names the acts they mix in the title, so their uploads are kept when they name a starting
       // artist or repeat a starting song — even though no starting song names the producer.
-      if (seeds.length) {
+      if (seeds.length && !this.catalogVariantsOnly) {
         for (const ch of MASHUP_CHANNELS) {
           add('ytmusic-mashup-channel', seeds[0]!, async () => {
             job.token.check();

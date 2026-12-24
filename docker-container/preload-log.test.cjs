@@ -33,7 +33,14 @@ test('preload logs redact raw source messages, preserve opaque IDs after restart
   for(let i=0;i<300;i++)next.event('cached','Shared',{url,bytes:i});
   assert.equal(next.latest().length,60);
   assert.equal(next.latest()[0].bytes,299);
-  assert.equal(db.size(),240);
+  assert.equal(db.size(),304);
+  const page=next.latest(undefined,500);
+  assert.equal(page.length,304);
+  assert.equal(next.latest(page[59].id)[0].id,page[60].id);
+  t.mock.method(Date,'now',()=>page[0].at+86400001);
+  assert.equal(next.latest().length,0);
+  next.event('cached','Discovery pool',{bytes:77});
+  assert.equal(db.size(),1);
 });
 
 test('real downloader reports restored, missing, deliberately removed and cleared cache entries',async t=>{

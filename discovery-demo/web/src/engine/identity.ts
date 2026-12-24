@@ -8,6 +8,8 @@
 const VERSION_PATTERNS: [string, RegExp][] = [
   ['live', /\blive\b|\bunplugged\b|\bin concert\b/],
   ['acoustic', /\bacoustic\b/],
+  ['mashup', /\bmash\s?up\b/],
+  ['preview', /\bpreview\b/],
   ['remix', /\bremix\b|\brmx\b|\b(?:club|dance|dub|extended|radio|vocal) mix\b|\bedit\b(?! version)|\bflip\b|\bbootleg\b|\brework\b|\bvip\b/],
   ['sped-up', /\bsped[\s-]?up\b|\bspeed[\s-]?up\b|\bnightcore\b/],
   ['slowed', /\bslowed\b|\breverb\b/],

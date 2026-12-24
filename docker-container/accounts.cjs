@@ -98,6 +98,37 @@ function accounts(state,root){
     db.prepare('INSERT OR IGNORE INTO account_cache VALUES(?,?)').run(id,hash(guestSecret));
   }
   const claimedCache=dir=>!!db.prepare('SELECT 1 FROM account_cache WHERE directory=?').get(dir);
+  // A browser linked with a code can edit the shared display profile, but its session
+  // alone cannot prove ownership. Never take the target account id from the request.
+  const canClaim=user=>!!user && !user.password_set && !user.handle && !user.email && user.name==='Android library';
+  async function signInViewer(secret,input,label){
+    const {password,action,code}=input;
+    const claim=action==='claim';
+    if(!['claim','signin'].includes(action)||typeof password!=='string'||password.length<10||password.length>256)return null;
+    const user=profile(secret);
+    if(!user||state.device(secret)!=='viewer'||(claim?!canClaim(user):!user.password_set))return null;
+    const linked=()=>typeof code==='string'&&/^[\w-]{43}$/.test(code)&&
+      db.prepare('SELECT 1 FROM phone_links WHERE code=? AND account=?').get(hash(code),user.id);
+    if(claim&&!linked())return null;
+    if(active>=2)throw Object.assign(Error('Busy'),{code:429});
+    active++;
+    try{
+      const row=db.prepare('SELECT salt,verifier FROM accounts WHERE id=?').get(user.id);
+      const salt=claim?randomBytes(16):row.salt;
+      const verifier=await derive(password,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
+      // Recheck the same session, password and phone link after the asynchronous derivation.
+      if(state.device(secret)!=='viewer'||profile(secret)?.id!==user.id)return null;
+      if(claim){
+        if(!linked()||!canClaim(profile(secret)))return null;
+        if(!db.prepare('UPDATE accounts SET salt=?,verifier=?,password_set=1,password_changed_at=? WHERE id=? AND password_set=0 AND disabled=0')
+          .run(salt,verifier,Date.now(),user.id).changes)return null;
+      }else if(!timingSafeEqual(row.verifier,verifier)||
+        !db.prepare('SELECT 1 FROM accounts WHERE id=? AND verifier=? AND disabled=0').get(user.id,row.verifier))return null;
+      const result=session(user.id,'account',label);
+      state.revoke(secret);
+      return result;
+    }finally{active--}
+  }
   async function password(id,value,initialOnly=false){
     if(typeof value!=='string'||value.length<10||value.length>256)return false;
     const salt=randomBytes(16);
@@ -179,6 +210,6 @@ function accounts(state,root){
     const personal=new State(dir);
     try{return fn(personal)}finally{personal.db.close()}
   }
-  return {authenticate,profile,adoptCache,claimedCache,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
+  return {authenticate,profile,adoptCache,claimedCache,canClaim,signInViewer,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
 }
 module.exports={accounts};

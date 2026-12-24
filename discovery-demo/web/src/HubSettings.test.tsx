@@ -98,6 +98,42 @@ it('syncs every minute on Android, reports the actual song and stops both when d
   expect(sync).toHaveBeenCalledTimes(4);
 });
 
+it('reports a successful exchange even when refreshing the library view fails',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true,downloads:()=>undefined};
+  hubRequest.mockResolvedValue({connected:true,library:'refresh-test',work:{enabled:false}});
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:2,changed:true});
+  function Linked(){
+    useHubSync(async()=>{throw Error('view unavailable')},[],()=>false);
+    return <HubSettings/>;
+  }
+  render(<Linked/>);
+  await screen.findByText('Sync complete. Reopen jPlay to refresh your library.');
+  expect(screen.queryByText(/Sync unavailable/)).toBeNull();
+});
+
+it('keeps the minute sync running during long discovery without resolving a queue conflict automatically',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
+  hubRequest.mockResolvedValue({connected:true,library:'long-discovery',work:{enabled:false}});
+  const sync=vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:['queue'],rev:1,changed:false});
+  const refresh=vi.fn(async()=>{});
+  function Linked({busy}:{busy:boolean}){
+    useHubSync(refresh,[],()=>busy);
+    return <HubSettings/>;
+  }
+  vi.useFakeTimers();
+  const pane=render(<Linked busy/>);
+  const tick=(n:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(n)});
+  await tick(0);
+  expect(sync).toHaveBeenCalledTimes(1);
+  await tick(120000);
+  expect(sync.mock.calls).toEqual([[undefined],[undefined],[undefined]]);
+  expect(refresh).not.toHaveBeenCalled();
+  expect(screen.getByRole('button',{name:'Keep server copy'})).toBeTruthy();
+  pane.rerender(<Linked busy={false}/>);
+  await tick(0);
+  expect(sync).toHaveBeenCalledTimes(4);
+});
+
 it('displays the paired profile on Android, reuses the thumbnail and clears it on replacement',async()=>{
   (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
   hubRequest.mockResolvedValue({connected:true,library:'pair',work:{enabled:false}});
@@ -118,4 +154,35 @@ it('displays the paired profile on Android, reuses the thumbnail and clears it o
   expect(phoneProfile('pair')?.png).toBeUndefined();
   forgetPhoneProfile();
   expect(phoneProfile('pair')).toBeUndefined();
+});
+
+it('opens the Android profile from its name, reads a missing profile, saves the icon and jumps to sync settings',async()=>{
+  (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
+  const settings=vi.fn();
+  hubRequest.mockImplementation(async(action:string,body)=>{
+    if(action==='info')return {connected:true,library:'edit-phone',work:{personal:true,enabled:true}};
+    if(action==='profile')return {name:'Linked listener',avatar:body.avatar??null};
+    return {};
+  });
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
+  function Linked(){
+    useHubSync(async()=>{},[],()=>false);
+    return <AccountMenu openSettings={settings}/>;
+  }
+  render(<Linked/>);
+  await waitFor(()=>expect(api.hubSync).toHaveBeenCalled());
+  fireEvent.click(screen.getByText('Linked library'));
+  await screen.findByRole('dialog',{name:'Account settings'});
+  expect((await screen.findByLabelText('Display name') as HTMLInputElement).value).toBe('Linked listener');
+  expect(hubRequest).toHaveBeenCalledWith('profile',{action:'read'});
+  expect(screen.queryByLabelText('Add email (optional)')).toBeNull();
+  expect(screen.queryByText('Sign in as owner')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Headphones'}));
+  await screen.findByText('Profile icon saved.');
+  expect(hubRequest).toHaveBeenCalledWith('profile',{action:'avatar',avatar:'headphones'});
+  expect(phoneProfile('edit-phone')?.avatar).toBe('headphones');
+  fireEvent.click(screen.getByRole('button',{name:'Sync and devices'}));
+  expect(settings).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  forgetPhoneProfile();
 });

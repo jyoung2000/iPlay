@@ -3,7 +3,7 @@ import { playbackOfTrack } from '../util';
 
 /** Only the cache order changes. Protect the next transitions and give
  * each visible grid a turn even with a single download slot. */
-export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[]): Track[] {
+export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[], preserveOrder=false): Track[] {
   if (!quick.length && !artists.length) return queue;
   const picks: Track[] = [];
   for (let i=0; i<Math.max(quick.length,artists.length); i++) {
@@ -11,7 +11,8 @@ export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[
     if (a) picks.push(a);
     if (b) picks.push(b);
   }
-  return preparationTracks(null, [], queue.slice(0,10), picks, queue);
+  const queued=preserveOrder ? new Set(queue.map(t=>t.key)) : null;
+  return preparationTracks(null, [], queue.slice(0,10), queued?picks.filter(t=>!queued.has(t.key)):picks, queue);
 }
 
 export function savedTracks(saved: SavedItem[] | null, lists: PlaylistSummary[], id: string): Track[] {

@@ -23,6 +23,14 @@
 .hub-panel.acct .profile-upload { display: inline-flex; gap: 7px; align-items: center; font-weight: 600; }
 .hub-panel.acct .profile-upload svg { color: var(--accent); }
 .acct .edit-profile .acct-fields { margin-top: 18px; }
+.acct .profile-display-only { margin-top: 16px; }
+.hub-panel.acct .acct-head .profile-open {
+  display:inline-flex; gap:10px; align-items:center; text-align:start;
+  padding:4px 8px 4px 0; margin-top:6px; max-width:100%; font-weight:400;
+  border-color:transparent; background:transparent; color:var(--ink);
+}
+.acct-head .profile-open strong { font-size:15px; }
+.hub-panel.acct .acct-head .profile-open:hover { background:var(--panel); }
 .acct .edit-profile form p { font-size: 12px; }
 .acct .edit-profile form button, .acct .acct-password .acct-fields { margin-top: 10px; }
 .acct .acct-password .acct-row { align-items: center; margin-top: 12px; }

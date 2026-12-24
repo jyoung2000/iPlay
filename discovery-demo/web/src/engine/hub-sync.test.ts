@@ -1,14 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryBackend, Store } from './store';
 import { exchange } from './hub-sync';
 import { LocalApi, linkedDeviceSettings } from './local-api';
 import { parseEq } from './eq';
 import type { HttpPort } from './net';
+import { liveLog, logFailure } from './diagnostics';
 
 const mk=()=>Store.open(new MemoryBackend());
 const reply={rev:1,records:{},feedback:[],deleted:[],conflicts:[]};
 
 describe('jPlay music server',()=>{
+  it('restores a 212-song library with 2,197 actions in bounded transactions, including HTTP LAN browsers', async () => {
+    const backend = new MemoryBackend();
+    const quota = vi.fn(async () => 100_000_000);
+    const client = await Store.open(backend,{freeBytes:quota,freeFloor:50_000_000});
+    const batch = vi.spyOn(backend,'putMany');
+    const queue = {seeds:[],playlist:null,result:{items:Array.from({length:212},(_,i)=>({
+      track:{key:'item'+i,title:'fixture',description:'x'.repeat(2700)},
+    }))}};
+    const feedback = Array.from({length:2197},(_,i)=>({event_id:'e'+i,key:'item'+(i%212),kind:'complete',
+      artist:'fixture',track:{title:'t'.repeat(1550)},listened:150,ts:100+i}));
+    const records = {queue,preferences:{mix:32,queue_auto_clear:false}};
+    vi.stubGlobal('crypto',{});
+    try {
+      const result = await exchange(client,'one',async()=>({...reply,records,feedback,rev:2200}));
+      expect(result).toMatchObject({changed:true,rev:2200,conflicts:[]});
+      expect(client.feedback()).toHaveLength(2197);
+      expect(batch.mock.calls.filter(([name])=>name==='feedback')).toHaveLength(9);
+      expect(quota.mock.calls.length).toBeLessThan(20);
+    } finally { vi.unstubAllGlobals(); }
+    const reopened = await Store.open(backend);
+    await exchange(reopened,'one',async delta=>{
+      expect(delta).toMatchObject({since:2200,events:[],changes:{},removed:[]});
+      return {...reply,rev:2200};
+    });
+  });
+
+  it('logs sync failure categories without raw errors, addresses or account data',()=>{
+    liveLog.clear();
+    logFailure('/api/hub/sync',new Error('HTTP 413 https://private.invalid?code=secret'),500);
+    logFailure('/api/hub/sync',new Error('Invalid or expired pairing. personal'),500);
+    logFailure('/api/hub/sync',new Error('Timed out private'),500);
+    expect(liveLog.snapshot().map(row=>row.split(' sync ')[1])).toEqual(['too-large 413','link-expired 500','timeout 500']);
+    liveLog.clear();
+  });
   it('shares listening and playback in both directions without local transfer, account or sync data', async () => {
     const phone = await mk(), browser = await mk();
     const shared = { queue_auto_clear:false, audio:false, local_mix:true, mix:37, play_through:100,

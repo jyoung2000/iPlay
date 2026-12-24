@@ -1,0 +1,121 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {discoveryStorage}=require('./discovery-storage.cjs');
+const url='https://music.youtube.com/watch?v=fixture0004';
+const start={op:'start',tool:'yt-dlp',format:'original',background:true,cache:true,url,label:'Private playlist'};
+function fake(name){
+  const files=new Set(),released=new Set(),starts=[];
+  const localFile=u=>files.has(u)?name:null;
+  const health=()=>({cache_bytes:files.size,cache_limit_bytes:123});
+  return {files,released,starts,localFile,hasLocal:u=>files.has(u),health,
+    knownUrls:()=>files.values(),hold:u=>released.delete(u),
+    handle(p){
+      if(p.op==='start'){
+        starts.push(p);files.add(p.url);
+        return {job:{id:'synthetic',state:'done',label:p.label,path:'private-file'}};
+      }
+      if(p.op==='local')return {file:localFile(p.url)};
+      if(p.op==='local-batch')return {items:Object.fromEntries(p.urls.map(u=>[u,{cached:files.has(u)}]))};
+      if(p.op==='health')return health();
+      if(p.op==='evict'){
+        if(p.ifNeeded)released.add(p.url);
+        else files.delete(p.url);
+        return {removed:!p.ifNeeded};
+      }
+      return {};
+    }};
+}
+function fixture(t){
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE meta(id TEXT PRIMARY KEY,value TEXT);CREATE TABLE accounts(id TEXT PRIMARY KEY);INSERT INTO accounts VALUES('member')");
+  const pool=fake('pool');
+  const open=()=>discoveryStorage(db,()=>pool,()=>10);
+  return {pool,open,storage:open()};
+}
+
+test('private defaults, quota overrides and the sharing policy survive reopening',t=>{
+  const {open,storage}=fixture(t);
+  assert.equal(storage.config().sharedDiscovery,false);
+  assert.equal(storage.allowance(null,false),1);
+  assert.equal(storage.allowance('member',false),10);
+  storage.configure({sharedDiscovery:true,guestGb:2,personalGb:8});
+  storage.setQuota('member',3);
+  const restored=open();
+  assert.equal(restored.config().sharedDiscovery,true);
+  assert.equal(restored.allowance(null,false),2);
+  assert.equal(restored.allowance('member',false),3);
+  assert.equal(restored.allowance('member',true),10);
+  assert.equal(restored.users([{id:'member'}])[0].queueGb,3);
+  restored.setQuota('member',null);
+  assert.equal(restored.allowance('member',false),8);
+  for(const gb of [0,-1,0.3,51,'5',Infinity]){
+    assert.throws(()=>storage.setQuota('member',gb));
+    assert.throws(()=>storage.configure({guestGb:gb}));
+  }
+  assert.throws(()=>storage.configure({sharedDiscovery:'yes'}));
+  assert.throws(()=>storage.setQuota('unknown',2));
+});
+
+test('shared mode deduplicates only requested public discovery songs and keeps admin and private content separate',async t=>{
+  const {open,storage,pool}=fixture(t);
+  storage.configure({sharedDiscovery:true});
+  const privateA=fake('A'),a=storage.view(privateA,'A',false,2);
+  const b=storage.view(fake('B'),'B',false,2);
+  const admin=storage.view(fake('admin'),'admin',true,10);
+  const signed=url+'&secret=private';
+  await a.handle({...start,url:signed});
+  assert.equal(pool.starts.length,0);
+  assert.equal(b.localFile(signed),null);
+  privateA.files.add(url);
+  assert.equal((await a.handle(start)).cached,true);
+  assert.equal(pool.starts.length,0,'local saved/queue bytes are not copied to the pool');
+  privateA.files.delete(url);
+  await a.handle(start);
+  assert.equal(pool.starts.length,1);
+  assert.equal(pool.starts[0].label,undefined);
+  assert.equal(a.localFile(url),'pool');
+  assert.equal(b.localFile(url),null);
+  assert.deepEqual([...b.knownUrls()],[]);
+  assert.equal((await b.handle({op:'local-batch',urls:[url]})).items[url].cached,false);
+  await b.handle(start);
+  assert.equal(pool.starts.length,1);
+  assert.equal(b.localFile(url),'pool');
+  assert.equal(admin.localFile(url),null);
+  await admin.handle(start);
+  assert.equal(admin.localFile(url),'admin');
+  assert.equal(open().view(fake('new'),'A',false,2).localFile(url),'pool');
+  await a.handle({op:'evict',url,ifNeeded:true});
+  assert.equal(pool.released.has(url),false,'another listener still needs this song');
+  await b.handle({op:'evict',url,ifNeeded:true});
+  assert.equal(pool.released.has(url),true);
+  await b.handle(start);
+  assert.equal(pool.released.has(url),false);
+  await a.handle({op:'evict',url});
+  assert.equal(a.localFile(url),null);
+  assert.equal(b.localFile(url),'pool');
+  await b.handle({op:'evict',url});
+  assert.equal(pool.files.size,0);
+  assert.equal(admin.localFile(url),'admin');
+});
+
+test('only leaving and rejoining the wanted queue restores a shared hold after playback',async t=>{
+  const {open,storage,pool}=fixture(t);
+  storage.configure({sharedDiscovery:true});
+  const first=storage.view(fake('a'),'A',false,2);
+  const config={op:'cache-config',wanted:[url]};
+  await first.handle(start);
+  await first.handle(config);
+  await first.handle({op:'evict',url,ifNeeded:true});
+  await first.handle(config);
+  assert.ok(pool.released.has(url));
+  const reopened=open().view(fake('a'),'A',false,2);
+  await reopened.handle(config);
+  assert.ok(pool.released.has(url));
+  await reopened.handle({...config,wanted:[]});
+  assert.ok(pool.released.has(url));
+  await open().view(fake('a'),'A',false,2).handle(config);
+  assert.equal(pool.released.has(url),false);
+});
