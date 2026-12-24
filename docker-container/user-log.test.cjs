@@ -1,0 +1,155 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {randomBytes}=require('node:crypto');
+const fs=require('node:fs'),path=require('node:path');
+const {fixture}=require('./linked-audio.test.cjs');
+const {createUserLog}=require('./user-log.cjs');
+const {createPreloadLog}=require('./preload-log.cjs');
+
+function setup(t){
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('CREATE TABLE meta(id TEXT PRIMARY KEY,value TEXT); CREATE TABLE accounts(id TEXT PRIMARY KEY,display_name TEXT)');
+  let now=Date.now();
+  const preload=createPreloadLog(db,(...args)=>log.preload(...args));
+  const log=createUserLog(db,preload.accountScope,()=>now);
+  return {db,preload,log,line:event=>new Date(now).toISOString()+' '+event,advance:ms=>now+=ms};
+}
+
+test('diagnostics accept only the client vocabulary and fixed non-negative counts',t=>{
+  const {log,line,preload}=setup(t);
+  const src=fs.readFileSync(path.join(__dirname,'../discovery-demo/web/src/engine/diagnostics.ts'),'utf8');
+  for(const name of ['events','states']){
+    const list=src.split('const '+name+' = [')[1].split('] as const')[0].match(/[a-z-]+/g);
+    for(const item of list)assert.ok(log.receive('Shared','web',[line(name==='events'?item+' failed':'api '+item)]),item);
+  }
+  assert.ok(log.receive('Shared','android',[line('discovery gathering 7 10 1 2')]));
+  assert.ok(!log.receive('Shared','server',[line('playback playing')]));
+  assert.ok(!log.receive('private','web',[line('playback playing')]));
+  assert.ok(!log.receive('Shared','web',Array(51).fill(line('playback playing'))));
+  assert.ok(!log.receive('Shared','web',[new Date(Date.now()+86400000).toISOString()+' playback playing']));
+  for(const value of ['api failed 0 0 0 0 0','api failed -1','api failed 1234567890','api failed\nadmin',
+    'api token','secret failed','app started https://secret.example/','sync failed 401\nplayback playing']){
+    assert.equal(log.receive('Shared','web',[line('playback playing'),line(value)]),false);
+  }
+  preload.event('failed','Guest ab120d',{url:'https://secret.example/test',error:'ENOSPC secret'});
+  const batch=log.latest({history:true});
+  assert.equal(batch.events[0].event,'preload failed Disk full');
+  assert.equal(batch.events[0].source,'server');
+  assert.doesNotMatch(JSON.stringify(batch),/private|secret|playback playing/);
+});
+
+test('cursor export stays stable during activity and respects user, date, literal search and retention',t=>{
+  const {db,log,line,advance}=setup(t);
+  const scope='Guest abcdef';
+  log.receive('Shared','web',[line('playback paused')]);
+  advance(11*60000);
+  for(let n=0;n<21;n++)
+    assert.equal(log.receive(scope,'web',Array.from({length:50},(_,i)=>line('queue ready '+(n*50+i)))),true);
+  assert.equal(log.latest({}).events.length,100);
+  const filters={history:true,scope,minutes:10,search:'QuEuE'};
+  const first=log.latest(filters);
+  assert.equal(first.events.length,1000);
+  assert.ok(first.more);
+  assert.equal(first.events[0].event,'queue ready 1049');
+  assert.equal(first.scopes.length,2);
+  assert.equal(log.latest({minutes:10,search:'paused'}).events.length,0);
+  assert.equal(log.latest({minutes:60,search:'paused'}).events.length,1);
+  assert.equal(log.latest({search:'%'}).events.length,0);
+  assert.equal(log.latest({scope:'Shared'}).events.length,1);
+  log.receive(scope,'web',[line('queue ready 1050')]);
+  const next=log.latest({...filters,before:first.events.at(-1).id});
+  assert.equal(next.more,false);
+  assert.deepEqual(next.events.map(r=>r.event),Array.from({length:50},(_,i)=>'queue ready '+(49-i)));
+  for(const bad of [{scope:'guest'},{before:-1},{search:'x'.repeat(81)},{minutes:1441}])
+    assert.throws(()=>log.latest(bad),{code:400});
+  advance(86400000);
+  assert.equal(log.latest({}).events.length,0);
+  log.prune();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM user_events').get().n,0);
+});
+
+test('a burst is capped to the newest 100,000 rows and a full export can traverse every retained row',t=>{
+  const {db,log,line}=setup(t);
+  db.prepare(`WITH RECURSIVE entries(n) AS (
+    SELECT 1 UNION ALL SELECT n+1 FROM entries WHERE n<100000
+  ) INSERT INTO user_events(at,scope,source,event) SELECT ?,'Shared','web','queue ready '||n FROM entries`).run(Date.now());
+  log.receive('Shared','web',Array(50).fill(line('playback playing')));
+  let before,count=0,pages=0;
+  do{
+    const {events,more}=log.latest({before,history:true});
+    assert.ok(events[0].id<(before??Infinity));
+    count+=events.length;
+    pages++;
+    before=events.at(-1).id;
+    if(!more)break;
+  }while(pages<101);
+  assert.equal(pages,100);
+  assert.equal(count,100000);
+  assert.equal(before,51);
+});
+
+test('only unlocked Admin can read all scopes, including linked clients and guest playback failures',async t=>{
+  const key=()=>randomBytes(32).toString('base64url');
+  const life={admin:key()};
+  let base=await fixture(t,undefined,life);
+  async function guest(){
+    const r=await fetch(base);
+    await r.text();
+    return {'X-jPlay':'guest',cookie:r.headers.get('set-cookie').split(';')[0]};
+  }
+  async function post(device,path,data,status=200){
+    const headers=device.cookie?{...device,origin:base}:device;
+    const r=await fetch(base+'/hub/'+path,{method:'POST',headers,body:JSON.stringify(data)});
+    const reply=await r.json();
+    assert.equal(r.status,status,path+' '+(data.action||''));
+    if(r.headers.has('set-cookie')){
+      device.cookie=r.headers.get('set-cookie').split(';')[0];
+      device['X-jPlay']=reply.mode||'web';
+    }
+    return reply;
+  }
+  const event=name=>new Date().toISOString()+' '+name;
+  const visitor=await guest(),admin=await guest(),account=await guest(),desktop=await guest();
+  const query={action:'user-log',history:true};
+  await post({'X-jPlay':'guest'},'diagnostics',{events:[event('status started')]},401);
+  await post(visitor,'admin',query,403);
+  await post(visitor,'diagnostics',{scope:'Shared',source:'server',events:[event('playback blocked')]});
+  await post(visitor,'diagnostics',{events:[event('runtime error secret')]},400);
+  await post(visitor,'diagnostics',{events:[event('playback playing')],large:'x'.repeat(9000)},413);
+  const missing=await fetch(base+'/local-audio?u='+encodeURIComponent('https://music.youtube.com/watch?v=fixture0001'),{headers:visitor});
+  assert.equal(missing.status,404);
+  await missing.text();
+  await post(account,'account',{action:'register',name:'Listener',email:'hidden@example.test',password:key()});
+  await post(account,'admin',query,403);
+  await post(account,'diagnostics',{events:[event('discovery gathering 9 10 1 2')]});
+  const {code}=await post(account,'ticket',{});
+  const syncKey=key();
+  const {secret,library}=await post({'X-jPlay':'1'},'pair',{code,syncKey});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
+  await post(desktop,'pair',{code:syncKey});
+  const sync={library,since:0,events:[],changes:{}};
+  await post(phone,'admin',query,403);
+  await post(phone,'sync',{...sync,diagnostics:[event('playback docker-streaming')],diagnosticsPlatform:'windows'});
+  await post(phone,'sync',{...sync,diagnostics:[event('secret failed')]});
+  await post(desktop,'sync',{...sync,diagnostics:[event('queue ready 88')],diagnosticsPlatform:'windows'});
+  await post(admin,'admin',{action:'unlock',password:life.admin});
+  const read=await post(admin,'admin',query);
+  const guestScope=read.events.find(e=>e.event==='playback blocked').scope;
+  assert.match(guestScope,/^Guest [a-f0-9]{6}$/);
+  assert.ok(read.events.some(e=>e.scope===guestScope&&e.source==='server'&&e.event==='audio-cache failed 404'));
+  const personal=read.scopes.find(e=>e.name==='Listener').scope;
+  assert.match(personal,/^Account [a-f0-9]{6}$/);
+  const entries=read.events.filter(e=>e.scope===personal);
+  assert.ok(entries.some(e=>e.source==='android'&&e.event==='playback docker-streaming'));
+  assert.ok(entries.some(e=>e.source==='windows'&&e.event==='queue ready 88'));
+  assert.ok(entries.some(e=>e.source==='web'&&e.event==='discovery gathering 9 10 1 2'));
+  assert.doesNotMatch(JSON.stringify(read.events),/secret|Listener|https|hidden|fixture/);
+  for(const value of [secret,life.admin,syncKey,library])assert.ok(!JSON.stringify(read).includes(value));
+  base=await life.restart();
+  assert.equal((await post(admin,'admin',{...query,scope:guestScope})).events.length,2);
+  await post(admin,'admin',{action:'lock'});
+  await post(admin,'admin',{...query,before:read.events[0].id},403);
+});

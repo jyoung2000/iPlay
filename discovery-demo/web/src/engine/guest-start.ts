@@ -6,6 +6,7 @@ import { playbackRows } from './queue-context';
 import { localLibrary } from './local-audio';
 import { readyMemo } from './ready-memo';
 import { readySources } from './ready-source';
+import { clearStoppedAt } from './session';
 import type { Store } from './store';
 
 export type GuestSelection = {queue:Track[]; quick:Track[]; artists:Track[]};
@@ -63,10 +64,10 @@ export async function installGuestStart(store:Store, offer?:Starter) {
     !store.peek('queue_playlist') && !store.peek('playlists') && !store.peek('hub_cursor_v1');
   const sources = new Map((offer?.sources ?? []).filter(([key,url])=>key && shareable(url)));
   const previous=store.peek<RecResult>('last_result');
-  // A pre-upgrade guest may already have an automatic discovery result
-  // but never have had a playable song. Keep those rows behind the ready
-  // ones. Never move an explicit pick, saved list, or an established queue.
-  const cold = first && previous?.phase==='final' && !previous.sample && previous.items.length>0 &&
+  // Older tabs recorded a visit even when Safari suspended the initial
+  // request. Recover a never-loaded automatic queue once, preserving its
+  // rows. Don't replace a starter the guest has already received or edited.
+  const cold = !store.peek('guest_start_grids') && previous?.phase==='final' && !previous.sample && previous.items.length>0 &&
     !previous.items.some(r=>r.added || r.pickedFirst || r.queuedAfter) && !readyMemo.size() &&
     !store.seeds().length && !store.feedback().length && !store.peek('queue_playlist') &&
     !store.peek('playlists') && !store.peek('hub_cursor_v1');
@@ -83,9 +84,12 @@ export async function installGuestStart(store:Store, offer?:Starter) {
       }
       const result:RecResult = {phase:'final',items,count:items.length,asked:items.length,
         sources:{},audio:{},timings:{},transfer:{},saved_at:Date.now()/1000};
-      await store.putBatch([['last_result',result],[visited,true]]);
       grids=readyGrids({queue,quick,artists});
-      await store.put('guest_start_grids',{quick:grids.quick.map(t=>t.key),artists:grids.artists.map(t=>t.key)});
+      await store.putBatch([['last_result',result],[visited,true],
+        ['guest_start_grids',{quick:grids.quick.map(t=>t.key),artists:grids.artists.map(t=>t.key)}]]);
+      // This is already a fresh queue. Don't immediately auto-clear it on
+      // mount using the previous, stalled session's hour-old idle marker.
+      clearStoppedAt(localStorage);
     }
   }
   // A returning guest may have cleared or edited the queue. Renew access
@@ -122,6 +126,8 @@ export async function startGuest() {
       Promise.race([hubRequest<Starter>('guest-start').catch(()=>undefined),
         new Promise<undefined>(resolve=>{timer=window.setTimeout(resolve,6000)})]),
     ]);
-    await installGuestStart(engine.store,offer);
+    // A timeout means the initial visit is still pending, unlike a valid
+    // empty offer from an admin who hasn't enabled guest sharing.
+    if (offer) await installGuestStart(engine.store,offer);
   } finally { window.clearTimeout(timer); }
 }

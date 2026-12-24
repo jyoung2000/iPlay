@@ -1,3 +1,10 @@
+# jPlay 0.20.140 for Android, Windows and Docker
+
+- Discover and Radio share a centered timeline and playback controls on desktop and tablet. The current song and source stay together. The right side shows the next song or station and its controls.
+- Safari guests can recover from a missed starter queue. Queue refreshes no longer stack up during a slow response. iPad desktop mode and iPhone use the Apple-compatible audio route, and tapping a paused or blocked selection again retries playback.
+- Admin → User logs shows recent browser, linked device and server events. Filter by user or guest, time and event, then export the matching history to JSON. Reporting starts with this update. Docker retains up to 24 hours and 100,000 events. Linked devices report during automatic sync.
+- If a recording is unavailable, jPlay offers external YouTube and YouTube Music links. Known recordings open directly. Other links search for the artist and title.
+
 # jPlay 0.20.139 for Android, Windows and Docker
 
 - Linked Android and Docker queues keep the same row numbers even when different songs finish preloading. Explicit shuffles sync with the library, including while paused.

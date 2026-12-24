@@ -21,6 +21,7 @@ let sharedDiscovery = false;
 let guestStart = false;
 let canPublish = false;
 let activity:()=>unknown;
+let userLog:(query:{before?:number; history?:boolean})=>unknown;
 let users:()=>unknown;
 const calls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'preload-log').length;
 const userCalls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'users').length;
@@ -53,8 +54,9 @@ beforeEach(() => {
   guestStart = false;
   canPublish = false;
   activity = () => snapshot;
+  userLog = () => ({admin:true,events:[],scopes:[],more:false});
   users = () => [];
-  hubRequest.mockImplementation(async (_op:string,{action,allowSaved:next,sharedDiscovery:shared,enabled}) => {
+  hubRequest.mockImplementation(async (_op:string,{action,allowSaved:next,sharedDiscovery:shared,enabled,...query}) => {
     if (action === 'unlock') admin = true;
     if (action === 'lock') admin = false;
     if (action === 'work'&&typeof next==='boolean') allowSaved=next;
@@ -62,6 +64,7 @@ beforeEach(() => {
     if (action === 'guest-start') guestStart=enabled;
     if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestStart,canPublishGuestStart:canPublish,guestCount:3,guestGb:1,personalGb:null,limitGb:100,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
+    if (action === 'user-log') return userLog(query);
     return {admin,configured:true};
   });
 });
@@ -146,6 +149,7 @@ it('does not poll activity without admin access or outside Docker', async () => 
   await act(async () => { render(<AdminPage/>) });
   await advance(31000);
   expect(calls()).toBe(0);
+  expect(hubRequest.mock.calls.some(([,p])=>p.action==='user-log')).toBe(false);
   expect(screen.queryByText('Preload activity')).toBeNull();
   cleanup();
   vi.stubGlobal('AirwaveNative',{});
@@ -153,6 +157,60 @@ it('does not poll activity without admin access or outside Docker', async () => 
   render(<AdminPage/>);
   await advance(31000);
   expect(hubRequest).not.toHaveBeenCalled();
+});
+
+it('filters user logs and exports all matching pages with short IDs and no private fields', async () => {
+  const scope='Account 123abc';
+  const entries=[{id:2,at:1730000001000,scope,source:'android',event:'sync failed 503',extra:'private'},
+    {id:1,at:1730000000000,scope,source:'server',event:'sync failed 403',extra:'private'}];
+  userLog=({before})=>({admin:true,events:[entries[before?1:0]],more:!before,
+    scopes:before?undefined:[{scope,name:'Test listener'},{scope:'Guest 524abc',name:'Guest 524abc'}]});
+  await openAdmin();
+  const list=screen.getByRole('table',{name:'User log events'});
+  expect(list.textContent).toContain('Test listener');
+  expect(list.textContent).toContain('Android');
+  expect(screen.getByRole('option',{name:'Guest 524abc'})).toBeTruthy();
+  await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
+  await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'60'}})});
+  fireEvent.change(screen.getByLabelText('Search log events'),{target:{value:'sync failed'}});
+  await advance(350);
+  const filters={action:'user-log',scope,minutes:60,search:'sync failed'};
+  expect(hubRequest).toHaveBeenCalledWith('admin',expect.objectContaining(filters));
+  fireEvent.click(screen.getByRole('button',{name:'Older events'}));
+  await advance(350);
+  expect(screen.getByText('sync failed 403')).toBeTruthy();
+  const createURL=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:logs');
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Export JSON'}))});
+  for(const before of [undefined,2]){
+    expect(hubRequest).toHaveBeenCalledWith('admin',{...filters,before,history:true});
+  }
+  expect(click).toHaveBeenCalledOnce();
+  expect(JSON.parse(await (createURL.mock.calls[0]![0] as Blob).text())).toEqual({
+    events:entries.map(({at,scope,source,event})=>({at:new Date(at).toISOString(),scope,source,event})),
+  });
+});
+
+it('stops user log polls on pause and discards an export when admin access is revoked',async()=>{
+  let finish!:(value:unknown)=>void;
+  const reply={admin:true,events:[{id:1,at:1730000001000,scope:'Guest 524abc',source:'web',event:'playback failed'}],more:false};
+  userLog=({history})=>history?new Promise(resolve=>{finish=resolve}):reply;
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  const reads=()=>hubRequest.mock.calls.filter(([,p])=>p.action==='user-log').length;
+  await openAdmin();
+  await advance(5300);
+  expect(reads()).toBe(2);
+  fireEvent.click(screen.getByRole('button',{name:'Pause live'}));
+  await advance(12500);
+  expect(reads()).toBe(2);
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Refresh logs'}))});
+  expect(reads()).toBe(3);
+  fireEvent.click(screen.getByRole('button',{name:'Export JSON'}));
+  admin=false;
+  await advance(3500);
+  expect(screen.queryByText('playback failed')).toBeNull();
+  await act(async()=>{finish(reply)});
+  expect(click).not.toHaveBeenCalled();
 });
 
 it('prepares all songs within a 100 GB queue by default, separately from permanent storage', async () => {

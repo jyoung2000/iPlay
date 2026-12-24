@@ -401,6 +401,17 @@ it.each([true, false])('offers encoded, opt-in searches for an unmatched song (p
   expect(screen.queryByRole('group', { name: 'Search for this song' })).toBeNull();
 });
 
+it('links the known watch page when the selected recording is unavailable', async () => {
+  vi.stubGlobal('AirwaveNative', { docker: true });
+  const playing = song('no-file');
+  playing.track = { ...playing.track, artist: 'prettifun', artists: ['prettifun'], title: '#FreePretti' };
+  render(createElement(Player, { ...props, playing, docked: false, canAdvance: false }));
+  await settle();
+  const link = screen.getByRole('link', { name: 'Open prettifun #FreePretti on YouTube' });
+  expect(link.getAttribute('href')).toBe('https://www.youtube.com/watch?v=dH7sgGK9gdM');
+  expect(link.getAttribute('target')).toBe('_blank');
+});
+
 it('distinguishes source timeouts, failed requests and successful native playback', async () => {
   vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, source: 'none', timedOut: true })
     .mockRejectedValueOnce({ status: 502, message: 'private server details' });

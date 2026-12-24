@@ -625,7 +625,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/hub/sync') {
         const { syncHub } = await import('./hub-sync');
         await this.settingsWrite;
-        const status = await syncHub(this.store, body?.resolve, this.finding);
+        const status = await syncHub(this.store, body?.resolve, this.finding, body?.diagnostics);
         if (status.changed) {
           setPreferExplicit(this.settings().prefer_explicit === true);
           this.moodManualNow = undefined;

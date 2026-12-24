@@ -160,6 +160,7 @@ export class QueuePreloader {
   private protectedUrls: string[] = [];
   private blocked = false;
   private config: Promise<unknown> = Promise.resolve();
+  private queuedConfig?: Promise<unknown>;
   private unsubscribe: () => void;
   private unsubscribeLinked?: () => void;
   constructor(private readonly backend: Backend) {
@@ -503,15 +504,18 @@ export class QueuePreloader {
     }
   }
   private configure(): Promise<unknown> {
-    // Read at execution time, not enqueue time: collapses stale snapshots during rapid skips.
-    // The shell retains the visible head and evicts from the tail.
+    // One write in flight and at most one queued. A suspended browser can
+    // accumulate many maintenance ticks before Docker answers. Each extra
+    // write used to hold the downloader behind another full timeout.
+    if (this.queuedConfig) return this.queuedConfig;
     const work = this.config.catch(() => undefined).then(() => {
+      this.queuedConfig = undefined;
       const urls = [...new Set([...this.entries.values()].flatMap(e => e.url ? [e.url] : []))];
       return this.manualOnly
         ? this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel, true)
         : this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel);
     });
-    this.config = work;
+    this.config = this.queuedConfig = work;
     return work;
   }
   private emit(): void { for (const f of this.listeners) f(); }

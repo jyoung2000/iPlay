@@ -21,9 +21,10 @@ const admin=require('./admin.cjs').admin(state);
 const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root,undefined,Date.now,
   event=>console.info('JPLAY_YOUTUBE '+JSON.stringify(event)));
 const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
-const preloadLog=require('./preload-log.cjs').createPreloadLog(db);
+const preloadLog=require('./preload-log.cjs').createPreloadLog(db,(...args)=>userLog.preload(...args));
 const radio=require('./radio-service.cjs').radioService(require('./radio.cjs'));
 const {accountScope,guestScope}=preloadLog;
+const userLog=require('./user-log.cjs').createUserLog(db,accountScope);
 const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR,
   paused=>preloadLog.event(paused?'paused':'resumed','Shared',{reason:'Adaptive network'}));
 const exportsQueue=require('./queue-export.cjs').queueExports(path.join(root,'Work'));
@@ -109,6 +110,7 @@ function personalWorker(secret,user){
   return {dl:discoveryStorage.view(item.dl,id,unlocked,limitGb)};
 }
 function prune(){
+  userLog.prune();
   state.sessions();
   const validGuest=db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='guest'");
   for(const [id,item] of guests){
@@ -309,9 +311,9 @@ function cookie(res,secret,secure){
   res.setHeader('Set-Cookie','jp='+secret+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':''));
 }
 const buckets=new Map();
-function throttle(id,limit){
+function throttle(id,limit,cost=1){
   const minute=Math.floor(Date.now()/60000);
-  const old=buckets.get(id); const value=old?.minute===minute?old.count+1:1;
+  const old=buckets.get(id); const value=old?.minute===minute?old.count+cost:cost;
   if(value>limit)fail(429);
   buckets.set(id,{minute,count:value});
 }
@@ -330,7 +332,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.139',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.140',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -405,6 +407,8 @@ const server=http.createServer(async(req,res)=>{
     if(!device)fail(401);
     if(native&&(browser||!req.headers.authorization))fail(403);
     if(!native&&!read&&mode!==req.headers['x-jplay']&&!(device==='viewer'&&req.headers['x-jplay']==='web'))fail(409);
+    const scope=user?accountScope(user.id):device==='guest'?guestScope(hash(secret)):'Shared';
+    if(req.method!=='HEAD')userLog.observe(scope,route,res);
     const locate=u=>personal?libraryWorker().localFile(u):held(u);
     if(read){
       const ticket=route.match(/^\/hub\/queue-zip\/([\w-]{43})$/)?.[1];
@@ -457,6 +461,17 @@ const server=http.createServer(async(req,res)=>{
         res.setHeader('Cache-Control','public, max-age=31536000, immutable');
       return await send(req,res,file);
     }
+    if(route==='/hub/diagnostics'&&req.method==='POST'){
+      if(native||!origin)fail(403);
+      const owner=hash(secret);
+      throttle('diagnostics:'+owner,90);
+      const input=await body(req,8192);
+      if(state.device(secret)!==device)fail(401);
+      if(!Array.isArray(input.events))fail();
+      throttle('diagnostic-lines:'+owner,360,input.events.length);
+      if(!userLog.receive(scope,'web',input.events))fail();
+      return json(res,{ok:true});
+    }
     if((route==='/hub/admin'||route==='/hub/storage')&&req.method==='POST'){
       if(!origin||native||!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))fail(403);
       const input=await body(req,route==='/hub/admin'&&admin.has(secret)?4*1024*1024:2048);
@@ -473,6 +488,10 @@ const server=http.createServer(async(req,res)=>{
       }else if(input.action==='lock')admin.lock(secret);
       else if(input.action!=='status'){
         if(!admin.has(secret))fail(403);
+        if(input.action==='user-log'){
+          throttle('user-log:'+hash(secret),240);
+          return json(res,userLog.latest(input));
+        }
         if(input.action==='youtube')return json(res,youtube.configure(input));
         if(input.action==='youtube-signin'){
           if(input.operation==='connect')throttle('google:'+address,8);
@@ -787,6 +806,15 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/sync'&&controlsQueue&&p.queueWork&&
        (typeof p.queueWork.automatic!=='boolean'||typeof p.queueWork.preload!=='boolean'))fail();
     function queueActivity(){
+      // Native clients piggyback fresh diagnostics on a successful library
+      // sync. Invalid, expired or throttled batches must never fail the sync.
+      if(Array.isArray(p.diagnostics)&&(native||
+          (p.diagnosticsPlatform==='windows'&&['viewer','web'].includes(device)))){
+        try{
+          throttle('diagnostic-lines:'+hash(secret),360,p.diagnostics.length);
+          userLog.receive(scope,native?'android':'windows',p.diagnostics);
+        }catch{}
+      }
       if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
       if(p.queueWork?.discovering===true)background.client(user);
       if(p.changes?.queue||p.events?.length)background.schedule();

@@ -9,6 +9,7 @@ import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile
 import { isSimilarityPercent } from './similar-sound';
 import { beginRadioSync, type RadioReply } from './radio-library';
 import { beginOrderSync, type QueueOrder } from './linked-order';
+import type { LinkedDiagnostics } from './hub-diagnostics';
 
 type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
@@ -195,7 +196,7 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
   if (update.profile) receiveProfile(link.library, update.profile);
 }
 
-export function syncHub(store:Store,resolve?:unknown,discovering=false){
+export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics){
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
     const info=await hubRequest<LinkInfo>('info');
@@ -209,11 +210,18 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
     let radio=await beginRadioSync(info.library,!!phone);
     const order=beginOrderSync(info.library);
+    // The foreground Android page and background sync service use separate
+    // JS heaps. Send its batch only once, to the same still-linked library.
+    let batch=automatic && diagnostics?.library===info.library && Array.isArray(diagnostics.events)
+      ? diagnostics.events.slice(-50) : [];
     let orderReply:QueueOrder | undefined;
     const status=await exchange(store,info.library,async delta=>{
       const avatar=phone ? phoneProfile(info.library) : undefined;
+      const events=batch;
+      batch=[];
       const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
         queueOrder:order.delta,
+        ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
         ...(radio?{radio:radio.delta}:{}),
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:2,

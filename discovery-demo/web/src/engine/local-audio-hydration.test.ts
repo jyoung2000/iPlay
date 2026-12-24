@@ -55,6 +55,27 @@ it('hydrates 747 restored URLs in eight serial <=100 lookups before the first po
   offLegacy();
 });
 
+it('a suspended Docker guest recovers through batches and keeps confirmed audio until an actual miss', async () => {
+  const local = vi.fn(absent).mockRejectedValueOnce(new Error('The downloader did not answer.'));
+  const localBatch = vi.fn(async (urls:string[])=>answer(urls)).mockRejectedValueOnce(new Error('Music server unavailable'));
+  const start = vi.fn();
+  const library = new LocalLibrary({local,localBatch,start},new ReadyMemo(),true);
+  const off = library.subscribe(()=>{});
+  library.observe(Array.from({length:20},(_,i)=>'song:'+i));
+  await vi.advanceTimersByTimeAsync(20);
+  expect(library.status('song:0')).toBe('unknown');
+  await vi.advanceTimersByTimeAsync(POLL_MS);
+  expect(localBatch).toHaveBeenCalledTimes(2);
+  expect(local).not.toHaveBeenCalled();
+  expect(library.status('song:0')).toBe('ready');
+  await library.ensure('song:0','Selected',true);
+  expect(library.status('song:0')).toBe('ready');
+  expect(start).not.toHaveBeenCalled();
+  await library.refresh('song:0');
+  expect(library.status('song:0')).toBe('missing');
+  off();
+});
+
 it('tries an unsupported batch once, then retains bounded rotating legacy polling', async () => {
   const localBatch = vi.fn(async () => { throw new Error('Unknown op: local-batch'); });
   const local = vi.fn(absent);

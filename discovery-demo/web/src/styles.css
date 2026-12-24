@@ -3890,7 +3890,7 @@ html {
 /* ------------------------------------------------------------------ desktop: the player is a bar fixed to the bottom
    The panel used to follow the last song down the page. On a wide window it now stays in view while the list scrolls:
    Both players use the entire rail inside the same safe-area gutters. */
-@media (min-width: 900px) {
+@media (min-width: 900px), (min-width: 740px) and (min-height: 520px) {
   .rail {
     position: fixed;
     left: 0;

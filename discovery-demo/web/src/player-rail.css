@@ -1,0 +1,237 @@
+/* One horizontal axis for both players. The middle takes 1/φ² of the
+   available space, leaving 1/φ split equally between the two sides.
+   At the tablet minimum, five 44px targets take priority over the ratio. */
+@media (min-width: 900px), (min-width: 740px) and (min-height: 520px) {
+  .rail > .np:not(.is-empty) {
+    --deck-size: clamp(48px, 4vw, 56px);
+    --cover-size: clamp(64px, 6vw, 88px);
+    --step: clamp(0px, calc(3vw - 23px), 13px);
+    grid-template-columns: minmax(220px, 1fr) minmax(224px, 1.236068fr) minmax(220px, 1fr);
+    grid-template-rows: minmax(36px, auto) minmax(var(--deck-size), auto);
+    column-gap: clamp(5px, calc(4vw - 25px), 34px);
+    row-gap: 0;
+    align-items: center;
+    align-content: center;
+    padding: 10px clamp(10px, 1.3vw, 21px);
+    border-radius: 16px;
+    box-shadow: 0 1px 3px rgb(24 36 52 / 5%), 0 5px 18px rgb(24 36 52 / 5%);
+  }
+  .rail .np.np--panel.has-upcoming {
+    grid-template-areas: 'main prog upcoming' 'main tx side';
+  }
+  .rail .np.np--panel .np__text {
+    gap: 3px;
+    overflow-wrap: anywhere;
+  }
+  .rail .np.np--panel .np__open {
+    order: initial;
+    justify-content: flex-start;
+    margin-top: 3px;
+  }
+  .rail .np.np--panel .np__title {
+    letter-spacing: -.015em;
+    -webkit-line-clamp: unset;
+    display: block;
+  }
+  .rail .np.np--panel .np__upcoming {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 10px;
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    padding-inline-end: 5px;
+    text-align: end;
+  }
+  .rail .np__upcoming .art {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    opacity: 1;
+    mask-image: none;
+    filter: none;
+  }
+  .np__next-info { display: grid; gap: 2px; min-width: 0; }
+  .np__next-label {
+    color: var(--ink-2);
+    text-transform: uppercase;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: .08em;
+  }
+  .np__next-song {
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  .np__next-song span { font-weight: 400; color: var(--ink-2); }
+
+  /* Matching end boxes keep the slider centered as the clocks change. */
+  .rail .np .prog {
+    display: grid;
+    grid-template-columns: minmax(4ch, 1fr) minmax(0, 12fr) minmax(4ch, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 760px;
+    justify-self: center;
+    margin: 0 auto;
+  }
+  .rail .np .prog .prog__t {
+    min-width: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+    text-align: end;
+  }
+  .rail .np .prog .prog__t:last-child { text-align: start; }
+  .rail .np .prog .prog__bar {
+    box-sizing: content-box;
+    margin: 0;
+    padding: 14px 0;
+    width: 100%;
+    height: 6px;
+    border-radius: 3px;
+    background-clip: content-box;
+  }
+  .rail .np .prog .prog__bar::-webkit-slider-thumb {
+    width: 14px;
+    height: 14px;
+    background: white;
+    border: 1px solid rgb(0 0 0 / 12%);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 18%);
+  }
+  .rail .np .transport {
+    display: grid;
+    grid-template-columns: 44px 44px var(--deck-size) 44px 44px;
+    align-items: center;
+    gap: var(--step);
+    justify-content: center;
+    margin: 0;
+  }
+  .rail .np .transport .tbtn {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .rail .np .transport .tbtn svg { width: 19px; height: 19px; }
+  .rail .np .transport .tbtn.tbtn--main {
+    width: var(--deck-size);
+    height: var(--deck-size);
+  }
+  .rail .np .transport .tbtn.tbtn--main svg { width: 23px; height: 23px; }
+  .rail .np .np__side, .rail .np .np__track-actions,
+  .rail .np.radio-player .radio-player__side, .rail .np .radio-player__actions {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0;
+    margin: 0;
+    gap: clamp(0px, calc(2vw - 17px), 5px);
+  }
+  .rail .np .np__side .artist-heart { order: 2; }
+  .rail .np .np__track-actions { position: relative; }
+  .rail .np .np__action-error {
+    position: absolute;
+    bottom: 100%;
+    right: 0;
+    max-width: 100%;
+    background: var(--panel, white);
+    white-space: normal;
+  }
+
+  /* The station and its star belong together. Live and Stop stay out of
+     the symmetric five-button transport so Pause never shifts sideways. */
+  .rail > .np.radio-player {
+    grid-template-areas: 'main timeline channel' 'main controls side'
+                         'status status status' 'lists lists lists';
+  }
+  .rail .np.radio-player .radio-player__main { height: auto; align-items: center; }
+  .rail .np.radio-player .radio-player__art { flex: 0 0 var(--cover-size); }
+  .rail .np.radio-player .radio-player__art .art {
+    width: var(--cover-size);
+    height: var(--cover-size);
+  }
+  .rail .np.radio-player .radio-player__identity {
+    display: flex;
+    padding: 0;
+    gap: 3px;
+    align-items: flex-start;
+  }
+  .rail .np.radio-player .radio-player__identity .radio-player__titleline,
+  .rail .np.radio-player .radio-player__identity .radio-player__credit {
+    max-width: 100%;
+    min-width: 0;
+    display: block;
+  }
+  .rail .np.radio-player .radio-player__identity .radio-player__tags {
+    margin: 0;
+    overflow: hidden;
+    height: auto;
+  }
+  .rail .np.radio-player .radio-player__channel {
+    grid-area: channel;
+    display: flex;
+    justify-content: flex-end;
+    text-align: end;
+    gap: 8px;
+  }
+  .radio-player__channel > div { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+  .rail .np.radio-player .radio-player__channel .radio-player__station {
+    display: block;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: inherit;
+    line-height: 1.25;
+  }
+  .radio-player__channel small { color: var(--ink-2); font-size: 12px; }
+  .radio-player__channel .mq, .radio-player__channel .mq .mq__inner {
+    display: block;
+    white-space: normal;
+    animation: none;
+    transform: none;
+    mask-image: none;
+  }
+  .radio-player__channel .mq .mq__echo { display: none; }
+  .rail .np.radio-player .radio-player__timeline {
+    align-self: center;
+    padding: 0;
+    margin: 0;
+  }
+  .rail .np.radio-player .radio-player__controls { height: auto; margin: 0; }
+  .rail .np.radio-player .radio-player__side .radio-player__live {
+    order: -1;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .04em;
+  }
+  .rail .radio-player__side .radio-player__live.is-on { color: white; }
+  .rail .np.radio-player .radio-player__actions button {
+    border-color: transparent;
+    background: transparent;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .rail .np.radio-player .radio-player__actions button:hover:not(:disabled) {
+    background-color: rgb(127 136 150 / 12%);
+  }
+  .rail .np.radio-player .radio-player__close {
+    position: static;
+    width: 44px;
+    height: 44px;
+    flex: none;
+  }
+  .rail .np.radio-player .radio-player__buffer { position: static; text-align: center; }
+  .rail .radio-player__status:not(:empty) { margin-top: 8px; text-align: center; }
+  .rail .radio-playlists { margin-top: 8px; }
+}
+@media (pointer: coarse) and (min-width: 740px) {
+  .rail .np:not(.np--docked) .prog .prog__bar { padding: 19px 0; }
+}

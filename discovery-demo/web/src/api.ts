@@ -704,6 +704,7 @@ export const resetListCacheForTest = (): void => listCache.clear();
 const inApp = (): boolean => typeof window !== 'undefined' && (Boolean((window as { AirwaveNative?: unknown }).AirwaveNative) || new URLSearchParams(window.location.search).has('local'));
 
 import { logEvent, logFailure, logJob } from './engine/diagnostics';
+import { takeSyncDiagnostics } from './engine/hub-diagnostics';
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
@@ -858,7 +859,7 @@ export const api = {
   putSeeds: (seeds: Track[]) => call<{ seeds: Track[] }>('/api/seeds', { method: 'PUT', body: json({ seeds }) }),
   settings: () => call<Settings>('/api/settings'),
   hubSync: async (resolve?: 'server' | 'local') => {
-    const status = await call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve }) });
+    const status = await call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve, diagnostics: takeSyncDiagnostics() }) });
     if (status.phone) await (await import('./engine/hub-sync')).applyPhoneUpdate(status.phone);
     return status;
   },

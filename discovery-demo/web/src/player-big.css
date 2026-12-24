@@ -1,40 +1,20 @@
-/*
- * PLAYER-BIG-001 (owner, 2026-11-19: "make the player taller and bigger and ensure the volume popup doesnt
- * get cut off"). The Windows bar (900px and wider) grows with the window: at 900px it is the size it was,
- * so the title column keeps its room (it gets the larger share of the free width, so it never
- * narrows as the window widens); on a normal window the cover, title, transport and progress bar are
- * larger and the bar taller. Loaded after player-inline.css, which owns the grid areas.
- */
-@media (min-width: 900px) {
+/* Desktop and tablet use the same rail. Keep the phone deck independent. */
+@media (min-width: 900px), (min-width: 740px) and (min-height: 520px) {
   .rail {
-    padding-top: clamp(10px, 1.4vw, 18px);
-    padding-bottom: calc(clamp(10px, 1.4vw, 18px) + env(safe-area-inset-bottom));
+    padding-top: clamp(8px, 1vw, 13px);
+    padding-bottom: calc(clamp(8px, 1vw, 13px) + env(safe-area-inset-bottom));
   }
   .np.np--panel {
-    /* The volume card opens above the bar; a clipping bar cut its top off (24px of 54, measured). The
-       title and note are already held to three lines each, so nothing else spills out. */
     overflow: visible;
     max-height: none;
-    column-gap: clamp(16px, 2vw, 28px);
-    row-gap: clamp(4px, 0.8vw, 12px);
-  }
-  .np.np--panel:not(.is-empty) {
-    grid-template-columns: minmax(0, 1.25fr) minmax(clamp(260px, 24vw, 340px), 1fr) 176px 44px;
-  }
-  .np.np--panel.has-upcoming:not(.is-empty) {
-    grid-template-columns: minmax(0, 1.25fr) minmax(clamp(260px, 24vw, 340px), 1fr) 176px 44px clamp(56px, 6.4vw, 88px);
   }
   .np.np--panel .np__main {
     gap: clamp(12px, 1.2vw, 18px);
   }
   .np.np--panel .np__main .art {
-    width: clamp(64px, 7.6vw, 96px);
-    height: clamp(64px, 7.6vw, 96px);
+    width: clamp(64px, 6vw, 88px);
+    height: clamp(64px, 6vw, 88px);
     border-radius: 8px;
-  }
-  .np.np--panel .np__upcoming {
-    width: clamp(56px, 6.4vw, 88px);
-    height: clamp(56px, 6.4vw, 88px);
   }
   .np.np--panel .np__title {
     font-size: clamp(14px, 1.45vw, 18px);
@@ -58,21 +38,6 @@
   .np.np--panel .prog__bar::-webkit-slider-thumb {
     width: 14px;
     height: 14px;
-  }
-  .np.np--panel .transport {
-    gap: clamp(12px, 1.4vw, 18px);
-  }
-  .np.np--panel .tbtn {
-    width: clamp(36px, 3.6vw, 44px);
-    height: clamp(36px, 3.6vw, 44px);
-  }
-  .np.np--panel .tbtn svg {
-    width: clamp(16px, 1.6vw, 20px);
-    height: clamp(16px, 1.6vw, 20px);
-  }
-  .np.np--panel .tbtn.tbtn--mode {
-    width: clamp(32px, 3.2vw, 40px);
-    height: clamp(32px, 3.2vw, 40px);
   }
   .np.np--panel .tbtn.tbtn--main {
     width: clamp(44px, 4.6vw, 56px);

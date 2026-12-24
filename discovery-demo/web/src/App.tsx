@@ -30,6 +30,7 @@ import type { CustomStatus } from './CustomDiscovery';
 import type { MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { Player, type ListenTelemetry, type Playing } from './Player';
+import { mediaAction } from './engine/mobile-browser';
 import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
 import { exportQueueAudio } from './engine/queue-export';
@@ -45,6 +46,7 @@ import { ListPlayButton, usePreloadedCount } from './RowPlay';
 import { matchRecordings } from './engine/identity';
 import './discover-tidy.css';
 import './responsive-shell.css';
+import './player-rail.css';
 import { useCardCache } from './useCardCache';
 import { withJob } from './engine/play-state';
 import { useKeptKeys } from './useKeptKeys';
@@ -322,6 +324,12 @@ export function App() {
   const [runErr, setRunErr] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
+  // Commit a touch selection while Safari still grants playback to the tap.
+  // Passive restoration, handoff and native state updates stay asynchronous.
+  const selectForPlayback = (choice: Playing) => {
+    if (navigator.userActivation?.isActive === false) setPlaying(choice);
+    else mediaAction(() => setPlaying(choice));
+  };
   const [songPlaying, setSongPlaying] = useState(false);
   const [unavailableSelection, setUnavailableSelection] = useState<Playing | null>(null);
   const [remoteLive,setRemoteLive]=useState(false);
@@ -394,7 +402,9 @@ export function App() {
   // CARD-STORE-001: queue routing cares only about readiness and expiry.
   const subscribeQueue = useCallback((notify: () => void) => queueAudio.subscribe(notify), []);
   const [offline, setOffline] = useState(false);
-  const docked = useMedia('(max-width: 899px)');
+  // Keep the phone controls in short landscape windows. Tablets with the
+  // sidebar use the same measured bottom rail as desktop.
+  const docked = useMedia('(max-width: 739px), (max-width: 899px) and (max-height: 519px)');
   const jobRef = useRef<string | null>(null);
   const shownRef = useRef<Set<string>>(new Set());
   const playedRef = useRef<Set<string>>(new Set());
@@ -1094,7 +1104,7 @@ export function App() {
     if (o?.at !== undefined) historyPosRef.current = o.at;
     else if (!o?.back && !o?.forward) pushHistory(it.track.key);
     if (!o?.back && !o?.forward) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
-    setPlaying({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
+    selectForPlayback({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
     setFocusKey(it.track.key);
   };
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
@@ -1178,7 +1188,7 @@ export function App() {
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key);
     const sent = startSelection(t);
-    setPlaying({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
+    selectForPlayback({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
   };
   const playDiscoverTrack = (t: Track) => {
     // Starting songs already belong to queuePlayRows. Re-adding one moves its row.

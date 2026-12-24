@@ -43,6 +43,7 @@ import { queueAudio, resolveQueueSourceDetailed, youtubeAgeRefusal, type QueueSo
 import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
+import { recordingLinks } from './engine/recording-links';
 import { hubStream } from './engine/hub-sources';
 import { clearResume, writeResume } from './engine/resume';
 import { type DeckId } from './engine/audio-bus';
@@ -50,15 +51,15 @@ import { PreviewMixer } from './engine/preview-mixer';
 import { onYtSignInChanged } from './engine/yt-sign-in';
 import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
 
-/** A voluntary, external search. Never forward a source URL, library key or credential. */
+/** Leave playback to the service if no playable local copy is available. */
 function RecordingSearch({ track }: { track: Track }) {
   const artist = track.artist?.trim() || (track.artists ?? []).join(', ');
   const query = [artist, track.title].filter(Boolean).join(' ').trim();
-  return <div className="np__search" role="group" aria-label="Search for this song">
-    <a href={`https://music.youtube.com/search?${new URLSearchParams({ q: query })}`}
-      target="_blank" rel="noopener noreferrer" aria-label={`Search YouTube Music for ${query}`}>YouTube Music <span aria-hidden="true">↗</span></a>
-    <a href={`https://www.youtube.com/results?${new URLSearchParams({ search_query: query })}`}
-      target="_blank" rel="noopener noreferrer" aria-label={`Search YouTube for ${query}`}>YouTube <span aria-hidden="true">↗</span></a>
+  const links = recordingLinks(track);
+  const label = (service: string) => links.direct ? `Open ${query} on ${service}` : `Search ${service} for ${query}`;
+  return <div className="np__search" role="group" aria-label={links.direct ? 'Open this recording' : 'Search for this song'}>
+    <a href={links.music} target="_blank" rel="noopener noreferrer" aria-label={label('YouTube Music')}>YouTube Music <span aria-hidden="true">↗</span></a>
+    <a href={links.youtube} target="_blank" rel="noopener noreferrer" aria-label={label('YouTube')}>YouTube <span aria-hidden="true">↗</span></a>
   </div>;
 }
 
@@ -875,9 +876,12 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
         playbackSession();
-        a.play().catch(() => {
+        a.play().catch((error: unknown) => {
           if (!live) return;
-          // Autoplay can be refused; the user presses play. Not an error and not a skip.
+          // If a cold file arrived after Safari's activation expired, explain
+          // the next action and let either the row or Play resume the deck.
+          if (directAudio() && (error as Error)?.name === 'NotAllowedError')
+            setErr('Song ready. Tap Play to start listening.');
           setLoading(false);
           setPaused(true);
         });
@@ -907,6 +911,31 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       setPaused(true);
     }
   }, [key, src, deferRestored]);
+
+  // A second tap on the same row has the same key and URL. Reuse the paused
+  // deck (and its playhead) rather than waiting for a source change that
+  // will never happen. A passive render or handoff must never start audio.
+  const lastSelection = useRef({playing,src});
+  useEffect(() => {
+    const before = lastSelection.current;
+    lastSelection.current = {playing,src};
+    if (!playing || playing.restored || before.playing === playing || !src ||
+        before.src !== src || before.playing?.track.key !== key || !directAudio()) return;
+    const a = audio.current;
+    if (!a || !a.paused) return;
+    playbackSession();
+    told(true);
+    playedRestored.current = key;
+    if (a.error) a.load();
+    let live = true;
+    void a.play().catch(() => {
+      if (!live) return;
+      setLoading(false);
+      setPaused(true);
+      setErr('Could not start this song. Tap Play to retry.');
+    });
+    return () => { live = false; };
+  }, [playing,src]);
 
   // The mixing graph is built only once the listener asks for it. Routing an element through Web
   // Audio lasts for that element's life, so an unwanted graph is not worth creating; and both
@@ -1122,7 +1151,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     else resumeEngine();
     told(a.paused);
     if (a.paused) playedRestored.current = key;
-    if (a.paused) void a.play().catch(() => setErr('This preview could not start.'));
+    if (a.paused) void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
     else a.pause();
   };
 
@@ -1414,7 +1443,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     needsLookup && lookedUp && !found?.id && !found?.url && !importedSource &&
     !(nativeState?.id === key && (nativeState?.playing || nativeState?.soundingPlaying));
   const searchOffered = !heldShown && !deferRestored && !importedSource && !pending && !hasSound &&
-    (lookupMiss || exhaustedRecovery.current === selectedRequest.current);
+    (unavailable || lookupMiss || exhaustedRecovery.current === selectedRequest.current);
   const status = deferRestored ? null : lookupMiss ? (
     <p className="np__note np__note--bad" role="status">
       <Glyph name="warning" size={12} /> {found?.failure === 'timeout' ? 'Song lookup timed out.'
@@ -1707,6 +1736,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
           onPlay={() => { if (id === deck) { playbackSession(); setPaused(false); } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
+            if (directAudio()) setErr(null);
             publishProgress(e.currentTarget);
             logSound();
             if (key && mode === 'local') markSound(key, !!streamSrc);
@@ -1802,6 +1832,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
               <span className="np__title">{t!.title}</span>
               {/* ARTIST-PAGE-001: the phone's docked strip opens the artist page too (owner report 2026-11-15). */}
               {onOpenArtist ? <ArtistNames track={t!} onOpen={onOpenArtist} className="np__artist" /> : <span className="np__artist">{artistOf(t!)}</span>}
+              {!docked && openLinks}
               {(!docked || searchOffered || err || (native && previewPick)) && status}
               {searchOffered && playing && <RecordingSearch track={playing.track} />}
               {/*
@@ -1822,7 +1853,10 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             <div className="np__upcoming" role="group" aria-label={`Coming up next: ${upcoming.title} — ${upcoming.artist}`}
               aria-busy={loadingNext} title={`${loadingNext ? 'Loading next' : 'Up next'}: ${upcoming.title} — ${upcoming.artist}`}>
               <Art src={upcoming.artwork} size={docked ? 48 : 64} />
-              <span className="vh">{loadingNext ? 'Loading next' : 'Up next'}: {upcoming.title} — {upcoming.artist}</span>
+              <span className={docked ? 'vh' : 'np__next-info'}>
+                <span className="np__next-label">{loadingNext ? 'Loading next' : 'Up next'}</span>
+                <span className="np__next-song">{upcoming.title}<span> · {upcoming.artist}</span></span>
+              </span>
             </div>
           )}
           {docked ? (
@@ -1848,13 +1882,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
             <>
               {progress}
               {transport}
-              {/* One right-hand cluster, as the dock has one control row: five loose siblings in a
-                  grid with areas for four left like/dislike/download to auto-place into a stray
-                  third row under the art. */}
               <div className="np__side">
                 {artistHeart}
                 <PlayerActions key={t!.key} {...actions} held={Boolean(heldShown)} />
-                {openLinks}
               </div>
             </>
           )}

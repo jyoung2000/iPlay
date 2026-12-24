@@ -1,10 +1,11 @@
 import { flushSync } from 'react-dom';
+import { appleTouch } from './apple-touch';
 
 // Phone and tablet WebKit/Chrome can suspend a Web Audio graph even when a
 // media element has a lock-screen session. Keep the native APK on its own engine.
 export function mobileWeb(): boolean {
   return typeof window!=='undefined' && !!window.AirwaveNative?.docker &&
-    (navigator.maxTouchPoints>0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+    (navigator.maxTouchPoints>0 || appleTouch() || /Android/i.test(navigator.userAgent));
 }
 
 export function directAudio(): boolean {

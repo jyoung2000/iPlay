@@ -1,6 +1,7 @@
 import type { JobStatus } from '../api';
 import type { EngineState } from './native-engine';
 import { shellPlatform } from './shell';
+import { clearPendingDiagnostics, recordDiagnostic, relayDiagnostics } from './hub-diagnostics';
 
 // Diagnostics are constructed from known events and numbers only. Never record free-form
 // provider messages, track names, searches, native arguments, URLs or exception text.
@@ -87,6 +88,7 @@ export function logEvent(area: Area, state: State, ...counts: number[]) {
   trim();
   lines.push(line);
   persist([line]);
+  recordDiagnostic(line);
   notify();
 }
 
@@ -97,7 +99,7 @@ export const liveLog = {
     const timer = setInterval(() => { trim(); if (!snapshot) listener(); },60000);
     return () => { clearInterval(timer); listeners.delete(listener); };
   },
-  clear() { cleared = true; lines = []; persist([],true); lastProgress = ''; lastPlayback = ''; lastTransfers = ''; notify(); },
+  clear() { cleared = true; lines = []; clearPendingDiagnostics(); persist([],true); lastProgress = ''; lastPlayback = ''; lastTransfers = ''; notify(); },
 };
 
 export function logNativePlayback(s: EngineState) {
@@ -198,12 +200,14 @@ export function codexPrompt() {
 
 export function monitorRuntime() {
   void restoreDiagnostics();
+  const stop = relayDiagnostics('');
   const error = (event: ErrorEvent) => logEvent('runtime', 'error', event.lineno, event.colno);
   const rejection = () => logEvent('runtime', 'rejection');
   window.addEventListener('error', error);
   window.addEventListener('unhandledrejection', rejection);
   logEvent('app', 'started');
   return () => {
+    stop?.();
     window.removeEventListener('error', error);
     window.removeEventListener('unhandledrejection', rejection);
   };

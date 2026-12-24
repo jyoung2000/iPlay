@@ -13,6 +13,16 @@ const block = (sel: string) => {
 };
 
 describe('the desktop player is bigger and the volume card is never cut off', () => {
+  it('keeps Play and both timelines centered when Up next or station actions change', () => {
+    const rail = readFileSync(new URL('./player-rail.css', import.meta.url), 'utf8');
+    const ratio = rail.match(/minmax\(220px, 1fr\) minmax\(224px, ([\d.]+)fr\) minmax\(220px, 1fr\)/);
+    const center = Number(ratio?.[1]);
+    expect(center / (center + 2)).toBeCloseTo((3 - Math.sqrt(5)) / 2, 6);
+    expect(rail).toContain("'main prog upcoming' 'main tx side'");
+    expect(rail).toContain("'main timeline channel' 'main controls side'");
+    expect(rail).toContain('44px 44px var(--deck-size) 44px 44px');
+    expect(rail).toContain('minmax(4ch, 1fr) minmax(0, 12fr) minmax(4ch, 1fr)');
+  });
   it('shares the full rail between music and radio and wraps radio credits on tablets and desktops', () => {
     const styles = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
     const radio = readFileSync(new URL('./radio.css', import.meta.url), 'utf8');

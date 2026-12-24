@@ -95,6 +95,34 @@ async function fixture(t,webDir,lifecycle={}){
 }
 module.exports={fixture,createDownloads};
 
+if(require.main===module)test('Safari without AbortSignal.timeout retries guest and loader checks, never a download',async()=>{
+  const window={},calls=new Map();
+  const context={
+    window,AbortSignal:{},AbortController,setTimeout,clearTimeout,
+    document:{currentScript:{dataset:{mode:'guest'}},documentElement:{classList:{add(){}}}},
+    fetch:async(route,options)=>{
+      const op=JSON.parse(options.body).op||route;
+      calls.set(op,(calls.get(op)||0)+1);
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.equal(options.headers['X-jPlay'],'guest');
+      if(calls.get(op)===1){
+        if(op==='local-batch')return Response.json({error:'busy'},{status:503});
+        throw Error('connection reset');
+      }
+      return Response.json({ok:true});
+    },
+  };
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'hub.js'),'utf8'),context);
+  const post=p=>new Promise(resolve=>{
+    window.__awDl=(_,json)=>resolve(JSON.parse(json));
+    window.AirwaveNative.downloads(1,JSON.stringify(p));
+  });
+  assert.deepEqual(await post({op:'hub',action:'guest-start'}),{ok:true});
+  for(const op of ['local-batch','cache-config','local'])assert.deepEqual(await post({op}),{ok:true});
+  assert.deepEqual(await post({op:'start'}),{error:'Music server unavailable'});
+  assert.deepEqual([...calls.values()],[2,2,2,2,1]);
+});
+
 if(require.main===module)test('an old guest request cannot reload over a single-code queue import',async()=>{
   const requests=[];
   let reloads=0;

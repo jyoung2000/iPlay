@@ -1,0 +1,113 @@
+'use strict';
+
+// The wire format mirrors web/src/engine/diagnostics.ts. Validate independently
+// here. Never store request bodies, paths, provider text or user-supplied IDs.
+const areas=new Set(['app','playback','downloads','discovery','queue','settings','api','runtime',
+  'audio-cache','preview','full-song','library','album','history','sync','saved-copy',
+  'radio','search','artist','feedback','mood','seeds','profile','genres','identify','model','status']);
+const states=new Set(['started','request','stop','playing','paused','active','failed','cancelled','done',
+  'busy','queue-full','cooldown','auto-off','no-seeds','data-paused','stopped','resuming',
+  'profiling','gathering','listening','enriching','progress','sources-failed','error','rejection',
+  'timeout','network','storage','blocked','empty','ready','cleared','waiting','buffering','streaming','ended',
+  'link-expired','too-large','invalid-data','conflict','docker-streaming','docker-transfers']);
+const day=86400000;
+const scopePattern=/^(?:Shared|Discovery pool|(?:Account|Guest) [a-f0-9]{6})$/;
+function parse(line,now){
+  if(typeof line!=='string'||line.length>128)return;
+  const match=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) ([a-z-]+) ([a-z-]+)((?: \d{1,9}){0,4})$/.exec(line);
+  if(!match||!areas.has(match[2])||!states.has(match[3]))return;
+  const at=Date.parse(match[1]);
+  if(!Number.isFinite(at)||at<=now-day||at>now+300000)return;
+  return {at:Math.min(at,now),event:match[2]+' '+match[3]+match[4]};
+}
+
+// Only capture selected operations. A download status poll or a radio audio
+// chunk would otherwise displace meaningful events in busy installations.
+const requests=new Map([
+  ['/local-audio','audio-cache'],['/stream-audio','full-song'],['/hls-info','full-song'],
+  ['/hub/sync','sync'],['/hub/audio','saved-copy'],
+  ['/hub/queue-zip','queue'],['/hub/mp3','downloads'],['/hub/saved-cache','library'],
+]);
+const failures=new Map([['/hub/radio','radio'],['/hub/downloads','downloads'],['/hub/request','api'],['/hub/discovery','discovery'],
+  ['/hub/youtube-public','search'],['/hub/playhead','playback'],['/hls-resource','full-song']]);
+
+function createUserLog(db,accountScope,clock=Date.now){
+  db.exec(`CREATE TABLE IF NOT EXISTS user_events(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, scope TEXT NOT NULL,
+      source TEXT NOT NULL, event TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS user_event_time ON user_events(at);
+    CREATE INDEX IF NOT EXISTS user_event_scope ON user_events(scope,id);`);
+  const insert=db.prepare('INSERT INTO user_events(at,scope,source,event) VALUES (?,?,?,?)');
+  const expire=db.prepare('DELETE FROM user_events WHERE at<=?');
+  const cap=db.prepare('DELETE FROM user_events WHERE id<=?');
+  const scopes=db.prepare('SELECT DISTINCT scope FROM user_events WHERE at>? ORDER BY scope');
+  const profiles=db.prepare('SELECT id,display_name FROM accounts');
+  function prune(){
+    try{expire.run(clock()-day)}catch{ /* Logging is best effort. */ }
+  }
+  function save(scope,source,batch){
+    if(!scopePattern.test(scope))return false;
+    let started=false;
+    try{
+      db.exec('BEGIN IMMEDIATE');
+      started=true;
+      let last;
+      for(const row of batch)last=insert.run(row.at,scope,source,row.event).lastInsertRowid;
+      if(last>100000)cap.run(last-100000);
+      db.exec('COMMIT');
+      return true;
+    }catch{
+      if(started)try{db.exec('ROLLBACK')}catch{}
+      return false;
+    }
+  }
+  function receive(scope,source,lines){
+    if(!['web','android','windows'].includes(source)||!Array.isArray(lines)||!lines.length||lines.length>50)return false;
+    const now=clock(),batch=lines.map(line=>parse(line,now));
+    if(batch.some(row=>!row))return false;
+    return save(scope,source,batch);
+  }
+  function observe(scope,route,res){
+    const area=requests.get(route)||failures.get(route);
+    if(!area)return;
+    res.once('finish',()=>{
+      const code=res.statusCode;
+      if(code<400&&!requests.has(route))return;
+      save(scope,'server',[{at:clock(),event:area+(code>=400?' failed ':' response ')+code}]);
+    });
+    if(requests.has(route))res.once('close',()=>{
+      if(!res.writableFinished)save(scope,'server',[{at:clock(),event:area+' interrupted'}]);
+    });
+  }
+  // Called only with action/reason labels validated by createPreloadLog.
+  function preload(at,scope,action,reason){
+    save(scope,'server',[{at,event:'preload '+action+(reason?' '+reason:'')}]);
+  }
+  function latest({before,scope,minutes=1440,search='',history}){
+    if((before!==undefined&&(!Number.isSafeInteger(before)||before<1))||
+        (scope&&(typeof scope!=='string'||!scopePattern.test(scope)))||
+        ![10,60,1440].includes(minutes)||typeof search!=='string'||search.length>80)
+      throw Object.assign(Error('Invalid log filter'),{code:400});
+    const now=clock(),limit=history===true?1000:100;
+    const filter=scope?' AND scope=?':'';
+    const text=search.trim().toLowerCase();
+    const query=db.prepare(`SELECT id,at,scope,source,event FROM user_events
+      WHERE id<? AND at>?${filter}${text?' AND instr(lower(event),?)>0':''}
+      ORDER BY id DESC LIMIT ?`);
+    const events=query.all(before??Number.MAX_SAFE_INTEGER,now-minutes*60000,
+      ...(scope?[scope]:[]),...(text?[text]:[]),limit+1);
+    const more=events.length>limit;
+    if(more)events.pop();
+    const result={admin:true,events,more};
+    if(before===undefined){
+      // Resolve current names at read time. They are never part of an event,
+      // or sent for users who have no diagnostics in the retention window.
+      const names=new Map(profiles.all().map(row=>[accountScope(row.id),row.display_name]));
+      result.scopes=scopes.all(now-day).map(({scope})=>({scope,name:names.get(scope)||scope}));
+    }
+    return result;
+  }
+  return {prune,receive,observe,preload,latest};
+}
+
+module.exports={createUserLog};

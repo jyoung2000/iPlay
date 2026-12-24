@@ -214,6 +214,10 @@ describe('inline radio action icons (RADIO-UI-011)', () => {
     const player = host.querySelector('.radio-player')!;
     expect(player.querySelector('.radio-player__timeline')).not.toBeNull();
     expect(player.querySelector('.radio-player__controls > .transport')).not.toBeNull();
+    expect(player.querySelectorAll('.radio-player__transport button')).toHaveLength(5);
+    expect(player.querySelector('.radio-player__transport button:nth-child(3)')?.classList.contains('tbtn--main')).toBe(true);
+    expect(player.querySelector('.radio-player__side .radio-player__live')).not.toBeNull();
+    expect(player.querySelector('.radio-player__channel')?.textContent).toContain('World radio');
     expect(player.querySelector('.radio-player__side > .radio-player__actions')).not.toBeNull();
     expect(player.querySelector('.radio-player__side > .artist-heart')).not.toBeNull();
     expect(player.querySelector('.radio-player__side > .vol')).toBeNull();

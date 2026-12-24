@@ -84,11 +84,19 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
     if (backwards > timeline.rewindable) setMessage('Only audio inside the retained buffer can be rewound.');
     if (backwards > 0) void radioSession.rewind(Math.min(backwards, timeline.rewindable)).catch(e => setMessage(String(e.message)));
   };
-  return <aside className={`player np radio-player${docked ? ' np--docked' : ''}`} aria-label="Radio player">
-    <button type="button" className="radio-player__close" aria-label="Stop radio" title="Stop listening and close the radio player" onClick={() => void radioSession.stop()}>
+  const starStation = <button type="button" className="iconbtn radio-player__starbtn" aria-pressed={stationStar} aria-label={stationStar ? `Unstar station ${s.name}` : `Star station ${s.name}`} title={stationStar ? 'Remove this station from your starred stations' : 'Star this station'} onClick={() => { void favouriteStations().then(list => saveFavouriteStations(stationStar ? list.filter(x => x.id !== s.id) : [...list.filter(x => x.id !== s.id), s])).then(() => setStationStar(!stationStar)).catch(() => setMessage('Station favourite could not be saved')); }}><Glyph name={stationStar ? 'heart-filled' : 'heart'} size={16} /></button>;
+  const liveButton = <button type="button" className={`tbtn tbtn--mode radio-player__live${atLive ? ' is-on' : ''}`} aria-label="Go live" aria-pressed={atLive} disabled={!snap}
+        title={atLive ? 'You are listening live' : 'Jump to what the station is playing now'} onClick={goLive}>LIVE</button>;
+  const stopButton = <button type="button" className="radio-player__close" aria-label="Stop radio" title="Stop listening and close the radio player" onClick={() => void radioSession.stop()}>
       <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-    </button>
-    <div className="radio-player__main"><figure className="radio-player__art"><Art src={artwork} size={64} alt={`${artKind}: ${t?.title || r.broadcast?.title || s.name}`} /></figure><div className="radio-player__identity">{behindLive ? <button type="button" className="radio-live radio-live--behind" title="Go back to the live broadcast" onClick={goLive}>● BEHIND LIVE</button> : <span className="radio-live">● {snap?.paused ? 'PAUSED' : 'LIVE RADIO'}</span>}<div className="radio-player__titleline"><strong title={t?.title || s.name}><Marquee>{t && onPlaySong ? <button type="button" className="artistlink radio-player__song" aria-label={`Play the song ${t.title}`} onClick={() => onPlaySong(t)}>{t.title}</button> : t?.title || r.broadcast?.title || s.name}</Marquee></strong><button type="button" className="iconbtn radio-player__starbtn" aria-pressed={stationStar} aria-label={stationStar ? `Unstar station ${s.name}` : `Star station ${s.name}`} title={stationStar ? 'Remove this station from your starred stations' : 'Star this station'} onClick={() => { void favouriteStations().then(list => saveFavouriteStations(stationStar ? list.filter(x => x.id !== s.id) : [...list.filter(x => x.id !== s.id), s])).then(() => setStationStar(!stationStar)).catch(() => setMessage('Station favourite could not be saved')); }}><Glyph name={stationStar ? 'heart-filled' : 'heart'} size={16} /></button></div><span className="radio-player__credit"><Marquee>{(() => { // RADIO-ARTIST-001: an identified song opens its catalogue artists (the lead with its provider id);
+    </button>;
+  const place = <small><Marquee>{stationLocation(s)}{r.broadcast?.state === 'stale' ? ' · last published metadata' : timeline.over ? ' · this song has ended; waiting for the station\'s next title' : ''}</Marquee></small>;
+  return <aside className={`player np radio-player${docked ? ' np--docked' : ''}`} aria-label="Radio player">
+    {docked && stopButton}
+    <div className="radio-player__main"><figure className="radio-player__art"><Art src={artwork} size={64} alt={`${artKind}: ${t?.title || r.broadcast?.title || s.name}`} /></figure><div className="radio-player__identity">{behindLive ? <button type="button" className="radio-live radio-live--behind" title="Go back to the live broadcast" onClick={goLive}>● BEHIND LIVE</button> : <span className="radio-live">● {snap?.paused ? 'PAUSED' : 'LIVE RADIO'}</span>}<div className="radio-player__titleline"><strong title={t?.title || s.name}><Marquee>{t && onPlaySong ? <button type="button" className="artistlink radio-player__song" aria-label={`Play the song ${t.title}`} onClick={() => onPlaySong(t)}>{t.title}</button> : t?.title || r.broadcast?.title || s.name}</Marquee></strong>
+        {docked && starStation}
+      </div>
+      <span className="radio-player__credit"><Marquee>{(() => { // RADIO-ARTIST-001: an identified song opens its catalogue artists (the lead with its provider id);
         // the broadcaster's own text opens the cleaned primary artist, never "JACKSON 5, THE" as written.
         const names = (r.identified ? (t?.artists || [t?.artist]) : [r.broadcast?.artist]).filter((x): x is string => !!x);
         if (!names.length) return null;
@@ -96,10 +104,14 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
         return names.map((name, i) => { const target = targetOf(name, i); return <span key={name}>{i > 0 && ', '}{onOpenArtist && target
           ? <button type="button" className="artistlink radio-player__artist" aria-label={`Open the artist ${target.name}`} onClick={() => onOpenArtist(target)}>{name}</button>
           : name}</span>; });
-      })()}{' · '}<b className="radio-player__station">{s.name}</b></Marquee></span><small><Marquee>{stationLocation(s)}{r.broadcast?.state === 'stale' ? ' · last published metadata' : timeline.over ? ' · this song has ended; waiting for the station\'s next title' : ''}</Marquee></small>
+      })()}{docked && <> · <b className="radio-player__station">{s.name}</b></>}</Marquee></span>{docked && place}
       {/* RADIO-GENRES-001: an identified song shows its own genres; a programme or unidentified song shows what the station plays. */}
       <TagStrip className="radio-player__tags" label="Genres">{radioTagBubbles(s, r).map((g, i) => <GenreBubbleView key={i} bubble={g} />)}</TagStrip>
     </div></div>
+    {!docked && <div className="radio-player__channel radio-player__titleline">
+      <div><strong className="radio-player__station">{s.name}</strong>{place}</div>
+      {starStation}
+    </div>}
     <div className="radio-player__timeline">
 
       <div className="prog">
@@ -130,8 +142,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
       <button type="button" className="tbtn" aria-label="Next radio station" disabled={!radioSession.canSkip(1)} title={r.shuffle ? 'Next random station (not skip forward in audio)' : 'Next station (not skip forward in audio)'} onClick={() => void radioSession.skip(1)}><Glyph name="next" size={16} /></button>
       <button type="button" className="tbtn tbtn--mode radio-player__rw" aria-label="Rewind radio 15 seconds" disabled={!snap || snap.position <= snap.oldest + 1} onClick={() => void radioSession.rewind().catch(e => setMessage(String(e.message)))}>↶15</button>
       {/* RADIO-GO-LIVE-001 (owner, 2026-11-19): one press to hear what the station is playing now. */}
-      <button type="button" className={`tbtn tbtn--mode radio-player__live${atLive ? ' is-on' : ''}`} aria-label="Go live" aria-pressed={atLive} disabled={!snap}
-        title={atLive ? 'You are listening live' : 'Jump to what the station is playing now'} onClick={goLive}>LIVE</button>
+      {docked && liveButton}
     </div>
     </div>
     <div className="radio-player__side">
@@ -145,6 +156,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
         } catch (e) { if (radioSession.get().snapshot?.id === sessionId) setMessage((e as Error).message || 'Download failed'); }
         finally { setDownloading(false); }
       }}><Glyph name="download" size={18} /></button>}</div>
+      {!docked && <>{liveButton}{stopButton}</>}
     </div>
     </div>
     <div className="radio-player__status" role="status">{r.error ? <>{radioErrorText(r.error)} <button type="button" className="linkbtn" onClick={() => void radioSession.start(s)}>Reconnect</button></> : message}{snap?.dropped && <span> · Older paused audio has left the retained buffer.</span>}</div>

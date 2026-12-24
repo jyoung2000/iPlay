@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
+import { relayDiagnostics } from './engine/hub-diagnostics';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { sourceUrlFor } from './engine/local-audio';
@@ -120,6 +121,10 @@ export function useLinkedLibrary() {
 
 export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
   useListeningStatus(activity);
+  const synced = useLinkedLibrary();
+  useEffect(() => {
+    if (synced && !window.AirwaveNative?.docker) return relayDiagnostics(synced);
+  }, [synced]);
   const latest=useRef({refresh,tracks,initialSyncDone,busy});
   latest.current={refresh,tracks,initialSyncDone,busy};
   const deferred=useRef('');
@@ -694,6 +699,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
       {owner && <AccountEditor profile={info} save={saveProfile}/>}
       {account && info.viewer && <OwnerAccess claim={!!info.canSetPassword}/>}
       {!info.connected ? <>
+        {docker && <p>Server admins can view and export the last 24 hours of guest diagnostics. Events exclude searches, song titles and account details.</p>}
         {docker && issueTicket}
         <form className="acct-block" id="acct-link-form" tabIndex={-1} onSubmit={e => {
           e.preventDefault();
@@ -731,6 +737,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
             <p>{automatic()?'Keeps your queue, playlists, taste and shared listening settings up to date while the app is open.':
               docker?'Use Sync now before closing this tab. Reopening jPlay loads the last saved library.':'Use Sync now to send and receive changes on this device.'}</p>
             <p>Server admins can see account data use, last IP and approximate location. Automatic sync also shares current playback and taste.</p>
+            <p>Admins can view and export diagnostic events for 24 hours. {docker ? 'This includes browser events even with automatic sync off.' : 'This device sends events with automatic sync.'} Event logs exclude song titles, searches and account details.</p>
           </div>}
           {conflicts.length > 0 && <div className="acct-conflict" role="alert">
             <p>Changes on both devices affect {Array.from(new Set(conflicts.map(k => k.split(':')[0]))).join(', ')}. Which copy should jPlay keep?</p>

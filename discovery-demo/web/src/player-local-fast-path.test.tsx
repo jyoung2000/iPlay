@@ -13,6 +13,7 @@ import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
 import { localLibrary } from './engine/local-audio';
+import { mediaAction } from './engine/mobile-browser';
 
 const { lookedUp, held, readyUrls, sourceHints, answers } = vi.hoisted(() => ({
   lookedUp: [] as string[],
@@ -129,6 +130,36 @@ beforeEach(() => {
   setLocalMix(true);
 });
 afterEach(() => { cleanup(); resetEngineForTests(); vi.unstubAllGlobals(); });
+
+it('an iPad in desktop mode can tap the same paused or blocked song and resume within the gesture', async()=>{
+  vi.stubGlobal('navigator',{userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/17.0 Safari',maxTouchPoints:5});
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  const key='ipad-restored', source='https://soundcloud.com/artist/ipad-restored';
+  held.add(source);readyUrls.set(key,source);localLibrary.markReady(source);
+  let tap!:()=>void;
+  function Queue(){
+    const [selection,setSelection]=useState<Playing>({...song(key),restored:true,resumeAt:42});
+    tap=()=>mediaAction(()=>setSelection(song(key)));
+    return createElement(Player,{...props,playing:selection});
+  }
+  render(createElement(Queue));
+  await settle();
+  const deck=document.querySelector<HTMLAudioElement>('[data-deck="a"]')!;
+  expect(deck.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(source)+'&apple=1');
+  expect(deck.paused).toBe(true);
+  expect(deck.currentTime).toBe(42);
+  const play=vi.spyOn(deck,'play').mockRejectedValueOnce(new DOMException('Blocked','NotAllowedError'));
+  act(()=>{tap();expect(play).toHaveBeenCalledTimes(1);});
+  await settle();
+  expect(deck.paused).toBe(true);
+  act(()=>{tap();expect(play).toHaveBeenCalledTimes(2);});
+  await settle();
+  expect(deck.currentTime).toBe(42);
+  expect(deck.paused).toBe(false);
+  act(()=>tap());
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(lookedUp).toEqual([]);
+});
 
 it('advances a hidden iPhone page on the existing audio element and respects a one-time repeat before shuffle', async () => {
   const audioSession={type:'auto'};

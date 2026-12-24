@@ -19,10 +19,11 @@ describe('the player strip (NP-STRIP-001)', () => {
     // auto-placed into an orphan third row, the volume floated alone top-right with the open-in
     // pills stacked under it, and 52px art sat against a 72px text block. The phone dock reads
     // well because it is a bar: art · text, then one row of controls. The desktop is the same bar
-    // laid sideways — art · text | transport over progress | actions · artist heart, links beneath.
+    // laid sideways with the source attached to the current song and a dedicated action row.
     const player = readFileSync(new URL('./Player.tsx', import.meta.url), 'utf8');
     // Every right-hand control lives in one cluster, so nothing can auto-place into a stray row.
-    expect(player).toMatch(/<div className="np__side">\s*\{artistHeart\}\s*<PlayerActions[^>]*\/>\s*\{openLinks\}\s*<\/div>/);
+    expect(player).toMatch(/<div className="np__side">\s*\{artistHeart\}\s*<PlayerActions[^>]*\/>\s*<\/div>/);
+    expect(player).toMatch(/<div className="np__text">[\s\S]*?\{!docked && openLinks\}[\s\S]*?<\/div>/);
     // The art matches the height of the text beside it instead of sitting small against it.
     expect(css).toMatch(/\.np--panel \.np__main \.art \{[^}]*width: 64px;[^}]*height: 64px;/);
     // The cluster is right-aligned and its two rows never push past the panel edge.
@@ -96,7 +97,7 @@ describe('the player strip (NP-STRIP-001)', () => {
   });
 
   it('fixes the desktop player to the bottom of the window and leaves room under the list', () => {
-    expect(css).toMatch(/@media \(min-width: 900px\) \{\s*\.rail \{[^}]*position: fixed;[^}]*bottom: 0;/);
+    expect(css).toMatch(/@media \(min-width: 900px\), \(min-width: 740px\) and \(min-height: 520px\) \{\s*\.rail \{[^}]*position: fixed;[^}]*bottom: 0;/);
     expect(css).toMatch(/\.app\.has-strip \{\s*padding-bottom:/);
   });
 

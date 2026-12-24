@@ -17,12 +17,6 @@
   filter: saturate(0.7);
   mask-image: linear-gradient(to right, #000 55%, rgb(0 0 0 / 45%));
 }
-.np.np--panel.has-upcoming {
-  /* NP-PROG-ORDER-001: the progress bar always sits ABOVE the transport controls, on every
-     platform; the upcoming cover takes a fourth column instead of stealing the controls row. */
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 1fr) 264px 64px;
-  grid-template-areas: 'main prog side upcoming' 'main tx side upcoming';
-}
 @media (max-width: 899px) {
   .np.np--docked.has-upcoming {
     grid-template-columns: minmax(0, 1fr) 56px;

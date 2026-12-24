@@ -1,4 +1,5 @@
 import { phoneTimer } from './native-http';
+import { appleTouch } from './apple-touch';
 /**
  * Full songs the decks can play.
  *
@@ -162,8 +163,11 @@ export class LocalLibrary {
       // One publication per batch, not 100 full-queue recalculations.
       if (changed) { this.memo.save(); for (const listener of [...this.listeners]) listener(); }
     } catch {
-      // One failed capability probe per library lifetime; legacy polling remains bounded.
-      // A failed/partial lookup is never evidence that a file is present or absent.
+      // Docker always supports local-batch. A suspended tablet or a busy
+      // proxy mustn't permanently fan out into 40 separate calls per poll.
+      // The next rotating poll will recheck these entries.
+      if (this.dockerWatch) return;
+      // Legacy shells may have no batch operation at all.
       this.batchDisabled = true;
       this.unhydrated.clear();
     }
@@ -270,8 +274,7 @@ export class LocalLibrary {
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
     if (this.api === shellApi && typeof window !== 'undefined' &&
         (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) {
-      const apple=window.AirwaveNative?.docker && (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
-        (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints>0));
+      const apple=window.AirwaveNative?.docker && appleTouch();
       return localAudioUrl(url)+(apple?'&apple=1':'');
     }
     const have = this.blobs.get(url);
@@ -362,7 +365,13 @@ export class LocalLibrary {
         this.memo.save();
         this.set(url, status, r.error || null);
       })
-      .catch((e: unknown) => this.set(url, 'missing', e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => {
+        // A lost status reply isn't a confirmed eviction. Keep the verified
+        // range URL available until Docker says the file is gone. Access is
+        // checked by the server on every request, including after wake.
+        if (this.dockerWatch && this.status(url)==='ready' && !this.unverified.has(url)) return;
+        this.set(url, 'missing', e instanceof Error ? e.message : String(e));
+      })
       .finally(() => this.inFlight.delete(url));
     this.inFlight.set(url, p);
     return p;

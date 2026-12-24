@@ -17,7 +17,7 @@ function failure(error){
   if(/ffmpeg|not available in this build/i.test(text))return 'Media tool error';
   return 'Source unavailable';
 }
-function createPreloadLog(db){
+function createPreloadLog(db,onEvent){
   db.exec('CREATE TABLE IF NOT EXISTS preload_events(id INTEGER PRIMARY KEY, at INTEGER, action TEXT, scope TEXT, track TEXT, reason TEXT, bytes INTEGER)');
   db.prepare("INSERT OR IGNORE INTO meta(id,value) VALUES('preload_log_key',?)").run(randomBytes(32).toString('hex'));
   const key=db.prepare("SELECT value FROM meta WHERE id='preload_log_key'").get().value;
@@ -62,6 +62,7 @@ function createPreloadLog(db){
       remember(now,action,scope,track,reason);
       if(now-lastTrim>=60000){trim.run(now-day);lastTrim=now}
       save.run(now,action,scope,track,reason,bytes);
+      onEvent?.(now,scope,action,reason);
     }catch{ /* A full diagnostics database must never interrupt playback or a cache write. */ }
   }
   return {event,retryAt,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),

@@ -18,12 +18,15 @@ export function mergeServerBatch(current:Row[], incoming:Row[], seen:Set<string>
 }
 
 async function browserPost(data:Dict):Promise<Dict>{
-  const signal=AbortSignal.timeout(15000);
-  const res=await fetch('/hub/discovery',{method:'POST',credentials:'same-origin',
-    headers:{'Content-Type':'application/json','X-jPlay':window.AirwaveNative?.hubMode ?? (window.AirwaveNative?.linked?'web':'guest')},
-    body:JSON.stringify(data),signal,keepalive:data.action==='stop'});
-  if(!res.ok)throw Error('Discovery server unavailable');
-  return res.json();
+  const controller=new AbortController();
+  const deadline=setTimeout(()=>controller.abort(),15000);
+  try {
+    const res=await fetch('/hub/discovery',{method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':'application/json','X-jPlay':window.AirwaveNative?.hubMode ?? (window.AirwaveNative?.linked?'web':'guest')},
+      body:JSON.stringify(data),signal:controller.signal,keepalive:data.action==='stop'});
+    if(!res.ok)throw Error('Discovery server unavailable');
+    return await res.json();
+  } finally { clearTimeout(deadline); }
 }
 
 type PhoneLink={connected:boolean;library?:string;preload?:boolean;automatic?:boolean};

@@ -77,6 +77,30 @@ it('rescues a zero-loaded automatic guest queue without adding taste or losing e
   await installGuestStart(await Store.open(db),offer());
   expect(guestPicks()?.quick).toHaveLength(9);
 });
+it('repairs an iPad visit recorded before the offer arrived, without auto-clearing the fresh result',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.put('guest_start_seen',true);
+  await store.put('last_result',{items:[{track:song(9999)}],phase:'final'});
+  localStorage.setItem('airwave.audioStoppedAt',String(Date.now()-7_200_000));
+  await installGuestStart(store,offer(115));
+  const rows=store.get<RecResult>('last_result')!.items;
+  expect(rows.at(-1)?.track.key).toBe('dz:9999');
+  expect(rows.filter(r=>queueAudio.isReady(r.track))).toHaveLength(115);
+  expect(localStorage.getItem('airwave.audioStoppedAt')).toBeNull();
+  await store.put('last_result',{items:[{track:song(9999)}],phase:'final'});
+  await installGuestStart(store,offer(115));
+  expect(store.get<RecResult>('last_result')!.items).toHaveLength(1);
+});
+
+it('does not reorder a zero-loaded guest queue that contains a manual pick',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.put('guest_start_seen',true);
+  const previous={items:[{track:song(9999),added:true}],phase:'final'};
+  await store.put('last_result',previous);
+  await installGuestStart(store,offer());
+  expect(store.get('last_result')).toEqual(previous);
+});
+
 it('never replaces a returning guest queue, including one deliberately cleared',async()=>{
   const db=new MemoryBackend(),first=await Store.open(db);
   await first.put('last_result',{items:[{track:song(77)}]});

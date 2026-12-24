@@ -54,7 +54,7 @@ describe('RADIO-INLINE-MARQUEE-001: the radio player\u2019s words glide instead 
   it('puts the title, the artists with the station, and the place each in a Marquee', () => {
     expect(tsx).toMatch(/<strong title=\{[^}]*\}><Marquee>/);
     expect(tsx).toContain('<span className="radio-player__credit"><Marquee>');
-    expect(tsx).toContain('<b className="radio-player__station">{s.name}</b></Marquee></span>');
+    expect(tsx).toContain('docked && <> · <b className="radio-player__station">{s.name}</b></>}</Marquee></span>');
     expect(tsx).toContain('<small><Marquee>{stationLocation(s)}');
   });
   it('never lets the phone player wrap a line', () => {

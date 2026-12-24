@@ -69,6 +69,8 @@ export function Diagnostics() {
     <span role="status">{status}</span>
     {manual && <textarea aria-label="Report to copy" readOnly rows={5} value={manual} onFocus={e => e.target.select()} />}
     <p>Last 24 hours on this device · {events.length} events, newest first (UTC). No song names, links or account details. Discovery shows songs, target, pass and failed sources. Sources-failed counts rate limits, access denials, network errors and other failures.</p>
+    {(window.AirwaveNative?.docker || window.AirwaveNative?.desktopHub || window.AirwaveNative?.hubAvailable?.()) &&
+      <p>{window.AirwaveNative.docker ? 'This browser shares new diagnostic events with the server.' : 'Linked devices share diagnostic events during automatic sync.'} Admins can view and export them for 24 hours. Clearing this log only clears this device.</p>}
     <pre aria-label="Live events" tabIndex={0}>{events.length ? logText(events,visible) : 'Waiting for events…'}</pre>
     {events.length > visible && <button className="push" onClick={() => setVisible(n => n + 500)}>Show older events</button>}
     {send && <details open={!!env || undefined}>

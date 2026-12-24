@@ -5,6 +5,7 @@ import { queueAudio } from './engine/queue-audio';
 import { copyLogText } from './engine/copy-log-text';
 import { fmtBytes } from './util';
 import { DockerYouTubeAdmin } from './DockerYouTube';
+import { AdminLogs, type UserLogPage } from './AdminLogs';
 import { ProfileIcon } from './ProfileIcon';
 import './docker-admin.css';
 
@@ -212,6 +213,18 @@ export function DockerAdmin({queue=[],quick=[],artists=[]}:Partial<GuestSelectio
   const admin = useSyncExternalStore(subscribe,() => access.admin);
   if (!window.AirwaveNative?.docker || !window.isSecureContext || !admin) return null;
   return <AdminPanel queue={queue} quick={quick} artists={artists}/>;
+}
+
+async function readUserLog(query: Record<string,unknown>) {
+  const id = generation;
+  if (!access.admin || document.hidden) throw Error('Admin unavailable');
+  const result = await request<UserLogPage | {admin:false}>('user-log',query);
+  if (id!==generation || document.hidden) throw Error('Admin changed');
+  if (!result.admin) {
+    publish({...access,admin:false});
+    throw Error('Admin expired');
+  }
+  return result;
 }
 
 type UserControls = {busy:boolean;run:(action:string,payload:Record<string,unknown>)=>Promise<void>};
@@ -449,6 +462,7 @@ function AdminPanel(selection:GuestSelection){
     <header><h2>Admin</h2><button className="push" onClick={()=>void run('lock')}>Lock admin mode</button></header>
     {error&&<p role="alert">{error}</p>}
     <AdminUsers users={data?.users} busy={busy} run={run}/>
+    <AdminLogs read={readUserLog}/>
     {w&&<section className="hub-panel" aria-labelledby="guest-start-title">
       <h3 id="guest-start-title">Guest listening</h3>
       <label><input type="checkbox" checked={!!w.guestStart} disabled={busy || (!w.guestStart && !canShare)}

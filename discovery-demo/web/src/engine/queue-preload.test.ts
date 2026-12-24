@@ -435,6 +435,26 @@ it('refills an evicted song when the listener raises the cache limit', async () 
   r.loader.dispose();
 });
 
+it('coalesces cache updates stalled behind a slow writer and recovers with the latest protection', async () => {
+  const r = rig();
+  let reject!: (e: Error) => void;
+  r.configure.mockImplementationOnce(() => new Promise<undefined>((_,no) => { reject = no; }));
+  const initial = r.loader.protect(1, ['old']).catch(e => e.message);
+  await tick();
+  const burst = Array.from({length:80}, (_,i)=>r.loader.protect(2,['song:'+i]));
+  const limit = r.loader.limits({parallel:5});
+  expect(r.configure).toHaveBeenCalledTimes(1);
+  reject(new Error('The downloader did not answer.'));
+  await Promise.all([...burst,limit]);
+  expect(await initial).toContain('downloader');
+  expect(r.configure).toHaveBeenCalledTimes(2);
+  expect(r.configure).toHaveBeenLastCalledWith(2,['song:79'],[],5);
+  r.loader.update(tracks(2));
+  await tick();
+  expect(r.started).toEqual(['url:t0','url:t1']);
+  r.loader.dispose();
+});
+
 it('serializes bulk, protection and limits through the same config writer', async () => {
   const r = rig(); let active = 0; let maximum = 0;
   r.configure.mockImplementation(async () => {
