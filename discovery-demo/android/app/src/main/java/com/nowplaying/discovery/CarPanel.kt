@@ -61,7 +61,7 @@ internal class CarPanel {
   companion object {
     const val QUICK = "car/picks/quick"
     const val STARRED = "car/picks/starred"
-    val grids = linkedMapOf(QUICK to "Quick Picks", STARRED to "New from starred artists")
+    val grids = linkedMapOf(QUICK to "Quick Picks", STARRED to "New from favorite artists")
     fun gridOf(id: String) = grids.keys.firstOrNull { id == it || id.startsWith("$it/refresh/") }
     const val PICK = "jpick/"
     const val HISTORY = "car/history"

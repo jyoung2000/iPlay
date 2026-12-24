@@ -1,5 +1,6 @@
 import { api, type Track } from '../api';
-import { artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './quick-picks';
+import { releaseArtists, knownReleases, artistReleases, discoveryPool, latestPicks, moodPicks, pickLibrary, searchChoices, fillPicks } from './quick-picks';
+import { listeningId } from './session';
 import { heardIn, startedOnRecord } from './shuffle-order';
 import { songFromTrack } from './media-native';
 import { addedRow } from './queue-context';
@@ -16,26 +17,35 @@ export async function carPicks(kind: Grid, refresh: boolean) {
   const { state } = await api.feedbackState();
   const blocked = new Set(Object.keys(state).filter(key => state[key]?.hide || state[key]?.dislike));
   const heard = new Set([...heardIn(state), ...startedOnRecord()]);
+  const manual=searchChoices.get().filter(t=>!blocked.has(t.key));
   let rows: Track[];
   if (kind === 'quick') {
     const [lists, saved, queue, settings] = await Promise.all([
       api.playlists(), api.saved(), api.last().catch(() => null), api.settings(),
     ]);
-    const pool = playlistPool(lists.lists, saved.items).filter(t => !blocked.has(t.key));
+    const pool = pickLibrary(lists.lists,saved.items,manual,blocked);
     const fresh = discoveryPool(queue?.items ?? [], saved.items, heard, blocked);
-    rows = await moodPicks(pool, previous, settings.mood_queue !== false, round, fresh);
+    rows = await moodPicks(pool, previous, settings.mood_queue !== false, round, fresh,manual);
+    rows = fillPicks(rows,[],(queue?.items??[]).map(x=>x.track).filter(t=>!blocked.has(t.key)),previous,round,manual);
   } else {
-    const { artists } = await api.favArtists();
+    const [{artists: stars}, queue] = await Promise.all([
+      api.favArtists().catch(()=>({artists:[]})), api.last().catch(()=>null),
+    ]);
+    const items = queue?.items ?? [];
+    const choices = stars.length ? manual : await Promise.all([api.playlists().catch(()=>({lists:[]})), api.saved().catch(()=>({items:[]}))])
+      .then(([lists,saved])=>pickLibrary(lists.lists,saved.items,manual,blocked));
+    const {artists} = releaseArtists(stars,choices,items,heard,blocked);
+    const known = knownReleases(artists,items);
     const omit = new Set([...heard, ...blocked]);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     let partial: Track[] = [];
     try {
       const tracks = await Promise.race([
-        artistReleases(artists, round, controller.signal, songs => { partial = songs; }),
+        artistReleases(artists, round, controller.signal, songs => { partial = songs; },manual).catch(()=>partial),
         new Promise<Track[]>(resolve => controller.signal.addEventListener('abort', () => resolve(partial), { once: true })),
       ]);
-      rows = latestPicks(tracks, previous, omit, artists.length);
+      rows = latestPicks([...tracks,...known], previous, omit, artists.length,listeningId()+round,manual);
     } finally { clearTimeout(timer); }
   }
   if (grid.round === round) grid.rows = rows;

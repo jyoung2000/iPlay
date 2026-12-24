@@ -6,7 +6,19 @@
 .pfilter__row .typefilter__btn { min-width: 42px; min-height: 38px; display: inline-grid; place-items: center; }
 
 /* Every card heading sits in one row: its kind's icon, the words, and a short note at the right. */
-.profile .card__head { justify-content: flex-start; gap: 8px 12px; }
+.profile .card__head { flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; }
+.profile .card__head:has(> .card__icon) {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 6px 10px;
+}
+.profile .card__head > h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; }
+.profile .card__head > .iconbtn { grid-area: 1 / 4; }
+.profile .card__head > .note { max-width: 36ch; margin-block: 0; }
+@media (max-width: 760px) {
+  .profile .card__head:has(> .card__icon) > .note { grid-column: 2 / -1; grid-row: 2; margin: 0; text-align: left; max-width: none; }
+  .profile .card__head > .note:empty { display: none; }
+}
 .profile .card__head > .note { margin-left: auto; text-align: right; }
 .profile .card__head .iconbtn { width: 36px; height: 36px; flex: none; }
 .card__icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--pearl-2); color: var(--ink-2); flex: none; }

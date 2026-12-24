@@ -57,6 +57,20 @@ const songs = [
   { url: url('bbbbbbbbbbb'), title: 'Jennifer\u2019s Body', artist: 'Ken Carson', n: 2 },
   { url: url('ccccccccccc'), title: 'Singapore?', artist: 'Ken Carson', n: 3 },
 ];
+test('playlist and album saves share a cap and lowering it leaves existing audio intact', async t => {
+  const { dir, dl } = fixture(t);
+  await download(dl, songs[0].url);
+  await download(dl, songs[1].url);
+  const req = { op: 'save-list', kind: 'list', name: 'My list', songs: songs.slice(0,1) };
+  const first = await dl.handle(req);
+  const file = path.join(first.folder, listed(first.folder).find(x => x.endsWith('.opus')));
+  const savedGb = fs.statSync(file).size / 1024 ** 3;
+  await assert.rejects(dl.handle({ ...req, kind: 'album', songs: songs.slice(1,2), savedGb }), /limit reached/);
+  assert.equal((await dl.handle({ ...req, savedGb })).held, 1);
+  assert.ok(fs.existsSync(file));
+  assert.equal((await dl.handle({ ...req, kind: 'album', songs: songs.slice(1,2), savedGb: 0 })).held, 1);
+});
+
 const listed = (folder) => fs.readdirSync(folder).filter((n) => !n.startsWith('.')).sort();
 
 test('puts an album in a folder of its own as its songs finish, in album order, and keeps them', async (t) => {

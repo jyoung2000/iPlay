@@ -1,0 +1,6 @@
+.env
+*.token
+secrets/
+*.tar
+*.tar.gz
+engine.dist.cjs

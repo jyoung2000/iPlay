@@ -42,10 +42,14 @@ describe('Now playing queue shared Windows / Android UI', () => {
     const add = vi.spyOn(api, 'queueAdd').mockResolvedValue(previous);
     try {
       render(<App />);
-      const button = await screen.findByRole('button', { name: /Play Road Song by Test artist first/ });
-      const queue = screen.getByRole('list', { name: 'Now playing queue' });
+      // Wait for the lazy Quick picks grid, then verify the queue restored its saved rows.
+      await screen.findByRole('button', { name: /Play Road Song by Test artist first/ }, { timeout: 5000 });
+      const queue = await screen.findByRole('list', { name: 'Now playing queue' });
       await waitFor(() => expect(queue.textContent).toContain(other.title));
       for (let i = 1; i <= 2; i++) {
+        // Quick picks repaint while the queue settles: the first tap switches the tile from
+        // Play first to Queue next, and the second tap on the playing pick must write nothing.
+        const button = await screen.findByRole('button', { name: /^(Play|Queue) Road Song by Test artist (first|next)/ }, { timeout: 5000 });
         // Let the serialized queue write run before checking the second tap.
         await act(async () => { fireEvent.click(button); });
         expect(add).toHaveBeenCalledTimes(1);
@@ -83,7 +87,7 @@ describe('Now playing queue shared Windows / Android UI', () => {
   it('keeps useful seed rows visible while the saved queue is still loading', async () => {
     vi.mocked(api.last).mockImplementation(() => new Promise(() => {}));
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     expect(screen.queryByRole('status', { name: 'Loading now playing queue…' })).toBeNull();
     expect(screen.getByRole('list', { name: 'Now playing queue' }).textContent).toContain(track.title);
   });
@@ -96,7 +100,7 @@ describe('Now playing queue shared Windows / Android UI', () => {
   });
   it('uses the queue name in discovery help and the reset confirmation', async () => {
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     await screen.findByRole('button', { name: 'Reset the app to defaults' });
     expect(document.getElementById('discovery-size-help')?.textContent).toMatch(/now playing queue ran low/);
@@ -132,7 +136,7 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
     vi.mocked(api.clearQueue).mockImplementation(async () => { order.push('clear'); return { ok: true }; });
     vi.mocked(api.refill).mockImplementation(async () => { order.push('refill'); return { job: null }; });
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
     await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
     expect(order).toEqual(['clear', 'refill']);
@@ -144,7 +148,7 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
     vi.mocked(api.refill).mockResolvedValue({ job: 'job-refill' });
     vi.mocked(api.job).mockResolvedValue({ job: 'job-refill', phase: 'done', progress: '', done: true, error: null, result, elapsed_ms: 1, sources: {} } as never);
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
     await waitFor(() => expect(api.job).toHaveBeenCalledWith('job-refill'));
     const list = await screen.findByRole('list', { name: 'Now playing queue' });
@@ -155,7 +159,7 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
   it('says why when no new queue could be started', async () => {
     vi.mocked(api.refill).mockResolvedValue({ job: null, reason: 'Finding songs is paused to save mobile data.' });
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
     expect(await screen.findByText(/Finding songs is paused to save mobile data\./)).toBeTruthy();
   });
@@ -163,7 +167,7 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
   it('a failed clear does not ask for a new queue', async () => {
     vi.mocked(api.clearQueue).mockRejectedValue(new Error('disk full'));
     render(<App />);
-    await screen.findByText(track.title);
+    await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
     expect(await screen.findByText(/Could not clear the now playing queue: disk full/)).toBeTruthy();
     expect(api.refill).not.toHaveBeenCalled();

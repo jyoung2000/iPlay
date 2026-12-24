@@ -1,11 +1,21 @@
 import { expect, it, vi } from 'vitest';
-import { savedTracks, playbackRows, preparationTracks, requestedRun, withRequestedNext } from './queue-context';
+import { savedTracks, playbackRows, preparationTracks, withGridPreloads, requestedRun, withRequestedNext } from './queue-context';
 import { stepQueue } from '../util';
 import type { Track, SavedItem, PlaylistSummary } from '../api';
 vi.mock('./downloads', () => ({ downloadsAvailable: () => true }));
 const a = { key: 'a', title: 'A', artist: 'X', provider: 'deezer', platform_id: '1' } as Track;
 const b = { ...a, key: 'b', title: 'B' };
 const c = { ...a, key: 'c', title: 'C' };
+it('preloads both grids ahead of a long queue without changing playback order',()=>{
+  const queue=Array.from({length:150},(_,i)=>({...a,key:'row'+i}));
+  const before=queue.slice();
+  const plan=withGridPreloads(queue,[a,queue[149]!,c],[b,c]);
+  expect(plan.slice(0,14)).toEqual([...before.slice(0,10),a,b,before[149],c]);
+  expect(plan).toHaveLength(153);
+  expect(queue).toEqual(before);
+  expect(withGridPreloads([], [a], [b])).toEqual([a,b]);
+  expect(withGridPreloads(queue,[],[])).toBe(queue);
+});
 it('keeps consecutive picks next across shuffle, an advance and a discovery append', () => {
   const [one, two, three, extra] = playbackRows([a, b, c, { ...c, key: 'd' }]);
   const rows = [one!, { ...two!, queuedAfter: 'a' }, { ...three!, queuedAfter: 'b' }, extra!];

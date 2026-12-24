@@ -74,9 +74,10 @@ import { makeTag, genreTags } from './genres';
 import { inferFromArtist, inferFromSeed, inferFromSound, needsSub, recordArtistGenres, withoutNamesake, currentTags } from './infer';
 import { fillGenres, mainGenre, stylesFor, subLabels } from './genre-fill';
 import { Budget, type Lane } from './budget';
-import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, type CancelToken, type HttpPort, Meter } from './net';
+import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, CancelToken, type HttpPort, Meter } from './net';
 import { dl, downloadsAvailable, urlAllowedFor } from './downloads';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
+import { serverDiscovery } from './server-discovery';
 import { Job, Pipeline, pmap, type Embedder } from './pipeline';
 import { FAV_ARTISTS_KEY, FAV_PER_RUN, addFav, favMap, favSeed, normaliseFav, normaliseFavs, removeFav, type FavArtist } from './fav-artists';
 import { referenceSize, sizeFit, smallScene } from './artist-size';
@@ -596,7 +597,21 @@ export class LocalApi {
     // the deferred cache/vector read, so nothing re-fetches over the network what the store already holds on disk.
     if (!this.store.loadedAll && !START_FAST_ROUTES.has(path)) await this.store.whenLoaded;
     try {
-      if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true'));
+      if (m === 'POST' && path === '/api/hub/sync') {
+        const { syncHub } = await import('./hub-sync');
+        await this.settingsWrite;
+        const status = await syncHub(this.store, body?.resolve);
+        if (status.changed) {
+          setPreferExplicit(this.settings().prefer_explicit === true);
+          this.moodManualNow = undefined;
+          this.moodLogNow = null;
+          this.lastMemo = this.listsMemo = null;
+          this.pool = null;
+          this.store.drop('last_pool');
+        }
+        return ok(status);
+      }
+      if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true', q.get('repair') === '1'));
       if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12), token));
       if (m === 'GET' && path === '/api/search/lyrics') return await this.searchLyrics(q.get('q') ?? '', token);
       if (m === 'GET' && path === '/api/search/albums') return ok(await this.searchAlbums(q.get('q') ?? '', token));
@@ -759,32 +774,54 @@ export class LocalApi {
     }
   }
 
-  private async refreshHealth(): Promise<Dict> {
+  private async refreshHealth(repair = false): Promise<Dict> {
     const unsupported = { state: 'unsupported', detail: 'this provider offers no keyless way to do this', checked: unixNow(), latency_ms: null };
-    const c: Ctx = { meter: this.searchMeter() };
-    const dz = await this.probe(() => this.dz.search('daft punk', 1, c), (r) => [r.length > 0, r.length ? 'live search answered' : 'empty answer']);
-    const yt = await this.probe(
-      async () => {
-        const res = await this.ytm.search('daft punk', 1, c);
-        const vid = res.find((x) => x.platform_id)?.platform_id;
-        return { vid, related: vid ? await this.ytm.radio(vid, 4, c) : [] };
+    // Never claim a live capability from a cached result or the offline fallback.
+    // Reuse SoundCloud's credential refresh path, bypassing only its result cache.
+    const meter = repair ? this.backgroundMeter() : this.searchMeter();
+    const token = new CancelToken();
+    const c: Ctx = { meter, token };
+    const ytClient = new YouTubeMusic(this.http);
+    const live = (fn: () => Promise<unknown[]>) => this.probe(fn, rows =>
+      [rows.length > 0, rows.length ? 'Live search answered' : 'No results returned']);
+    const previous = this.health;
+    const states: Dict = {};
+    const tasks: Record<string, () => Promise<Dict>> = {
+      deezer: () => live(() => new Deezer(this.http).search('daft punk', 1, c)),
+      ytmusic: async () => {
+        let id: string | undefined;
+        const search = await this.probe(async () => {
+          id = (await ytClient.search('daft punk', 1, c)).find(t => t.platform_id)?.platform_id;
+          return id;
+        }, value => [!!value, value ? 'Live song search answered' : 'No song ID returned']);
+        states.radio = id ? await this.probe(() => ytClient.radio(id!, 4, c),
+          rows => [rows.length > 0, rows.length ? 'Radio answered' : 'No related songs returned']) : search;
+        return search;
       },
-      (r) => [Boolean(r.vid), 'live song search answered'],
-    );
-    const ytRadio: Dict = yt['state'] === 'unavailable' ? yt : { ...yt, detail: 'radio answered' };
-    // SOURCE-LABEL-001: youtube.com is asked for unreleased songs, remixes and mashups (UNOFFICIAL-YT-001), so it is
-    // a source of its own in the panel, next to YouTube Music.
-    const ytSite = await this.probe(() => this.ytm.searchYouTube('daft punk', 1, c), (r) => [r.length > 0, 'youtube.com search answered (unreleased songs, remixes and mashups)']);
-    const sc = await this.probe(() => this.sc.search('flickermood forss', 1, c), (r) => [r.length > 0, 'SoundCloud search answered (client id read from soundcloud.com)']);
-    const spm = await this.probe(() => this.sp.resolveLink('https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b', c), (t) => [Boolean(t.title), 'oEmbed answered (title + artwork, no artist)']);
-    // Full-song fallback sources: they do not stream or supply candidates, they find one exact
-    // recording and the app downloads it. Probing each keeps the panel honest about all eight
-    // sources the engine really uses (SRC-PANEL-001). The queries are harmless live searches with a
-    // known public answer, so "Working" means the catalogue actually responded.
-    const bc = await this.probe(() => this.bandcamp.search('Giant Step Ben Prunty', 3, c), (r) => [r.length > 0, 'Bandcamp search answered with a full-track link']);
-    const au = await this.probe(() => this.audius.search('Bass Go Boom LOUDWERX', 3, c), (r) => [r.length > 0, 'Audius search answered with a full-track link']);
-    const ht = await this.probe(() => this.hearthis.search('Creative Commons', 5, c), (r) => [r.length > 0, 'HearThis answered with creator-downloadable Creative Commons tracks']);
-    const ar = await this.probe(() => this.archive.search('Cold Funk', 3, c), (r) => [r.length > 0, 'Internet Archive answered with a Creative Commons audio file']);
+      youtube: () => live(() => ytClient.searchYouTube('daft punk', 1, c)),
+      soundcloud: () => live(() => this.sc.search('flickermood forss', 1, {...c,refresh:true})),
+      spotify: () => this.probe(() => new Spotify(this.http).resolveLink('https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b', c),
+        t => [Boolean(t.title), 'oEmbed title and artwork']),
+      bandcamp: () => live(() => new Bandcamp(this.http).search('Giant Step Ben Prunty', 3, c)),
+      audius: () => live(() => new Audius(this.http).search('Bass Go Boom LOUDWERX', 3, c)),
+      hearthis: () => live(() => new HearThis(this.http).search('Creative Commons', 5, c)),
+      archive: () => live(() => new InternetArchive(this.http).search('Cold Funk', 3, c)),
+    };
+    const pending = Object.entries(tasks).filter(([name]) => {
+      const caps = previous[name];
+      if (!repair || !caps || Object.values<Dict>(caps).some(v => ['degraded','unavailable'].includes(v.state))) return true;
+      states[name] = caps.search?.state === 'working' ? caps.search : caps.playback_link;
+      if (name === 'ytmusic') states.radio = caps.related_candidates;
+      return false;
+    });
+    const timer = setTimeout(() => token.cancel('Source check timed out'), 25000);
+    try {
+      await Promise.all(Array.from({length:3}, async () => {
+        for (let entry; (entry = pending.shift()); ) states[entry[0]] = await entry[1]();
+      }));
+    } finally { clearTimeout(timer); }
+    const {deezer:dz,ytmusic:yt,radio:ytRadio,youtube:ytSite,soundcloud:sc,spotify:spm,
+      bandcamp:bc,audius:au,hearthis:ht,archive:ar} = states;
     const caps = (names: string[], h: Dict): Dict => Object.fromEntries(names.map((n) => [n, h]));
     const out: Dict = {
       deezer: caps(['search', 'resolve_link', 'related_candidates', 'artist_candidates', 'recent_candidates', 'playback_link'], dz),
@@ -805,14 +842,14 @@ export class LocalApi {
     return out;
   }
 
-  private async healthRoute(refresh: boolean): Promise<Dict> {
+  private async healthRoute(refresh: boolean, repair = false): Promise<Dict> {
     // ALLOWANCE-REFRESH-001: "Check again" also gives the day's download allowance back, before the
     // probes run, so the very next search, discovery or genre read has room. A plain read (the
     // Settings screen opening) never clears anything.
     // ALLOWANCE-ARCH-001: it also fills the background reserve at once.
     const refreshed = refresh ? { cleared_bytes: this.store.clearTransfer(), restored_bytes: this.budget.refill(), day: today() } : null;
-    if (refresh || !Object.keys(this.health).length || unixNow() - this.healthAt > 600) {
-      this.healthRun ??= this.refreshHealth().finally(() => (this.healthRun = null));
+    if (refresh || repair || !Object.keys(this.health).length || unixNow() - this.healthAt > 600) {
+      this.healthRun ??= this.refreshHealth(repair && !refresh).finally(() => (this.healthRun = null));
       await this.healthRun;
     }
     return { providers: this.health, checked_at: this.healthAt, audio: this.audioState(), ...(refreshed ? { allowance_refreshed: refreshed } : {}) };
@@ -1839,7 +1876,6 @@ export class LocalApi {
       cur[key] = Math.min(max, Math.max(min, value));
     }
     for (const k of ['audio', 'sample_mode', 'rank_v2', 'discover_while_listening', 'mood_queue', 'prefer_explicit', 'include_unofficial']) if (k in body) cur[k] = Boolean(body[k]);
-    if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
     // WP6: the mood plan's rollback switch ('v1' = the old order).
     if ('mood_plan' in body) cur['mood_plan'] = body['mood_plan'] === 'v1' ? 'v1' : 'v2';
     // 0.20.19: mood lead (on by default) and the same-genre run limit from row 13 on (0 = off; 3, 5 or 8).
@@ -1879,10 +1915,19 @@ export class LocalApi {
     // The EQ and the mixer are stored through their own parsers, so a hand-edited or stale value
     // cannot put an out-of-range gain or a NaN slider into the audio graph.
     if ('eq' in body) cur['eq'] = parseEq(body['eq']);
+    if ('local_mix' in body) cur['local_mix'] = body['local_mix'] === true;
     if ('mix' in body) cur['mix'] = clampSlider(Number(body['mix']));
     if ('play_through' in body) cur['play_through'] = clampPlayThrough(body['play_through']);
     delete cur['ranking_formula']; // derived from the active algorithm on every read, never stored
     await this.store.put('settings', cur);
+    if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
+    if (typeof window !== 'undefined' && window.AirwaveNative?.linked) {
+      // The linked browser library is intentionally ephemeral. Only local playback
+      // and transfer preferences may survive sign-out on this browser.
+      const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode'];
+      try { localStorage.setItem('jplay.device-settings',JSON.stringify(Object.fromEntries(keys.map(k=>[k,cur[k]])))); }
+      catch { /* Keep the in-memory settings if the browser refuses storage. */ }
+    }
     return ok(settingsWithAlgorithms(cur));
   }
 
@@ -2039,6 +2084,19 @@ export class LocalApi {
    * Starts one discovery batch. Searching is one way in; finishing a song from a list that has
    * nearly run out is the other, and both add at most `queue_size` songs the list does not hold.
    */
+  /** Seed the disposable Docker worker with the current refill exclusions. */
+  excludeClearedTracks(keys:string[]):void { this.lastCleared=new Set(keys); this.clearedForRefill=new Set(keys); }
+
+  private async dispatchDiscovery(job:Job,body:Dict,local:()=>Promise<unknown>) {
+    if(typeof window!=='undefined' && window.AirwaveNative?.docker){
+      const handled=await serverDiscovery(this.store,job,body,this.refillAvoid.get(job.id)??new Set(),
+        result=>this.putFor(job,'last_result',result),()=>this.refusedTest()).catch(()=>false);
+      if(job.token.cancelled||this.currentJob!==job.id)return;
+      if(handled){this.endDiscovery(job);return}
+    }
+    await local();
+  }
+
   private recommend(body: Dict = {}, handoff = true): LocalResponse {
     if (this.finding) return ok({ job: null, active_job: this.currentJob, reason: 'Discovery is already running.' });
     if (this.stopped && ['open', 'listening', 'queue'].includes(String(body['trigger']))) {
@@ -2082,14 +2140,14 @@ export class LocalApi {
         this.beginDiscovery(job, true);
         void this.store.put(ACTIVE_DISCOVERY_AT, now).catch(() => undefined);
         const size = Math.min(10, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
-        void this.runJob(job, openSeeds, { ...settings, queue_size: size }, 'listening', 'background', Boolean(mood));
+        void this.dispatchDiscovery(job,body,()=>this.runJob(job, openSeeds, { ...settings, queue_size: size }, 'listening', 'background', Boolean(mood)));
         return ok({ job: job.id });
       }
       this.beginDiscovery(job, true);
       if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
       // No setup required: when there are no plays, stars or starting songs yet, draw the first queue from
       // the public catalog. As soon as the listener plays something, subsequent opens use their own history.
-      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings))
+      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings))
         .finally(() => this.refillAvoid.delete(job.id));
       return ok({ job: job.id });
     }
@@ -2113,7 +2171,7 @@ export class LocalApi {
       this.clearedForRefill = this.lastCleared;
       this.refillAvoid.set(job.id, this.lastCleared);
       this.lastCleared = new Set();
-      void (bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)))
+      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)))
         .finally(() => this.refillAvoid.delete(job.id));
       return ok({ job: job.id, ...(mood ? { mood: mood.leading } : {}) });
     }
@@ -2143,21 +2201,31 @@ export class LocalApi {
     // ARTIST-FAV-001: starred artists are starting points of their own, so they alone are enough to discover from.
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): "the find my new favorite button should work without a starting song
     // and with no songs in queue. It should use the users listening algorithm, taste map, and favorite artist".
-    // With no starting song the run begins from the stars, the listening and the taste map instead; only a listener
-    // with none of the three has nothing to go on.
-    if (!seeds.length && !listening && !this.coldStarters().length) {
-      return fail(400, 'Nothing to go on yet. Play, like or star something \u2014 or add a starting song \u2014 and this finds music from it.');
+    // With no starting song the run begins from the stars, the listening and the taste map instead.
+    // POPULAR-FALLBACK-001 (owner, 2026-12-24): a listener with none of those gets random popular music from the
+    // public catalog rather than an error. Opening the app and pressing Find never show 'Nothing to go on yet'.
+    const starters = this.coldStarters();
+    const noData = !seeds.length && !starters.length;
+    if (noData && (!listening || !this.favArtists().length)) {
+      const job = new Job(newId());
+      this.beginDiscovery(job, !listening && handoff);
+      for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
+      const want = Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)));
+      const kind: 'press' | 'listening' = listening ? 'listening' : 'press';
+      void this.dispatchDiscovery(job, body, () => this.runPopularFallback(job, settings, want, kind))
+        .finally(() => this.refillAvoid.delete(job.id));
+      return ok({ job: job.id });
     }
     if (!seeds.length && listening && !this.favArtists().length) return fail(400, 'Add at least one starting song first.');
     const job = new Job(newId());
     this.beginDiscovery(job, !listening && handoff);
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
     if (listening) {
-      void this.runJob(job, seeds, settings, 'listening', lane, moodStarts);
+      void this.dispatchDiscovery(job,body,()=>this.runJob(job, seeds, settings, 'listening', lane, moodStarts));
     } else {
       // PRESS-MIN-50-001: a press owes at least PRESS_MIN_SONGS, or the slider's larger size.
       const want = Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)));
-      void this.runPress(job, seeds, settings, lane, moodStarts, want);
+      void this.dispatchDiscovery(job,body,()=>this.runPress(job, seeds, settings, lane, moodStarts, want));
     }
     return ok(moodLead ? { job: job.id, mood: moodLead } : { job: job.id });
   }
@@ -2874,7 +2942,7 @@ export class LocalApi {
     const job = new Job(newId());
     this.beginDiscovery(job);
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
-    void this.runJob(job, seeds, settings, 'listening', 'background');
+    void this.dispatchDiscovery(job,{current_key:currentKey},()=>this.runJob(job, seeds, settings, 'listening', 'background'));
     await this.store.put(ACTIVE_DISCOVERY_AT, now);
     return ok({ job: job.id });
   }
@@ -2982,6 +3050,99 @@ export class LocalApi {
         }
       }
       if (this.openFillNeed() > 0) job.progress = `${START_QUEUE_TARGET - this.openFillNeed()} playable songs found; the rest need a connection or more catalog results.`;
+    } catch (e) {
+      job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`;
+    } finally {
+      this.endDiscovery(job);
+    }
+  }
+
+  /**
+   * POPULAR-FALLBACK-001 (owner, 2026-12-24): when there is nothing to go on yet, a press or listening top-up
+   * loads a random mix of popular public-catalog charts instead of refusing with an error. Genre charts are
+   * chosen in random order and shuffled, and songs already in the queue or refused/X'd are skipped.
+   */
+  private async runPopularFallback(job: Job, settings: Dict, want: number, trigger: 'press' | 'listening'): Promise<void> {
+    try {
+      job.phase = 'gathering';
+      job.progress = 'Finding popular music for you';
+      const previous = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+      job.found = { added: 0, target: want, pass: 1, passes: 1, eta_s: null };
+      job.meter = trigger === 'listening'
+        ? this.budget.meter('background', this.budget.topUpCap(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6))
+        : this.budget.meter('interactive', PRESS_DATA_BYTES);
+      const c: Ctx = { token: job.token, meter: job.meter };
+      let added = 0;
+      const shuffle = <T,>(list: readonly T[]): T[] => {
+        const out = [...list];
+        for (let i = out.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [out[i], out[j]] = [out[j]!, out[i]!];
+        }
+        return out;
+      };
+      const addChart = async (genreId: number, limit: number): Promise<boolean> => {
+        const tracks = await this.dz.genreChart(genreId, limit, c);
+        job.token.check();
+        const current = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+        const fresh = this.notCleared(job.id);
+        const refused = this.refusedTest();
+        const ready = tracks.filter((raw) => {
+          if (!fresh(raw as unknown as Dict) || this.unavailableForPreload?.(raw.key)) return false;
+          if (refused(raw as unknown as Dict)) return false;
+          const playback = playbackFor(raw as unknown as Dict);
+          return Boolean(playback.preview || playback.embed?.url);
+        });
+        if (!ready.length) return false;
+        const rows = shuffle(ready).map((raw, i) => {
+          const track = raw as unknown as Dict;
+          return {
+            rank: i + 1, track: cleanTrack(track), score: 0, coverage: 0, tier: 'related', evidence: 'thin',
+            best_seed: null, reasons: [{ factor: 'catalog', text: 'A popular public catalog pick chosen at random while your listening taste takes shape.', weight: 0 }],
+            uncertainty: [], new_release: false, factors: {}, weights: {}, sources: [trackSourceLabel(track)],
+            playback: playbackFor(track), characteristics: characteristicsOf(track, null),
+          };
+        });
+        const remaining = Math.max(0, want - added);
+        const items = appendDiscovery(current, rows, remaining);
+        const delta = items.length - current.length;
+        if (delta <= 0) return false;
+        added += delta;
+        job.result = {
+          phase: 'final', items, count: items.length, asked: want, started_from: 'Popular music from the public catalog',
+          sources: {}, audio: {}, timings: {}, transfer: { ...job.meter!.counts },
+          discovery: { added, limit: want, trigger: trigger === 'listening' ? 'listening' : 'search' },
+        };
+        job.found!.added = added;
+        if (!(await this.putFor(job, 'last_result', { ...job.result, saved_at: unixNow() }))) job.token.check();
+        return true;
+      };
+      let ids: number[] = [];
+      try {
+        ids = [...new Set(Object.values(await this.dz.genreIds(c)))].filter((id) => Number.isInteger(id) && id > 0);
+      } catch { ids = []; }
+      const choices = shuffle(ids).slice(0, 8);
+      if (!choices.length) choices.push(0);
+      for (const id of choices) {
+        if (added >= want || this.budget.state().paused || job.token.cancelled) break;
+        job.progress = `${added} popular songs ready; finding more`;
+        await addChart(id, Math.max(20, Math.min(100, want - added + 20))).catch((e) => {
+          if (e instanceof Cancelled) throw e;
+        });
+      }
+      if (added < want && !choices.includes(0) && !this.budget.state().paused && !job.token.cancelled) {
+        await addChart(0, Math.max(20, Math.min(100, want - added + 20))).catch((e) => {
+          if (e instanceof Cancelled) throw e;
+        });
+      }
+      if (!job.result) {
+        job.result = {
+          phase: 'final', items: previous, count: previous.length, asked: want, started_from: 'Popular music from the public catalog',
+          sources: {}, audio: {}, timings: {}, transfer: { ...job.meter.counts },
+          discovery: { added: 0, limit: want, trigger: trigger === 'listening' ? 'listening' : 'search' },
+        };
+      }
+      job.progress = added ? `${added} popular songs ready` : 'No new popular songs were available right now.';
     } catch (e) {
       job.error = e instanceof Cancelled ? 'cancelled' : `${(e as Error).name}: ${(e as Error).message}`;
     } finally {

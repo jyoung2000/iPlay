@@ -356,5 +356,5 @@ function hostOf(url: string): string {
 }
 
 function isTransportError(e: unknown): boolean {
-  return e instanceof TypeError || (e instanceof Error && /network|timed out|fetch/i.test(e.message) && !(e instanceof FetchError));
+  return e instanceof TypeError || (e instanceof Error && /network|timed out|fetch|timeout|ECONNRESET|EAI_AGAIN|ETIMEDOUT|connection reset|socket hang up|temporary failure in name resolution/i.test(e.message) && !(e instanceof FetchError));
 }

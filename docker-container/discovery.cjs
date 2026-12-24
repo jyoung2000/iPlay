@@ -1,0 +1,65 @@
+'use strict';
+const {Worker}=require('node:worker_threads');
+const path=require('node:path');
+const {randomUUID}=require('node:crypto');
+
+// No cookies, pairing codes or database handles cross the worker boundary.
+function mobileSearches({gate,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
+  workerData:{...input,gate},resourceLimits:{maxOldGenerationSizeMb:192}
+}),now=Date.now}={}){
+  const jobs=new Map();
+  function end(job,error){
+    if(!job.worker)return;
+    const worker=job.worker;
+    job.worker=null;
+    job.finished=now();
+    job.state={...job.state,done:true,...(error?{error}:{})};
+    void worker.terminate();
+  }
+  function sweep(){
+    for(const [owner,job] of jobs){
+      if(job.worker&&gate?.[0])job.started+=now()-job.checked;
+      job.checked=now();
+      if(job.worker&&now()-job.started>20*60000)end(job,'The catalogue search timed out.');
+      if(!job.worker&&now()-job.finished>30*60000)jobs.delete(owner);
+    }
+  }
+  const timer=setInterval(sweep,60000);
+  timer.unref();
+  function handle(owner,input){
+    sweep();
+    const {action,id}=input;
+    let job=jobs.get(owner);
+    if(action==='start'){
+      if(job?.worker)return {id:job.id};
+      if([...jobs.values()].filter(j=>j.worker).length>=4 || (!job&&jobs.size>=24))return {busy:true};
+      if(!Array.isArray(input.seeds)||!Array.isArray(input.feedback)||!Array.isArray(input.avoid)||
+          !input.fields||!input.body||input.feedback.length>2500||input.seeds.length>500)throw Error('Invalid request');
+      // Only the internal cache scheduler may issue full-song resolution work.
+      const {seeds,feedback,avoid,fields,body}=input;
+      const worker=workerFactory({seeds,feedback,avoid,fields,body});
+      job={id:randomUUID(),started:now(),checked:now(),worker,state:{phase:'starting',progress:'Finding music on jPlay',done:false},version:0};
+      jobs.set(owner,job);
+      worker.on('message',msg=>{
+        if(job.worker!==worker)return;
+        const {result,...progress}=msg;
+        job.state=progress;
+        if(result&&Array.isArray(result.items)){job.result=result;job.version++}
+        if(msg.done)end(job);
+      });
+      worker.on('error',()=>end(job,'Catalogue search interrupted.'));
+      worker.on('exit',()=>end(job,'Catalogue search stopped unexpectedly.'));
+      return {id:job.id};
+    }
+    if(!job||id!==job.id)return {missing:true};
+    if(action==='stop'||action==='finish'){
+      end(job,'cancelled');
+      jobs.delete(owner);
+      return {ok:true};
+    }
+    if(action!=='status')throw Error('Unknown operation');
+    return {...job.state,...(gate?.[0]&&job.worker?{progress:'Waiting for the network to be idle',found:null}:{}),version:job.version,...(job.version!==input.version?{result:job.result}:{})};
+  }
+  return {handle,close(){clearInterval(timer);for(const j of jobs.values())end(j);jobs.clear()}};
+}
+module.exports={mobileSearches};

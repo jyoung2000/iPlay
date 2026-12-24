@@ -315,6 +315,15 @@ export class Store {
   hasFeedback(eventId: string): boolean {
     return this.fbIds.has(eventId);
   }
+  /** Replicate explicit removals (unlike, unsave, etc.) by immutable event ID. */
+  dropSyncedEvents(ids: Set<string>): void {
+    this.fb = this.fb.filter(row => {
+      if (!ids.has(row.event_id)) return true;
+      this.fbIds.delete(row.event_id);
+      this.write(() => this.be.del('feedback', String(row.id)));
+      return false;
+    });
+  }
   /**
    * RADIO-TASTE-001: remove the one event a fuller report of the same listen replaces. Only that
    * event, and only when it is what the caller says it is; anything else is left alone.
@@ -414,7 +423,10 @@ export class Store {
       this.cacheMisses++;
       return null;
     }
-    if (row.expires < now && !allowStale) {
+    // Older builds kept empty provider pages for up to a day. Do not serve
+    // these as stale fallback after a provider has had time to recover.
+    const missed = ['search','related','recent'].includes(row.kind) && Array.isArray(row.v) && !row.v.length;
+    if ((row.expires < now && !allowStale) || (missed && now - row.created >= 60)) {
       this.cacheMisses++;
       return null;
     }
@@ -576,7 +588,7 @@ export class Store {
       exported: new Date(this.now() * 1000).toISOString().replace(/\.\d+Z$/, 'Z'),
       seeds: this.seeds(),
       settings: this.get('settings', {}),
-      user_data: Object.fromEntries([...this.kv].filter(([key]) => !['last_pool', 'last_result', 'settings'].includes(key)).map(([key, value]) => [key, structuredClone(value)])),
+      user_data: Object.fromEntries([...this.kv].filter(([key]) => !['last_pool', 'last_result', 'settings', 'hub_cursor_v1'].includes(key)).map(([key, value]) => [key, structuredClone(value)])),
       feedback: this.feedback(),
     };
   }

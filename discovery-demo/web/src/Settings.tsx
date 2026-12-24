@@ -1,9 +1,13 @@
+import { directAudio } from './engine/mobile-browser';
+import { queueAudio } from './engine/queue-audio';
 import { ListeningHistory } from './ListeningHistory';
 import { useEffect, useRef, useState } from 'react';
 import { QueueTop } from './QueueTop';
 import './settings-buttons.css';
 import './settings-rhythm.css';
 import { UpdateSettings } from './UpdateSettings';
+import { AndroidAppDownload } from './AndroidAppDownload';
+import { HubSettings } from './HubSettings';
 import { SettingsNav } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
@@ -67,6 +71,22 @@ function resumeMinutes(at: number | null): number {
 }
 
 /** Settings and a discreet status panel. Every badge here comes from a runtime check, never a constant. */
+function SavedMusicLimit() {
+  const [gb, setGb] = useState(() => Number(localStorage.getItem('jplay.saved-limit-gb')) || 0);
+  return <>
+    <label className="discovery-settings__heading">Saved playlist music limit
+      <select className="field" value={gb} onChange={e => {
+        localStorage.setItem('jplay.saved-limit-gb', e.target.value);
+        setGb(Number(e.target.value));
+      }}>
+        <option value={0}>Unlimited</option>
+        {[0.25,0.5,1,2,4,5,8,10,20,25,50,100,250,500,1000,2000,5000,10000].map(n=><option key={n} value={n}>{n} GB</option>)}
+      </select>
+    </label>
+    <p className="note">Applies to local playlist and album folders on this device. Existing songs stay saved when you lower the limit.</p>
+  </>;
+}
+
 export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
@@ -82,10 +102,16 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
   const quietSources = quietProviders.length > QUIET_SHOWN
     ? [...quietProviders.slice(0, QUIET_SHOWN), `${quietProviders.length - QUIET_SHOWN} more`]
     : quietProviders;
+  const failures = (report: Health | null) => Object.entries(report?.providers ?? {})
+    .filter(([,caps]) => Object.values(caps).some(v => ['degraded','unavailable'].includes(v.state)))
+    .map(([name]) => name);
+  const repairAttempts = useRef(0);
+  const repairRun = useRef(0);
   const [health, setHealth] = useState<Health | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [checking, setChecking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const desktopNetwork = !!(window.AirwaveNative?.docker || window.AirwaveNative?.desktopHub || document.documentElement.classList.contains('is-desktop-shell'));
   const [exportBusy, setExportBusy] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   const exportData = async () => {
@@ -160,7 +186,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
       .catch(() => { /* a blip must not disturb a panel the listener is reading */ });
 
   const load = (refresh = false) => {
-    setChecking(refresh);
+    repairRun.current++;
+    repairAttempts.current = 0;
+    setChecking(true);
     setErr(null);
     // ALLOWANCE-REFRESH-001: Check again also gives the day's allowance back; say how much it freed
     // so the listener can see why searching and discovery work again.
@@ -177,6 +205,41 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
       .finally(() => setChecking(false));
   };
   useEffect(() => load(false), []);
+  // Automatic probes are separate from Check again, which resets the user's data allowance.
+  const failed = failures(health);
+  useEffect(() => {
+    if (checking || !failed.length) return;
+    const generation = ++repairRun.current;
+    let timer: number | undefined, running = false;
+    const schedule = () => {
+      const delay = [30000, 90000, 300000][repairAttempts.current];
+      if (delay) timer = window.setTimeout(repair, delay);
+    };
+    async function repair() {
+      if (running || document.hidden || navigator.onLine === false || generation !== repairRun.current) return;
+      window.clearTimeout(timer);
+      running = true;
+      repairAttempts.current++;
+      try {
+        const result = await api.repairSources();
+        if (generation !== repairRun.current) return;
+        const remaining = failures(result);
+        if (failed.some(name => !remaining.includes(name))) queueAudio.retryFailed();
+        setHealth(result);
+      } catch { if (generation === repairRun.current) schedule(); }
+      finally { running = false; }
+    }
+    const resume = () => { if (!document.hidden && repairAttempts.current < 3) void repair(); };
+    schedule();
+    window.addEventListener('online', repair);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      repairRun.current++;
+      window.clearTimeout(timer);
+      window.removeEventListener('online', repair);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [health, checking]);
   // A storage meter that only reads once on mount is a screenshot. Measured on Windows 0.6.1: it
   // showed "381 MB of 1.07 GB" for 125 s while the shell already held a 3 GB limit. Poll the shell
   // while this panel is open, and stop when it closes or the tab is hidden so a background screen
@@ -212,7 +275,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
-        <UpdateSettings />
+        <HubSettings />
+        {window.AirwaveNative?.docker && <AndroidAppDownload />}
+        {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
         <section className="discovery-settings" aria-labelledby="discovery-h">
@@ -237,10 +302,11 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             />
           </div>
           <p className="note" id="discovery-size-help">
-            The most new songs one discovery may add, whether you searched or your now playing queue ran low while
-            you listened. Songs you already have are never removed, and a discovery may find fewer
-            than this.
+            Each batch of automatic discovery may add up to this many songs. Startup can run several batches.
+            Find new music requests at least 50 songs. If you’ve listened until your now playing queue ran low, a top-up adds up to 10.
+            If sources have fewer matches, existing songs are never removed.
           </p>
+          {!window.AirwaveNative?.docker && <>
           <div className="discovery-settings__heading">
             <label htmlFor="cache-gb">Queue audio storage limit</label>
             <output id="cache-gb-output" htmlFor="cache-gb">{settings?.cache_gb ?? 1} GB</output>
@@ -252,7 +318,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               onChange={(e) => { onSettings({ cache_gb: Number(e.target.value) }); void refreshStorage(); }} />
           </div>
           <p className="note" id="cache-gb-help">The player keeps songs in a private queue cache up to this limit. Older unpinned songs leave first. Songs you explicitly download are kept separately and never deleted by this setting.</p>
-          <QueueDownloadSettings settings={settings} onSettings={onSettings} />
+          <SavedMusicLimit />
+          </>}
+          {!window.AirwaveNative?.docker && <QueueDownloadSettings settings={settings} onSettings={onSettings} />}
           <label className="chk discovery-settings__toggle">
             <input
               type="checkbox"
@@ -362,7 +430,8 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
           </div>
           <p className="note">The “Find similar sound” button on any song in the now playing list adds only new songs whose analysed sound scores at least this much. It searches all seven full-song services, then compares available audio; songs without analysed audio never pass. The percentage is an audio-model match score, not a guarantee you’ll hear them as alike. Uses the discovery transfer allowance.</p>
         </section>
-        <AudioSettings settings={settings} onSettings={onSettings} />
+        {directAudio() ? <p className="note">Turn off “Use browser audio” in Screen-off playback to enable the equalizer and crossfade.</p>
+          : <AudioSettings settings={settings} onSettings={onSettings} />}
         <RankingFormulaSettings settings={settings} onSaved={onFormulaSaved} />
         <div className="pref">
           <span className="k">Ranking engine</span>
@@ -386,9 +455,19 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             />
             <span className="box" aria-hidden="true" />
             Compare how songs sound, using 30-second Deezer previews
+            {window.AirwaveNative?.docker && ' for local matching. Background discovery on Docker uses song metadata.'}
           </label>
           {/* ALLOWANCE-ARCH-001 (owner, 2026-11-20): the allowance does not apply on Wi-Fi, and never to searching,
               playing or full-song downloads. It limits background work on mobile data only, and refills all day. */}
+          {desktopNetwork ? <>
+            <span className="k">Data allowance</span>
+            <div>
+              {window.AirwaveNative?.docker ? <p className="note">Discovery uses the server connection. The batch limit below applies to your searches.</p> : <>
+                <label className="numrow"><NumberField className="field field--num" min={5} max={2000} step={5} value={settings?.daily_mb ?? 100} onValue={n=>onSettings({daily_mb:n})}/> MB per day for background discovery on metered connections</label>
+                <p className="note">{allowance?.unmetered?'Your connection is unmetered.':'Playback and manual searches are separate from this allowance.'}</p>
+              </>}
+            </div>
+          </> : <>
           <span className="k">Mobile data allowance</span>
           {/* One value cell: the settings grid pairs each label with exactly one item. */}
           <div>
@@ -414,6 +493,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
               </p>
             )}
           </div>
+          </>}
           <span className="k">Discovery allowance</span>
           <label className="numrow">
             <NumberField
@@ -426,6 +506,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             />{' '}
             MB for each discovery batch
           </label>
+          {!window.AirwaveNative?.docker && <>
           <span className="k">Sample data</span>
           <label className="chk">
             <input
@@ -436,10 +517,11 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             <span className="box" aria-hidden="true" />
             Offer a labelled, recorded sample queue for looking at the interface offline
           </label>
+          </>}
         </div>
-        <p className="note">
+        {!window.AirwaveNative?.docker && <p className="note">
           In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
-        </p>
+        </p>}
         <ListeningHistory />
         <div className="pref" aria-label="Listening history import">
           <span className="k">Import listening history (optional)</span>
@@ -559,7 +641,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
       </section>
 
       {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
-      {downloads && <DownloadsSettings downloads={downloads} />}
+      {!window.AirwaveNative?.docker && downloads && <DownloadsSettings downloads={downloads} />}
       <Diagnostics />
 
       {/* YT-COOKIES-001: the YouTube sign-in for age-restricted songs; Windows and Android apps only. */}
@@ -568,7 +650,7 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
       {/* CAR-KEEP-001: Android only; renders nothing where the phone bridge is absent. */}
       <CarKeep />
 
-      <section className="card" aria-labelledby="src-h">
+      {!window.AirwaveNative?.docker && <section className="card" aria-labelledby="src-h">
         <div className="card__head">
           <h2 id="src-h">Sources</h2>
           <button className="push" type="button" onClick={() => load(true)} disabled={checking}>
@@ -579,10 +661,14 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
         {freed !== null && (
           <p className="note" role="status">
             {freed > 0
-              ? `Allowance refreshed: ${fmtBytes(freed)} given back for finding new songs on mobile data.`
+              ? desktopNetwork ? `Allowance refreshed. ${fmtBytes(freed)} restored for background discovery.` : `Allowance refreshed: ${fmtBytes(freed)} given back for finding new songs on mobile data.`
               : 'Allowance refreshed: it was already full.'}
           </p>
         )}
+        {failed.length > 0 && !checking && <p className="note" role="status">
+          {repairAttempts.current < 3 ? 'Retrying unavailable sources automatically. Other sources remain available.' :
+            'Some sources are still unavailable. jPlay will check again when you reconnect.'}
+        </p>}
         {quietSources.length > 0 && (
           // SRC-WARN-001: moved here from above the song list. The run still used every source
           // that did answer, so this is a status note, not a failure the listener must act on.
@@ -664,9 +750,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onFo
             )}
           </div>
         )}
-      </section>
+      </section>}
 
-      {status && (
+      {!window.AirwaveNative?.docker && status && (
         <section className="card" aria-labelledby="st-h">
           <h2 id="st-h">Storage and downloads</h2>
           {qa ? (

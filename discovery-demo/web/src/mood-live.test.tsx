@@ -33,7 +33,7 @@ beforeEach(() => {
 describe('the listening mood leaves the now playing queue in place', () => {
   it('checks Discover on entry and return, and updates the mood panel without waiting for a tap', async () => {
     render(<App />);
-    await screen.findByText('Jazz song');
+    await screen.findByText('Jazz song', {selector: '.queue *'});
     await waitFor(() => expect(api.openFill).toHaveBeenCalledTimes(1));
     await screen.findByText(/Your mood is guiding Discover/, {}, { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
@@ -45,7 +45,7 @@ describe('the listening mood leaves the now playing queue in place', () => {
 
   it('starring a song updates mood without moving existing rows', async () => {
     render(<App />);
-    await screen.findByText('Jazz song');
+    await screen.findByText('Jazz song', {selector: '.queue *'});
     expect(titles()).toEqual(['Rap song', 'Jazz song', 'Electronic song']);
     fireEvent.click(screen.getAllByRole('button', { name: /^Like Rap song/ })[0]!);
     // Read-only tile scoring can finish before or after the actual queue plan.
@@ -62,7 +62,7 @@ describe('the listening mood leaves the now playing queue in place', () => {
   it('asks nothing when Listening mood is off in Settings', async () => {
     vi.mocked(api.settings).mockResolvedValue({ mood_queue: false } as never);
     render(<App />);
-    await screen.findByText('Jazz song');
+    await screen.findByText('Jazz song', {selector: '.queue *'});
     fireEvent.click(screen.getAllByRole('button', { name: /^Like Rap song/ })[0]!);
     await waitFor(() => expect(api.feedback).toHaveBeenCalled());
     await act(() => new Promise((r) => setTimeout(r, 1200)));

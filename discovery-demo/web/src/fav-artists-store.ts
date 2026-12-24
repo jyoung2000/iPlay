@@ -10,13 +10,33 @@ const EMPTY: readonly FavArtist[] = Object.freeze([]);
 let list: readonly FavArtist[] = EMPTY;
 let algorithm: { id: string; name: string } | null = null;
 let loaded = false;
+let generation = 0;
+let failed = false;
 let loading: Promise<void> | null = null;
 const listeners = new Set<Listener>();
 const emit = () => listeners.forEach((l) => l());
-const take = (v: FavArtistsView) => { list = Object.freeze([...v.artists]); algorithm = v.algorithm ?? algorithm; loaded = true; emit(); };
+const take = (v: FavArtistsView) => {
+  generation++;
+  loading = null;
+  list = Object.freeze([...v.artists]);
+  algorithm = v.algorithm ?? algorithm;
+  loaded = true;
+  failed = false;
+  emit();
+};
 const fold = (s: string) => s.trim().toLowerCase();
 const load = (): Promise<void> => {
-  if (!loading) loading = Promise.resolve().then(() => api.favArtists()).then(take, () => undefined).finally(() => { loading = null; });
+  if (!loading) {
+    const id = ++generation;
+    loading = Promise.resolve().then(() => api.favArtists()).then(value => {
+      if (generation === id) take(value);
+    }).catch(() => {
+      if (generation !== id) return;
+      failed = true;
+      loading = null;
+      emit();
+    });
+  }
   return loading;
 };
 
@@ -33,8 +53,15 @@ export const favArtistsStore = {
   /** A primitive for useSyncExternalStore: whether this artist is starred. */
   has: (name: string): boolean => list.some((a) => fold(a.name) === fold(name)),
   isLoaded: (): boolean => loaded,
+  status: () => failed ? 'error' : loaded ? 'ready' : 'loading',
   /** Reads the list again (the active algorithm changed). */
-  reload: (): Promise<void> => { loaded = false; return load(); },
+  reload: (): Promise<void> => {
+    loading = null;
+    failed = false;
+    const request = load();
+    emit();
+    return request;
+  },
   async add(a: { name: string; pageId?: string | null; fans?: number | null; picture?: string | null }): Promise<void> {
     take(await api.editFavArtists({ op: 'add', artist: { name: a.name.trim(), pageId: a.pageId ?? null, fans: a.fans ?? null, picture: a.picture ?? null } }));
   },
@@ -46,5 +73,5 @@ export const favArtistsStore = {
     take(await api.editFavArtists({ op: 'set', artists: [...artists] }));
   },
   /** Tests only. */
-  reset(): void { list = EMPTY; algorithm = null; loaded = false; loading = null; },
+  reset(): void { generation++; list = EMPTY; algorithm = null; loaded = failed = false; loading = null; },
 };

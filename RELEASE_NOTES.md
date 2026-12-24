@@ -1,3 +1,30 @@
+# jPlay 0.20.126 for Android
+
+- **Full songs only**: Docker, Windows and Android never substitute a 30-second catalogue preview; queue and player show the full recording's time.
+- **Faster Docker playback**: songs stream from their source and start playing while yt-dlp downloads the full file.
+- **New from favorite artists** spreads the grid across artists (at most three songs per artist) instead of filling all nine with one artist.
+- **Quick picks and New from favorite artists refresh only when you press Refresh**, leaving download slots for the now-playing queue.
+- **Sync-code password**: set a password for a sync-code-only account in Settings and sign in on any browser with the sync code and password.
+- **Redesigned account settings** with profile, sync-code password, Android link, and data cards.
+
+# jPlay 0.20.125 for Android
+
+- **New from favorite artists** fills all nine tiles in one painted batch. When favorite releases are sparse or a catalog check times out, the empty tiles are filled with unheard queue discoveries and labelled **New to you** instead of settling on two tiles.
+- **Account display name**: Docker accounts can change their display name in **Settings → jPlay account**; it persists on the server and updates the signed-in name after reload and on other devices.
+- Includes the 0.20.124 sync-code generation buttons, Docker live blue play buttons, fresh-start popular music, Quick picks/artist grid split, ten Docker download slots, and Settings Android app download.
+
+# jPlay 0.20.124 for Android
+
+- **Sync codes can now be generated from either side.** Android's **Settings → Generate sync code** creates a private library if needed and shows the phone's persistent code for jPlay on Docker or Windows (**Settings → Link to Android**); Docker's guest **Settings → Generate Android code** creates a five-minute code for Android's **Accept sync code**.
+- Android **Settings → Accept sync code** lets the phone take the one-time sync code from jPlay on Docker or your account (with the server address) to sync playlists, queue, mood and listening data. The connected view still shows the phone's own persistent sync code for linking a PC or browser.
+- **Docker live play buttons**: Play buttons turn blue as songs finish downloading without a reload, including songs finished by the server's shared cache worker.
+- A fresh app with no starting song, starred artist, taste or history no longer shows “Nothing to go on yet”. **Find new music** loads at least fifty songs from random popular public-catalog charts and adds new songs on later presses.
+- **Quick picks** and **New from favorite artists** split the queue instead of showing the same songs twice; saved playlist and searched picks stay in Quick picks.
+- **Docker**: a session can download up to 10 songs at once (10 shared slots), Settings adds a **Download Android app** button that resolves the latest universal APK from GitHub, and the web UI carries the same quick-pick, sync-code and settings improvements.
+- Additional queue, playback, discovery and settings fixes from the 0.20.116–0.20.123 development builds are included.
+
+Android version code 184. Choose ARM64 for most phones or universal for ARM64 and x86_64. The latest [Windows build is 0.20.114](https://github.com/jyoung2000/iPlay/releases/tag/v0.20.114).
+
 # jPlay 0.20.115 for Android
 
 - Shuffle immediately redraws the unplayed queue while the current song keeps playing. Songs you chose to play next keep their order.

@@ -29,9 +29,15 @@ watchTyping();
 installPressFeel(document, { haptic: nativeHaptic() });
 bootMark('script');
 
-createRoot(container).render(
+const mount = () => createRoot(container).render(
   <StrictMode>
     <App />
   </StrictMode>,
 );
+// Restore the linked library before auto-discovery can create a new queue.
+if (window.AirwaveNative?.linked) {
+  void import('./api').then(({ api }) => api.hubSync()).then(mount, () => {
+    container.textContent = 'The linked library is unavailable. Reload to retry.';
+  });
+} else mount();
 requestAnimationFrame(() => bootMark('first-frame'));

@@ -536,8 +536,9 @@ object Downloads {
     "forget" -> { val id = req.optString("id"); cancel(id); history.forget(id); order.remove(id); JSONObject().put("ok", jobs.remove(id) != null) }
     "reveal" -> JSONObject().put("ok", reveal(context, req.optString("id")))
     "open-list" -> ListFolder.open(context, req)
-    "save-list" -> ListSave.save(context, req)
-    "open-saved" -> ListSave.open(context, req)
+    "hub" -> HubLink.handle(context, req)
+    "save-list" -> if (HubLink.folders(context)) HubLink.saveList(context, req) else ListSave.save(context, req)
+    "open-saved" -> if (HubLink.folders(context)) JSONObject().put("ok",false).put("folder","Docker Music") else ListSave.open(context, req)
     "local-batch" -> {
       // READ-ONLY-BADGE-001: one bounded bridge round trip for visible badges; no cache-recency touch
       // and no index pruning on transient storage-provider errors.
@@ -609,6 +610,8 @@ object Downloads {
     if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     val dequeued = android.os.SystemClock.elapsedRealtime()
     val tag = job.id.take(8)
+    if (HubLink.pull(context, job)) return finishFiles(context, job, dequeued, tag)
+    if (job.cancelled) { job.state = "cancelled"; job.stage = "done"; return }
     // DL-COLD-READY-001: the car can start a download with the phone app never opened, before (or
     // while) yt-dlp unpacks. Start setup if nobody has, and wait for it, bounded, rather than fail.
     if (!ready) {
@@ -707,13 +710,17 @@ object Downloads {
       }
     } } finally { offer?.invoke(null); YtCookies.close(signIn, keep = problem == null) }
     if (problem != null) return fail(job, problem)
+    finishFiles(context, job, began, tag)
+  }
+
+  private fun finishFiles(context: Context, job: Job, began: Long, tag: String) {
     job.stage = "finalizing"
     val found = audioFiles(job)
     if (job.cache) {
       if (found.size != 1) return fail(job, "Private playback cache requires exactly one audio file.")
       val ran = android.os.SystemClock.elapsedRealtime()
       val cached = cacheSong(context, job, found.single())
-      Log.i(TAG, "$tag done: yt-dlp ${ran - began} ms, cache ${android.os.SystemClock.elapsedRealtime() - ran} ms, ${cached.length()} bytes")
+      Log.i(TAG, "$tag done: fetch ${ran - began} ms, cache ${android.os.SystemClock.elapsedRealtime() - ran} ms, ${cached.length()} bytes")
       job.files.add(Triple(safeName(found.single().name), cached.length(), Uri.fromFile(cached)))
       // DL-KEEP-DURING-PREFETCH-001: a Download press that shared this fetch must publish a real
       // Music-file destination before the job reports success. A failed export stays a failed job

@@ -49,10 +49,25 @@ interface Run {
 export class FolderSaves {
   private readonly runs = new Map<string, Run>();
   private readonly listeners = new Set<() => void>();
-  private remembered: Record<string, { held: number; total: number; folder: string; keys?: string[] }>;
+  private remembered!: Record<string, { held: number; total: number; folder: string; keys?: string[] }>;
 
+  private destination = '';
+  private get storageKey() { return this.destination ? STORE + '.' + this.destination : STORE; }
   constructor(private readonly deps: SaveDeps) {
-    try { this.remembered = JSON.parse(deps.storage?.getItem(STORE) ?? '{}') ?? {}; } catch { this.remembered = {}; }
+    this.load();
+  }
+
+  setDestination(id: string) {
+    if (this.destination === id) return;
+    for (const run of this.runs.values()) run.stop();
+    this.runs.clear();
+    this.destination = id;
+    this.load();
+    this.emit();
+  }
+
+  private load() {
+    try { this.remembered = JSON.parse(this.deps.storage?.getItem(this.storageKey) ?? '{}') ?? {}; } catch { this.remembered = {}; }
   }
 
   subscribe(fn: () => void): () => void {
@@ -104,11 +119,21 @@ export class FolderSaves {
       run.busy = true;
       try {
         const r = await this.deps.save(run.kind, run.name, songs.map(({ key: _k, ...s }) => s), run.tracks.length);
+        if (this.runs.get(idOf(run.kind, run.name)) !== run) return;
+        if (this.destination && r.held < songs.length) throw new Error('Some songs were unavailable. Retry the folder save.');
         for (const s of songs) { run.sent.add(s.url); run.keys.add(s.key); }
         run.state = { ...run.state, held: r.held, folder: r.folder, error: null };
         this.remember(run);
       } catch (e) {
-        run.state = { ...run.state, error: e instanceof Error ? e.message : 'The folder could not be written.' };
+        const error = e instanceof Error ? e.message : 'The folder could not be written.';
+        run.state = { ...run.state, error };
+        // A configured cap needs a user retry. Keep automatic retries for transient failures.
+        if (error.includes('Saved music limit reached')) {
+          run.stop();
+          run.state = { ...run.state, phase: 'done', missing: run.tracks.length - run.state.held };
+          this.emit();
+          return;
+        }
       } finally {
         run.busy = false;
       }
@@ -131,7 +156,7 @@ export class FolderSaves {
   private remember(run: Run): void {
     if (!run.state.folder) return;
     this.remembered[idOf(run.kind, run.name)] = { held: run.state.held, total: run.tracks.length, folder: run.state.folder, keys: [...run.keys] };
-    try { this.deps.storage?.setItem(STORE, JSON.stringify(this.remembered)); } catch { /* storage full: the run still works */ }
+    try { this.deps.storage?.setItem(this.storageKey, JSON.stringify(this.remembered)); } catch { /* storage full: the run still works */ }
   }
 
   private emit(): void { for (const f of this.listeners) f(); }

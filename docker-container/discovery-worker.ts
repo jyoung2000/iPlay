@@ -1,0 +1,69 @@
+/** One in-memory catalogue per active mobile search. Only the session holding its id
+ * can poll it. Never open the owner's database from a guest worker. */
+import {parentPort, workerData} from 'node:worker_threads';
+import {Store, MemoryBackend} from '../discovery-demo/web/src/engine/store';
+import {LocalApi} from '../discovery-demo/web/src/engine/local-api';
+import {SpotifySearch} from '../discovery-demo/web/src/engine/spotify-anon';
+const bridge = require('./bridge.cjs');
+// This is a dedicated worker thread. Sleeping here never blocks playback or the HTTP server.
+function idle(){
+  const gate=workerData.gate;
+  if(gate)while(Atomics.load(gate,0))Atomics.wait(gate,0,1,1000);
+}
+async function run(){
+  idle();
+  const {seeds,feedback,fields,body,avoid}=workerData;
+  const store=await Store.open(new MemoryBackend(),{cacheBudget:24_000_000});
+  await store.setSeeds(seeds);
+  for(const [key,value] of Object.entries(fields)){
+    if(['last_result','settings','mood_manual','mood_log','favourite_artists','queue_playlist','seed_cursor'].includes(key))
+      await store.put(key,value);
+  }
+  for(const row of feedback){
+    const {duration,coverage,medium,session,origin,confidence}=row;
+    await store.addFeedback(row.event_id,row.key,row.kind,row.artist,row.track,row.listened,row.ts,
+      {duration,coverage,medium,session,origin,confidence});
+  }
+  const api=new LocalApi({store,encoder:null,
+    spotifySearch:(http,s)=>{const search=new SpotifySearch(http,s);return (q,n)=>search.searchTracks(q,n)},
+    port:{
+      metered: async()=>false,
+      async request(req,signal){
+        idle();
+        const url=new URL(req.url);
+        if(url.protocol!=='https:'||url.port||url.username||url.password)throw Error('Invalid source address');
+        const response=await bridge.request(JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:20000}),signal);
+        if(response.error)throw Error(response.error);
+        return {status:response.status,headers:response.headers,body:Buffer.from(response.body,'base64'),wireBytes:response.wire};
+      }
+    }
+  });
+  if(workerData.resolveTracks){
+    const targets=workerData.resolveTracks.slice();
+    await Promise.all(Array.from({length:Math.min(targets.length,workerData.parallel||3)},async()=>{
+      while(targets.length){
+        const {track,exclude}=targets.shift();
+        const r=await api.handle('POST','/api/full-song',{track,exclude,retry:exclude.length>0});
+        const match=r.body as {url?:string;id?:string};
+        const url=match.url || (match.id?'https://music.youtube.com/watch?v='+match.id:null);
+        parentPort!.postMessage({key:track.key,url});
+      }
+    }));
+    parentPort!.postMessage({done:true});return;
+  }
+  api.excludeClearedTracks(avoid);
+  const started=await api.handle('POST',body.current_key?'/api/recommend/active':'/api/recommend',body);
+  const id=(started.body as {job?:string}).job;
+  if(!id)throw Error('Could not start a new catalogue search.');
+  let previous='';
+  for(;;){
+    const status=(await api.handle('GET','/api/jobs/'+id)).body as {done:boolean;result?:unknown};
+    const serialized=JSON.stringify(status.result);
+    const changed=previous!==serialized;
+    previous=serialized;
+    parentPort!.postMessage({...status,result:changed?status.result:undefined});
+    if(status.done)return;
+    await new Promise(resolve=>setTimeout(resolve,1200));
+  }
+}
+run().catch(()=>parentPort!.postMessage({done:true,error:'The server could not complete discovery.'}));

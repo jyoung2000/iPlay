@@ -104,6 +104,17 @@ body {
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--hair);
 }
+.brand-home {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 8px;
+  touch-action: manipulation;
+}
+.brand-home:focus-visible { outline: 2px solid var(--accent, #0876df); outline-offset: 3px; }
+.phonebrand .brand-home { display: inline-flex; align-items: center; min-height: 40px; }
+.phonebrand__count { margin-left: auto; font-size: 12px; color: var(--ink-3); }
 .brand {
   display: flex;
   align-items: center;
@@ -112,7 +123,7 @@ body {
 }
 /* JPLAY-BRAND-001 (owner, 2026-11-19): the jPlay logo from the owner's artwork. The wordmark (its "j" is
    the note figure) where there is room, the figure alone where the side bar is icons only. The colour
-   layer is the logo's own shape (mask) blended as "color": the artwork's grey shading stays, the hue and
+   layer is the logo's own shape (mask) blended as "color": only the base lighting is reversed, the hue and
    saturation are the listening mood's (--brand-tint, see brand-tint.ts). No tint = the artwork's grey. */
 .brandlogo {
   display: inline-flex;
@@ -124,16 +135,27 @@ body {
   position: relative;
   display: block;
   height: 100%;
-  background: center / contain no-repeat;
   isolation: isolate;
+}
+.brandlogo__mark::before,
+.brandlogo__word::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: center / contain no-repeat;
+  filter: invert(1) contrast(.92);
 }
 .brandlogo__mark {
   display: none;
   aspect-ratio: 782 / 938;
+}
+.brandlogo__mark::before {
   background-image: url('/brand/jplay-mark.png');
 }
 .brandlogo__word {
   aspect-ratio: 1650 / 612;
+}
+.brandlogo__word::before {
   background-image: url('/brand/jplay-wordmark.png');
 }
 .brandlogo__mark::after,
@@ -163,6 +185,30 @@ body {
   .brandlogo__mark::after,
   .brandlogo__word::after {
     transition: none;
+  }
+}
+/* A small masked layer moves over the artwork. Only its transform changes. */
+@media (prefers-reduced-motion: no-preference) {
+  .brandlight {
+    position:absolute; inset:0; z-index:1; overflow:hidden; pointer-events:none;
+    mask: center / contain no-repeat;
+    -webkit-mask: center / contain no-repeat;
+  }
+  .brandlogo__word .brandlight { mask-image:url('/brand/jplay-wordmark.png'); -webkit-mask-image:url('/brand/jplay-wordmark.png'); }
+  .brandlogo__mark .brandlight { mask-image:url('/brand/jplay-mark.png'); -webkit-mask-image:url('/brand/jplay-mark.png'); }
+  .brandlight::before {
+    content:''; position:absolute; inset:-55% -55%;
+    background: radial-gradient(ellipse 24% 42% at 34% 38%,#ffffffa8,transparent),
+      radial-gradient(ellipse 25% 50% at 72% 68%,#ffffff82,transparent),
+      radial-gradient(ellipse 27% 34% at 53% 52%,#170b385c,transparent);
+    animation:brand-drift 17s ease-in-out infinite alternate paused;
+  }
+  .is-moving .brandlight::before { animation-play-state:running; }
+  @keyframes brand-drift {
+    0% { transform: translate(-21%,10%) rotate(-9deg); }
+    34% { transform: translate(8%,-11%) rotate(7deg); }
+    65% { transform: translate(21%,10%) rotate(-6deg); }
+    100% { transform: translate(-10%,-11%) rotate(10deg); }
   }
 }
 /* The phone's page head: only where the side bar is a bottom tab bar (see max-width: 899px). */

@@ -140,6 +140,10 @@ function install(): void {
   };
 }
 
+export function hubRequest<T>(action: string, payload: unknown = {}): Promise<T> {
+  return call<T>({ op: 'hub', action, payload }, 45000);
+}
+
 function call<T>(payload: Record<string, unknown>, waitMs = 30_000): Promise<T> {
   const n = native();
   if (!n?.downloads) return Promise.reject(new Error('Downloads are only available in the Windows and Android apps.'));
@@ -205,7 +209,7 @@ export const dl = {
    * Lists\<name> in the music folder), numbered by `n`. Adds only what is new; removes nothing.
    */
   saveList: (kind: 'album' | 'list', name: string, songs: { url: string; title: string; artist: string; n: number }[], total: number) =>
-    call<{ ok: boolean; held: number; total: number; folder: string }>({ op: 'save-list', kind, name, songs, total }, 300_000),
+    call<{ ok: boolean; held: number; total: number; folder: string }>({ op: 'save-list', kind, name, songs, total, savedGb: Number(localStorage.getItem('jplay.saved-limit-gb')) || 0 }, 300_000),
   /** Opens that folder in the system's file manager; `ok` is false while nothing was saved there. */
   openSaved: (kind: 'album' | 'list', name: string) => call<{ ok: boolean; folder: string }>({ op: 'open-saved', kind, name }),
   /** Whether the shell holds a finished download for a link (indexed by link, kept across restarts), or is fetching it. */

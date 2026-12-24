@@ -13,6 +13,7 @@ import { createEqGraph, EQ_DEFAULTS, parseEq, type EqConfig } from './engine/eq'
 import { createAudioBus, type AudioBus, type BusContext, type DeckId } from './engine/audio-bus';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './engine/crossfade';
 import { engineAvailable as nativeEngineAvailable, engineSend } from './engine/native-engine';
+import { directAudio } from './engine/mobile-browser';
 import { boostGain } from './engine/volume-boost';
 
 export type EngineReason =
@@ -100,7 +101,7 @@ export function resumeEngine(): void {
  * than leaving a dead-looking control. Attaching is refused for audio that would be silenced.
  */
 export function attachElement(element: HTMLMediaElement | null, deck: DeckId): EngineReason {
-  if (!element) return state.reason;
+  if (!element || directAudio()) return state.reason;
   const bus = startEngine();
   if (!bus) return state.reason;
   const deckObj = bus.attach(element, deck);

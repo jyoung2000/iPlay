@@ -72,7 +72,11 @@ export class LocalLibrary {
   private readonly blobbing = new Set<string>();
   private timer: (() => void) | null = null;
 
-  constructor(private readonly api: LocalApi = shellApi, private readonly memo: ReadyMemo = readyMemo) {}
+  constructor(private readonly api: LocalApi = shellApi, private readonly memo: ReadyMemo = readyMemo,
+    /** DOCKER-PLAY-LIVE-001: Docker's shared/server worker can finish a song the page never started, so a
+     * 'missing' answer has to be revalidated too; otherwise its Play button stays white until a reload. */
+    private readonly dockerWatch = api === shellApi && typeof window !== 'undefined' &&
+      !!(window as unknown as { AirwaveNative?: { docker?: boolean } }).AirwaveNative?.docker) {}
 
   // READY-FIRST-001: links the shell held last time, shown ready before it answers again this time.
   private seeded = false;
@@ -165,7 +169,7 @@ export class LocalLibrary {
   private schedule(): void {
     if (this.timer || this.polling) return;
     const needsPoll = [...this.entries.values()].some(e => e.status === 'running' ||
-      (this.listeners.size > 0 && (e.status === 'ready' || e.status === 'unknown')));
+      (this.listeners.size > 0 && (e.status === 'ready' || e.status === 'unknown' || (this.dockerWatch && e.status === 'missing'))));
     if (!needsPoll) return;
     this.timer = phoneTimer(() => {
       this.timer = null;
@@ -176,9 +180,10 @@ export class LocalLibrary {
 
   private async poll(): Promise<void> {
     const running = [...this.entries].filter(([, e]) => e.status === 'running').map(([url]) => url);
-    const candidates = this.listeners.size ? [...this.entries].filter(([, e]) => e.status === 'ready' || e.status === 'unknown').map(([url]) => url) : [];
+    const candidates = this.listeners.size ? [...this.entries].filter(([, e]) => e.status === 'ready' || e.status === 'unknown' || (this.dockerWatch && e.status === 'missing')).map(([url]) => url) : [];
+    const batchSize = this.dockerWatch ? 40 : 12;
     const batch: string[] = [];
-    for (let i = 0; i < Math.min(12, candidates.length); i++) batch.push(candidates[(this.revalidateCursor + i) % candidates.length]!);
+    for (let i = 0; i < Math.min(batchSize, candidates.length); i++) batch.push(candidates[(this.revalidateCursor + i) % candidates.length]!);
     this.revalidateCursor = candidates.length ? (this.revalidateCursor + batch.length) % candidates.length : 0;
     // A local-batch answer only covers presence. Running and imported songs still
     // need the individual operation (job error or external folder lookup).
@@ -243,7 +248,11 @@ export class LocalLibrary {
     if (this.status(url) !== 'ready') return null;
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
     if (this.api === shellApi && typeof window !== 'undefined' &&
-        (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) return localAudioUrl(url);
+        (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) {
+      const apple=window.AirwaveNative?.docker && (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints>0));
+      return localAudioUrl(url)+(apple?'&apple=1':'');
+    }
     const have = this.blobs.get(url);
     if (have) {
       // Freshen its place in the queue: the song being asked for is the one to keep.

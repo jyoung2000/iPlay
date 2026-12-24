@@ -17,7 +17,7 @@ export function ListSaveButton({ tracks, kind, name, label, icon = false }: { tr
   const [, redraw] = useState(0);
   useEffect(() => folderSaves.subscribe(() => redraw((n) => n + 1)), []);
   const [note, setNote] = useState<string | null>(null);
-  if (!downloadsAvailable() || !tracks.length) return null;
+  if (!downloadsAvailable() || !tracks.length || (window.AirwaveNative?.docker && (!window.AirwaveNative.linked || window.AirwaveNative.account))) return null;
   const s = folderSaves.state(kind, name, tracks.length);
   const running = s.phase === 'running';
   const complete = s.held >= tracks.length;
@@ -28,6 +28,10 @@ export function ListSaveButton({ tracks, kind, name, label, icon = false }: { tr
       ? `${s.held} of ${songs(tracks.length)} ${s.held === 1 ? 'is' : 'are'} in ${s.folder}.${s.missing ? ` ${s.missing === 1 ? '1 song had' : `${s.missing} songs had`} no full version to download.` : ''}`
       : null;
   const open = async () => {
+    if (s.folder?.startsWith('/data/Music/')) {
+      setNote('Saved on Docker in ' + s.folder);
+      return;
+    }
     try {
       const r = await folderSaves.open(kind, name);
       setNote(r.ok ? null : 'Nothing is in the folder yet.');

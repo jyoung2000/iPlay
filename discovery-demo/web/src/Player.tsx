@@ -25,6 +25,7 @@ import { VOLUME_MAX, elementVolume } from './engine/volume-boost';
 import { PlayerActions, type TrackActionProps } from './PlayerActions';
 import { Wheel } from './Wheel';
 import { loadYouTube, youtubeEmbedUrl, type YTPlayer } from './youtube';
+import { directAudio, playbackSession } from './engine/mobile-browser';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
@@ -181,7 +182,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   const [mixNote, setMixNote] = useState<string | null>(null);
   /** The song the Android engine is blending into right now, as it reports (null when not). */
   const [engineBlend, setEngineBlend] = useState<string | null>(null);
-  const [mix, setMix] = useState(mixSlider);
+  const [configuredMix, setMix] = useState(mixSlider);
+  const mix = directAudio() ? 0 : configuredMix;
   useEffect(
     () => subscribeEngine(() => setMix(mixSlider())),
     [],
@@ -441,13 +443,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       })
     : null;
   const originalSource = importedSource ?? promotedSource ?? readySource ?? hintedSource ?? heldGuess ?? wantSource ?? foundSource ?? askingGuess ?? rescue;
-  // PREVIEW-FALLBACK-001: in the installed apps a song that no platform holds in full would
-  // otherwise be silent. Play its public preview clip instead — but only after the last-ditch
-  // full-song attempt (`rescue`) has also come up empty, so a preview never pre-empts a recording.
+  // FULL-SONG-ONLY-001: a shell that can hold the whole recording (Docker, Windows, Android) must
+  // play the full song and never substitute a 30-second catalogue preview; the queue and player
+  // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
   const localSource = deferRestored ? null : replacement?.key === key ? replacement.url : originalSource;
-  const recoveryFallback = recoveryResolved?.key === key && !recoveryResolved.url && recoveryPreview?.key === key;
-  const previewPick = previewBrowser ?? (canLocal && recoveryFallback ? previewSrc :
-    canLocal && !localSource && !videoId && !foundSource && !lookingUp && previewSrc && (!rescue || recoveryPreview?.key === key) ? previewSrc : null);
+  const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
   const upcomingSource = canLocal && nextTrackForCache
     ? readyLocalUrl(nextTrackForCache) ?? knownLocalUrl(nextTrackForCache) ?? sourceUrlFor(ownVideoId(nextTrackForCache))
@@ -513,11 +513,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
     // PREVIEW-FALLBACK-003: the engine names the link that failed; trust it over this page's guess, so
     // the retry excludes the link that is actually dead and does not hand the same one back.
     const failedSource = failedUrl ?? localSource ?? (explicit ? originalSource : null);
-    if (!playing || !failedSource || importedSource || !canLocal) return;
+    if (!playing || (!failedSource && !explicit) || importedSource || !canLocal) return;
     const token = selectedRequest.current;
     if (token.key !== playing.track.key) return;
     if (recovering.current === token) { if (explicit) recoveryPlay.current = true; return; }
-    const url = failedSource, track = playing.track;
+    const url = failedSource ?? '', track = playing.track;
     // Once YouTube has refused this song at all, every retry skips it: going back to the gated source
     // only burns seconds before failing the same way (AGE-FALLBACK-001).
     const refusedBefore = Boolean(ageRejectedSources.current.get(track.key)?.size);
@@ -532,8 +532,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       void localLibrary.retry(url, `${track.title} — ${track.artist ?? ''}`);
       return;
     }
-    dead.add(url);
-    if (youtubeAgeRefusal(url, error)) {
+    if (url) dead.add(url);
+    if (url && youtubeAgeRefusal(url, error)) {
       const ageUrls = ageRejectedSources.current.get(track.key) ?? new Set<string>();
       ageUrls.add(url);
       ageRejectedSources.current.set(track.key, ageUrls);
@@ -559,7 +559,9 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       }
       // PREVIEW-FALLBACK-001: no platform holds this recording in full. Play its public preview clip
       // rather than dead-ending, so the song is heard (and is never confused with a full recording).
-      if (!url && preview) {
+      if (!url && preview && !canLocal) {
+        // Only a plain browser with no downloader may use a preview clip; a shell that can hold the
+        // full recording never substitutes the 30-second preview (FULL-SONG-ONLY-001).
         // This song's own video id is what keeps failing, so retire it: otherwise `videoId` stays set
         // and the player would keep preferring the dead YouTube source over the preview it just got.
         if (videoId) setBadVideo(videoId);
@@ -573,7 +575,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         if (native) engineSend({ op: 'load', song: engineSong(track, true, preview.url), positionMs: 0, play, rev: engineRev() });
         else if (play) engineSend({ op: 'play' });
       }
-      if (!url && !preview) {
+      if (!url && (canLocal || !preview)) {
         setLoading(false);
         setPaused(true);
         exhaustedRecovery.current = token;
@@ -787,7 +789,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       open();
       return;
     }
-    const prepared = key && localSrc && src === localSrc && promoted.current !== key && !holdRestored()
+    const prepared = !directAudio() && key && localSrc && src === localSrc && promoted.current !== key && !holdRestored()
       ? mixer.current?.takePrepared(key, localSrc) : null;
     const a = prepared ? (prepared === 'a' ? deckA : deckB).current : audio.current;
     if (!a) return;
@@ -840,6 +842,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         if (pendingPlay() === false) { setLoading(false); return; }
         // RESUME-PAUSED-001: the song the app reopened on waits, paused at its place, for the listener's Play.
         if (holdRestored()) { setLoading(false); setPaused(true); setCur(a.currentTime || resumeAtRef.current || 0); return; }
+        playbackSession();
         a.play().catch(() => {
           if (!live) return;
           // Autoplay can be refused; the user presses play. Not an error and not a skip.
@@ -876,7 +879,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // The mixing graph is built only once the listener asks for it. Routing an element through Web
   // Audio lasts for that element's life, so an unwanted graph is not worth creating; and both
   // decks must be routed, not just the current one, or the incoming song arrives unprocessed.
-  const wantGraph = !native && (mix > 0 || canLocal || vol.value > 1);
+  const wantGraph = !native && !directAudio() && (mix > 0 || canLocal || vol.value > 1);
   useEffect(() => {
     if (!wantGraph) return;
     attachElement(deckA.current, 'a');
@@ -925,7 +928,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   }, [native, canLocal, onDeck, repeatingThis, cueSource]);
   useEffect(() => {
     if (native) return;
-    if (!allowPreload) {
+    if (!allowPreload || directAudio()) {
       void mixer.current?.prepare(null);
       setMixNote(null);
       return;
@@ -1620,10 +1623,11 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
         <audio
           key={id}
           ref={id === 'a' ? deckA : deckB}
+          playsInline
           preload="none"
           crossOrigin="anonymous"
           data-deck={id}
-          onPlay={() => { if (id === deck) setPaused(false); syncPlayback(); }}
+          onPlay={() => { if (id === deck) { playbackSession(); setPaused(false); } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
             logSound();

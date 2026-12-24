@@ -1,0 +1,49 @@
+.docker-admin { max-width: 960px; margin-inline: auto; }
+.docker-admin header,.admin-row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.admin-row { padding:12px 0; border-top:1px solid var(--hair); }
+.admin-row small { display:block; margin-top:4px; color:var(--ink-2); }
+.admin-limits { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:8px 20px; }
+.admin-limits .field { width:100%; margin-top:6px; }
+.account-close { min-width:40px; min-height:40px; display:inline-grid; place-items:center; border:1px solid var(--hair); background:var(--panel); border-radius:50%; color:var(--ink); cursor:pointer; }
+.account-icon {
+  display:inline-flex; align-items:center; gap:9px; min-width:0; min-height:42px;
+  padding:5px 10px; border:0; border-radius:12px; background:transparent; cursor:pointer;
+  color:var(--ink); font:inherit; font-size:14px; font-weight:600; text-align:left;
+}
+.account-avatar {
+  display:grid; place-items:center; flex:none; width:32px; height:32px; overflow:hidden;
+  color:#fff; border-radius:50%; background:linear-gradient(#bcbec4,#898d96);
+  box-shadow:inset 0 0 0 1px #00000008;
+}
+.account-avatar svg { width:100%; height:100%; }
+.account-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.side > .account-icon { align-self:stretch; margin-top:auto; flex-shrink:0; }
+.app .side .account-icon ~ .side__count { margin-top:0; }
+.phonebrand .account-icon { margin-left:auto; min-height:32px; padding:0; gap:5px; font-size:12px; }
+.phonebrand .account-name { max-width:18vw; }
+.phonebrand .account-avatar { width:26px; height:26px; }
+.phonebrand .account-icon ~ .phonebrand__count { margin-left:8px; }
+.account-dialog { width:min(410px,93vw); max-height:90dvh; padding:0; border:1px solid var(--hair); border-radius:20px; color:var(--ink); background:var(--panel,#fff); box-shadow:0 16px 70px #0003; }
+.account-dialog::backdrop { background:rgba(18,26,40,.38); }
+.account-dialog .hub-panel { margin:0; padding:26px; border:0; }
+.account-dialog h3 { padding-right:40px; }
+.account-close { position:absolute; top:12px; right:12px; font-size:22px; }
+@media (hover:hover) {
+  .account-icon:hover,.account-close:hover,.docker-admin button:hover { background-color:var(--btn-hover-tint); }
+}
+@media(max-width:899px) {
+  .app .side > .account-icon { display:none; }
+  .app .phonebrand:has(.account-icon) { height:38px; }
+  .side__nav:has([aria-label="Admin"]) .side__item { padding-inline:2px; min-width:0; }
+}
+@media(min-width:900px){
+  .app .side:has(.account-icon) { gap:14px; }
+}
+@media (min-width:740px) and (min-height:520px), (min-width:960px) {
+  .is-docker .app .side > .account-icon { display:flex; }
+}
+@media (min-width:740px) and (max-width:1219px) and (min-height:520px) {
+  .app .side > .account-icon { padding-inline:4px; gap:5px; font-size:12px; }
+  .side .account-avatar { width:24px; height:24px; }
+  .app .side .account-icon ~ .side__count { text-align:left; }
+}

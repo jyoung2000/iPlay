@@ -1,0 +1,38 @@
+name: jplay
+services:
+  jplay:
+    image: jplay:0.20.126
+    container_name: jplay
+    build:
+      context: ..
+      dockerfile: docker-container/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${JPLAY_PORT:-4546}:4546"
+    environment:
+      JPLAY_ADMIN_PASSWORD: ${JPLAY_ADMIN_PASSWORD:-}
+      JPLAY_ADMIN_PASSWORD_FILE: /data/.admin-password
+      JPLAY_HOST: ${JPLAY_HOST:-}
+    volumes:
+      - jplay-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 192
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      jplay:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run --token-file /run/secrets/tunnel
+    secrets: [tunnel]
+    security_opt: [no-new-privileges:true]
+secrets:
+  tunnel:
+    file: ${JPLAY_TUNNEL_FILE:-./tunnel.token}
+volumes:
+  jplay-data:

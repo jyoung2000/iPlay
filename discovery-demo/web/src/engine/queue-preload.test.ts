@@ -1,3 +1,4 @@
+import { withGridPreloads } from './queue-context';
 import { nativeHttpPort, phoneTimer } from './native-http';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LOOK_BUDGET_MS, QueuePreloader } from './queue-preload';
@@ -32,6 +33,27 @@ function rig(capacity?: () => Promise<{ bytes: number; limit: number }>, savedEx
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
+
+it('gets both grids ready before a tap and keeps cached tracks through a refresh',async()=>{
+  const r=rig();
+  const pool=tracks(170);
+  const queue=pool.slice(0,150), quick=pool.slice(150,159), releases=pool.slice(159,168);
+  await r.loader.limits({parallel:1,preload:{target:'count',count:28}});
+  r.loader.update(withGridPreloads(queue,quick,releases));
+  await tick();
+  for(let i=0;i<28;i++){
+    expect(r.started).toHaveLength(i+1);
+    r.finish(r.started[i]!);
+    await tick();
+  }
+  expect([...quick,...releases].every(t=>r.loader.isReady(t))).toBe(true);
+  r.loader.update(withGridPreloads(queue,[pool[168]!,...quick.slice(1)],releases));
+  await tick();
+  expect(r.started.at(-1)).toBe('url:t168');
+  expect(r.started).toHaveLength(29);
+  expect(releases.every(t=>r.loader.isReady(t))).toBe(true);
+  r.loader.dispose();
+});
 
 it('persists a timed-out discovery song across relaunch and allows an explicit retry', async () => {
   const saved = new Set<string>();

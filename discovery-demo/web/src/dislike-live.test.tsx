@@ -35,7 +35,7 @@ describe('explicit dislike immediately teaches the current queue', () => {
     await waitFor(() => expect(api.rerank).toHaveBeenCalled());
     expect(vi.mocked(api.feedback).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.rerank).mock.invocationCallOrder[0]!);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Dislike Unwanted song and remove it from the queue' })).toBeNull());
-    expect(screen.getByText('Better song')).toBeTruthy();
+    expect(screen.getByText('Better song', {selector: '.queue *'})).toBeTruthy();
   });
   it('does not rerank from unsaved feedback when the write fails', async () => {
     vi.mocked(api.feedback).mockRejectedValueOnce(new Error('Disk unavailable'));
@@ -71,7 +71,7 @@ describe('the X takes a song out of the queue even when the engine still holds i
     await waitFor(() => expect(api.rerank).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByText('Unwanted song')).toBeNull());
     expect(screen.queryByRole('button', { name: 'Undo dislike of Unwanted song' })).toBeNull();
-    expect(screen.getByText('Better song')).toBeTruthy();
+    expect(screen.getByText('Better song', {selector: '.queue *'})).toBeTruthy();
   });
   it('removes the row at once, before the engine has answered', async () => {
     vi.mocked(api.rerank).mockReturnValue(new Promise(() => {}) as never);

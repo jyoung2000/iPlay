@@ -1,9 +1,58 @@
 import { api, type FavArtist, type PlaylistSummary, type RecItem, type SavedItem, type Track } from '../api';
 import { artistKey, recordingKey, splitArtists } from './identity';
 
+import { listeningId } from './session';
 const SIZE = 9;
+const searches='jplay.search-choices.v1';
+let choices:Track[]|undefined;
+const watchers=new Set<()=>void>();
+export const searchChoices={
+  get():Track[]{
+    if(!choices){
+      try { const stored=JSON.parse(localStorage.getItem(searches)??'[]');choices=Array.isArray(stored)?stored.filter(playable).slice(0,32):[]; }
+      catch {choices=[]}
+    }
+    return choices;
+  },
+  subscribe(fn:()=>void){watchers.add(fn);return ()=>{watchers.delete(fn)}},
+  add(t:Track){
+    if(!playable(t))return;
+    choices=[t,...searchChoices.get().filter(x=>x.key!==t.key)].slice(0,32);
+    try{localStorage.setItem(searches,JSON.stringify(choices))}catch{/* use this session */}
+    watchers.forEach(fn=>fn());
+  },
+};
+function draw(seed:string,key:string){
+  let hash=2166136261;
+  for(const c of seed+'|'+key)hash=Math.imul(hash^c.charCodeAt(0),16777619);
+  hash=Math.imul(hash^(hash>>>16),0x7feb352d);
+  return ((hash^(hash>>>15))>>>0)/4294967296;
+}
+function affinity(choices:Track[]){
+  const names=new Set(choices.flatMap(t=>splitArtists(artists(t))).map(artistKey));
+  return (t:Track)=>splitArtists(artists(t)).some(a=>names.has(artistKey(a)));
+}
+export function fillPicks(ranked:Track[],pool:Track[],fresh:Track[],previous:Track[],round:number,manual:Track[]=[]) {
+  if(ranked.length>=SIZE)return ranked.slice(0,SIZE);
+  const seed=listeningId()+'-'+round,liked=affinity(manual);
+  const ids=new Set(ranked.map(identity)),keys=new Set(ranked.map(t=>t.key));
+  const available=[...pool,...fresh].filter(t=>!keys.has(t.key)&&!ids.has(identity(t)));
+  const extra=selectPicks(available,previous,t=>(liked(t)?1:0)+draw(seed,t.key));
+  return [...ranked,...extra].slice(0,SIZE);
+}
+export function pickLibrary(lists:PlaylistSummary[],saved:SavedItem[]|null,manual:Track[],blocked:ReadonlySet<string>){
+  const tracks=[...manual,...playlistPool(lists,saved),...(saved??[]).map(s=>s.track)];
+  const excluded=new Set(tracks.filter(t=>blocked.has(t.key)).map(identity));
+  return [...new Map(tracks.filter(t=>playable(t)&&!blocked.has(t.key)&&!excluded.has(identity(t))).map(t=>[t.key,t])).values()];
+}
 const artists = (t: Track) => t.artists?.length ? t.artists : [t.artist ?? ''];
 const identity = (t: Track) => recordingKey(t.title, artists(t), t.version);
+/** Compare actual recordings as well as provider keys across the two grids. */
+export function outsideGrid(displayed: Track[]) {
+  const ids = new Set(displayed.map(identity));
+  const keys = new Set(displayed.map(t => t.key));
+  return (t: Track) => !keys.has(t.key) && !ids.has(identity(t));
+}
 const playable = (t: Track) => !!t.key && !!t.title && !t.radio_station && t.provider !== 'radio';
 
 /** Alternate artists within each group of similarly ranked songs. Refresh tries
@@ -65,7 +114,7 @@ export function discoveryPool(items: RecItem[], saved: SavedItem[] | null, heard
     .map(({ track, characteristics }) => ({ ...track, characteristics: characteristics ?? track.characteristics }));
 }
 
-export async function moodPicks(pool: Track[], previous: Track[], follow: boolean, round: number, discoveries: Track[] = []) {
+export async function moodPicks(pool: Track[], previous: Track[], follow: boolean, round: number, discoveries: Track[] = [], manual:Track[] = []) {
   const library = new Set(pool.map(identity));
   const eligibleQueue = discoveries.filter(t => playable(t) && !library.has(identity(t)));
   const fresh = Array.from({ length: Math.min(100, eligibleQueue.length) },
@@ -80,9 +129,10 @@ export async function moodPicks(pool: Track[], previous: Track[], follow: boolea
   }) : null;
   const mood = (t: Track) => follow ? answer?.fit?.[t.key] : undefined;
   const taste = (t: Track) => answer?.tasteFit?.[t.key] ?? t.characteristics?.taste_fit;
+  const preferred=affinity(manual);
   const rank = (t: Track) => {
     const m = mood(t), affinity = taste(t);
-    return Math.round(100 * (m == null ? affinity ?? 0 : .7 * m + .3 * (affinity ?? .5)));
+    return (preferred(t)?12:0) + Math.round(100 * (m == null ? affinity ?? 0 : .7 * m + .3 * (affinity ?? .5)));
   };
   const matches = sample.filter(t => rank(t) > 0);
   const best = selectPicks(matches, previous, rank);
@@ -97,7 +147,9 @@ export async function moodPicks(pool: Track[], previous: Track[], follow: boolea
   });
   const finds = selectPicks(eligible, previous, rank, 2).slice(0, 2);
   for (const [i, track] of finds.entries()) picks.splice(i ? 6 : 2, 0, track);
-  return picks.slice(0, SIZE);
+  const fallback=fresh.filter(t=>(taste(t)??1)>=.4 && (mood(t)??1)>=.4);
+  const filled=fillPicks(picks,sample,fallback,previous,round,manual);
+  return fillPicks(filled,[],fresh,previous,round,manual);
 }
 
 function releaseTime(date: string | null | undefined) {
@@ -114,34 +166,80 @@ function recent(date: string | null | undefined) {
   return Date.now() - time <= 366 * 86400000;
 }
 
+/** Keep the explicit favorites scoped to the active preset. A listener without
+ * stars still has artist preferences, but suggestions never create stars. */
+export function releaseArtists(stars: readonly FavArtist[], choices: Track[], queue: RecItem[],
+  heard: ReadonlySet<string>, blocked: ReadonlySet<string>) {
+  if (stars.length) return { artists: stars, source: 'favorites' as const };
+  const names = new Map<string, { name: string; weight: number }>();
+  const seen = new Set<string>();
+  const add = (track: Track, weight: number) => {
+    if (!playable(track) || blocked.has(track.key) || seen.has(track.key)) return;
+    seen.add(track.key);
+    for (const credit of artists(track)) {
+      const name = credit.trim();
+      const id = artistKey(name);
+      if (!id || id === 'unknown artist' || id === 'various artists') continue;
+      names.set(id, {name, weight:(names.get(id)?.weight ?? 0) + weight});
+    }
+  };
+  for (const t of choices) add(t, 3);
+  for (const row of queue) {
+    if (row.added || row.pickedFirst) add(row.track, 3);
+    else if (heard.has(row.track.key)) add(row.track, 1);
+  }
+  const source = names.size ? 'library' : 'queue';
+  if (!names.size) for (const row of queue) add(row.track, 1);
+  const selected: FavArtist[] = [...names.values()].sort((a,b) => b.weight - a.weight)
+    .slice(0, 18).map(({name}) => ({name, pageId:null, deezerId:null, fans:null, picture:null, addedAt:0}));
+  return { artists: selected, source };
+}
+
+/** Local release metadata can be shown before slow catalog requests finish. */
+export function knownReleases(stars: readonly FavArtist[], queue: RecItem[]) {
+  const credits = new Set(stars.map(a => artistKey(a.name)));
+  return queue.map(row => row.track).filter(track => playable(track) && recent(track.release?.date)
+    && artists(track).some(a => credits.has(artistKey(a)) || splitArtists(a).some(n => credits.has(artistKey(n)))));
+}
+
 /** Read a bounded slice of the actual artist pages and their newest releases.
  * Never expand entire discographies or turn a missing date into today's date. */
 export async function artistReleases(stars: readonly FavArtist[], round: number, signal: AbortSignal,
-  progress: (songs: Track[]) => void) {
+  progress: (songs: Track[]) => void, manual:Track[] = []) {
   const width = Math.min(SIZE, stars.length);
-  const selected = Array.from({ length: width }, (_, i) => stars[(round * width + i) % stars.length]!);
+  const seed=listeningId();
+  const preferred=new Set(manual.flatMap(t=>splitArtists(artists(t))).map(artistKey));
+  const score=(s:FavArtist)=>Number(preferred.has(artistKey(s.name)))+draw(seed,artistKey(s.name));
+  const shuffled=stars.length<=SIZE?stars:[...stars].sort((a,b)=>score(b)-score(a));
+  const selected = Array.from({ length: width }, (_, i) => shuffled[(round * width + i) % stars.length]!);
   const pool: Track[] = [];
   const token = round ? crypto.randomUUID() : undefined;
   let successes = 0;
   async function readArtist(star: FavArtist) {
     const id = star.pageId || (star.deezerId ? 'dz:' + star.deezerId : undefined);
-    const { artist } = await api.artist({ name: star.name, id, ...(token && { refresh: true, refreshToken: token }) }, signal);
+    const target = { name: star.name, ...(token && { refresh: true, refreshToken: token }) };
+    const { artist } = await api.artist({ ...target, id }, signal).catch(error => {
+      if (!id || signal.aborted) throw error;
+      return api.artist(target, signal);
+    });
     if (signal.aborted) return;
     successes++;
     const names = new Set([artistKey(star.name)]);
     if (id && id === artist.id) names.add(artistKey(artist.name));
+    let matched = 0;
     const add = (rows: Track[], year?: string | null, cover?: string | null) => {
       for (const t of rows) {
         if (!playable(t) || !artists(t).some(a => names.has(artistKey(a)) || splitArtists(a).some(n => names.has(artistKey(n))))) continue;
         const date = t.release?.date || year;
         if (!recent(date)) continue;
-        pool.push({ ...t, artwork: t.artwork || cover || undefined, release: t.release ??
+        matched++;
+        pool.push({ ...t, artwork: t.artwork || cover || undefined, release: t.release?.date ? t.release :
           { date: date!, kind: 'release', precision: 'year', source: 'album' } });
       }
       if (pool.length) progress([...pool]);
     };
-    add(artist.songs);
-    const pages = [...artist.singles, ...artist.albums]
+    add(artist.songs ?? []);
+    const pages = [...(artist.singles ?? []), ...(artist.albums ?? [])]
       .filter(a => a.official !== false && a.kind !== 'compilation' && (!a.year || recent(a.year)))
       .sort((a, b) => releaseTime(b.year) - releaseTime(a.year));
     const limit = width === 1 ? 4 : width <= 3 ? 2 : 1;
@@ -155,10 +253,14 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
         if (!signal.aborted) add(album.tracks, album.year ?? page.year, album.artwork ?? page.artwork);
       } catch { /* Other releases can still supply playable songs. */ }
     }
+    if (!matched && !signal.aborted && artist.id) {
+      const extra = await api.artistSources({ ...target, id: artist.id }, signal);
+      if (!signal.aborted) add(extra.songs);
+    }
   }
-  // Keep at most three artist requests in flight. One failed source shouldn't
+  // Start the artist batch together with a fixed concurrency ceiling. One failed source shouldn't
   // hide later stars, and refresh can cancel outstanding work.
-  await Promise.all(Array.from({ length: Math.min(width, 3) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(width, 6) }, async () => {
     while (selected.length && !signal.aborted) {
       await readArtist(selected.shift()!).catch(() => {});
     }
@@ -167,8 +269,16 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
   return pool;
 }
 
-export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>, starCount = 1) {
+export function latestPicks(pool: Track[], previous: Track[], heard: ReadonlySet<string>, starCount = 1, seed='',manual:Track[]=[]) {
   const played = new Set(pool.filter(t => heard.has(t.key)).map(identity));
-  const limit = Math.ceil(SIZE / Math.min(3, Math.max(1, starCount)));
-  return selectPicks(pool.filter(t => !played.has(identity(t))), previous, t => releaseTime(t.release?.date), limit);
+  // FAVORITE-ARTISTS-DIVERSE-001: never let one artist fill the whole nine-tile grid.
+  const limit = Math.min(3, Math.ceil(SIZE / Math.min(3, Math.max(1, starCount))));
+  const eligible=pool.filter(t=>!played.has(identity(t)));
+  if(!seed)return selectPicks(eligible,previous,t=>releaseTime(t.release?.date),limit);
+  const liked=affinity(manual);
+  const newest=eligible.reduce<Track|undefined>((best,t)=>!best||releaseTime(t.release?.date)>releaseTime(best.release?.date)?t:best,undefined);
+  const rank=(t:Track)=>t===newest?3:draw(seed,t.key)+(liked(t) ? 0.4 : 0);
+  // Keep the per-artist ceiling here too; QuickPicks fills any remaining tiles from other
+  // artists/discoveries instead of repeating one artist for the rest of the grid.
+  return selectPicks(eligible,previous,rank,limit);
 }

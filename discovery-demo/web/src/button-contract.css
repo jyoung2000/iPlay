@@ -78,6 +78,7 @@ summary:active {
 
 /* ------------------------------------------------------------------ 3. pointer over (Windows) */
 @media (hover: hover) {
+  .brand-home:hover { background-color: var(--btn-hover-tint); }
   /* An overlay tint keeps whatever fill the button has, so a selected chip stays its colour. */
   .tpick__chip:hover,
   .tpick .tpick__zoom button:hover:not(:disabled) {

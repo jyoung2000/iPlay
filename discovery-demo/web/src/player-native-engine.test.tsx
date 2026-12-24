@@ -600,7 +600,7 @@ it('keeps the failure on screen after the engine pauses on it, never a bare 0:00
   expect(screen.getByRole('status').textContent).toContain('No other full recording');
 });
 
-it('hands the native decoder the actual Apple clip after a known YouTube id is age-refused', async () => {
+it('never hands the native decoder a catalogue preview after a known YouTube id is age-refused', async () => {
   const playing = song('iron-preview');
   playing.track = { ...playing.track, title: 'What A Fucking Joke', artist: 'Iron Veil', provider: 'ytmusic', platform_id: 'VHK7qgiUwcw' };
   const rejected = 'https://music.youtube.com/watch?v=VHK7qgiUwcw';
@@ -611,8 +611,8 @@ it('hands the native decoder the actual Apple clip after a known YouTube id is a
   await settle();
   await report({ id: playing.track.key, waiting: true, playing: false, sourceFailure: { id: playing.track.key, url: rejected, reason: 'age_verification', sequence: 1 } });
   await settle(); await settle();
-  expect(ops('load').findLast((op) => (op['song'] as { source?: string }).source === clip)).toMatchObject({ play: true, song: { id: playing.track.key, source: clip } });
-  expect(screen.getByRole('status').textContent).toContain('Preview from Apple Music');
+  // FULL-SONG-ONLY-001: installed apps never substitute a 30-second preview for the full song.
+  expect(ops('load').findLast((op) => (op['song'] as { source?: string }).source === clip)).toBeUndefined();
 });
 
 it('does not send a catalogue preview while a full recording is still a viable source', async () => {

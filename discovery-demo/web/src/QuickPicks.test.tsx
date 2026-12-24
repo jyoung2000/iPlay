@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { api, type ArtistView, type FavArtist, type PlaylistSummary, type Track } from './api';
 import { QuickPicks } from './QuickPicks';
 import { favArtistsStore } from './fav-artists-store';
-import { artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
+import { outsideGrid, artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
 
 const thisYear = String(new Date().getUTCFullYear());
 const song = (title: string, artist = 'River') => ({
@@ -14,6 +14,79 @@ const list = (tracks: Track[]) => ({ id: 'road', items: tracks.map(track => ({ k
 const star = { name: 'River', pageId: 'dz:42' } as FavArtist;
 
 afterEach(() => { cleanup(); favArtistsStore.reset(); vi.restoreAllMocks(); });
+
+it('uses saved artists when the current preset has no explicit favorites and never writes a star',async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  const edit = vi.spyOn(api,'editFavArtists');
+  vi.spyOn(api,'artist').mockResolvedValue({artist:{
+    name:'River', songs:[song('Fresh single')], singles:[], albums:[],
+  } as unknown as ArtistView});
+  const quick=vi.fn(), artists=vi.fn();
+  render(<QuickPicks onQuickRows={quick} onArtistRows={artists} lists={[]} saved={[{track:song('Saved song')}] as never} follow={false} mood={null}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} />);
+  const grid = within(screen.getByRole('region',{name:'New from favorite artists'}));
+  expect(await grid.findByText('Fresh single')).toBeTruthy();
+  expect(grid.getByText(/Based on your saved songs/)).toBeTruthy();
+  await waitFor(()=>{
+    expect(quick).toHaveBeenLastCalledWith([song('Saved song')]);
+    expect(artists).toHaveBeenLastCalledWith([expect.objectContaining({key:'Fresh single'})]);
+  });
+  expect(edit).not.toHaveBeenCalled();
+});
+
+it('shows matching local releases while a provider stalls and ignores a stale favorite read',async()=>{
+  let finish!:(value:{artists:FavArtist[]})=>void;
+  vi.spyOn(api,'favArtists').mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}));
+  vi.spyOn(api,'editFavArtists').mockResolvedValue({artists:[star]});
+  const read=vi.spyOn(api,'artist').mockImplementation(()=>new Promise(()=>{}));
+  const discoveries=[{track:song('Unplayed')},{track:song('Heard')},{track:song('Hidden')},{track:song('Another','Ridge')}];
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set(['Heard'])} blocked={new Set(['Hidden'])} onPick={vi.fn()} playingKey={null} />);
+  await waitFor(()=>expect(finish).toBeDefined());
+  await favArtistsStore.add(star);
+  finish({artists:[]});
+  const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
+  expect(await grid.findByText('Unplayed')).toBeTruthy();
+  expect(grid.getAllByRole('button',{name:/^Play /})).toHaveLength(1);
+  expect(favArtistsStore.has('River')).toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('resolves a stale favorite page id by name and uses the album date when track dates are blank',async()=>{
+  const read=vi.spyOn(api,'artist').mockRejectedValueOnce(Error('gone')).mockResolvedValue({artist:{
+    name:'River', songs:[], singles:[{id:'current',year:thisYear}], albums:[],
+  } as unknown as ArtistView});
+  vi.spyOn(api,'album').mockResolvedValue({album:{tracks:[{...song('Recent'),release:{date:''}}]}} as never);
+  const rows=await artistReleases([star],0,new AbortController().signal,()=>{});
+  expect(read).toHaveBeenLastCalledWith({name:'River'},expect.any(AbortSignal));
+  expect(rows[0]?.release?.date).toBe(thisYear);
+});
+
+it('shows nine distinct choices before a slow mood request resolves with only two saved tracks', async () => {
+  vi.spyOn(api, 'favArtists').mockResolvedValue({ artists: [] });
+  const score = vi.spyOn(api, 'mood').mockImplementation(() => new Promise(() => {}));
+  const queue = Array.from({ length: 20 }, (_, n) => ({ track: song('Choice ' + n) }));
+  render(<QuickPicks lists={[list([song('One'), song('Two')])]} saved={null} follow mood={null}
+    discoveries={queue as never} heard={new Set()} blocked={new Set(['Choice 1'])} onPick={vi.fn()} playingKey={null} />);
+  const grid = screen.getByRole('region', { name: 'Quick picks' });
+  const labels = () => within(grid).getAllByRole('button', { name: /^Play / }).map(b => b.title);
+  expect(new Set(labels()).size).toBe(9);
+  expect(labels()).not.toContain('Choice 1 · River');
+  await waitFor(() => expect(score).toHaveBeenCalled());
+  expect(grid.getAttribute('aria-busy')).toBe('true');
+  expect(labels()).toHaveLength(9);
+});
+
+it('gives searched artists more exposure among existing stars without inserting unrelated artists', () => {
+  const releases = Array.from({ length: 20 }, (_, n) => song('Track ' + n, 'Artist ' + n));
+  const manual = [song('Chosen song', 'Artist 17'), song('Other', 'Not starred')];
+  const positions = (choices: Track[]) => Array.from({ length: 60 }, (_, i) =>
+    latestPicks(releases, [], new Set(), 20, 'session' + i, choices).map(t => t.key)).flat();
+  const baseline = positions([]), preferred = positions(manual);
+  const appearances = (keys: string[]) => keys.filter(key => key === 'Track 17').length;
+  expect(appearances(preferred)).toBeGreaterThan(appearances(baseline));
+  expect(preferred.every(key => key.startsWith('Track '))).toBe(true);
+});
 
 it('spreads releases across artists even if one album has every newest date', () => {
   const pool = ['A', 'B', 'C'].flatMap((artist, i) => Array.from({ length: 10 }, (_, n) => ({
@@ -75,7 +148,7 @@ it('renders the mood discoveries as New and gives later stars a turn without mov
     saved={null} discoveries={discoveries as never} follow mood={null} heard={new Set()} blocked={new Set()}
     onPick={onPick} playingKey={null} />);
   const picks = within(screen.getByRole('region', { name: 'Quick picks' }));
-  const releases = within(screen.getByRole('region', { name: 'New from starred artists' }));
+  const releases = within(screen.getByRole('region', { name: 'New from favorite artists' }));
   await waitFor(() => expect(picks.getAllByText('New')).toHaveLength(2));
   expect(picks.getAllByRole('button', { name: /^Play / })).toHaveLength(9);
   expect(releases.getAllByRole('button', { name: /^Play / })).toHaveLength(9);
@@ -84,6 +157,58 @@ it('renders the mood discoveries as New and gives later stars a turn without mov
   expect(onPick).not.toHaveBeenCalled();
   fireEvent.click(picks.getByRole('button', { name: /^Play Nova/ }));
   expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ key: 'Nova' }));
+});
+
+it('publishes a full release batch without painting partial provider responses',async()=>{
+  const artists=['A','B','C'].map(name=>({name} as FavArtist));
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists});
+  const pending:Record<string,()=>void>={};
+  vi.spyOn(api,'artist').mockImplementation(({name})=>new Promise(resolve=>{
+    pending[name!]=()=>resolve({artist:{name,songs:Array.from({length:3},(_,i)=>song(name!+i,name)),albums:[],singles:[]} as unknown as ArtistView});
+  }));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null}/>);
+  const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
+  await waitFor(()=>expect(Object.keys(pending)).toHaveLength(3));
+  pending.A!();pending.B!();
+  await new Promise(r=>setTimeout(r,5));
+  expect(grid.queryAllByRole('button',{name:/^Play /})).toHaveLength(0);
+  pending.C!();
+  await waitFor(()=>expect(grid.getAllByRole('button',{name:/^Play /})).toHaveLength(9));
+});
+
+it('rejects a recording with a different provider key in the other grid',()=>{
+  const t=song('Cathedral','Jade Bird');
+  const eligible=outsideGrid([t]);
+  expect(eligible({...t,key:'other',provider:'ytmusic'})).toBe(false);
+  expect(eligible(song('Different song','Jade Bird'))).toBe(true);
+});
+
+it('keeps cold-start grids disjoint across providers and independent refreshes',async()=>{
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api,'artist').mockResolvedValue({artist:{name:'River',songs:[],albums:[],singles:[]}} as never);
+  vi.spyOn(api,'mood').mockResolvedValue({fit:{}} as never);
+  const discoveries=Array.from({length:45},(_,i)=>({track:song('Track '+i,'River '+i)}));
+  const quick=vi.fn(),artist=vi.fn();
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} onQuickRows={quick} onArtistRows={artist}/>);
+  const grid=(n:string)=>within(screen.getByRole('region',{name:n}));
+  const first=grid('Quick picks'),second=grid('New from favorite artists');
+  const titles=(g:typeof first)=>g.queryAllByRole('button',{name:/^Play /}).map(b=>b.getAttribute('aria-label'));
+  await waitFor(()=>expect(new Set([...titles(first),...titles(second)]).size).toBe(18));
+  await waitFor(()=>expect(first.getByRole('button',{name:/Refresh/}).hasAttribute('disabled')).toBe(false));
+  const right=titles(second);
+  fireEvent.click(first.getByRole('button',{name:/Refresh/}));
+  await waitFor(()=>expect(first.getByRole('button',{name:/Refresh/}).hasAttribute('disabled')).toBe(false));
+  expect(titles(second)).toEqual(right);
+  const left=titles(first);
+  await waitFor(()=>expect(second.getByRole('button',{name:/Refresh/}).hasAttribute('disabled')).toBe(false));
+  fireEvent.click(second.getByRole('button',{name:/Refresh/}));
+  await waitFor(()=>expect(titles(second)).not.toEqual(right));
+  expect(titles(first)).toEqual(left);
+  await waitFor(()=>{
+    const tiles=[...(quick.mock.calls.at(-1)?.[0]??[]),...(artist.mock.calls.at(-1)?.[0]??[])];
+    expect(new Set(tiles.map(t=>t.title)).size).toBe(18);
+  });
 });
 
 it('shows two independent nine-song grids and refreshes only the requested source', async () => {
@@ -96,10 +221,10 @@ it('shows two independent nine-song grids and refreshes only the requested sourc
   render(<QuickPicks lists={[list(saved)]} saved={null} follow mood={null}
     heard={new Set(['Release 0'])} blocked={new Set(['Saved 0', 'Release 1'])} onPick={onPick} playingKey={null} />);
   const picks = within(screen.getByRole('region', { name: 'Quick picks' }));
-  const latest = within(screen.getByRole('region', { name: 'New from starred artists' }));
+  const latest = within(screen.getByRole('region', { name: 'New from favorite artists' }));
   const tiles = (grid: typeof picks) => grid.queryAllByRole('button', { name: /^Play / });
   const labels = (grid: typeof picks) => tiles(grid).map(b => b.textContent);
-  await waitFor(() => { expect(tiles(picks)).toHaveLength(9); expect(tiles(latest)).toHaveLength(9); });
+  await waitFor(() => { expect(tiles(picks)).toHaveLength(9); expect(tiles(latest)).toHaveLength(3); });
   expect(tiles(picks)[0]?.textContent).toContain('Saved 1');
   expect(tiles(latest)[0]?.textContent).toContain('Release 2');
   const left = labels(picks), right = labels(latest);
@@ -116,4 +241,63 @@ it('shows two independent nine-song grids and refreshes only the requested sourc
   fireEvent.click(tiles(picks)[0]!);
   fireEvent.click(tiles(latest)[0]!);
   expect(onPick.mock.calls.map(([t]) => t.title)).toEqual([expect.stringMatching(/^Saved/), expect.stringMatching(/^Release/)]);
+});
+
+it('splits a queue of repeated artists between both cold-start grids without repeating a song', async () => {
+  // The reported container dashboard showed the same nine queue songs in Quick picks and
+  // New from favorite artists when the whole queue came from a handful of artists.
+  vi.spyOn(api, 'favArtists').mockResolvedValue({ artists: [] });
+  vi.spyOn(api, 'artist').mockResolvedValue({ artist: { name: 'Ninho', songs: [], albums: [], singles: [] } } as never);
+  vi.spyOn(api, 'mood').mockResolvedValue({ fit: {} } as never);
+  const names = ['Ninho', 'Jade Bird', 'Ir Sais', 'Dua Lipa', 'Justice', '50 Cent', 'Sia', 'Villagers'];
+  const discoveries = Array.from({ length: 45 }, (_, i) => ({
+    track: { ...song('Queue song ' + i, names[i % names.length]), key: 'q' + i, provider: 'ytmusic' },
+  }));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} />);
+  const grid = (name: string) => within(screen.getByRole('region', { name }));
+  const first = grid('Quick picks'), second = grid('New from favorite artists');
+  const titles = (g: typeof first) => g.queryAllByRole('button', { name: /^Play / }).map(b => b.getAttribute('aria-label'));
+  await waitFor(() => { expect(titles(first)).toHaveLength(9); expect(titles(second)).toHaveLength(9); });
+  await new Promise(r => setTimeout(r, 300));
+  expect(new Set([...titles(first), ...titles(second)]).size).toBe(18);
+});
+
+it('fills New from favorite artists to all nine songs at once when releases are sparse', async () => {
+  vi.spyOn(api, 'favArtists').mockResolvedValue({ artists: [star] });
+  const recent = ['New one', 'New two'].map(title => song(title, 'River'));
+  vi.spyOn(api, 'artist').mockResolvedValue({ artist: { name: 'River', songs: recent, albums: [], singles: [] } as unknown as ArtistView });
+  vi.spyOn(api, 'mood').mockResolvedValue({ fit: {} } as never);
+  const discoveries = Array.from({ length: 20 }, (_, i) => ({ track: song('Queue pick ' + i, 'Artist ' + i) }));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} />);
+  const releases = within(screen.getByRole('region', { name: 'New from favorite artists' }));
+  const quick = within(screen.getByRole('region', { name: 'Quick picks' }));
+  await waitFor(() => expect(releases.getAllByRole('button', { name: /^Play / })).toHaveLength(9));
+  expect(releases.getByText(/New to you/)).toBeTruthy();
+  expect(quick.getAllByRole('button', { name: /^Play / })).toHaveLength(9);
+  const titles = [...releases.getAllByRole('button', { name: /^Play / }), ...quick.getAllByRole('button', { name: /^Play / })]
+    .map(button => button.getAttribute('aria-label'));
+  expect(new Set(titles).size).toBe(18);
+});
+
+it('keeps New from favorite artists from filling all nine tiles with one artist', async () => {
+  vi.spyOn(api, 'favArtists').mockResolvedValue({ artists: [star] });
+  const many = Array.from({ length: 20 }, (_, i) => song('River track ' + i, 'River'));
+  vi.spyOn(api, 'artist').mockResolvedValue({ artist: { name: 'River', songs: many, albums: [], singles: [] } as unknown as ArtistView });
+  const discoveries = Array.from({ length: 20 }, (_, i) => ({ track: song('Other ' + i, 'Artist ' + i) }));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null} />);
+  const releases = within(screen.getByRole('region', { name: 'New from favorite artists' }));
+  const quick = within(screen.getByRole('region', { name: 'Quick picks' }));
+  await waitFor(() => expect(releases.getAllByRole('button', { name: /^Play / })).toHaveLength(9));
+  const labelsOf = (grid: typeof releases) => grid.getAllByRole('button', { name: /^Play / })
+    .map((button: HTMLElement) => button.getAttribute('aria-label') ?? '');
+  const artistsOf = (grid: typeof releases) => labelsOf(grid)
+    .map((label: string) => / by (.*?) first in /.exec(label)?.[1] ?? '');
+  const river = artistsOf(releases).filter((a: string) => a === 'River');
+  expect(river.length).toBeLessThanOrEqual(3);
+  expect(new Set(artistsOf(releases)).size).toBeGreaterThan(3);
+  expect(quick.getAllByRole('button', { name: /^Play / })).toHaveLength(9);
+  expect(new Set([...labelsOf(releases), ...labelsOf(quick)]).size).toBe(18);
 });

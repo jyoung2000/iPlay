@@ -707,6 +707,10 @@ import { logEvent, logFailure, logJob } from './engine/diagnostics';
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     const value = await requestApi<T>(path, init);
+    if (typeof window !== 'undefined' && window.AirwaveNative?.account && init.method &&
+        /^\/api\/(feedback|playlists|mood\/manual|fav-artists|settings|saved|seeds|import)(\/|$)/.test(path)) {
+      window.dispatchEvent(new Event('jplay-settings-saved'));
+    }
     if (path === '/api/queue/clear' && init.method === 'POST') {
       logEvent('queue', 'cleared');
       if ((value as { refill?: { job?: string } })?.refill?.job) logEvent('discovery', 'started');
@@ -852,6 +856,8 @@ export const api = {
   playlistMix: (id: string) => call<PlaylistMix>(`/api/playlists/mix?id=${encodeURIComponent(id)}`),
   putSeeds: (seeds: Track[]) => call<{ seeds: Track[] }>('/api/seeds', { method: 'PUT', body: json({ seeds }) }),
   settings: () => call<Settings>('/api/settings'),
+  hubSync: (resolve?: 'server' | 'local') =>
+    call<import('./engine/hub-sync').SyncStatus>('/api/hub/sync', { method: 'POST', body: json({ resolve }) }),
   putSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: json(patch) }),
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; active_job?: string; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
@@ -917,6 +923,7 @@ export const api = {
     (inApp()
       ? listCache.read((have) => call<WireReply>('/api/playlists', { method: 'POST', body: json({ action, ...opts, have }) }), readLists)
       : call<{ lists: PlaylistSummary[] }>('/api/playlists', { method: 'POST', body: json({ action, ...opts }) })),
+  repairSources: () => call<Health>('/api/health?repair=1'),
   health: (refresh = false) => call<Health>(`/api/health${refresh ? '?refresh=1' : ''}`),
   status: () => call<Status>('/api/status'),
   reset: (clearCache: boolean) => call<{ ok: boolean }>('/api/reset', { method: 'POST', body: json({ clear_cache: clearCache }) }),

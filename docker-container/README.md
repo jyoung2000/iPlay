@@ -1,0 +1,69 @@
+# jPlay 0.20.126 for Docker
+
+## Run on Tower
+
+On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.126\Install-JPlay.ps1"
+```
+
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-126, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.125 with the existing data directory. It keeps the previous container stopped as jplay-before-126 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+
+Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
+
+### Alternative with no SSH
+
+Copy jplay-0.20.126.tar, sha256.txt and install-jplay.sh to /mnt/user/appdata/jplay-install-126 on Unraid. From the Unraid terminal run
+
+```sh
+cd /mnt/user/appdata/jplay-install-126 &&
+sha256sum -c --ignore-missing sha256.txt &&
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.126.tar"{print $1}' sha256.txt)"
+```
+
+The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
+
+## Accounts and storage
+
+Use the user icon above the preload count to register with a unique name and password over HTTPS or localhost. A new account copies your guest library. Email is optional and can be added later in Settings. Existing email sign-ins still work. There is no email verification or password recovery. Use Export account data in Settings for a JSON copy of your synced records and feedback.
+
+Personal profiles live under /data/Accounts. Keep the /data bind mount when upgrading, restarting or recreating the container. Deleting the volume deletes the profiles. Back up the whole directory with jPlay stopped. Unraid's installer keeps a restricted bootstrap file under /data. Never share this file, your Unraid template with a populated password, or the volume.
+
+## Admin mode
+
+The installer prompts for a separate jPlay bootstrap password only on first setup. The Unraid template also accepts a masked JPLAY_ADMIN_PASSWORD value. Keep it blank to use /data/.admin-password. A nonempty template value overrides the file. Applying a changed template password recreates the container and locks all admin sessions. Direct changes to the mounted file are checked at each admin request when no template override is set. Docker Compose can use the same environment variable. A fresh server without either credential leaves Admin locked.
+
+Unlock Admin in Settings on the HTTPS website. The Admin tab manages server activity, network adaptation, storage limits, user suspension, session revocation and password changes. Changing the password inside jPlay persists an override in the database and immediately locks all admin sessions. Changing the bootstrap password replaces the override. Use at least 12 characters. Never reuse the host root password. Pairing an Android device does not grant Admin.
+
+Open Admin → Network and storage to set the queue cache and saved playlist limits independently. Saved music starts unlimited. The limit counts unique managed audio in the permanent library, including phone uploads. New saves pause at capacity without removing files. Browser Download exports locally available audio as an MP3. It does not add a permanent server copy.
+
+## Guests and linking
+
+Settings → Android app (Docker only) has a Download Android app button. It resolves the latest uploaded universal APK from the public GitHub release and downloads it directly; if GitHub cannot be checked the button opens the releases page.
+
+1. Open the website and listen immediately. A guest library belongs to that browser profile. Different profiles have independent libraries. The server keeps separate temporary audio caches, with at most 12 active guest caches and four guest downloaders at once. Inactive guest caches are pruned after about 30 minutes.
+2. From the signed-in account select Settings → Generate Android code. On Android open Settings → Docker music server, enter the HTTPS address and the five-minute code, then select Pair and sync. Alternatively use Create private Android link to start a separate Android library without a website login. Each private library has its own device links. A server operator can still use `docker exec jplay node pair.cjs` for the original shared library. This replaces only its previous linked Android device and browsers.
+3. On Android select Show sync code. Enter that private code under Settings → Link to Android on the website or in Windows. Each browser gets a separate session. Linked browsers share full read and edit access to the same music library. The code remains valid until rotation, unpairing or replacement. The website keeps its session cookie for 90 days. Return to guest mode to sign out.
+4. In Android Settings use View sessions to review guest and linked sessions, recent activity and browser details. Disconnect removes an individual session. A guest may open a new public session. Rotate code invalidates all linked browser sessions and the old code. Anyone retaining the current code can link again. Use `docker exec jplay node pair.cjs revoke-all` on the host for recovery after losing the phone.
+5. Sync runs while jPlay is open, on returning to the app and about every 12 seconds. Automatic exchange waits for active discovery to finish. Use Sync now before closing a linked tab. Linked tabs hold the working copy in memory. The shared data includes taste feedback, mood, starred artists, playlists, saved tracks, discovery controls and queue order. Local playback position, provider credentials and device-specific settings remain local. Review conflicts under Settings before choosing which version to keep.
+6. On Android optionally enable preloading to prepare up to 100 known sources. Cache misses fall back to the normal downloader. For audio storage turn on Save playlist and album folders on Docker. Use Download to folder on a playlist or Copy saved music to Docker. Files appear under /data/Music with an M3U8 playlist. Transfers require a supported source and an available original recording up to 96 MiB. Local-only imported files are excluded. Large libraries can take multiple passes. Folders are additive. Removing a playlist in the UI leaves stored music intact.
+
+## Background discovery and traffic
+
+The Unraid installer runs one jplay container. The app reads only the bond0 receive and transmit counters and speed from three read-only host files. Every second it subtracts its own bridge traffic. No host networking or Docker socket is required. Adaptive network speeds defaults to off. Enable it in Admin → Network and storage to yield to competing traffic. An explicit choice survives restarts and upgrades. Quick picks and new releases share the queue cache and alternate after the first three queue tracks. The previous monitor is stopped after the new health check succeeds. The shared downloader defaults to ten jobs and up to eight simultaneous fragments per job for supported formats, with no fixed bandwidth cap. Administrators can adjust cache size, job count and upcoming songs under Admin. By default jPlay prepares up to 500 upcoming songs with a 20 GB shared queue cache. Each guest or linked web session may download up to ten songs at once, and the ten background slots are shared across sessions. Guest and personal sessions use isolated 1 GB temporary caches. Playback requests have separate priority slots. The Tower installer applies the speed defaults once on upgrade and preserves the saved music quota. The existing bond0 settings select the active network card. With adaptive speeds enabled, when other activity exceeds 8 KiB/s or samples are unavailable, jPlay pauses background downloads and holds new discovery requests. In-flight metadata requests can finish. Playback takes priority. Background tasks resume after five quiet seconds. Local development Compose runs without host monitoring.
+
+Automatic shared queue preparation defaults to on and waits for an Android library link. Private accounts and guests prepare their own tracks while open. Linked clients share the background setting and the server can work from the synced queue after clients disconnect. A guest can start standard discovery on the server. Custom searches may need the browser to stay open. Mobile browsers use direct audio by default. Background playback and advancing to another song depend on the browser and operating system.
+
+## Local development
+
+From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
+
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-126 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+
+```powershell
+docker run -d --rm --name jplay-check-126 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.126
+$env:JPLAY_SMOKE='1'
+node --test docker-container/smoke.test.cjs
+docker stop jplay-check-126
+```

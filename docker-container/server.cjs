@@ -1,0 +1,433 @@
+'use strict';
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
+const {Transform}=require('node:stream');
+const {pipeline}=require('node:stream/promises');
+const {randomUUID,createHash}=require('node:crypto');
+const {State,hash}=require('./state.cjs');
+const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
+const bridge=require('./bridge.cjs');
+const root='/data', web=path.resolve(__dirname,'web');
+const state=new State(root),db=state.db;
+const accounts=require('./accounts.cjs').accounts(state,root);
+const admin=require('./admin.cjs').admin(state);
+const network=require('./network.cjs').networkGate(process.env.JPLAY_TRAFFIC_DIR);
+const searches=require('./discovery.cjs').mobileSearches({gate:network.gate});
+const join=(...parts)=>path.join(root,...parts);
+const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
+for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
+const downloader=dir=>createDownloads({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
+  network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:dir===root?()=>background.schedule():undefined,tempRoot:path.join(dir,'Work'),cacheDir:path.join(dir,'Cache'),spawnImpl:spawnTool});
+// STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
+// playback starts in seconds instead of waiting for the full file.
+const {createStreams}=require('./streams.cjs');
+const {createHls}=require('./hls.cjs');
+let streams=null,hls=null;
+function spawnTool(exe,args,options){
+  if(exe.endsWith('yt-dlp')){
+    const pos=args.indexOf('--max-filesize');
+    if(pos>=0)args[pos+1]='96M';else args.unshift('--max-filesize','96M');
+    args.unshift('--js-runtimes','node','--playlist-end','1','--socket-timeout','15','--retries','2','--concurrent-fragments','8');
+  }
+  return require('node:child_process').spawn(exe,args,{...options,detached:true});
+}
+const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,detached:true});
+const stream=()=>streams||=createStreams({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn,fetchImpl:(u,o)=>fetch(u,o)});
+const hlsAudio=()=>hls||=createHls({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
+async function pipeResponse(res,r){
+  const headers={};r.headers.forEach((v,k)=>{headers[k]=v});
+  res.writeHead(r.status,headers);
+  if(!r.body){res.end();return}
+  const reader=r.body.getReader();
+  try{for(;;){const {done,value}=await reader.read();if(done)break;if(!res.write(value))await new Promise(ok=>res.once('drain',ok));}}
+  finally{res.end()}
+}
+const dl=downloader(root);
+const guests=new Map();
+network.onResume(()=>{dl.pump();for(const guest of guests.values())guest.dl.pump()});
+const guestRoot=join('Guests');
+fs.mkdirSync(guestRoot,{recursive:true});
+function guestWorker(secret){
+  const id=hash(secret);
+  if(!guests.has(id)){
+    if(guests.size>=12)fail(429);
+    const dir=path.join(guestRoot,id);
+    fs.mkdirSync(dir,{recursive:true});
+    const worker=downloader(dir);
+    worker.handle({op:'cache-config',limitGb:1,parallel:10});
+    guests.set(id,{dl:worker});
+  }
+  const item=guests.get(id);item.used=Date.now();
+  return item;
+}
+const guestDownloads=secret=>guestWorker(secret).dl;
+function prune(){
+  state.sessions();
+  for(const id of fs.readdirSync(guestRoot)){
+    if(!/^[a-f0-9]{64}$/.test(id))continue;
+    const item=guests.get(id);
+    if(item&&(item.dl.busy()||Date.now()-item.used<1800000))continue;
+    item?.dl.shutdown();guests.delete(id);
+    fs.rmSync(path.join(guestRoot,id),{recursive:true,force:true});
+  }
+}
+prune();setInterval(prune,300000).unref();
+const mime={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',json:'application/json',
+  png:'image/png',svg:'image/svg+xml',jpg:'image/jpeg',ico:'image/x-icon',webp:'image/webp',wasm:'application/wasm',mp3:'audio/mpeg',m4a:'audio/mp4',ogg:'audio/ogg',opus:'audio/ogg',webm:'audio/webm',flac:'audio/flac',wav:'audio/wav',aac:'audio/aac'};
+const ext=file=>path.extname(file).slice(1).toLowerCase();
+const allowed=u=>typeof u==='string'&&urlAllowedFor('yt-dlp',u)&&!new URL(u).port;
+function held(u){
+  if(!allowed(u))return null;
+  const id=hash(u),row=db.prepare('SELECT ext FROM media WHERE id=?').get(id);
+  if(row&&fs.existsSync(join('Inbox',id+'.'+row.ext)))return join('Inbox',id+'.'+row.ext);
+  return dl.localFile(u);
+}
+function json(res,data,code=200){
+  res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(data));
+}
+function fail(code=400){throw Object.assign(Error('Request refused'),{code})}
+async function body(req,limit){
+  const parts=[];let size=0;
+  for await(const b of req){size+=b.length;if(size>limit)fail(413);parts.push(b)}
+  return JSON.parse(Buffer.concat(parts).toString());
+}
+function send(req,res,file){
+  if(!file||!fs.existsSync(file))return json(res,{error:'Not found'},404);
+  const stat=fs.statSync(file);if(!stat.isFile())fail(404);
+  const size=stat.size;
+  let start=0,end=size-1;
+  const range=req.headers.range;
+  if(range){
+    const m=/^bytes=(\d*)-(\d*)$/.exec(range);
+    if(!m||(!m[1]&&!m[2]))fail(416);
+    start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
+    if(m[1]&&m[2])end=Math.min(end,Number(m[2]));
+    if(start>end||start>=size){res.setHeader('Content-Range','bytes */'+size);fail(416)}
+    res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
+  }
+  res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Content-Length':end-start+1,'Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
+  if(req.method==='HEAD')return res.end();
+  return pipeline(fs.createReadStream(file,{start,end}),res);
+}
+async function upload(req,res,u,format){
+  if(!allowed(u)||!/^([a-z0-9]{2,5})$/.test(format)||!mime[format]?.startsWith('audio/'))fail();
+  const id=hash(u),expected=Number(req.headers['content-length']);
+  if(!Number.isSafeInteger(expected)||expected<=0||expected>96*1024*1024)fail(413);
+  const dest=join('Inbox',id+'.'+format),tmp=join('Work',randomUUID());
+  const h=createHash('sha256');let size=0;
+  try{
+    await pipeline(req,new Transform({transform(buf,_,cb){size+=buf.length;h.update(buf);cb(null,buf)}}),fs.createWriteStream(tmp,{flags:'wx'}));
+    if(size!==expected)fail();
+    const digest=h.digest('hex');
+    if(req.headers['x-jplay-sha256']&&req.headers['x-jplay-sha256']!==digest)fail();
+    // One permanent file per source. Keep existing playlist hard links intact.
+    const row=db.prepare('SELECT * FROM media WHERE id=?').get(id);
+    if(row&&fs.existsSync(join('Inbox',id+'.'+row.ext)))return json(res,{ok:true,bytes:row.size,digest:row.digest});
+    if(!background.canStore(size-(row?.size||0)))fail(507);
+    fs.renameSync(tmp,dest);
+    db.prepare('INSERT OR REPLACE INTO media VALUES(?,?,?,?)').run(id,format,size,digest);
+    json(res,{ok:true,bytes:size,digest});
+  }finally{await fs.promises.rm(tmp,{force:true})}
+}
+function clean(s){return String(s||'').normalize().replace(/[^a-zA-Z0-9\p{L} _-]/gu,' ').trim().slice(0,50)||'Playlist'}
+async function folder(p){
+  const title=clean(p.name)+'-'+hash(String(p.name)).slice(0,7);
+  const dir=join('Music',p.kind==='album'?'Albums':'Playlists',title);
+  await fs.promises.mkdir(dir,{recursive:true});
+  const names=[];
+  for(const song of p.songs.slice(0,5000)){
+    let source=held(song.url);if(!source)continue;
+    // Keep a URL-addressable hard link after the preloader evicts its cache entry.
+    const id=hash(song.url),format=ext(source);
+    const permanent=join('Inbox',id+'.'+format);
+    if(source!==permanent){
+      // No await between the quota check and registration of the hard link.
+      if(!background.canStore(fs.statSync(source).size))fail(507);
+      try{fs.linkSync(source,permanent)}catch(e){if(e.code!=='EEXIST')throw e}
+      db.prepare('INSERT OR IGNORE INTO media VALUES(?,?,?,?)').run(id,format,fs.statSync(permanent).size,null);
+      source=permanent;
+    }
+    const file=String(Number(song.n)||names.length+1).padStart(3,'0')+' '+clean(song.title)+'-'+hash(song.url).slice(0,10)+'.'+ext(source);
+    try{await fs.promises.link(source,path.join(dir,file))}catch(e){if(e.code!=='EEXIST')throw e}
+    names.push(file);
+  }
+  if(names.length){
+    const tmp=join('Work',randomUUID());
+    await fs.promises.writeFile(tmp,'#EXTM3U\n'+names.join('\n')+'\n');
+    await fs.promises.rename(tmp,path.join(dir,'Playlist.m3u8'));
+  }
+  return {ok:!!names.length,folder:dir,held:names.length,total:p.total||p.songs.length};
+}
+const ops=new Set(['health','local','local-batch','cache-config','cache-clear','evict','start','keep','jobs','cancel','forget','job','open-saved','open-list','save-list','listening-history']);
+async function downloads(p,worker=dl){
+  if(!ops.has(p.op))fail();
+  const guest=worker!==dl;
+  if(guest){
+    if(['save-list','open-list','open-saved','keep'].includes(p.op))fail(403);
+    if(p.op==='listening-history')return {plays:[]};
+    // The container slot pool enforces the admin limit for all libraries.
+    if(p.op==='cache-config'){p.limitGb=1;p.parallel=10}
+    if(p.op==='start'){
+      if(!worker.busy() && Array.from(guests.values()).filter(g=>g.dl.busy()).length>=4)fail(429);
+      p.cache=true;p.format='original';
+    }
+  }
+  if(p.op==='listening-history'){
+    if(p.clear)return {plays:[]};
+    return {plays:db.prepare("SELECT body FROM events WHERE body!='null' ORDER BY rev DESC LIMIT 1500").all().map(r=>JSON.parse(r.body)).filter(e=>['play','listen','complete','skip'].includes(e.kind)&&e.track).map(e=>({id:e.key,title:e.track.title,artist:e.artist,at:e.ts*1000}))};
+  }
+  if(p.op==='save-list'||p.op==='open-list')return folder(p);
+  if(p.op==='open-saved')return {ok:true,folder:'Docker Music'};
+  if(!guest&&['local','keep','start'].includes(p.op)){
+    const file=held(p.url);
+    if(file && file.startsWith(join('Inbox')+'/'))return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null,saved_to:'Docker Music'};
+  }
+  if(p.op==='start' && (!allowed(p.url)||p.tool!=='yt-dlp'))fail();
+  if(!guest&&p.op==='cache-config'){
+    // A tab closing or disabling its own local preloader must not cancel the
+    // shared server's queue. Keep client cache sizing separate from Docker.
+    const health=dl.health();
+    return {bytes:health.cache_bytes,limitBytes:health.cache_limit_bytes,parallel:background.status().parallel};
+  }
+  const answer=await worker.handle(p);
+  if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
+  if(!guest&&p.op==='local-batch')for(const [url,row] of Object.entries(answer.items))if(!row.kept&&!row.cached&&held(url))row.kept=true;
+  return answer;
+}
+const background=require('./background.cjs').background({state,dl,held,allowed,network,searches,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
+const page=fs.readFileSync(path.join(web,'index.html'),'utf8').replace('<head>','<head><script src="/hub.js"></script>');
+function cookie(res,secret,secure){
+  res.setHeader('Set-Cookie','jp='+secret+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':''));
+}
+const buckets=new Map();
+function throttle(id,limit){
+  const minute=Math.floor(Date.now()/60000);
+  const old=buckets.get(id); const value=old?.minute===minute?old.count+1:1;
+  if(value>limit)fail(429);
+  buckets.set(id,{minute,count:value});
+}
+setInterval(()=>buckets.clear(),60000).unref();
+let attempts=0,interval=0;
+const server=http.createServer(async(req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Content-Security-Policy',"base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'");
+  try{
+    const url=new URL(req.url,'http://localhost'),route=url.pathname,read=['GET','HEAD'].includes(req.method);
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.126',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null});
+    const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
+    const device=state.device(secret);
+    const privateDevice=['account','viewer','phone'].includes(device);
+    const user=privateDevice?accounts.profile(secret):null;
+    if(privateDevice&&!user)fail(401);
+    const mode=user?'account-'+user.id:device;
+    const personal=device==='guest'||privateDevice;
+    const browser=!!req.headers.origin;
+    const native=device==='phone'||device==='android';
+    const origin=req.headers.origin;
+    const secure=req.headers['x-forwarded-proto']==='https'||origin?.startsWith('https:');
+    const address=req.headers['cf-connecting-ip']||req.socket.remoteAddress;
+    if(!read&&(!req.headers['x-jplay']||(origin&&new URL(origin).host!==req.headers.host)))fail(403);
+    if(read&&(route==='/'||route==='/index.html')){
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      if(!device){
+        throttle('new:'+address,30);
+        cookie(res,state.pair(null,'guest',req.headers['user-agent']).secret,secure);
+      }
+      const {parallel,songs}=background.plan();
+      return res.end(page.replace('src="/hub.js"','src="/hub.js" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'"'));
+    }
+    if(req.method==='POST'&&route==='/hub/account'){
+      if(!origin||device!=='guest'||req.headers['x-jplay']!=='guest')fail(403);
+      const from=new URL(origin);
+      if(from.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(from.hostname))fail(403);
+      throttle('accounts:'+address,12);
+      const input=await body(req,2048);
+      throttle('email:'+hash(String(input.email||input.name).trim().toLowerCase()),8);
+      const result=await accounts.authenticate(input,req.headers['user-agent']);
+      if(!result)return json(res,{error:input.action==='register'?'Could not create this account. Check your details or sign in.':'Name, email or password incorrect.'},401);
+      state.revoke(secret);
+      cookie(res,result.secret,secure);
+      return json(res,{mode:'account-'+result.id});
+    }
+    if(req.method==='POST'&&route==='/hub/pair'){
+      if(user)fail(403);
+      if(Date.now()>interval){interval=Date.now()+60000;attempts=0}
+      if(++attempts>30)fail(429);
+      const p=await body(req,1024),browser=!!origin;
+      if(browser&&!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))fail(403);
+      const label=req.headers['user-agent'];
+      const result=(!browser&&p.code==='new-private-library'?accounts.privatePhone(p.syncKey,label)
+        :accounts.pair(p.code,browser?null:p.syncKey,label)||state.pair(p.code,browser?'web':'android',label,p.syncKey));
+      if(!result)fail(401);
+      if(browser){
+        if(device==='guest')state.revoke(secret);
+        cookie(res,result.secret,secure);
+        delete result.secret;
+      }
+      return json(res,result);
+    }
+    if(!device)fail(401);
+    if(native&&(browser||!req.headers.authorization))fail(403);
+    if(!native&&!read&&mode!==req.headers['x-jplay']&&!(device==='viewer'&&req.headers['x-jplay']==='web'))fail(409);
+    if(read){
+      if(route==='/local-audio'){
+        const u=url.searchParams.get('u');if(!allowed(u))fail();
+        const file=personal?guestDownloads(secret).localFile(u):held(u);
+        const media=url.searchParams.get('apple')==='1'?await compatible(file):file;
+        if(state.device(secret)!==device)fail(401);
+        return await send(req,res,media);
+      }
+      if(route==='/stream-audio'){
+        const u=url.searchParams.get('u');if(!allowed(u))fail();
+        const ctrl=new AbortController();req.on('close',()=>ctrl.abort());
+        const headers=new Headers();if(req.headers.range)headers.set('range',String(req.headers.range));
+        return await pipeResponse(res,await stream().serve({headers,method:req.method||'GET',signal:ctrl.signal},u));
+      }
+      if(route==='/hls-info'){
+        const u=url.searchParams.get('u');if(!allowed(u))fail();
+        return await pipeResponse(res,await hlsAudio().info(u));
+      }
+      if(route==='/hls-resource'){
+        const ctrl=new AbortController();req.on('close',()=>ctrl.abort());
+        return await pipeResponse(res,await hlsAudio().resource({signal:ctrl.signal},url.searchParams.get('t')||'',url.searchParams.get('i')||''));
+      }
+      if(route==='/hub.js')return await send(req,res,path.join(__dirname,'hub.js'));
+      const file=path.resolve(web,'.'+decodeURIComponent(route));
+      if(!file.startsWith(web+path.sep))fail(404);
+      // Only fingerprinted build assets are reusable across app updates.
+      if(path.dirname(file)===path.join(web,'assets') && /-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(file) && fs.existsSync(file))
+        res.setHeader('Cache-Control','public, max-age=31536000, immutable');
+      return await send(req,res,file);
+    }
+    if(route==='/hub/admin'&&req.method==='POST'){
+      if(!origin||native||!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))fail(403);
+      const input=await body(req,2048);
+      if(state.device(secret)!==device)fail(401);
+      if(input.action==='unlock'){
+        throttle('admin:'+address,6);
+        if(!admin.unlock(secret,input.password))return json(res,{error:'Check the administrator password.'},403);
+      }else if(input.action==='lock')admin.lock(secret);
+      else if(input.action!=='status'){
+        if(!admin.has(secret))fail(403);
+        if(input.action==='users')return json(res,{users:accounts.list(),work:background.status()});
+        if(input.action==='change'){
+          throttle('admin:'+address,6);
+          if(!admin.change(secret,input.current,input.password))return json(res,{error:'Check the current password and choose a different password of at least 12 characters.'},400);
+          return json(res,{ok:true});
+        }
+        if(input.action==='work'){
+          if(typeof input.adaptive==='boolean')return json(res,background.setAdaptive(input.adaptive));
+          if(typeof input.enabled==='boolean')return json(res,background.configure(input.enabled));
+          return json(res,background.setLimits(input));
+        }
+        if(!input.id||input.id===user?.id)fail(403);
+        accounts.manage(input.id,input.action);
+        return json(res,{ok:true});
+      }
+      return json(res,{admin:admin.has(secret),configured:admin.enabled()});
+    }
+    if(personal){
+      if(!['/hub/info','/hub/work','/hub/mp3','/hub/downloads','/hub/request','/hub/discovery'].includes(route)&&
+         !(user&&['/hub/sync','/hub/unlink','/hub/export','/hub/password'].includes(route))&&
+         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name'].includes(route))&&
+         !(device==='guest'&&['/hub/ticket'].includes(route))&&
+         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke'].includes(route)))fail(403);
+      throttle(address,600);
+    }
+    if(route==='/hub/audio'&&req.method==='PUT'&&device==='android')return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
+    if(req.method!=='POST')fail(405);
+    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'?12*1024*1024:2*1024*1024);
+    if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/work'){
+      if(Object.keys(p).length||!native)fail(403);
+      return json(res,{personal,enabled:!personal&&background.status().enabled});
+    }
+    if(device==='account'){
+      if(route==='/hub/ticket')return json(res,{code:accounts.ticket(user.id)});
+      if(route==='/hub/disconnect'){accounts.manage(user.id,'unlink');return json(res,{ok:true})}
+      if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:'Enter an available email address.'},400);
+      if(route==='/hub/name'){
+        if(!accounts.displayName(user.id,p.name))return json(res,{error:'Enter a display name up to 80 characters.'},400);
+        return json(res,{ok:true,name:String(p.name).trim()});
+      }
+    }
+    // ANDROID-SYNC-CODE-GENERATE-001: a guest on the Docker website can generate a five-minute code for
+    // Android's Accept sync code too, without first creating an account.
+    if(route==='/hub/ticket'&&device==='guest')return json(res,{code:state.code()});
+    if(device==='phone'){
+      if(route==='/hub/sessions')return json(res,{sessions:accounts.sessions(user.id).filter(x=>x.kind==='viewer')});
+      if(route==='/hub/rotate'){accounts.rotate(user,secret,p.syncKey);return json(res,{ok:true})}
+      if(route==='/hub/revoke'){
+        db.prepare("DELETE FROM devices WHERE id=? AND kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(p.id,user.id);
+        return json(res,{ok:true});
+      }
+      if(!['/hub/sync','/hub/info','/hub/unlink','/hub/password'].includes(route))fail(403);
+    }
+    if(route==='/hub/password'&&user){
+      if(!await accounts.password(user.id,p.password))return json(res,{error:'Use a password between 10 and 256 characters.'},400);
+      return json(res,{ok:true});
+    }
+    if(route==='/hub/export'&&user){
+      return json(res,accounts.library(user,s=>{
+        const {records,feedback}=s.sync({since:0,library:s.library,changes:{},events:[]});
+        return {name:user.name,...(device==='account'?{email:user.email}:{}),records,feedback};
+      }));
+    }
+    if(route==='/hub/mp3'&&!native){
+      throttle('mp3:'+address,30);
+      if(!allowed(p.url))fail();
+      const source=personal?guestDownloads(secret).localFile(p.url):held(p.url);
+      if(!source)fail(404);
+      return await require('./browser-mp3.cjs').exportMp3(source,join('Work'),async file=>{
+        if(state.device(secret)!==device)fail(401);
+        res.setHeader('Content-Disposition',"attachment; filename=\"jPlay.mp3\"; filename*=UTF-8''"+encodeURIComponent(clean(p.label))+'.mp3');
+        await send(req,res,file);
+      });
+    }
+    if(route==='/hub/discovery'&&device!=='android'){
+      if(p.action==='start')throttle('search:'+address,10);
+      return json(res,searches.handle(hash(secret),p));
+    }
+    if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,plan:background.plan(),account:user.displayName||user.name,connected:true,library:s.library,
+      viewer:device!=='account',...(device==='account'?{email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
+    if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>s.sync(p)));
+    if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,plan:background.plan()}:{library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
+    if(route==='/hub/unlink'){
+      if(device==='phone')db.prepare("DELETE FROM devices WHERE kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(user.id);
+      state.revoke(secret);return json(res,{ok:true})}
+    if(device==='android'){
+      if(route==='/hub/sessions')return json(res,{sessions:state.sessions()});
+      if(route==='/hub/revoke'){db.prepare("DELETE FROM devices WHERE id=? AND kind='web'").run(p.id);return json(res,{ok:true})}
+      if(route==='/hub/rotate'){state.rotate(p.syncKey);return json(res,{ok:true})}
+    }
+    if(route==='/hub/sync'){
+      background.client();
+      const snapshot=state.sync(p);
+      if(p.changes?.queue)background.schedule();
+      return json(res,snapshot);
+    }
+    if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&!admin.has(secret))fail(403);
+    if(route==='/hub/downloads')return json(res,await downloads(p,personal?guestDownloads(secret):dl));
+    if(route==='/hub/preload'){
+      const count=background.remember(p.urls);
+      void background.tick().catch(()=>{});
+      return json(res,{count});
+    }
+    if(route==='/hub/request'&&device!=='android'){
+      if(p.probe==='network')return json(res,{status:204,headers:{},body:'',wire:0,metered:false});
+      const u=new URL(p.url);
+      if(u.port||u.username||u.password||!['GET','HEAD','POST'].includes(p.method||'GET'))fail();
+      const headers={};
+      for(const [k,v] of Object.entries(p.headers||{}))if(/^(accept(-language)?|content-type|user-agent|origin|referer|authorization|range|x-[\w-]+|client-token|app-platform|cookie)$/i.test(k)&&typeof v==='string'&&!/[\n\r]/.test(v))headers[k]=v;
+      const answer=await bridge.request(JSON.stringify({...p,headers,maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000}));
+      return json(res,answer);
+    }
+    fail(404);
+  }catch(e){
+    if(res.headersSent)return res.destroy();
+    const status=Number.isInteger(e.code)?e.code:400;
+    json(res,{error:status===507?'Saved music limit reached. Increase it in Settings to save more songs.':status===401?'Pair this device again.':'Could not complete the jPlay request.'},status);
+  }
+});
+server.listen(4546,'0.0.0.0');
+process.once('SIGTERM',()=>{server.close();network.close();background.close();searches.close();dl.shutdown();server.closeAllConnections();db.close();process.exit(0)});

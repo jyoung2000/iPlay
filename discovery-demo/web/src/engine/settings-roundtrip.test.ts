@@ -16,7 +16,7 @@ describe('installed settings round-trip', () => {
       { windows_preload: true, preload_target: 'count', preload_count: 17, discover_while_listening: false },
       { mood_queue: false, mood_lead: false, mood_plan: 'v1', genre_run_limit: 3 },
       { similar_percent: 87, audio: false, rank_v2: false, sample_mode: true },
-      { daily_mb: 140, request_mb: 24, mix: 25, play_through: 100, adventurous: 0.68 }];
+      { daily_mb: 140, request_mb: 24, mix: 25, local_mix: false, popularity: 0, prefer_explicit: true, include_unofficial: true, play_through: 100, adventurous: 0.68 }];
     const answers = await Promise.all(patches.map(p => api.handle('PUT', '/api/settings', p)));
     expect(answers.map(a => a.status)).toEqual(patches.map(() => 200));
     await store.flush();

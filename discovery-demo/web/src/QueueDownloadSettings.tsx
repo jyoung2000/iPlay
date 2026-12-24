@@ -104,6 +104,7 @@ export function QueueDownloadSettings({ settings, onSettings }: {
         Parallel downloads can finish in a different order. Tap Play to prioritize any song.
       </p>
       </>}
+      {!window.AirwaveNative?.docker && <>
       <div className="discovery-settings__heading">
         <span id="kept-folder-label">Music & radio download folder</span>
         <button type="button" className="push" onClick={choose} disabled={picking}
@@ -115,6 +116,7 @@ export function QueueDownloadSettings({ settings, onSettings }: {
         {' '}Songs and radio recording excerpts you download are kept here permanently. The queue cache above is separate, lives in
         the app's own storage, and clears itself as it fills.
       </p>
+      </>}
       {err && <p className="note note--bad" role="alert">{err}</p>}
     </>
   );

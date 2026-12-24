@@ -32,12 +32,12 @@ export function ListeningHistory() {
     try { setRows(await listeningHistory(true)); setLimit(20); setConfirm(false); }
     catch { setError(true); }
   };
-  return <div className="pref listen-log" aria-label="Playback on this device">
-    <span className="k">Listening history</span>
-    <p className="note">Your last 500 song starts on this device, including replays. Clearing this list keeps your queue and recommendations.</p>
+  return <section className="listen-log" aria-label="Playback on this device">
+    <div className="listen-log__head">
+    <div><h3>Listening history</h3>
+    <p className="note">Your last 500 song starts on this device, including replays. Clearing this list keeps your queue and recommendations.</p></div>
     {error && <p role="alert">Could not update listening history.</p>}
-    {!rows.length && !error && <p className="note">Songs will appear here when they start playing.</p>}
-    {!!rows.length && <>
+    {!!rows.length &&
       <div className="listen-log__tools">
         <label>Order <select value={oldest ? 'old' : 'new'} onChange={e => { setOldest(e.target.value === 'old'); setLimit(20); }}>
           <option value="new">Newest first</option><option value="old">Oldest first</option>
@@ -45,7 +45,10 @@ export function ListeningHistory() {
         {!confirm && <button className="push" type="button" onClick={() => setConfirm(true)}>Clear history</button>}
         {confirm && <><button type="button" className="push" onClick={() => void clear()}>Confirm clear</button>
           <button type="button" className="push" onClick={() => setConfirm(false)}>Cancel</button></>}
-      </div>
+      </div>}
+    </div>
+    {!rows.length && !error && <p className="note">Songs will appear here when they start playing.</p>}
+    {!!rows.length && <>
       <ol aria-label="Songs played">
         {(oldest ? [...rows].reverse() : rows).slice(0, limit).map((r, i) =>
           <li key={i}>
@@ -55,5 +58,5 @@ export function ListeningHistory() {
       </ol>
       {limit < rows.length && <button type="button" className="push" onClick={() => setLimit(n => n + 30)}>Show more plays</button>}
     </>}
-  </div>;
+  </section>;
 }

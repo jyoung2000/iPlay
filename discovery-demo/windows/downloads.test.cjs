@@ -23,10 +23,10 @@ test('wanted retains far playlist jobs; invalid configuration leaves the previou
 });
 
 
-function controlled(t) {
+function controlled(t, network) {
   const { dir } = fixture(t);
   const active = [];
-  const dl = createDownloads({ toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'), tempRoot: path.join(dir, 'work'),
+  const dl = createDownloads({ network, toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'), tempRoot: path.join(dir, 'work'),
     spawnImpl(_exe, args) {
       const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       active.push({ url: args.at(-1), finish(bytes = 20) {
@@ -190,6 +190,30 @@ test('parallel is rejected rather than clamped, and an absent parallel keeps the
   await settle();
   assert.equal(active.length, 1);
   for (let i = 0; i < 3; i++) { active[i].finish(); await settle(); }
+});
+
+test('Docker admits ten simultaneous background jobs across clients without blocking a tap', async t => {
+  const network = require('../../docker-container/network.cjs').networkGate();
+  t.after(()=>network.close());
+  const a = controlled(t,network), b = controlled(t,network);
+  const ids = Array.from({length:11},(_,i)=>'item'+i);
+  keepAll(a.dl,10,...ids);
+  keepAll(b.dl,10,'waiting','tap');
+  assert.throws(()=>keepAll(b.dl,11), /between 1 and 10/);
+  for (const id of ids) start(a.dl,id);
+  start(b.dl,'waiting');
+  start(b.dl,'tap',false);
+  await settle();
+  assert.equal(a.active.length,10);
+  assert.deepEqual(b.active.map(j=>j.url),[url('tap')]);
+  a.active[0].finish();await settle();
+  assert.equal(b.active[1].url,url('waiting'));
+  assert.equal(network.slots.count(),10);
+  for (const j of [...a.active.slice(1),...b.active])j.finish();
+  await settle();
+  assert.equal(a.active.length,11);
+  a.active[10].finish();await settle();
+  assert.equal(network.slots.count(),0);
 });
 
 test('the foreground slot is additional to a full background set', async t => {

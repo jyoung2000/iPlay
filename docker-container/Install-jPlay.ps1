@@ -1,0 +1,48 @@
+# Run from Windows PowerShell. The adjacent image archive includes the models.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$remote = 'root@192.168.8.119'
+$imageName = 'jplay-0.20.126.tar'
+$scriptName = 'install-jplay.sh'
+$templateName = 'my-jPlay.xml'
+$image = Join-Path $PSScriptRoot $imageName
+$template = Join-Path $PSScriptRoot $templateName
+$script = Join-Path $PSScriptRoot $scriptName
+function Get-JPlayDigest([string]$Path) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $hash.Dispose() }
+}
+$digest = Get-JPlayDigest $image
+$scriptHash = Get-JPlayDigest $script
+$templateHash = Get-JPlayDigest $template
+foreach ($item in @($image, $script, $template)) {
+    $file = Split-Path $item -Leaf
+    $expected = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sha256.txt') |
+        Where-Object { $_.EndsWith('  ' + $file) }
+    $actual = if ($item -eq $image) { $digest } elseif ($item -eq $template) { $templateHash } else { $scriptHash }
+    if (-not $expected -or $actual -ne $expected.Split(' ')[0]) {
+        throw "Checksum mismatch for $file"
+    }
+}
+$dir = '/mnt/user/appdata/jplay-install-126'
+& ssh.exe $remote "set -eu; test -d /mnt/user/appdata; docker info >/dev/null; mkdir -p $dir; chmod 700 $dir"
+if ($LASTEXITCODE) { throw 'Could not prepare the Unraid host. Check SSH access and Docker.' }
+# Windows OpenSSH scp treats C:\... arguments as remote names, so send bare file names from the package folder.
+Push-Location $PSScriptRoot
+try { & scp.exe -O $imageName $scriptName $templateName "${remote}:$dir/" } finally { Pop-Location }
+if ($LASTEXITCODE) { throw 'File transfer failed.' }
+Write-Host 'After the last SSH login, choose a separate admin password for jPlay when prompted. Input is hidden.'
+& ssh.exe -tt $remote "cd $dir && echo '$scriptHash  install-jplay.sh' | sha256sum -c - && echo '$templateHash  my-jPlay.xml' | sha256sum -c - && sh install-jplay.sh $digest"
+if ($LASTEXITCODE) { throw 'jPlay installation failed. See the server output above.' }
+$ready = Invoke-RestMethod -Uri 'http://192.168.8.119:4546/healthz' -TimeoutSec 10
+if ($ready.app -ne 'jPlay' -or $ready.version -ne '0.20.126' -or -not $ready.ready) { throw 'The LAN health check failed.' }
+Write-Host "jPlay $($ready.version) is ready at http://192.168.8.119:4546"
+try {
+    $tunnel = Invoke-RestMethod -Uri 'https://jplay.jymedia.cc/healthz' -TimeoutSec 12
+    if ($tunnel.app -eq 'jPlay' -and $tunnel.ready -and $tunnel.version -eq $ready.version) { Write-Host 'The tunnel is answering at https://jplay.jymedia.cc' }
+    else { Write-Warning 'Check the tunnel origin and cache settings.' }
+} catch { Write-Warning 'Point the tunnel to http://192.168.8.119:4546 and retry the public health check.' }
+Write-Host 'Existing links are preserved. Use Settings to link a new device.'

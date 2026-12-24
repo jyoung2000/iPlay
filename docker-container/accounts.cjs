@@ -1,0 +1,146 @@
+'use strict';
+const {randomBytes, scrypt, timingSafeEqual}=require('node:crypto');
+const {promisify}=require('node:util');
+const fs=require('node:fs');
+const path=require('node:path');
+const {State,hash}=require('./state.cjs');
+const derive=promisify(scrypt);
+const random=()=>randomBytes(32).toString('base64url');
+const normalize=email=>String(email||'').trim().toLowerCase();
+
+// Personal profiles never open the Android owner's database for sync. Only the
+// server-generated account id selects a library, never an email or request path.
+function accounts(state,root){
+  const db=state.db;
+  db.exec(`CREATE TABLE IF NOT EXISTS accounts(
+    id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, salt BLOB NOT NULL, verifier BLOB NOT NULL, display_name TEXT);
+    CREATE TABLE IF NOT EXISTS account_sessions(device TEXT PRIMARY KEY, account TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS logout_account AFTER DELETE ON devices
+      BEGIN DELETE FROM account_sessions WHERE device=OLD.id; END;`);
+  // Migrate the original email-required table without dropping profiles or sessions.
+  if(!db.prepare('PRAGMA table_info(accounts)').all().some(c=>c.name==='handle')){
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE accounts RENAME TO old_accounts;
+      CREATE TABLE accounts(id TEXT PRIMARY KEY,email TEXT UNIQUE,name TEXT NOT NULL,salt BLOB NOT NULL,verifier BLOB NOT NULL,
+        handle TEXT,disabled INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO accounts(id,email,name,salt,verifier,handle)
+        SELECT id,email,name,salt,verifier,lower(trim(name)) FROM old_accounts;
+      DROP TABLE old_accounts;
+      COMMIT;`);
+    const update=db.prepare('UPDATE accounts SET handle=? WHERE id=?');
+    for(const row of db.prepare('SELECT id,name FROM accounts').all())update.run(normalize(row.name),row.id);
+  }
+  if(!db.prepare('PRAGMA table_info(accounts)').all().some(c=>c.name==='display_name')){
+    db.exec("ALTER TABLE accounts ADD COLUMN display_name TEXT");
+  }
+  db.prepare("UPDATE accounts SET display_name=name WHERE display_name IS NULL OR trim(display_name)=''").run();
+  db.exec(`CREATE TABLE IF NOT EXISTS phone_codes(code TEXT PRIMARY KEY, account TEXT UNIQUE,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS phone_links(code TEXT PRIMARY KEY,account TEXT,device TEXT UNIQUE);
+    CREATE TRIGGER IF NOT EXISTS drop_phone AFTER DELETE ON devices BEGIN DELETE FROM phone_links WHERE device=OLD.id; END;`);
+  const validEmail=email=>email.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
+  const dummySalt=randomBytes(16);
+  let active=0;
+  async function authenticate(input,label){
+    const {action,password}=input, email=normalize(input.email), code=String(input.code||'').trim();
+    const name=String(input.name||'').trim();
+    const handle=normalize(name);
+    const byCode=action==='login'&&!!code;
+    if(!['register','login'].includes(action)||typeof password!=='string'||password.length<10||password.length>256
+       ||(byCode?code.length>80:(email&&!validEmail(email))||(!email&&!handle)||(!email&&name.length>80)||(action==='register'&&name.length>80)
+       ||(action==='register'&&(!handle||handle.includes('@')))))return null;
+    if(active>=2)throw Object.assign(Error('Busy'),{code:429});
+    active++;
+    try{
+      const rows=byCode?[]
+        :email?db.prepare('SELECT * FROM accounts WHERE email=?').all(email)
+        :db.prepare('SELECT * FROM accounts WHERE handle=? LIMIT 2').all(handle);
+      const row=byCode
+        ?db.prepare('SELECT a.* FROM accounts a JOIN phone_links p ON p.account=a.id WHERE p.code=?').get(hash(code))
+        :rows.length===1?rows[0]:null;
+      const salt=action==='register'?randomBytes(16):row?.salt||dummySalt;
+      const verifier=await derive(password,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
+      let id=row?.id;
+      if(action==='register'){
+        id=random();
+        if(db.prepare('SELECT 1 FROM accounts WHERE handle=?').get(handle)||
+           !db.prepare('INSERT OR IGNORE INTO accounts(id,email,name,salt,verifier,handle,display_name) VALUES(?,?,?,?,?,?,?)').run(id,email||null,name,salt,verifier,handle,name).changes)return null;
+      }else if(!row||!timingSafeEqual(row.verifier,verifier)||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0').get(id))return null;
+      return session(id,'account',label);
+    }finally{active--}
+  }
+  function session(id,kind,label){
+    const secret=random(),device=hash(secret),now=Date.now();
+    db.prepare('INSERT INTO devices VALUES(?,?,?)').run(device,kind,now);
+    db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(device,String(label||'').slice(0,100),now);
+    db.prepare('INSERT INTO account_sessions VALUES(?,?)').run(device,id);
+    return {secret,id};
+  }
+  const profile=secret=>{
+    const row=db.prepare('SELECT id,name,email,display_name FROM accounts JOIN account_sessions ON id=account WHERE device=? AND disabled=0').get(hash(secret));
+    return row?{...row,displayName:row.display_name||row.name}:row;
+  };
+  async function password(id,value){
+    if(typeof value!=='string'||value.length<10||value.length>256)return false;
+    const salt=randomBytes(16);
+    const verifier=await derive(value,salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
+    return !!db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE id=? AND disabled=0').run(salt,verifier,id).changes;
+  }
+  function displayName(id,value){
+    const name=String(value||'').trim();
+    if(!name||name.length>80||/[\n\r]/.test(name))return false;
+    return !!db.prepare('UPDATE accounts SET display_name=? WHERE id=? AND disabled=0').run(name,id).changes;
+  }
+  function email(id,value){
+    const address=normalize(value);
+    return validEmail(address)&&!!db.prepare('UPDATE OR IGNORE accounts SET email=? WHERE id=? AND disabled=0').run(address,id).changes;
+  }
+  function ticket(id){
+    const code=randomBytes(10).toString('hex');
+    db.prepare('INSERT OR REPLACE INTO phone_codes VALUES(?,?,?)').run(hash(code),id,Date.now()+300000);
+    return code;
+  }
+  function rotate(user,secret,syncKey){
+    if(!/^[\w-]{43}$/.test(syncKey))throw Error('Invalid key');
+    if(db.prepare('SELECT 1 FROM phone_links WHERE code=? AND device!=?').get(hash(syncKey),hash(secret)))throw Error('Already linked');
+    db.prepare('INSERT OR REPLACE INTO phone_links VALUES(?,?,?)').run(hash(syncKey),user.id,hash(secret));
+    db.prepare("DELETE FROM devices WHERE kind='viewer' AND id IN (SELECT device FROM account_sessions WHERE account=?)").run(user.id);
+  }
+  function privatePhone(syncKey,label){
+    if(!/^[\w-]{43}$/.test(syncKey))return null;
+    const id=random();
+    db.prepare("INSERT INTO accounts(id,name,salt,verifier) VALUES(?,'Android library',?,?)").run(id,randomBytes(16),randomBytes(32));
+    return pair(ticket(id),syncKey,label);
+  }
+  function pair(code,syncKey,label){
+    if(typeof code!=='string'||!code)return null;
+    const phone=syncKey!==null;
+    if(phone&&!/^[\w-]{43}$/.test(syncKey))return null;
+    const user=phone?db.prepare('DELETE FROM phone_codes WHERE code=? AND expires>? RETURNING account AS id').get(hash(code),Date.now())
+      :db.prepare('SELECT account AS id FROM phone_links WHERE code=?').get(hash(code));
+    if(!user||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0').get(user.id))return null;
+    const {secret}=session(user.id,phone?'phone':'viewer',label);
+    if(phone)rotate(user,secret,syncKey);
+    return {secret,library:library(user,s=>s.library),personal:true};
+  }
+  function sessions(id){
+    return db.prepare('SELECT id,kind,label,seen FROM devices JOIN sessions USING(id) JOIN account_sessions ON device=id WHERE account=?').all(id);
+  }
+  function manage(id,action){
+    if(!['enable','suspend','disconnect','unlink'].includes(action))throw Error('Unknown operation');
+    if(action==='enable'||action==='suspend')db.prepare('UPDATE accounts SET disabled=? WHERE id=?').run(Number(action==='suspend'),id);
+    if(action!=='enable'){
+      db.prepare('DELETE FROM phone_codes WHERE account=?').run(id);
+      db.prepare("DELETE FROM devices WHERE id IN (SELECT device FROM account_sessions WHERE account=?) AND (kind!='account' OR ?=1)").run(id,Number(action!=='unlink'));
+    }
+  }
+  const list=()=>db.prepare('SELECT id,name,email,disabled,(SELECT count(*) FROM account_sessions WHERE account=id) AS sessions FROM accounts ORDER BY name COLLATE NOCASE').all();
+  function library(user,fn){
+    if(!user||!/^[\w-]{43}$/.test(user.id))throw Error('Account unavailable');
+    const dir=path.join(root,'Accounts',user.id);
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});
+    const personal=new State(dir);
+    try{return fn(personal)}finally{personal.db.close()}
+  }
+  return {authenticate,profile,password,displayName,library,ticket,pair,privatePhone,email,rotate,sessions,manage,list};
+}
+module.exports={accounts};

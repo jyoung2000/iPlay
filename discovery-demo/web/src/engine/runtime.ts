@@ -11,7 +11,7 @@ import { spotifySearchAvailable, spotifySearchRaw } from './downloads';
 import { searchSpotify } from './spotify-search';
 import { SpotifySearch } from './spotify-anon';
 import type { Http } from './net';
-import { Store } from './store';
+import { MemoryBackend, Store } from './store';
 import { bootMark } from './boot-marks';
 
 let started: Promise<LocalApi> | null = null;
@@ -59,7 +59,7 @@ async function makeEncoder(): Promise<Analyser | null> {
 
 export function startLocal(): Promise<LocalApi> {
   started ??= (async () => {
-    const idb = await openIdbBackend();
+    const idb = window.AirwaveNative?.linked ? new MemoryBackend() : await openIdbBackend();
     bootMark('idb');
     const store = await Store.open(idb, {
       deferCache: true,
@@ -70,6 +70,13 @@ export function startLocal(): Promise<LocalApi> {
       },
       freeFloor: 50_000_000,
     });
+    if (window.AirwaveNative?.linked) {
+      try {
+        const saved = JSON.parse(localStorage.getItem('jplay.device-settings') || '{}');
+        const keys = ['eq','mix','local_mix','audio','daily_mb','request_mb','preload_target','preload_count','sample_mode'];
+        await store.put('settings', Object.fromEntries(keys.filter(k => Object.hasOwn(saved,k)).map(k=>[k,saved[k]])));
+      } catch { /* A damaged preference must not prevent loading the shared library. */ }
+    }
     // START-FAST-002: the big tables are still on their way in; the census and prune wait for them.
     void store.whenLoaded.then(() => {
       const c = store.cacheCensus(24 * 3600);

@@ -32,14 +32,17 @@ const DAY = 86400;
 /** Cache hit, else compute and store; a stale entry answers when the fetch fails (Provider.cached). */
 export async function cached<T>(store: Store | undefined, key: string, kind: string, ttl: number, fn: () => Promise<T>): Promise<T> {
   const hit = store?.cacheGet(key);
+  // A provider can return an empty page while recovering. Recheck short-lived
+  // misses, including those stored by older clients, without evicting good results.
+  const missed = (v: unknown) => ['search', 'related', 'recent'].includes(kind) && Array.isArray(v) && !v.length;
   if (hit) return hit.value as T;
   try {
     const value = await fn();
-    await store?.cachePut(key, kind, value, ttl);
+    await store?.cachePut(key, kind, value, missed(value) ? Math.min(ttl, 60) : ttl);
     return value;
   } catch (e) {
     const stale = store?.cacheGet(key, true);
-    if (stale) return stale.value as T;
+    if (stale && !missed(stale.value)) return stale.value as T;
     throw e;
   }
 }

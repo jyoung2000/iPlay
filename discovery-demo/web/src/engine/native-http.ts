@@ -8,6 +8,13 @@ import type { HttpPort } from './net';
 declare global {
   interface Window {
     AirwaveNative?: {
+      docker?: boolean;
+      preloadPlan?: {parallel:number;songs:number};
+      desktopHub?: boolean;
+      linked?: boolean;
+      account?: boolean;
+      hubMode?: string;
+      hubAvailable?(): boolean;
       request(id: number, json: string): void;
       cancelRequest?(id: number): void;
       musicPaused?(): boolean;

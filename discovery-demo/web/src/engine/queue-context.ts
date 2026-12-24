@@ -1,6 +1,19 @@
 import type { PlaylistSummary, RecItem, SavedItem, Track } from '../api';
 import { playbackOfTrack } from '../util';
 
+/** Only the cache order changes. Protect the next transitions and give
+ * each visible grid a turn even with a single download slot. */
+export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[]): Track[] {
+  if (!quick.length && !artists.length) return queue;
+  const picks: Track[] = [];
+  for (let i=0; i<Math.max(quick.length,artists.length); i++) {
+    const a=quick[i], b=artists[i];
+    if (a) picks.push(a);
+    if (b) picks.push(b);
+  }
+  return preparationTracks(null, [], queue.slice(0,10), picks, queue);
+}
+
 export function savedTracks(saved: SavedItem[] | null, lists: PlaylistSummary[], id: string): Track[] {
   if (id === 'all') return (saved ?? []).map(s => s.track);
   const byKey = new Map((saved ?? []).map(s => [s.track.key, s.track]));

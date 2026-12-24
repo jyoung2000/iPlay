@@ -31,13 +31,14 @@ export interface SettingEntry {
 /** The section menu, in the order the page draws them. A heading not listed here is still found by search. */
 export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: SettingsIcon }[] = [
   { test: /^app updates$/i, short: 'Updates', icon: 'storage' },
+  { test: /^android app$/i, short: 'Android', icon: 'storage' },
   { test: /^volume$/i, short: 'Volume', icon: 'volume' },
   { test: /^discovery$/i, short: 'Discovery', icon: 'discover' },
   { test: /^similar sound$/i, short: 'Similar sound', icon: 'similar' },
   { test: /^audio$/i, short: 'Audio', icon: 'audio' },
   { test: /equali[sz]er$/i, short: 'Equalizer', icon: 'eq' },
   { test: /^discovery algorithm$/i, short: 'Algorithm', icon: 'algorithm' },
-  { test: /^mobile data allowance$/i, short: 'Data allowance', icon: 'data' },
+  { test: /^(?:mobile )?data allowance$/i, short: 'Data allowance', icon: 'data' },
   { test: /^listening history$/i, short: 'Listening history', icon: 'history' },
   { test: /^import listening history/i, short: 'History import', icon: 'history' },
   { test: /^microphone$/i, short: 'Microphone', icon: 'mic' },

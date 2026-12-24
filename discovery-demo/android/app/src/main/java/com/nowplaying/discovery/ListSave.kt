@@ -74,22 +74,42 @@ object ListSave {
       val uri = Uri.parse(held.getJSONObject(u).optString("uri"))
       if (!opens(context.contentResolver, uri)) held.remove(u)
     }
+    val limit = (req.optDouble("savedGb", 0.0) * 1073741824.0).toLong()
+    var left = limit
+    var full = false
+    if (limit > 0L) {
+      // Include older manifests and account for files the user moved or deleted.
+      for (folder in all.keys()) {
+        val entries = all.optJSONObject(folder) ?: continue
+        for (link in entries.keys()) {
+          val uri = Uri.parse(entries.getJSONObject(link).optString("uri"))
+          val bytes = try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+          } catch (_: java.io.FileNotFoundException) { continue }
+          if (bytes < 0L) throw IOException("Cannot measure saved music storage.")
+          left -= bytes
+        }
+      }
+    }
     val songs = req.optJSONArray("songs") ?: JSONArray()
     for (i in 0 until minOf(songs.length(), MAX_SONGS)) {
       val s = songs.optJSONObject(i) ?: continue
       val url = s.optString("url")
       if (held.has(url)) continue
-      val (src, _, type) = Downloads.localFile(context, url) ?: continue
+      val (src, bytes, type) = Downloads.localFile(context, url) ?: continue
+      if (limit > 0L && (bytes < 0L || bytes > left)) { full = true; break }
       // The download's own extension first ("x.opus" stays .opus); the type's guess turns opus into "oga".
       val ext = extension(nameOf(context, src)) ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: ""
       val n = s.optInt("n", i + 1).coerceIn(1, 9999)
       val file = ListFolder.entryName(n, s.optString("title"), s.optString("artist"), ext)
       val dest = runCatching { write(context, kind, name, file, audioType(type, ext), src) }.getOrNull() ?: continue
       held.put(url, JSONObject().put("uri", dest.toString()).put("name", file).put("n", n))
+      if (limit > 0L) left -= bytes
       Downloads.keepAt(context, url, dest)
     }
     all.put(key, held)
     File(context.filesDir, FILE).writeText(all.toString())
+    if (full) throw IOException("Saved music limit reached. Increase it in Settings to save more songs.")
     val total = if (req.has("total")) req.optInt("total", songs.length()).coerceAtLeast(0) else songs.length()
     JSONObject().put("ok", true).put("held", held.length()).put("total", total).put("folder", label(kind, name))
   }

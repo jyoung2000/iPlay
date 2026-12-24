@@ -162,10 +162,36 @@ ipcMain.handle('aw:http', async (event, json, id) => {
   try { return await request(json, controller.signal); }
   finally { if (httpRequests.get(id) === controller) httpRequests.delete(id); }
 });
+// Keep the linked browser credential in Windows protected storage. The renderer
+// never receives it and cannot send it to a different host.
+async function desktopHub({action,payload={}}) {
+  const origin='https://jplay.jymedia.cc';
+  const file=path.join(app.getPath('userData'),'jplay-linked.bin');
+  if(!['info','pair','unlink','sync','preload','work'].includes(action))throw Error('Unsupported sync action.');
+  const linked=fs.existsSync(file);
+  if(!linked&&action==='info')return {connected:false,web:true};
+  if(!safeStorage.isEncryptionAvailable())throw Error('Windows protected storage is unavailable.');
+  const headers={'X-jPlay':linked?'web':'guest','Content-Type':'application/json','Origin':origin};
+  if(linked)headers.Cookie='jp='+safeStorage.decryptString(fs.readFileSync(file));
+  const response=await fetch(origin+'/hub/'+action,{method:'POST',headers,body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(35000)});
+  if(linked&&response.status===401){
+    fs.rmSync(file,{force:true});
+    if(action==='info'||action==='unlink')return {connected:false,web:true};
+  }
+  if(!response.ok)throw Error('The music server could not complete this request.');
+  const result=await response.json();
+  if(action==='pair'){
+    const secret=response.headers.get('set-cookie')?.match(/(?:^|,\s*)jp=([\w-]{43});/)?.[1];
+    if(!secret)throw Error('No browser session was returned.');
+    fs.writeFileSync(file,safeStorage.encryptString(secret));
+  }else if(action==='unlink')fs.rmSync(file,{force:true});
+  return result;
+}
 ipcMain.handle('aw:dl', async (event, json) => {
   if (!trusted(event)) return { error: 'Untrusted frame.' };
   try {
     const req = JSON.parse(json);
+    if(req.op==='hub')return await desktopHub(req);
     // YT-SIGNIN-001: YouTube's own sign-in in a private window; answers like a saved paste (status, never cookies).
     if (req.op === 'yt-sign-in') {
       const store = cookieStore();

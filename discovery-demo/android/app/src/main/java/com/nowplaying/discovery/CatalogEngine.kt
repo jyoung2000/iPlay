@@ -182,6 +182,7 @@ class CatalogEngine(private val context: Context) {
     @JavascriptInterface fun musicPaused(): Boolean = MusicPause.shared.updating
     @JavascriptInterface fun sessionDue(): Boolean = ListeningIdle.pending()
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
+    @JavascriptInterface fun hubAvailable(): Boolean = true
 
     @JavascriptInterface
     fun delay(id: Int, ms: Int): Boolean = clock.schedule(id, ms.toLong()) { fired ->

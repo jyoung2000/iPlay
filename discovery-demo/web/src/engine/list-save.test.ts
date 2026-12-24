@@ -9,6 +9,23 @@ const t = (k: string, title: string): Track => ({ key: k, title, artists: ['Ken 
 const tracks = [t('a', 'Green Room'), t('b', 'Jennifer\u2019s Body'), t('c', 'Singapore')];
 const url = (k: string) => `https://music.youtube.com/watch?v=${k.repeat(11)}`;
 
+it('keeps the local and remote saved-folder inventories separate',async()=>{
+  const w=world(),saver=new FolderSaves(w.deps);
+  for (const tr of tracks) w.ready.set(tr.key,url(tr.key));
+  saver.start('list','Example',tracks);
+  await w.tick();
+  expect(saver.state('list','Example',3).held).toBe(3);
+  saver.setDestination('docker-a');
+  expect(saver.state('list','Example',3).held).toBe(0);
+  saver.start('list','Example',tracks);
+  await w.tick();
+  expect(w.deps.downloadAll).toHaveBeenCalledTimes(2);
+  saver.setDestination('docker-b');
+  expect(saver.state('list','Example',3).held).toBe(0);
+  saver.setDestination('');
+  expect(saver.state('list','Example',3).held).toBe(3);
+});
+
 function world() {
   const ready = new Map<string, string>();
   const failed = new Set<string>();
@@ -27,6 +44,20 @@ function world() {
   const tick = async () => { listener?.(); await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); };
   return { ready, failed, deps, tick, store, listening: () => listener !== null };
 }
+
+it('stops on a full folder and allows a new save after the limit changes', async () => {
+  const w = world();
+  const saves = new FolderSaves(w.deps);
+  vi.mocked(w.deps.save).mockRejectedValueOnce(new Error('Saved music limit reached'));
+  saves.start('list', 'Quota', tracks);
+  w.ready.set('a', url('a'));
+  await w.tick();
+  expect(w.listening()).toBe(false);
+  expect(saves.state('list', 'Quota', 3)).toMatchObject({ phase:'done', error:'Saved music limit reached' });
+  saves.start('list', 'Quota', tracks);
+  await w.tick();
+  expect(saves.state('list', 'Quota', 3)).toMatchObject({ held:1, error:null });
+});
 
 it('asks for every song, and puts each in the folder as it finishes, numbered by its place', async () => {
   const w = world();

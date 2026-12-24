@@ -8,6 +8,9 @@ import { speakerQuietStore } from './speaker-quiet-store';
 import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
+import { searchChoices } from './engine/quick-picks';
+import { AccountMenu, useDockerPreload, useHubSync } from './HubSettings';
+import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { pickedCount, requestedRun, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
@@ -35,14 +38,15 @@ import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
-import { ListPlayButton } from './RowPlay';
+import { ListPlayButton, usePreloadedCount } from './RowPlay';
 import { matchRecordings } from './engine/identity';
 import './discover-tidy.css';
+import './responsive-shell.css';
 import { useCardCache } from './useCardCache';
 import { withJob } from './engine/play-state';
 import { useKeptKeys } from './useKeptKeys';
 import { useQueueGenres } from './useQueueGenres';
-import { savedTracks, playbackRows, preparationTracks, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
+import { savedTracks, playbackRows, preparationTracks, withGridPreloads, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
 import { preloadAllowed, setWindowsPreload } from './engine/shell';
 import { preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
@@ -90,7 +94,7 @@ const QuickPicks = lazy(() => import('./QuickPicks').then(m => ({ default: m.Qui
 const viewLoading = <MusicLoader />;
 
 
-type Tab = 'discover' | 'radio' | 'saved' | 'profile' | 'settings';
+type Tab = 'admin' | 'discover' | 'radio' | 'saved' | 'profile' | 'settings';
 
 /** One slider from Familiar to Adventurous, in steps of 0.01. Its label reads the position in words. */
 function adventureLabel(a: number): string {
@@ -171,6 +175,8 @@ function about(seconds: number): string {
 
 export function App() {
   const [tab, paintTab] = useState<Tab>('discover');
+  const admin=useAdmin();
+  useEffect(()=>{if(tab==='admin'&&!admin)paintTab('settings')},[tab,admin]);
   const tabRef = useRef<Tab>('discover');
   tabRef.current = tab;
   // ALBUM-OPEN-001: an album open over the tab it was opened from; the tab's own view stays mounted
@@ -223,6 +229,7 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
+  const dockerPreload = useDockerPreload();
   const autoPreload = preloadAllowed(settings?.windows_preload);
   useLayoutEffect(() => {
     setWindowsPreload(settings?.windows_preload === true);
@@ -529,7 +536,7 @@ export function App() {
       // During a drag, skip intermediate values still waiting behind an older write.
       const keys = Object.keys(p);
       const key = keys[0];
-      if (keys.length === 1 && key && ['adventurous', 'newness', 'popularity'].includes(key)
+      if (keys.length === 1 && key && ['adventurous', 'newness', 'popularity', 'cache_gb', 'dl_parallel', 'similar_percent', 'queue_size', 'mix', 'preload_count'].includes(key)
         && [...pendingSettings.current].some(other => other !== p && key in other)) {
         pendingSettings.current.delete(p);
         return;
@@ -538,6 +545,7 @@ export function App() {
       rememberDials(p, true);
       pendingSettings.current.delete(p);
       setSettings(saved);
+      if (!pendingSettings.current.size) window.dispatchEvent(new Event('jplay-settings-saved'));
     });
     settingWrites.current = write.catch((e: Error) => {
       pendingSettings.current.delete(p);
@@ -1155,7 +1163,7 @@ export function App() {
     setAlbumPlaying(Boolean(o?.album));
     setSearchList(keepList ? (list.length ? list : [t]) : []);
     // SEARCH-DL-001: a searched song not on the phone is asked for, or the native queue waits forever.
-    if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
+    if (!window.AirwaveNative?.docker && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     prioritisePress(t);
     if (!keepList) addPlayedSong(t);
     enterPlayingContext(keepList ? SEARCH_CONTEXT : null);
@@ -1559,7 +1567,7 @@ export function App() {
   // The + action inserts after the current song without starting playback.
   const queueNext = (t: Track) => {
     // SEARCH-DL-001: a searched song added to the queue is fetched too, or it can never play from there.
-    if (searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
+    if (!window.AirwaveNative?.docker && searchPlayNeedsDownload(t, { downloadsOn: downloadsAvailable(), isReady: (x) => queueAudio.isReady(x) })) void dls.downloadTrack(t);
     void addToDiscoverQueue(t).then((added) => {
       if (!added) return;
       flash(`Added \u201c${t.title}\u201d to your now playing queue.`);
@@ -1646,11 +1654,20 @@ export function App() {
     (t) => t.key, { currentKey: playingContext === null ? playingKey : null, heard: heardNow() }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
   [queuePlayRows, playingKey, playingContext, heardOnRecord]);
+  const [quickRows,setQuickRows]=useState<Track[]>([]);
+  const [artistRows,setArtistRows]=useState<Track[]>([]);
+  const warmTracks=useMemo(()=>{
+    if(!autoPreload || result?.sample || !loaded || (!quickRows.length && !artistRows.length)) return queueTracks;
+    // Resolve aliases to the same queue row playPick will use when tapped.
+    const byKey=new Map(items.map(x=>[x.track.key,x.track]));
+    const match=(t:Track)=>byKey.get(t.key) ?? items.find(x=>sameRecording(x.track,t))?.track ?? t;
+    return withGridPreloads(queueTracks,quickRows.map(match),artistRows.map(match));
+  },[autoPreload, result?.sample, loaded, items, queueTracks, quickRows, artistRows]);
   const listedTracks = useMemo(() => preparationTracks(null, [],
-    queueTracks,
+    warmTracks,
     playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
     tab === 'saved' ? savedTracks(saved, lists, visibleSavedList) : []),
-    [playingContext, activeItems, hidden, queueTracks, tab, saved, lists, visibleSavedList]);
+    [playingContext, activeItems, hidden, warmTracks, tab, saved, lists, visibleSavedList]);
   // A skip within the existing list does not change its cache membership.
   const cacheTracks = useMemo(() => playing && !listedTracks.some(t => t.key === playing.track.key)
     ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
@@ -1750,6 +1767,9 @@ export function App() {
   // PLAY-LIVE-001: each row's state is the queue cache's word with the song's own Download job folded in, so a Play
   // button turns blue (and its ring fills) as the download runs and finishes, with nothing else asked of the listener.
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
+
+  const preloaded = usePreloadedCount(warmTracks, cardCache);
+  const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
   // call is a no-op outside the Android app, so these run unconditionally but only act in the shell.
@@ -2337,6 +2357,26 @@ export function App() {
 
   // ---------------------------------------------------------------- render
   const running = Boolean(job && !job.done);
+  useHubSync(async () => {
+    const [fb, list, savedNow, seed, prefs, mood, next] = await Promise.all([
+      api.feedbackState(), api.playlists(), api.saved(), api.seeds(), api.settings(), api.moodManual(), api.last().catch(() => null),
+    ]);
+    setFlags(fb.state);
+    setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
+    setTaste(fb.taste ?? null);
+    setLists(list.lists);
+    setSaved(savedNow.items);
+    setSettings(prefs);
+    setMoodSet(mood);
+    setMoodLead({ leading: mood.leading ?? [], confidence: mood.confidence ?? 0 });
+    if (!finding()) {
+      setSeeds(seed.seeds);
+      setQueueList(seed.playlist ?? null);
+      setResult(next);
+    }
+    await favArtistsStore.reload();
+    nudgeMood();
+  }, warmTracks, () => finding() || running);
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
   useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.
@@ -2431,9 +2471,9 @@ export function App() {
         Skip to content
       </a>
       <nav className="side" aria-label="jPlay">
-        <div className="brand">
+        <button className="brand brand-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
           <BrandLogo tint={logoTint} />
-        </div>
+        </button>
         <ul className="side__nav">
           {(
             [
@@ -2453,16 +2493,22 @@ export function App() {
               </button>
             </li>
           ))}
+          {admin&&<li><button type="button" className={classNames('side__item',tab==='admin'&&'is-on')} aria-current={tab==='admin'?'page':undefined} aria-label="Admin" onClick={()=>setTab('admin')}><GearGlyph size={15}/><span>Admin</span></button></li>}
         </ul>
+        <AccountMenu openSettings={()=>setTab('settings')}/>
         <p className="side__count" aria-live="polite">
-          {seeds.length} starting {seeds.length === 1 ? 'song' : 'songs'}
+          {preloadLabel}
         </p>
       </nav>
 
       <main id="main" className="main">
         {/* JPLAY-BRAND-001: a phone has no side bar, so the logo heads the page. */}
         <header className="phonebrand">
-          <BrandLogo tint={logoTint} />
+          <button className="brand-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
+            <BrandLogo tint={logoTint} />
+          </button>
+          <AccountMenu openSettings={()=>setTab('settings')}/>
+          <span className="phonebrand__count" aria-live="polite">{preloadLabel}</span>
         </header>
         <CardCacheContext.Provider value={cardCache}>
         {offline && (
@@ -2522,15 +2568,16 @@ export function App() {
         )}
 
         {tab === 'discover' && (
-          <div className="tabpane" hidden={albumOpen}>
+          <div className="tabpane discover-pane" hidden={albumOpen}>
+            <div className="discover-library">
             <div ref={searchRef}>
               <Search
                 memory={searchMemory}
                 seeds={seeds}
-                onAdd={onAdd}
-                onPreview={playPick}
+                onAdd={t=>{searchChoices.add(t);onAdd(t)}}
+                onPreview={t=>{searchChoices.add(t);playPick(t)}}
                 onOpenSettings={() => setTab('settings')}
-                onQueueAdd={addToListening}
+                onQueueAdd={t=>{searchChoices.add(t);addToListening(t)}}
                 addLabel={addLabel}
                 addedKeys={addedKeys}
                 onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}
@@ -2685,9 +2732,10 @@ export function App() {
               />
             )}
 
-            {loaded && !sample && <Suspense fallback={null}><QuickPicks lists={lists} saved={saved} mood={moodSet}
+            {loaded && !sample && <Suspense fallback={null}><QuickPicks onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
               discoveries={items} taste={taste}
               follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense>}
+            </div>
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
@@ -2886,6 +2934,7 @@ export function App() {
 
         {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense></div>}
 
+        {tab === 'admin' && admin && <div className="tabpane"><DockerAdmin/></div>}
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><SettingsView
@@ -2958,9 +3007,9 @@ export function App() {
       </main>
 
       <aside className="rail" aria-label="Player">
-        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={settings?.dl_parallel ?? 0}
+        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
-          preload={{ target: settings?.preload_target ?? 'count', count: settings?.preload_count ?? 100 }} />}
+          preload={{ target: dockerPreload ? 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           onOpenArtist={openArtist}
           allowPreload={autoPreload}

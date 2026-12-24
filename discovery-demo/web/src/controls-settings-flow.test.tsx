@@ -76,7 +76,7 @@ describe('the startup queue fill (START-QUEUE-100-001)', () => {
   const finish = vi.spyOn(api, 'finishDiscoveryHandoff').mockResolvedValue({ ok: true });
   await mount();
   await waitFor(() => expect(finish).toHaveBeenCalledWith('completed'));
-  expect(await screen.findByText('Newer addition')).toBeTruthy();
+  expect(await screen.findByText('Newer addition', {selector: '.queue .mq__inner'})).toBeTruthy();
   expect(api.job).not.toHaveBeenCalled();
   expect(api.openFill).not.toHaveBeenCalled();
  });
@@ -245,7 +245,7 @@ it('keeps the existing queue during a smaller preview and accepts later batches 
   const items = [row('First song'), row('Second song')];
   vi.mocked(api.last).mockResolvedValueOnce({ ...empty, items, count: 2 } as never);
   await mount();
-  await screen.findByText('First song');
+  await screen.findByText('First song', {selector: '.queue .mq__inner'});
   vi.mocked(api.recommend).mockResolvedValueOnce({ job: 'refill' });
   const status = (batch: typeof items) => ({ job: 'refill', phase: 'gathering', done: false,
     result: { ...empty, phase: 'gathering', items: batch, count: batch.length }, sources: {}, elapsed_ms: 100 });
@@ -254,8 +254,8 @@ it('keeps the existing queue during a smaller preview and accepts later batches 
   fireEvent.click(screen.getByRole('button', { name: 'Find new music' }));
   await waitFor(() => expect(api.job).toHaveBeenCalledWith('refill'));
   expect(screen.queryByText('Partial only')).toBeNull();
-  expect(screen.getByText('Second song')).toBeTruthy();
-  await screen.findByText('Newly found', {}, { timeout: 3000 });
+  expect(screen.getByText('Second song', {selector: '.queue .mq__inner'})).toBeTruthy();
+  await screen.findByText('Newly found', {selector: '.queue .mq__inner'}, { timeout: 3000 });
   fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
 });
 

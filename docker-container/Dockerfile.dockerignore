@@ -1,0 +1,11 @@
+**
+!docker-container/*.js
+!docker-container/*.cjs
+docker-container/*.test.cjs
+!discovery-demo/windows/*.cjs
+!discovery-demo/web/dist/**
+!discovery-demo/.data/models/model_epoch_36.onnx
+!discovery-demo/.data/models/model_epoch_36.onnx.data
+!discovery-demo/.data/models/whisper-tiny.en/*.onnx
+!discovery-demo/.data/models/whisper-tiny.en/vocab.json
+!discovery-demo/.data/models/whisper-tiny.en/generation_config.json

@@ -1,4 +1,18 @@
-.listen-log__tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.settings .listen-log { min-width: 0; width: 100%; box-sizing: border-box; border-block: 1px solid var(--hair); padding: 18px 0; }
+.listen-log__head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 24px; }
+.listen-log__head > div:first-child { flex: 1 1 360px; min-width:0; }
+.listen-log__head h3 { margin:0 0 6px; font-size:16px; }
+.listen-log__head .note { margin:0; line-height:1.5; }
+.listen-log__tools, .listen-log__tools label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.listen-log__tools .push { margin:0; }
+.listen-log ol { scrollbar-gutter:stable; overscroll-behavior:contain; }
+.listen-log li > span { min-width:0; }
+.listen-log li time { white-space:nowrap; padding-right:8px; }
+@media(max-width:500px) {
+  .listen-log__tools { width:100%; justify-content:space-between; }
+  .listen-log__tools label { font-size:13px; }
+  .listen-log li time { padding-right:2px; }
+}
 .listen-log__tools select { min-height: 44px; border: 1px solid var(--line, #ccc); border-radius: 10px; padding: 0 10px; font: inherit; }
 .listen-log ol { margin: 8px 0; padding: 0; list-style: none; max-height: 52vh; overflow: auto; }
 .listen-log li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 12px 2px; border-top: 1px solid var(--line, #ddd); }

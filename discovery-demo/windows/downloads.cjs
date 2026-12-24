@@ -144,6 +144,8 @@ function createLibrary(saveDir) {
 }
 
 function createDownloads(cfg) {
+  // Only the container coordinates a shared ten-slot scheduler.
+  const parallelMax = cfg.network?.slots ? 10 : PARALLEL_MAX;
   // The queue cache is private and evictable. A deliberate Download is copied to the user's Music
   // folder and never counted against, or removed by, this limit.
   const cacheDir = cfg.cacheDir || path.join(cfg.tempRoot, 'audio-cache');
@@ -170,6 +172,7 @@ function createDownloads(cfg) {
       if (fs.statSync(orphan).isFile()) fs.unlinkSync(orphan);
     }
   }
+  let folderWrites = Promise.resolve();
   let limitBytes = 1024 ** 3;
   let protectedUrls = new Set();
   /** url -> position in the listening order the page asked for. Rank 0 plays soonest. */
@@ -280,13 +283,19 @@ function createDownloads(cfg) {
         // Read the limit per candidate: lowering it mid-flight stops new starts without touching
         // the processes already running, and raising it takes effect on this same pass.
         if (active[lane] >= (lane === 'background' ? backgroundParallel : FOREGROUND_SLOTS)) break;
+        if (cfg.network && !cfg.network.permitted(j)) continue;
         if (j.state !== 'queued' || j.cancelled || j.dispatched || (j.background ? 'background' : 'foreground') !== lane) continue;
+        // Docker shares background capacity across isolated libraries.
+        // A user pressing play still gets the independent foreground lane.
+        const slots = lane === 'background' ? cfg.network?.slots : undefined;
+        if (slots && !slots.acquire(pump)) break;
         active[lane]++;
         j.dispatched = true;
         execute(j).catch(e => fail(j, e.message || String(e))).finally(() => {
           finished(j);
           fs.rm(j.dir, { recursive: true, force: true }, () => undefined);
           active[lane]--;
+          slots?.release();
           pump();
         });
       }
@@ -407,6 +416,7 @@ function createDownloads(cfg) {
         return resolve(-1);
       }
       j.child = child;
+      cfg.network?.track(j, child);
       let tail = '';
       const onData = (buf) => {
         for (const raw of buf.toString('utf8').split(/\r?\n|\r/)) {
@@ -515,6 +525,7 @@ function createDownloads(cfg) {
     const existing = [...jobs.values()].find((x) => !x.cancelled && x.url === url && (x.state === 'queued' || x.state === 'running'));
     if (existing) {
       if (!background) existing.background = false;
+      cfg.network?.update(existing);
       queueMicrotask(pump);
       return view(existing);
     }
@@ -529,6 +540,10 @@ function createDownloads(cfg) {
 
   function killTree(child) {
     if (!child || !child.pid) return;
+    if (cfg.network && process.platform === 'linux') {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already finished */ }
+      return;
+    }
     // yt-dlp and spotDL are PyInstaller one-file programs: the visible process has a child.
     if (process.platform !== 'win32') { child.kill(); return; }
     spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
@@ -630,8 +645,8 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         // Omitting parallel keeps whatever is in force; a bad value is refused, never quietly clamped.
         let nextParallel = backgroundParallel;
         if (req.parallel !== undefined) {
-          if (typeof req.parallel !== 'number' || !Number.isInteger(req.parallel) || req.parallel < PARALLEL_MIN || req.parallel > PARALLEL_MAX) {
-            throw new Error(`parallel must be a whole number of background downloads between ${PARALLEL_MIN} and ${PARALLEL_MAX}.`);
+          if (typeof req.parallel !== 'number' || !Number.isInteger(req.parallel) || req.parallel < PARALLEL_MIN || req.parallel > parallelMax) {
+            throw new Error(`parallel must be a whole number of background downloads between ${PARALLEL_MIN} and ${parallelMax}.`);
           }
           nextParallel = req.parallel;
         }
@@ -752,7 +767,8 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       case 'open-list':
         return openList(req);
       case 'save-list':
-        return saveList(req);
+        // Serialize folder writes so concurrent saves share the same storage budget.
+        return folderWrites = folderWrites.catch(() => {}).then(() => saveList(req));
       case 'open-saved': {
         const folder = savedFolder(req);
         const ok = fs.existsSync(folder);
@@ -841,7 +857,26 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
    * never removed or replaced. The folder copy becomes the kept copy when the song had none, so it plays
    * offline and the cache limit cannot take it away.
    */
+  async function remainingFolderBytes(gb) {
+    if (!(gb > 0)) return Infinity;
+    let left = Math.floor(gb * 1024 ** 3);
+    for (const section of ['Lists', 'Albums']) {
+      const root = path.join(saveDir, section);
+      if (!fs.existsSync(root)) continue;
+      for (const entry of await fs.promises.readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(root, entry.name);
+        for (const file of await fs.promises.readdir(dir, { withFileTypes: true })) {
+          if (!file.isFile() || file.name.startsWith('.') || file.name.endsWith('.m3u8')) continue;
+          left -= (await fs.promises.stat(path.join(dir, file.name))).size;
+        }
+      }
+    }
+    return left;
+  }
+
   async function saveList(req) {
+    let left = await remainingFolderBytes(req.savedGb), full = false;
     const folder = savedFolder(req);
     fs.mkdirSync(folder, { recursive: true });
     const manifest = path.join(folder, '.airwave-list.json');
@@ -868,7 +903,10 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       const dest = path.join(folder, file);
       try {
         if (!fs.existsSync(dest)) {
+          const size = (await fs.promises.stat(src)).size;
+          if (size > left) { full = true; break; }
           try { await fs.promises.link(src, dest); } catch { await fs.promises.copyFile(src, dest); }
+          left -= size;
         }
       } catch { continue; }
       held[link] = { file, n, title, artist };
@@ -880,10 +918,12 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     fs.writeFileSync(path.join(folder, `${path.basename(folder)}.m3u8`), lines.join('\r\n') + '\r\n', 'utf8');
     fs.writeFileSync(manifest, JSON.stringify({ songs: held }), 'utf8');
     const total = Number.isFinite(Number(req.total)) ? Math.max(0, Math.floor(Number(req.total))) : songs.length;
+    if (full) throw new Error('Saved music limit reached. Increase it in Settings to save more songs.');
     return { ok: true, held: order.length, total, folder };
   }
 
   function shutdown() {
+    cfg.network?.slots?.forget(pump);
     for (const j of jobs.values()) {
       j.cancelled = true;
       killTree(j.child);
@@ -893,7 +933,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   /** The file held for a link, for the shell to serve at the app origin; null when there is none. */
   const localFile = (url) => (urlAllowedFor('yt-dlp', url) ? library.get(url) || cachedFile(url) : null);
 
-  return { handle, health, shutdown, localFile, busy: () => active.foreground > 0 || active.background > 0 };
+  return { handle, health, shutdown, localFile, pump, busy: () => active.foreground > 0 || active.background > 0 };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

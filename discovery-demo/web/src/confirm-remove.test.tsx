@@ -47,7 +47,7 @@ describe('the Discover X asks before removing', () => {
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     }
     expect(api.feedback).not.toHaveBeenCalled();
-    expect(screen.getByText('Unwanted song')).toBeTruthy();
+    expect(screen.getByText('Unwanted song', {selector: '.queue *'})).toBeTruthy();
   });
   it('"Don\'t ask again" is remembered: the next X removes straight away', async () => {
     render(<App />);

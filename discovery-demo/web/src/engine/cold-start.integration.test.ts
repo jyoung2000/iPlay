@@ -30,6 +30,14 @@ function fakeDeezer(asked: string[]) {
         const a = ARTISTS[(u.searchParams.get('q') ?? '').toLowerCase()];
         return json({ data: a ? [{ id: a.id, name: a.name, nb_fan: a.fans }] : [] });
       }
+      if (u.pathname === '/genre') return json({ data: [{ id: 116, name: 'Hip Hop' }] });
+      const chart = /^\/chart\/(\d+)\/tracks$/.exec(u.pathname);
+      if (chart) {
+        const genre = Number(chart[1]) || 1;
+        const limit = Math.min(100, Number(u.searchParams.get('limit') ?? 50));
+        const artist = { id: 40 + (genre % 9), name: 'Popular ' + genre, fans: 900000 };
+        return json({ data: Array.from({ length: limit }, (_, n) => dzTrack(genre * 1000 + n, artist)) });
+      }
       const m = /^\/artist\/(\d+)(?:\/(\w+))?$/.exec(u.pathname);
       if (m) {
         const a = byId(Number(m[1]));
@@ -94,11 +102,16 @@ describe('Find my next favorite with no starting song and an empty queue', () =>
     expect(String(out.body['started_from'] ?? '')).toMatch(/your starred artists: Summrs/);
   });
 
-  it('tells a brand-new listener what to do instead of refusing silently', async () => {
-    const a = api(await Store.open(new MemoryBackend()));
+  it('gives a brand-new listener random popular catalog music instead of an error', async () => {
+    const asked: string[] = [];
+    const a = api(await Store.open(new MemoryBackend()), asked);
     const out = await run(a);
-    expect(out.status).toBe(400);
-    expect(String((out.body as { error?: string }).error ?? out.body['detail'] ?? '')).toMatch(/Nothing to go on yet/);
+    expect(out.status).toBe(200);
+    const items = (out.body['items'] ?? []) as unknown[];
+    expect(items.length).toBeGreaterThan(0);
+    expect(asked.some((p) => /^\/chart\/\d+\/tracks/.test(p))).toBe(true);
+    expect(String(out.body['started_from'] ?? '')).toMatch(/popular music/i);
+    expect(String((out.body as { error?: string }).error ?? '')).not.toMatch(/Nothing to go on yet/);
   });
 });
 

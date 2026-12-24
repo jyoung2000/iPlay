@@ -38,7 +38,7 @@ export function RowDownloadButton({ track, cache, kept = false, onDownload }: { 
   // downloaded to the device since the device might delete the song in the queue to conserve space eventually".
   // So a cached song keeps its Download icon; only a kept copy (or a file of the listener's own) removes it, and the
   // ring is the listener's own download, not the queue caching the song to play it.
-  if (isLocalTrack(track) || kept || cache?.kept) return null;
+  if (isLocalTrack(track) || (!window.AirwaveNative?.docker && (kept || cache?.kept))) return null;
   const saving = cache?.saving ?? null;
   const busy = saving !== null;
   const p = saving ? Math.max(0, Math.min(100, Math.round(saving.progress))) : 0;
@@ -86,6 +86,13 @@ export function PlayDisc({ ready, local, playing, onPlay, label, title, size = 1
  * button for a whole list (an album, a saved album, an artist's songs): neutral with a blue ring filled to the share
  * of its songs on this device, solid blue once every one is.
  */
+/** Share the queue meter's readiness rules, but only redraw navigation on whole-song changes. */
+export function usePreloadedCount(tracks: readonly Track[], cacheOf: (key: string) => CardCache | null) {
+  const local = new Set(tracks.filter(isLocalTrack).map(t => t.key));
+  const keys = tracks.map(t => t.key);
+  return Number(useListSnapshot(() => String(listPlayState(keys, cacheOf, k => local.has(k)).done)));
+}
+
 export function useListProgress(tracks: readonly Track[], cacheOf: ((key: string) => CardCache | null) | null) {
   const local = new Set(tracks.filter(isLocalTrack).map((t) => t.key));
   const keys = tracks.map(t => t.key);

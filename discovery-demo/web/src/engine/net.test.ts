@@ -113,6 +113,14 @@ describe('validateUrl', () => {
 });
 
 describe('Http guard', () => {
+  it('recovers after a transient native connection reset without retrying a permission refusal',async()=>{
+    const {port,seen}=scripted(new Error('read ECONNRESET'),resp(200,'{"ok":true}'),resp(403));
+    const http=new Http(port,fastPacer());
+    const url='https://api.deezer.com/x';
+    expect(await http.getJson(url,{maxBytes:1024})).toEqual({ok:true});
+    await expect(http.getJson(url,{maxBytes:1024})).rejects.toThrow('HTTP 403');
+    expect(seen).toHaveLength(3);
+  });
   it('returns the body for an allowed 200', async () => {
     const { port, seen } = scripted(resp(200, '{"ok":true}'));
     const http = new Http(port, fastPacer());
