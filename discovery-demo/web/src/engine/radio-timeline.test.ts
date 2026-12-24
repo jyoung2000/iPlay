@@ -8,6 +8,14 @@ describe('published radio item clocks, independent of buffer clocks', () => {
     expect(broadcastTimeline(b(), null, snap, NOW).elapsed).toBe(120);
     expect(broadcastTimeline(b(), null, { ...snap, position: 165 }, NOW).elapsed).toBe(105);
   });
+  it('keeps the same song percentage when a live feed advances past a paused recording', () => {
+    const song = { ...b(), kind: 'song' as const, duration: null };
+    const before = broadcastTimeline(song, {duration:180}, snap, NOW, -60);
+    const later = broadcastTimeline(song, {duration:180}, {...snap, received:525}, NOW+330000, -60);
+    expect(later.value).toBe(120);
+    expect(later.max).toBe(180);
+    expect(later.value/later.max).toBe(before.value/before.max);
+  });
   it('does not advance the item playhead while paused as the live edge keeps arriving', () => {
     const before = broadcastTimeline(b(), null, snap, NOW);
     const paused = broadcastTimeline(b(), null, { ...snap, received: 220 }, NOW + 30000);

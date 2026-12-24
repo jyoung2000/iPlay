@@ -369,6 +369,52 @@ it('an engine that loops the song itself (Android) is not counted a second time 
   expect(ops('play'), 'the engine is already playing it again').toHaveLength(0);
 });
 
+it.each([true, false])('offers encoded, opt-in searches for an unmatched song (phone dock=%s)', async docked => {
+  if (!docked) vi.stubGlobal('AirwaveNative', { docker: true });
+  const playing = song('private-key');
+  playing.track = { ...playing.track, artist: 'A & B', title: '#Title / A+B?' };
+  const onPlayReady = vi.fn();
+  const view = render(createElement(Player, { ...props, playing, docked, canAdvance: false, onPlayReady }));
+  await settle();
+  expect(screen.getByText(/No full recording matched/)).toBeTruthy();
+  for (const [label, base, field] of [
+    ['YouTube Music', 'https://music.youtube.com/search', 'q'],
+    ['YouTube', 'https://www.youtube.com/results', 'search_query'],
+  ] as const) {
+    const link = screen.getByRole('link', { name: `Search ${label} for A & B #Title / A+B?` }) as HTMLAnchorElement;
+    const url = new URL(link.href);
+    expect(url.origin + url.pathname).toBe(base);
+    expect([...url.searchParams]).toEqual([[field, 'A & B #Title / A+B?']]);
+    expect(url.hash).toBe('');
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toContain('noreferrer');
+    expect(link.rel).toContain('noopener');
+  }
+  expect(onPlayReady).not.toHaveBeenCalled();
+  if (!docked) {
+    fireEvent.click(screen.getByRole('button', { name: 'Play first ready song' }));
+    expect(onPlayReady).toHaveBeenCalledTimes(1);
+  }
+  vi.mocked(api.fullSong).mockImplementationOnce(() => new Promise(() => {}));
+  view.rerender(createElement(Player, { ...props, playing: song('next'), docked, canAdvance: false }));
+  await settle();
+  expect(screen.queryByRole('group', { name: 'Search for this song' })).toBeNull();
+});
+
+it('distinguishes source timeouts, failed requests and successful native playback', async () => {
+  vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, source: 'none', timedOut: true })
+    .mockRejectedValueOnce({ status: 502, message: 'private server details' });
+  const view = render(createElement(Player, { ...props, docked: true, canAdvance: false, playing: song('slow') }));
+  await settle();
+  expect(screen.getByText(/Song lookup timed out/)).toBeTruthy();
+  view.rerender(createElement(Player, { ...props, docked: true, canAdvance: false, playing: song('other') }));
+  await settle();
+  expect(screen.getByText(/complete the song lookup/)).toBeTruthy();
+  expect(screen.queryByText(/private server details/)).toBeNull();
+  await report({ id: 'other', mediaId: 'other', sounding: 'other', soundingPlaying: true });
+  expect(screen.queryByRole('group', { name: 'Search for this song' })).toBeNull();
+});
+
 it('recovers a selected catalogue pick after one service 503 without another tap', async () => {
   vi.mocked(api.fullSong).mockRejectedValueOnce({ status: 503 })
     .mockResolvedValueOnce({ id: 'recovered01', source: 'match' });

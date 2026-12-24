@@ -40,7 +40,9 @@ function recording(t){
   if(!t||t.provider==='imported'||t.kind==='radio-programme'||!validKey(t.key))return;
   const code=fold(t.isrc).replace(/[- ]/g,'');
   const artist=fold(t.artist)||fold(t.artists?.[0]);
-  const title=fold(t.title);
+  // Providers disagree about a leading hashtag. Keep numbered titles
+  // (#1), internal punctuation, versions and artist checks intact.
+  const title=fold(t.title).replace(/^#(?=\p{L})/u,'');
   const seconds=Number.isFinite(t.duration)&&t.duration>0?t.duration:0;
   const isrc=/^[a-z]{2}[a-z0-9]{3}\d{7}$/.test(code)?code:'';
   if(!isrc&&!(artist&&title&&seconds))return;
@@ -116,7 +118,9 @@ function queueSources(state,request,reply,held,matched=[]) {
     for(const [key,url] of matched)if(validKey(key)&&(!matches.has(key)||!available(matches.get(key))))matches.set(key,url);
     let alternate;
     const heard=new Set(Array.isArray(head?.heard)?head.heard:[]);
-    const order=Array.isArray(head?.order)?head.order:[];
+    const shared=parse(db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'null',null);
+    const order=shared ? (shared.keys.length ? shared.keys.filter(k=>tracks.has(k)) : [...tracks.keys()]) :
+      Array.isArray(head?.order)?head.order:[];
     const keys=new Set([head?.key,...order.filter(k=>!heard.has(k)),...[...tracks.keys()].filter(k=>!heard.has(k)),
       ...tracks.keys(),...cache.keys(),...matches.keys()]);
     for(const key of keys){

@@ -10,9 +10,6 @@
     padding-top: clamp(10px, 1.4vw, 18px);
     padding-bottom: calc(clamp(10px, 1.4vw, 18px) + env(safe-area-inset-bottom));
   }
-  .rail .np--panel {
-    max-width: 1200px;
-  }
   .np.np--panel {
     /* The volume card opens above the bar; a clipping bar cut its top off (24px of 54, measured). The
        title and note are already held to three lines each, so nothing else spills out. */

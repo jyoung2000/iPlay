@@ -1,3 +1,10 @@
+# jPlay 0.20.139 for Android, Windows and Docker
+
+- Linked Android and Docker queues keep the same row numbers even when different songs finish preloading. Explicit shuffles sync with the library, including while paused.
+- Docker admins can share a starter queue and two grids of ready songs under Admin → Guest listening. Guests start with a blank taste profile and keep their own saved songs and settings in their browser.
+- Favorite artist cards show known release years. Unavailable songs offer searches in YouTube Music and YouTube.
+- Radio tracks the audio you hear behind live. Desktop and tablet players use the available width for titles and controls.
+
 # jPlay 0.20.138 for Android, Windows and Docker
 
 - Android and Windows now show your name, icon and live preload count in Settings → Profile. Docker keeps its existing layout.

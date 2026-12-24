@@ -40,7 +40,6 @@
   .app .discover-library { display:grid; align-content:start; gap:16px; min-width:0; grid-template-columns:minmax(0,1fr); }
   .app .discover-library > * { min-width:0; }
   .app .main:has(> .tabpane:not(.discover-pane):not([hidden])) { width:100%; max-width:1220px; margin-inline:auto; }
-  .app .rail .np--panel { max-width:1620px; }
   .app .go__controls { gap:12px 18px; }
   .app .go__controls .dial { flex:1 1 295px; }
 }

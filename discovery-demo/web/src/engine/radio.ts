@@ -342,7 +342,9 @@ export function broadcastTimeline(b: Broadcast | null, track: { duration?: numbe
   const elapsed = rawElapsed === null || over ? null : publishedDuration ? Math.min(rawElapsed, publishedDuration) : measured && duration ? Math.min(rawElapsed, duration) : rawElapsed;
   // With no item clock the bar is EMPTY: the playhead's place in the retained buffer sat near the end
   // and read as "this song is almost over". Rewinding stays on the rewind button.
-  const max = elapsed !== null ? publishedDuration ?? Math.max(1, duration ?? 0, measured ? elapsed : elapsed + behind) : 1;
+  // A delayed listener can be minutes behind the live item. The live gap
+  // is never part of the length of the recording they are actually hearing.
+  const max = elapsed !== null ? publishedDuration ?? Math.max(1, duration ?? 0, elapsed) : 1;
   const value = elapsed !== null ? elapsed : 0;
   return { over, elapsed, duration, durationSource: publishedDuration ? 'broadcaster' : catalogueDuration ? 'catalogue' : null, clockSource: elapsed === null ? null : measured ? 'audio' as const : 'broadcaster' as const, behind, max, value, rewindable: Math.max(0, (snap?.position ?? 0) - (snap?.oldest ?? 0)) };
 }

@@ -76,7 +76,8 @@ const dl=downloader(root);
 const discoveryStorage=require('./discovery-storage.cjs').discoveryStorage(db,
   onEvent=>downloader(join('DiscoveryPool'),'Discovery pool',onEvent),()=>background.cacheLimit(),
   process.env.JPLAY_FAST_SETUP_122==='1');
-const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config()});
+const guestStart=require('./guest-start.cjs').guestStart(db,owner=>owner?personalWorker(null,owner).dl:dl);
+const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config(),...guestStart.status()});
 const guests=new Map();
 network.onResume(()=>{dl.pump();discoveryStorage.active()?.pump();for(const guest of guests.values())guest.dl.pump()});
 const guestRoot=join('Guests');
@@ -247,7 +248,7 @@ async function folder(p){
   return {ok:!!names.length,folder:dir,held:names.length,total:p.total||p.songs.length};
 }
 const ops=new Set(['health','local','local-batch','cache-config','cache-clear','evict','start','keep','jobs','cancel','forget','job','open-saved','open-list','save-list','listening-history']);
-async function downloads(p,worker=dl,user=null){
+async function downloads(p,worker=dl,user=null,starter=null){
   if(!ops.has(p.op))fail();
   const guest=worker!==dl;
   if(guest){
@@ -272,6 +273,9 @@ async function downloads(p,worker=dl,user=null){
   if(guest&&['local','start'].includes(p.op)){
     const file=worker.savedFile(p.url);
     if(file)return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null};
+    const ready=starter?.(p.url);
+    if(ready)return {ok:true,kept:false,cached:true,running:false,
+      file:{name:'audio'+path.extname(ready.file),bytes:ready.size},job:null};
   }
   if(!guest&&['local','keep','start'].includes(p.op)){
     const file=held(p.url);
@@ -293,6 +297,7 @@ async function downloads(p,worker=dl,user=null){
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
   if(p.op==='local-batch')for(const [url,row] of Object.entries(answer.items)){
     if(!row.kept&&worker.savedFile(url))row.kept=true;
+    if(!row.kept&&!row.cached&&starter?.(url))row.cached=true;
   }
   return answer;
 }
@@ -325,7 +330,7 @@ const server=http.createServer(async(req,res)=>{
       if(!receipt)fail(404);
       return json(res,receipt);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.138',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.139',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     const secret=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]||req.headers.cookie?.match(/(?:^|; *)jp=([\w-]{43})(?:;|$)/)?.[1];
     const device=state.device(secret);
@@ -417,9 +422,11 @@ const server=http.createServer(async(req,res)=>{
       }
       if(route==='/local-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
-        const file=personal?libraryWorker().localFile(u):held(u);
+        const own=locate(u);
+        const file=own||(device==='guest'&&guestStart.lookup(hash(secret))(u)?.file);
         const media=url.searchParams.get('apple')==='1'?await compatible(file):file;
         if(state.device(secret)!==device)fail(401);
+        if(!own&&file&&guestStart.lookup(hash(secret))(u)?.file!==file)fail(404);
         await send(req,res,media);
         if(native && req.method==='GET' && res.writableFinished && [200,206].includes(res.statusCode)){
           const bytes=Number(res.getHeader('Content-Length'));
@@ -452,7 +459,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if((route==='/hub/admin'||route==='/hub/storage')&&req.method==='POST'){
       if(!origin||native||!secure&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))fail(403);
-      const input=await body(req,2048);
+      const input=await body(req,route==='/hub/admin'&&admin.has(secret)?4*1024*1024:2048);
       if(state.device(secret)!==device)fail(401);
       if(route==='/hub/storage'){
         if(!admin.has(secret))fail(403);
@@ -479,7 +486,19 @@ const server=http.createServer(async(req,res)=>{
         }
         if(input.action==='users'){
           const users=discoveryStorage.users(listening.users(accounts.list(),usage));
-          return json(res,{users:users.map(u=>({...u,allowSaved:canSaveLibrary(db,u.id)})),work:storageStatus()});
+          return json(res,{users:users.map(u=>({...u,allowSaved:canSaveLibrary(db,u.id)})),
+            work:{...storageStatus(),canPublishGuestStart:device==='web'||canSetPassword}});
+        }
+        if(input.action==='guest-start'){
+          if(input.enabled===false)return json(res,guestStart.disable());
+          if(input.enabled!==true)fail();
+          if(device!=='web'&&!canSetPassword)fail(403);
+          const worker=libraryWorker();
+          const hints=s=>queueSources(s,{wantSources:true},{conflicts:[]},worker.hasLocal,worker.savedSources?.()||[]);
+          const matches=new Map((user?accounts.library(user,hints):hints(state)).cachedSources);
+          const published=guestStart.publish(user?.id??null,input,worker,matches);
+          if(!published)return json(res,{error:'Wait for songs to finish preloading before sharing with guests.'},400);
+          return json(res,published);
         }
         if(input.action==='saved-access'){
           require('./library-saving.cjs').setLibrarySaving(db,input.id,input.enabled);
@@ -581,7 +600,7 @@ const server=http.createServer(async(req,res)=>{
          !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
          !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
-         !(device==='guest'&&['/hub/ticket'].includes(route))&&
+         !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
       // A full queue generates many status requests. Keep sync and discovery
       // independent of those polls and of other devices behind the same NAT.
@@ -595,6 +614,10 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='POST')fail(405);
     const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/guest-start'&&device==='guest'){
+      throttle('guest-start:'+hash(secret),12);
+      return json(res,guestStart.start(hash(secret)));
+    }
     if(route==='/hub/saved-cache'){
       const enabled=canSave();
       if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources():[]});
@@ -810,7 +833,8 @@ const server=http.createServer(async(req,res)=>{
         if(['save-list','open-list','keep'].includes(p.op))fail(403);
         if(p.op==='start')p.cache=true;
       }
-      return json(res,publicDownloads(await downloads(p,libraryWorker(),user)));
+      const starter=device==='guest'&&['local','start','local-batch'].includes(p.op)?guestStart.lookup(hash(secret)):null;
+      return json(res,publicDownloads(await downloads(p,libraryWorker(),user,starter)));
     }
     if(route==='/hub/preload'){
       const count=background.remember(p.urls);

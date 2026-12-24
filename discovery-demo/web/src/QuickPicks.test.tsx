@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { api, type ArtistView, type FavArtist, type PlaylistSummary, type Track } from './api';
 import { QuickPicks } from './QuickPicks';
 import { favArtistsStore } from './fav-artists-store';
-import { outsideGrid, artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool } from './engine/quick-picks';
+import { outsideGrid, artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool, pickYear } from './engine/quick-picks';
 
 const thisYear = String(new Date().getUTCFullYear());
 const song = (title: string, artist = 'River') => ({
@@ -15,6 +15,15 @@ const list = (tracks: Track[]) => ({ id: 'road', items: tracks.map(track => ({ k
 const star = { name: 'River', pageId: 'dz:42' } as FavArtist;
 
 afterEach(() => { cleanup(); favArtistsStore.reset(); vi.restoreAllMocks(); });
+
+it('uses the release year from catalog or queue metadata and omits missing or invalid dates',()=>{
+  const t={...song('One'),release:undefined};
+  expect(pickYear({...t,release_year:2008} as Track)).toBe('2008');
+  expect(pickYear({...t,release_date:'2019-06-22'} as Track)).toBe('2019');
+  expect(pickYear(t,'2020')).toBe('2020');
+  expect(pickYear(t,'2100')).toBeUndefined();
+  expect(pickYear(t)).toBeUndefined();
+});
 
 // Record each commit, including the ones that render() and waitFor() normally
 // collapse. A final count of 18 alone cannot detect one grid painting first.
@@ -122,12 +131,15 @@ it('keeps undated and older matches as picks, omitting wrong artists, future and
     heard={new Set()} blocked={new Set(['Hidden'])} onPick={vi.fn()} playingKey={null}
     onQuickRows={publishLeft} onArtistRows={publishRight}/>);
   const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
-  await waitFor(()=>expect(grid.getAllByText('Pick')).toHaveLength(9));
+  await waitFor(()=>expect(grid.getAllByRole('button',{name:/^Play /})).toHaveLength(9));
+  expect(grid.queryByText('Pick')).toBeNull();
+  expect(grid.getAllByText('2001').length).toBeGreaterThan(0);
+  expect(grid.queryByText(thisYear)).toBeNull();
   expect(screen.getAllByRole('button',{name:/^Play /})).toHaveLength(18);
   expect(screen.queryByText(/Hidden|Wrong|Future/)).toBeNull();
   const first=(publish:typeof publishLeft)=>publish.mock.calls.find(([tracks])=>tracks.length)?.[0] as Track[];
-  expect(first(publishLeft)).toHaveLength(9);
-  expect(first(publishRight)).toHaveLength(9);
+  await waitFor(()=>expect(first(publishLeft)).toHaveLength(9));
+  await waitFor(()=>expect(first(publishRight)).toHaveLength(9));
   expect(new Set([...first(publishLeft),...first(publishRight)].map(track=>track.key)).size).toBe(18);
 });
 
@@ -181,7 +193,8 @@ it('uses spare unheard library choices only as labeled picks during a catalog ou
   render(<QuickPicks lists={[list(library)]} saved={null} follow={false} mood={null} discoveries={[]}
     heard={new Set(['Saved 12'])} blocked={new Set(['Saved 11'])} onPick={vi.fn()} playingKey={null}/>);
   const grid=within(screen.getByRole('region',{name:'New from favorite artists'}));
-  await waitFor(()=>expect(grid.getAllByText('Pick')).toHaveLength(9));
+  await waitFor(()=>expect(grid.getAllByText(thisYear)).toHaveLength(9));
+  expect(grid.queryByText('Pick')).toBeNull();
   expect(grid.queryByText('Saved 11')).toBeNull();
   expect(grid.queryByText('Saved 12')).toBeNull();
   expect(grid.getByText(/New to you/)).toBeTruthy();
@@ -406,7 +419,7 @@ it('shows two independent nine-song grids and refreshes only the requested sourc
   const picks = within(screen.getByRole('region', { name: 'Quick picks' }));
   const latest = within(screen.getByRole('region', { name: 'New from favorite artists' }));
   const tiles = (grid: typeof picks) => grid.queryAllByRole('button', { name: /^Play / });
-  const labels = (grid: typeof picks) => tiles(grid).map(b => b.textContent);
+  const labels = (grid: typeof picks) => tiles(grid).map(b => b.title);
   await waitFor(() => { expect(tiles(picks)).toHaveLength(9); expect(tiles(latest)).toHaveLength(3); });
   expect(tiles(picks)[0]?.textContent).toContain('Saved 1');
   expect(tiles(latest)[0]?.textContent).toContain('Release 2');

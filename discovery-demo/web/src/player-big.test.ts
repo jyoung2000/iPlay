@@ -13,6 +13,17 @@ const block = (sel: string) => {
 };
 
 describe('the desktop player is bigger and the volume card is never cut off', () => {
+  it('shares the full rail between music and radio and wraps radio credits on tablets and desktops', () => {
+    const styles = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+    const radio = readFileSync(new URL('./radio.css', import.meta.url), 'utf8');
+    const shell = readFileSync(new URL('./responsive-shell.css', import.meta.url), 'utf8');
+    expect(styles).toMatch(/\.rail > \.np \{[^}]*width: 100%;[^}]*max-width: none;/);
+    expect([styles, css, shell, radio].join('\n')).not.toMatch(/\.rail \.(?:np--panel|radio-player)\s*\{[^}]*max-width:\s*\d+px/);
+    const wide = radio.slice(radio.indexOf('@media (min-width:740px) and (min-height:520px), (min-width:900px)'));
+    expect(wide).toMatch(/\.radio-player__identity \.mq__inner \{[^}]*white-space:normal;[^}]*animation:none;/);
+    expect(wide).toContain('.radio-player__identity .mq__echo { display:none; }');
+    expect(wide).toMatch(/\.radio-player__tags \.mq__inner \{[^}]*flex-wrap:wrap/);
+  });
   it('is loaded after the earlier player rules', () => {
     expect(player.indexOf("import './player-big.css'")).toBeGreaterThan(player.indexOf("import './player-inline.css'"));
   });

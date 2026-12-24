@@ -54,6 +54,8 @@ export function programmeTrack(s: RadioStation, b: Broadcast): Track {
 export interface RadioState { station: RadioStation | null; snapshot: RadioSnapshot | null; broadcast: Broadcast | null; track: Track | null; identified: boolean; characteristics?: Characteristics | null; identifying: boolean; analysis: string; error: string | null; shuffle?: boolean;
   /** RADIO-CLOCK-001: where the current song's first second lies on the ring clock (seconds), measured from the audio; null when not measured. */
   songStart?: number | null;
+  /** Broadcaster time pinned to this item's place in the retained audio. */
+  publishedStart?: number | null;
   /** RADIO-BEHIND-TRUE-001: the listener paused or rewound since tuning in or last going live; only then can they be behind live. */
   timeshifted?: boolean }
 type Marker = { at: number; broadcast: Broadcast; track: Track | null; identified: boolean; heardAt: number; /** CAR-RADIO-CONTROLS-001: a published start, pinned to the ring clock once audio arrived. */ carStart?: number | null; characteristics?: Characteristics | null; meter?: ListenMeter; startAt?: number | null; overruns?: number; /** RADIO-TASTE-001: the song's own genres are still being looked up. */ genresPending?: boolean };
@@ -98,7 +100,7 @@ class RadioSession {
     if (!snap.station) return;
     const gen = ++this.generation; this.clear(); this.markers = []; this.icySeen.clear(); this.hasIcy = false; this.credited.clear(); this.currentMarker = null; this.itemHeard = 0; this.lastIdentify = 0;
     this.identifyAfter = Infinity; this.overrunAfter = 0;
-    this.put({ station: snap.station, snapshot: snap, track: null, broadcast: null, identified: false, characteristics: null, identifying: false, error: snap.error, analysis: 'Reading current radio programme', songStart: null });
+    this.put({ station: snap.station, snapshot: snap, track: null, broadcast: null, identified: false, characteristics: null, identifying: false, error: snap.error, analysis: 'Reading current radio programme', songStart: null, publishedStart: null, timeshifted: snap.paused });
     void favouriteStations().then(v => { if (!this.stationList.length) this.stationList = v; });
     void this.refreshMetadata(gen); this.metaTimer = setInterval(() => void this.refreshMetadata(gen), RADIO_META_EVERY_MS); void this.poll(gen);
   }
@@ -167,7 +169,7 @@ class RadioSession {
     const gen = ++this.generation; this.clear(); this.markers = []; this.icySeen.clear(); this.hasIcy = false; this.credited.clear(); this.lastHeard = 0; this.itemHeard = 0; this.lastItem = ''; this.lastIdentify = 0; this.currentMarker = null;
     if (!this.stationList.some(x => x.id === s.id)) this.stationList = [s, ...this.stationList];
     this.identifyAfter = Infinity; this.overrunAfter = 0;
-    this.put({ station: s, snapshot: null, broadcast: null, track: null, identified: false, characteristics: null, error: null, analysis: 'Waiting for broadcast metadata', identifying: false, songStart: null, timeshifted: false });
+    this.put({ station: s, snapshot: null, broadcast: null, track: null, identified: false, characteristics: null, error: null, analysis: 'Waiting for broadcast metadata', identifying: false, songStart: null, publishedStart: null, timeshifted: false });
     // Resume/create WebAudio inside the station click, before any asynchronous network operation.
     this.graph = radioOutput();
     try {
@@ -177,49 +179,88 @@ class RadioSession {
       void this.refreshMetadata(gen); this.metaTimer = setInterval(() => void this.refreshMetadata(gen), RADIO_META_EVERY_MS); void this.poll(gen);
     } catch (e) { if (gen === this.generation) this.put({ error: e instanceof Error ? e.message : 'Radio could not start' }); }
   }
-  private clear() { if (this.timer) clearTimeout(this.timer); if (this.metaTimer) clearInterval(this.metaTimer); this.timer = null; this.metaTimer = null; this.flushAudio(); this.graph?.dispose(); this.graph = null; }
+  private clear() { if (this.timer) clearTimeout(this.timer); if (this.metaTimer) clearInterval(this.metaTimer); this.timer = null; this.metaTimer = null; this.pulling = undefined; this.flushAudio(); this.graph?.dispose(); this.graph = null; }
   private flushAudio() { for (const s of this.sources) { try { s.stop(); s.disconnect(); } catch {} } this.sources.clear(); this.nextAt = 0; }
   volume(v: number) { this.graph?.volume(v); }
   async stop() { void this.credit(true); ++this.generation; this.clear(); await radioNative({ op: 'stop' }).catch(() => {}); this.put({ station: null, snapshot: null, broadcast: null, track: null, error: null, songStart: null }); }
-  async pause() { const s = this.value.snapshot; if (!s) return; void this.credit(); const paused = !s.paused;
-    if (paused && this.graph && !s.native) { const ahead = Math.max(0, this.nextAt - this.graph.ctx.currentTime); if (ahead > 0) await radioNative({ op: 'rewind', id: s.id, seconds: ahead }); }
-    this.flushAudio(); const snap = await radioNative({ op: 'pause', id: s.id, paused }); this.put(paused ? { snapshot: snap, timeshifted: true } : { snapshot: snap }); }
+  private transportRevision = 0;
+  private pulling?: Promise<RadioSnapshot>;
+  private moving?: number;
+  private async move(op: 'pause' | 'rewind' | 'live', seconds = 0) {
+    const s = this.value.snapshot, gen = this.generation;
+    if (!s || this.moving === gen) return;
+    this.moving = gen;
+    this.transportRevision++;
+    void this.credit(op !== 'pause');
+    if (this.timer) clearTimeout(this.timer);
+    const ahead = !s.native && this.graph ? Math.max(0, this.nextAt - this.graph.ctx.currentTime) : 0;
+    this.flushAudio();
+    try {
+      // A pull already in flight advances the server cursor too. Discard
+      // its PCM and put all unread frames back before resuming or seeking.
+      const pending = this.pulling ? await this.pulling.catch(() => undefined) : undefined;
+      if (gen !== this.generation) return;
+      const unread = pending?.id === s.id ? Math.max(0, pending.position - s.position) : ahead;
+      if (op === 'pause' && !s.paused && unread > 0) {
+        await radioNative({ op: 'rewind', id: s.id, seconds: unread });
+        if (gen !== this.generation) return;
+      }
+      const snap = await radioNative({ op, id: s.id,
+        ...(op === 'pause' ? { paused: !s.paused } : {}),
+        ...(op === 'rewind' ? { seconds: Math.min(600, seconds + unread) } : {}) });
+      if (gen !== this.generation) return;
+      if (op !== 'pause') { this.lastItem = ''; this.itemHeard = 0; }
+      this.put({ snapshot: snap, timeshifted: op !== 'live' });
+      this.selectItem();
+    } finally {
+      if (gen === this.generation) {
+        this.moving = undefined;
+        this.timer = setTimeout(() => void this.poll(gen), 0);
+      }
+    }
+  }
+  async pause() { await this.move('pause'); }
   /** RADIO-GO-LIVE-001 (owner, 2026-11-19): "a button to go to live so the user can ... instantly hear what the station
    *  is live playing". Resumes if paused and jumps to just before the newest audio received (2 s cushion). */
-  async goLive() { const s = this.value.snapshot; if (!s) return; void this.credit(true); this.flushAudio(); this.lastItem = ''; this.itemHeard = 0; const snap = await radioNative({ op: 'live', id: s.id }); this.put({ snapshot: snap, timeshifted: false }); this.selectItem(); }
+  async goLive() { await this.move('live'); }
   async downloadRecording(): Promise<{ saved_to: string; file: string; seconds: number; partial: boolean }> {
     const snap = this.value.snapshot, m = this.currentMarker;
     if (!snap || !this.value.station) throw Error('No radio is playing');
     const next = m ? this.markers[this.markers.indexOf(m) + 1] : null;
     return radioNative({ op: 'export', id: snap.id, from: Math.max(snap.oldest, m?.at ?? snap.oldest), to: Math.min(snap.received, next?.at ?? snap.received), title: m?.broadcast.title || this.value.station.name });
   }
-  async rewind(seconds = 15) { const s = this.value.snapshot; if (!s) return; void this.credit(true); this.flushAudio(); this.lastItem = ''; this.itemHeard = 0; const snap = await radioNative({ op: 'rewind', id: s.id, seconds: Math.max(0, Math.min(600, seconds)) }); this.put({ snapshot: snap, timeshifted: true }); this.selectItem(); }
+  async rewind(seconds = 15) { if (Number.isFinite(seconds) && seconds > 0) await this.move('rewind', seconds); }
   private selectItem() {
     const snap = this.value.snapshot; if (!snap) return;
-    const m = [...this.markers].reverse().find(x => x.at <= snap.position + 0.5) || this.markers[0]; if (!m) return;
+    const m = [...this.markers].reverse().find(x => x.at <= snap.position); if (!m) return;
     if (this.currentMarker !== m) { void this.credit(true); this.itemHeard = 0; this.lastItem = m.broadcast.title; this.currentMarker = m;
  (m.meter ??= new ListenMeter()).seeked(snap.position); }
     // RADIO-ICY-CLOCK-001: a song that began while listening starts where its title changed in the audio (a fingerprint still wins).
     if (m.startAt == null) { const at = icySongStart(snap.icy, m.broadcast, m.at); if (at !== null) m.startAt = at; }
+    if (m.carStart == null && snap.received > 0 && m.broadcast.startedAt) m.carStart = radioItemClock(m.broadcast, null, false, snap).start;
     if (snap.native) {
       // CAR-RADIO-CONTROLS-001: the car's star, playlist pick and elapsed/length follow what the phone shows.
       // A published start drifts with network bursts if recomputed, so it is pinned once per item (as the phone's bufferOffset is).
-      if (m.carStart === undefined && snap.received > 0 && m.broadcast.startedAt) m.carStart = radioItemClock(m.broadcast, null, false, snap).start;
       // CAR-RADIO-CLOCK-002: the phone's rules: no clock when the start is unknown, "waiting" once the song is over.
       const update = radioNowPlaying(snap.id, m, this.value.station, carRadioClock(m.broadcast, m.track, m.identified, snap, Date.now(), m.startAt ?? null, m.carStart ?? null));
       const key = JSON.stringify(update);
       if (this.lastNativeMetadata !== key) { this.lastNativeMetadata = key; void radioNative(update).catch(() => { if (this.lastNativeMetadata === key) this.lastNativeMetadata = ''; }); }
     }
-    const shown = freshBroadcast(m.broadcast);
+    const shown = freshBroadcast(m.broadcast, Date.now() - 1000 * Math.max(0, snap.received - snap.position));
     if (this.value.analysis === 'Waiting for broadcast metadata' && shown.state !== 'unavailable') this.put({ analysis: shown.kind === 'song' ? `Now playing from ${shown.source}` : `Programme from ${shown.source}` });
-    this.put({ broadcast: shown, track: m.track || (this.value.station ? programmeTrack(this.value.station, m.broadcast) : null), identified: m.identified, characteristics: m.characteristics, songStart: m.startAt ?? null });
+    this.put({ broadcast: shown, track: m.track || (this.value.station ? programmeTrack(this.value.station, m.broadcast) : null), identified: m.identified, characteristics: m.characteristics, songStart: m.startAt ?? null, publishedStart: m.carStart ?? null });
     this.markers = this.markers.filter((m, i, all) => m.at >= snap.oldest || (all[i + 1]?.at ?? -1) > snap.oldest || i === all.length - 1);
   }
   private async poll(gen: number) {
-    const s = this.value.snapshot; if (gen !== this.generation || !s) return;
+    const s = this.value.snapshot; if (gen !== this.generation || !s || this.moving === gen) return;
+    const revision = this.transportRevision;
     try {
       const room = this.graph ? radioWantsPull(this.nextAt - this.graph.ctx.currentTime) : false;
-      const snap = await radioNative({ op: !s.native && room ? 'pull' : 'state', ...(!s.native ? { id: s.id } : {}) }); if (gen !== this.generation) return;
+      const pull = !s.native && room;
+      const request = radioNative({ op: pull ? 'pull' : 'state', ...(!s.native ? { id: s.id } : {}) });
+      if (pull) this.pulling = request;
+      const snap = await request.finally(() => { if (this.pulling === request) this.pulling = undefined; });
+      if (gen !== this.generation || revision !== this.transportRevision) return;
       if (snap.native && snap.id !== s.id) { this.adopt(snap); return; }
       if (snap.pcm && this.graph && !snap.paused) {
         const f = floats(snap.pcm); const n = f.length / 2; if (n) { const g = this.graph, b = g.ctx.createBuffer(2, n, 48000); for (let ch = 0; ch < 2; ch++) { const v = b.getChannelData(ch); for (let i = 0; i < n; i++) v[i] = f[i * 2 + ch]!; } const node = g.ctx.createBufferSource(); node.buffer = b; node.connect(g.input); this.nextAt = Math.max(g.ctx.currentTime + 0.02, this.nextAt); node.start(this.nextAt); this.nextAt += b.duration; this.sources.add(node); node.onended = () => { node.disconnect(); this.sources.delete(node); }; }
@@ -228,7 +269,8 @@ class RadioSession {
       // Native credit counts frames actually consumed, not wall clock. Ignore a counter reset.
       this.lastHeard = snap.heard;
       const nativeShuffle = (snap as { shuffle?: unknown }).shuffle;
-      this.put({ snapshot: snap, ...(typeof nativeShuffle === 'boolean' && this.shuffleSync === 0 && nativeShuffle !== this.value.shuffle ? { shuffle: nativeShuffle } : {}), ...(snap.error ? { error: snap.error } : {}) }); this.applyIcy(snap, gen); this.selectItem();
+      this.put({ snapshot: snap, ...(snap.paused || snap.position < s.position - 0.5 ? {timeshifted:true} : {}),
+        ...(typeof nativeShuffle === 'boolean' && this.shuffleSync === 0 && nativeShuffle !== this.value.shuffle ? { shuffle: nativeShuffle } : {}), ...(snap.error ? { error: snap.error } : {}) }); this.applyIcy(snap, gen); this.selectItem();
       if (this.currentMarker) { const meter = this.currentMarker.meter ??= new ListenMeter(); meter.tick(snap.position, !snap.paused && this.value.identified && snap.heard > 0); this.itemHeard = meter.coverage; }
       if (this.itemHeard >= 30) void this.credit();
       const due = Date.now() - this.lastIdentify > 60000 && (!this.value.identified || this.value.broadcast?.kind === 'song');
@@ -244,11 +286,11 @@ class RadioSession {
         if (outrun && !due && !newSong) { cur!.overruns = (cur!.overruns ?? 0) + 1; this.overrunAfter = snap.position + 12; }
         void this.identify();
       }
-    } catch (e) { if (gen === this.generation) {
+    } catch (e) { if (gen === this.generation && revision === this.transportRevision) {
         if (e instanceof Error && /session has ended/.test(e.message)) { ++this.generation; this.clear(); this.put({ station: null, snapshot: null, error: null }); return; }
         this.put({ error: e instanceof Error ? e.message : 'Radio disconnected' });
       } }
-    if (gen === this.generation) this.timer = setTimeout(() => void this.poll(gen), s.native ? 500 : 100);
+    if (gen === this.generation && revision === this.transportRevision) this.timer = setTimeout(() => void this.poll(gen), s.native ? 500 : 100);
   }
   /**
    * RADIO-TASTE-001: a song heard on the radio counts towards the listener's taste like any other
@@ -290,8 +332,13 @@ class RadioSession {
     // RADIO-NO-BACKTRACK-001 (owner): a title this session already moved past (a newer title or the fingerprint named the
     // next song) comes from a source running behind the air. It is not a new song; never step back to it.
     if (this.markers.slice(0, -1).some((m) => m.broadcast.title === b.title && m.broadcast.artist === b.artist)) return;
-    // Shown as soon as it changes: placing it at the newest audio held it back by the whole cushion (now 5 s).
-    const marker: Marker = { at: last ? Math.max(last.at, this.value.snapshot?.position || 0) : 0, broadcast: b, track: null, identified: false, heardAt: 0 }; this.markers.push(marker); this.selectItem();
+    // The feed names the live edge. Do not replace a paused or rewound
+    // item until its successor's place in the retained audio is reached.
+    const snap = this.value.snapshot;
+    const delayed = !!snap && (snap.paused || this.value.timeshifted);
+    const start = radioItemClock(b, null, false, snap).start;
+    const at = !last ? 0 : delayed ? Math.max(last.at, start ?? snap!.received) : Math.max(last.at, snap?.position ?? 0);
+    const marker: Marker = { at, broadcast: b, track: null, identified: false, heardAt: 0, carStart: start }; this.markers.push(marker); this.selectItem();
     // RADIO-CLOCK-001: the title changed while listening. Its clock is measured once 13 s of the new item have been played
     // (a 12 s fingerprint window that no longer holds the end of the previous song).
     if (last && b.kind === 'song' && b.state === 'current') this.identifyAfter = marker.at + 13;

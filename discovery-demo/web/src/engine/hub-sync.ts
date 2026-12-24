@@ -8,6 +8,7 @@ import { parseEq } from './eq';
 import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile';
 import { isSimilarityPercent } from './similar-sound';
 import { beginRadioSync, type RadioReply } from './radio-library';
+import { beginOrderSync, type QueueOrder } from './linked-order';
 
 type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields };
@@ -207,9 +208,12 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
     let radio=await beginRadioSync(info.library,!!phone);
+    const order=beginOrderSync(info.library);
+    let orderReply:QueueOrder | undefined;
     const status=await exchange(store,info.library,async delta=>{
       const avatar=phone ? phoneProfile(info.library) : undefined;
-      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply}>('sync',{
+      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
+        queueOrder:order.delta,
         ...(radio?{radio:radio.delta}:{}),
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:2,
@@ -218,6 +222,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
             {automatic,preload:automatic,discovering} : {discovering},
         ...request,...(publish.length?{cachedSources:publish}:{}),
       });
+      orderReply=reply.queueOrder;
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
       if(radio){
@@ -226,6 +231,10 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false){
       }
       return reply;
     },resolve);
+    if(!status.conflicts.length)order.receive(orderReply);
+    if(phone && status.changed) {
+      try { localStorage.setItem('jplay.library-revision.'+info.library,String(status.rev)); } catch { /* foreground refresh still runs */ }
+    }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
     return status;
   })().finally(()=>pending.delete(store));

@@ -124,7 +124,23 @@ class State {
     if(body!==before)this.db.prepare("INSERT OR REPLACE INTO meta VALUES('radio_v1',?)").run(body);
     return input.version===version&&before===body?{version}:{version,...next};
   }
-  sync({since,changes,events,removed=[],library,preferencesVersion,radio}){
+  // The playhead is a short-lived cursor and only holds 500 keys. Keep an
+  // explicit shuffle separately so an idle queue can be shared in full.
+  syncQueueOrder(input,conflicts){
+    const current=JSON.parse(this.db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'{"version":0,"keys":[]}');
+    if(input.version===current.version && Array.isArray(input.keys) && !conflicts.includes('queue')){
+      const keys=input.keys;
+      if(keys.length>10000 || keys.some(k=>typeof k!=='string'||!k||k.length>512) || new Set(keys).size!==keys.length)
+        throw Error('Invalid queue order');
+      if(JSON.stringify(current.keys)!==JSON.stringify(keys)){
+        current.version++;
+        current.keys=keys;
+        this.db.prepare("INSERT OR REPLACE INTO meta VALUES('queue_order_v1',?)").run(JSON.stringify(current));
+      }
+    }
+    return input.version===current.version ? {version:current.version} : current;
+  }
+  sync({since,changes,events,removed=[],library,preferencesVersion,radio,queueOrder}){
     if(library!==this.library || !Number.isSafeInteger(since)||since<0||!changes||typeof changes!=='object'||!Array.isArray(events))throw Error('Invalid sync');
     const db=this.db;
     db.exec('BEGIN IMMEDIATE');
@@ -174,6 +190,7 @@ class State {
       const feedback=rows.filter(x=>x.body!=='null').map(x=>JSON.parse(x.body));
       const deleted=rows.filter(x=>x.body==='null').map(x=>x.id);
       const result={rev,records,feedback,deleted,conflicts};
+      if(queueOrder && Number.isSafeInteger(queueOrder.version))result.queueOrder=this.syncQueueOrder(queueOrder,conflicts);
       if(radio&&typeof radio==='object'&&!Array.isArray(radio))result.radio=this.syncRadio(radio);
       db.exec('COMMIT');
       return result;

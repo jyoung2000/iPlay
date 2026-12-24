@@ -1,5 +1,17 @@
 import { api, type FavArtist, type PlaylistSummary, type RecItem, type SavedItem, type Track } from '../api';
 import { artistKey, recordingKey, splitArtists } from './identity';
+import { releaseYear } from './era';
+
+/** Catalog alternatives may only carry an album year or the queue's
+ * release_year. Never show an inferred genre era as a release date. */
+export function pickYear(track:Track, queueYear?:string|null) {
+  const t=track as Track & {year?:unknown;release_year?:unknown;release_date?:unknown;release?:{year?:unknown}};
+  for(const date of [t.release?.date,t.release?.year,t.release_date,t.release_year,t.year,t.characteristics?.release_year,queueYear]){
+    const year=releaseYear({date});
+    if(year!==null) return String(year);
+  }
+  return undefined;
+}
 
 import { listeningId } from './session';
 const SIZE = 9;
@@ -382,7 +394,10 @@ export function artistGrid(input: ArtistInputs, quick: Track[], round: number, c
   }
   // A failed refresh may retain a previous unheard pick instead of replacing
   // a usable tile with a hole. A hidden or played track is never reintroduced.
-  if (rows.length < SIZE) rows.push(...previous.filter(eligible).filter(outsideGrid(rows)).slice(0,SIZE-rows.length));
+  if (rows.length < SIZE) {
+    const fallback=previous.filter(eligible).filter(outsideGrid(rows));
+    rows.push(...selectPicks(fallback,previous,()=>0,3,rows).slice(0,SIZE-rows.length));
+  }
   if (quick.length < SIZE && rows.length > keep.length) {
     const left = selectPicks([...quick,...library,...queue,...alternatives].filter(t => !blocked.has(t.key)).filter(outsideGrid(rows)),[],()=>0);
     const catalogOnly = real.filter(outsideGrid([...library,...queue])).length;

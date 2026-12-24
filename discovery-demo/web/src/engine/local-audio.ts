@@ -94,10 +94,13 @@ export class LocalLibrary {
     // first asks can be built before storage is up), and seeding then would freeze an empty picture for the session.
     if (!this.memo.size()) return;
     this.seeded = true;
+    // A Docker guest cookie can expire while the browser keeps its hints.
+    // Verify old files again before presenting them as playable.
+    const guest = this.dockerWatch && typeof window !== 'undefined' && window.AirwaveNative?.hubMode === 'guest';
     for (const url of this.memo.keys()) {
       // Anything this session already has an answer for keeps it: the shell's word beats the memory.
       if (this.entries.has(url)) continue;
-      this.entries.set(url, { status: 'ready', error: null });
+      this.entries.set(url, { status: guest ? 'unknown' : 'ready', error: null });
       this.unverified.add(url);
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
     }
@@ -232,6 +235,24 @@ export class LocalLibrary {
     this.memo.remember(url);
     this.memo.save();
     this.set(url, 'ready');
+  }
+
+  /** A guest snapshot is verified by Docker for this session. Publish a
+   * single update, without turning temporary access into a durable claim. */
+  acceptGuestFiles(urls:Iterable<string>): void {
+    this.seed();
+    let changed=false;
+    for (const url of urls) {
+      this.unverified.delete(url);
+      this.unhydrated.delete(url);
+      if (this.entries.get(url)?.status==='ready') continue;
+      this.entries.set(url,{status:'ready',error:null});
+      changed=true;
+    }
+    if (changed) {
+      for (const listener of [...this.listeners]) listener();
+      this.schedule();
+    }
   }
 
   /**

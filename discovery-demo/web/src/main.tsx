@@ -15,6 +15,7 @@ import { watchTyping } from './typing-hides-player';
 // PRESS-FEEL-001: every press is seen (and, on the phone's player, felt). It brings press-feel.css.
 import { installPressFeel, nativeHaptic } from './press-feel';
 import { bootMark } from './engine/boot-marks';
+import { startGuest } from './engine/guest-start';
 // ICON-ON-WHITE-001: an icon button that is on is the accent fill with a white glyph, everywhere.
 import './icon-on.css';
 import './button-contract.css';
@@ -39,5 +40,8 @@ if (window.AirwaveNative?.linked) {
   void import('./api').then(({ api }) => api.hubSync()).then(mount, () => {
     container.textContent = 'The linked library is unavailable. Reload to retry.';
   });
+} else if (window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') {
+  // Set up a new guest before auto-discovery can replace the starter queue.
+  void startGuest().then(mount,mount);
 } else mount();
 requestAnimationFrame(() => bootMark('first-frame'));

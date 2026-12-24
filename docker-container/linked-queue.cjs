@@ -22,7 +22,10 @@ function queuePlan(db,now){
   const recent=head&&now-head.updatedAt<3600000&&tracks.has(head.key);
   const current=recent?head.key:null;
   const heard=new Set(recent?array(head.heard):[]);
-  const first=recent&&head.playing&&now-head.updatedAt<=25000?current:tracks.keys().next().value;
+  const shared=JSON.parse(read(db,'queue_order_v1')||'null');
+  const ordered=shared ? array(shared.keys).filter(k=>tracks.has(k)) : [];
+  const preferred=items[0]?.pickedFirst ? items[0].track.key : ordered[0];
+  const first=recent&&head.playing&&now-head.updatedAt<=25000?current:preferred??tracks.keys().next().value;
   // A queue replacement starts a new listening order. Old feedback still
   // informs discovery but must not prevent an intentional replay.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
@@ -31,7 +34,7 @@ function queuePlan(db,now){
     const e=JSON.parse(event.body);
     if(e.kind==='skip'||e.kind==='complete')heard.add(e.key);
   }
-  const order=new Set([first,current,...(recent?array(head.order):[]),...tracks.keys()]);
+  const order=new Set([first,current,...(shared?ordered:recent?array(head.order):[]),...tracks.keys()]);
   const ahead=[...order].filter(k=>tracks.has(k)&&(k===first||k===current||!heard.has(k))).map(k=>tracks.get(k));
   return {queue,items,tracks,ahead,current,heard,baseline,rev:row?.rev,settings:record(db,'preferences')||{}};
 }

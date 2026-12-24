@@ -9,7 +9,8 @@ import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
-import { AccountMenu, useDockerPreload, useHubSync } from './HubSettings';
+import { AccountMenu, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
+import { editOrder, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
 import { cachedStart, pickedCount, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
@@ -177,6 +178,7 @@ function about(seconds: number): string {
   return `${m} minute${m === 1 ? '' : 's'}`;
 }
 
+const NO_EXPIRED = new Set<string>();
 export function App() {
   const [tab, paintTab] = useState<Tab>(() => {
     try {
@@ -236,6 +238,9 @@ export function App() {
   const [loaded, setLoaded] = useState(false);
   const [queueRestoring, setQueueRestoring] = useState(true);
   const [checkingLink, setCheckingLink] = useState(() => !!window.AirwaveNative?.hubAvailable?.());
+  const linkedLibrary = useLinkedLibrary();
+  const sharedOrder = useSyncExternalStore(subscribeOrder, () => readOrder(linkedLibrary));
+  const dealing = useRef(false);
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
@@ -595,10 +600,13 @@ export function App() {
   }, [settings?.eq, settings?.mix, settings?.local_mix, settings?.play_through]);
 
   // ---------------------------------------------------------------- recommendations
-  const expired = expiredKeysOf(queueAudio);
+  // A local download failure should change the badge, never the positions
+  // of every subsequent song in a shared queue.
+  const linkedQueue = !result?.sample && (!!linkedLibrary || !!window.AirwaveNative?.linked);
+  const expired = linkedQueue ? NO_EXPIRED : expiredKeysOf(queueAudio);
   // A revision for an ordinary progress event must not recreate the prefetch list: update() emits
   // another progress event, which would otherwise form a render/update loop.
-  const expiredSignature = useSyncExternalStore(subscribeQueue, () => [...expiredKeysOf(queueAudio)].sort().join('\0'));
+  const expiredSignature = useSyncExternalStore(subscribeQueue, () => linkedQueue ? 'linked' : [...expiredKeysOf(queueAudio)].sort().join('\0'));
   const visibleSeeds = useMemo(() => seeds.filter(t => !expired.has(t.key)), [seeds, expiredSignature]);
   const pickBlocked = useMemo(() => new Set([...expired, ...hidden,
     ...Object.keys(flags).filter(k => flags[k]?.hide || flags[k]?.dislike)]), [flags, hidden, expiredSignature]);
@@ -613,9 +621,9 @@ export function App() {
         if (prevKeys.some(key => !incoming.has(key))) return prev;
       }
       setFocusKey((f) => keepFocus(prevKeys, f, r.items.map((x) => x.track.key)));
-      return prev && !prev.sample && !r.sample ? { ...r, items: restoreOrder(r.items, prevKeys) } : r;
+      return !linkedQueue && prev && !prev.sample && !r.sample ? { ...r, items: restoreOrder(r.items, prevKeys) } : r;
     });
-  }, []);
+  }, [linkedQueue]);
 
   // A temporary loss of contact with the service is not a Stop. Keep the button
   // available and resume observing the same job when the bridge recovers.
@@ -1290,14 +1298,15 @@ export function App() {
     const head = pickedCount(queueRows);
     return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];
   }, [queueRows, visibleSeeds]);
-  const queueOrder = useMemo(() => withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
-    [queueBase, shuffle, playOrder, playingKey, requested]);
+  const queueOrder = useMemo(() => linkedQueue ? linkedRows(queueBase,sharedOrder.keys) :
+    withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
+    [linkedQueue,sharedOrder,queueBase, shuffle, playOrder, playingKey, requested]);
   // A provider link is not proof that the song will play. While idle, show the
   // first verified Docker file. Keep the missed rows next in line for preloading
   // and freeze the start once playback begins, even as the cache fills.
   const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
-  const visibleOrder = discoverShuffle && showShuffleOrder ? queueOrder : queueBase;
+  const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase;
   const firstHeld = () => cachedStart(visibleOrder, t => queueAudio.isReady(t));
   // Selecting a row sets playingKey before a source is known. A failed
   // selection can remain on the deck indefinitely, including after a handoff.
@@ -1309,7 +1318,7 @@ export function App() {
   useEffect(() => {
     if (!playingKey || !dockerStart || playingContext !== null) setStartedHead(null);
   }, [playingKey, dockerStart, playingContext]);
-  const startKey = dockerStart ? (canStartQueue ? idleStart : startedHead) : null;
+  const startKey = dockerStart && !linkedQueue ? (canStartQueue ? idleStart : startedHead) : null;
   const queuePlayRows = useMemo(() => withQueueStart(queueOrder, startKey), [queueOrder, startKey]);
   const visibleQueue = useMemo(() => visibleOrder === queueOrder ? queuePlayRows : withQueueStart(visibleOrder, startKey),
     [visibleOrder, queueOrder, queuePlayRows, startKey]);
@@ -1559,6 +1568,10 @@ export function App() {
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
   }, [activeItems, playingKey, readySignature]);
   const changeShuffle = (on: boolean, fromCar = false) => {
+    if (linkedLibrary && playingContext === null && !result?.sample) {
+      dealing.current = on;
+      if (!on) editOrder(linkedLibrary,[]);
+    }
     setStartedHead(null);
     setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
@@ -1585,9 +1598,21 @@ export function App() {
   // it (SHUFFLE-NEXT-001). Shuffled, that is the committed pick; the rest are the songs still to come.
   const nextKey = nextStep && !nextStep.wrapped ? nextStep.item.track.key : null;
 
+  useLayoutEffect(() => {
+    if (!linkedLibrary || result?.sample || dealing.current) return;
+    const on=sharedOrder.keys.length>0;
+    setShuffle(on);
+    setShowShuffleOrder(on);
+    writeFlag(SHUFFLE_KEY,on?'on':'off');
+    shuffleOrderRef.current=sharedOrder.keys;
+    shuffleKeptRead.current=true;
+    setPlayOrder(sharedOrder.keys);
+  },[linkedLibrary,sharedOrder,result?.sample]);
+
   // Commit a press before paint. It needs neither a new mood answer nor a download.
   useLayoutEffect(() => {
     if (result?.sample || !queueBase.length) return;
+    if (linkedLibrary && !dealing.current) return;
     // Preserve the current deal while browsing another list.
     if (!shuffle) {
       if (shuffleSeedRef.current !== null) {
@@ -1622,9 +1647,13 @@ export function App() {
     keepOrder({ order: r.order, epoch: 0, seed });
     if (activeNow(fit)) activeSignalRef.current = null;
     const keys = r.items.map(x => x.track.key);
+    if (linkedLibrary && dealing.current) {
+      dealing.current=false;
+      editOrder(linkedLibrary,withRequestedNext(r.items,playingKey,requested).map(x=>x.track.key));
+    }
     setPlayOrder(prev => prev.length === keys.length && prev.every((key, i) => key === keys[i]) ? prev : keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shuffle, discoverShuffle, queueBase, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState, requested]);
+  }, [linkedLibrary,shuffle, discoverShuffle, queueBase, playingKey, shuffleEpoch, readySignature, hidden, heardOnRecord, moodFitState, requested]);
   /**
    * QUEUE-ADD-001: the search row's add button puts a song into what the listener is listening to: the
    * saved list being played from, the saved list in the queue (whose songs are starting songs, so the
@@ -2453,7 +2482,7 @@ export function App() {
     return !!snapshot && !snapshot.paused && !error;
   });
   const currentTrack = radioStation ? radioTrack : playing?.track;
-  const linkedLibrary=useHubSync(async () => {
+  useHubSync(async () => {
     // Start queue preparation immediately. Loading a large saved library and
     // recalculating taste must not delay the first playable synced song.
     const [seed, next] = await Promise.all([api.seeds(), api.last().catch(() => null)]);
@@ -2518,15 +2547,14 @@ export function App() {
     playingListRef.current=list;
     heardRef.current=new Set(point.heard);
     heardCache.current=null;
-    setShuffle(point.shuffle===true);
-    writeFlag(SHUFFLE_KEY,point.shuffle?'on':'off');
+    // The shared queue also covers idle reshuffles. A delayed playback
+    // heartbeat only has a partial order and must never replace it.
+    if (list) {
+      setShuffle(point.shuffle===true);
+      writeFlag(SHUFFLE_KEY,point.shuffle?'on':'off');
+    }
     setRepeat(point.repeat);
     writeFlag(REPEAT_KEY,point.repeat);
-    if(point.shuffle && point.order.length){
-      shuffleOrderRef.current=point.order;
-      shuffleKeptRead.current=true;shuffleEpochDone.current=shuffleEpoch;
-      setPlayOrder(point.order);
-    }
     const playback=Array.isArray(row?.playback?.open)?row!.playback:playbackOfTrack(track);
     setPlaying({track,playback,restored:true,
       resumeAt:point.positionMs/1000,handoffAt:point.updatedAt});
@@ -3118,7 +3146,7 @@ export function App() {
 
         {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense></div>}
 
-        {tab === 'admin' && admin && <div className="tabpane"><DockerAdmin/></div>}
+        {tab === 'admin' && admin && <div className="tabpane"><DockerAdmin queue={visibleQueue.map(row=>row.track)} quick={quickRows} artists={artistRows}/></div>}
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><SettingsView

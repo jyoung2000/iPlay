@@ -13,6 +13,20 @@ function fixture(t){
   t.after(()=>{state.db.close();rmSync(dir,{recursive:true,force:true})});
   return {get state(){return state},restart(){state.db.close();return state=new State(dir)}};
 }
+test('an idle shuffle syncs in full, survives restart and ignores stale devices',t=>{
+  const db=fixture(t), other=fixture(t);
+  const sync=(queueOrder,source=db)=>source.state.sync({library:source.state.library,since:0,changes:{},events:[],queueOrder}).queueOrder;
+  const keys=Array.from({length:650},(_,i)=>'t'+(649-i));
+  assert.deepEqual(sync({version:0,keys}),{version:1,keys});
+  db.restart();
+  assert.deepEqual(sync({version:0}),{version:1,keys});
+  assert.deepEqual(sync({version:1}),{version:1});
+  assert.deepEqual(sync({version:0,keys:['stale']}),{version:1,keys});
+  assert.deepEqual(sync({version:0},other),{version:0});
+  assert.equal(sync(undefined),undefined);
+  assert.throws(()=>sync({version:1,keys:['a','a']}),/Invalid queue order/);
+  assert.deepEqual(sync({version:1,keys:[]}),{version:2,keys:[]});
+});
 test('older apps can edit discovery sliders without erasing v2 audio and queue settings',t=>{
   const {state}=fixture(t);
   const write=(since,preferences,preferencesVersion)=>state.sync({library:state.library,since,events:[],changes:{preferences},preferencesVersion});

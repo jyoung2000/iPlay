@@ -3889,7 +3889,7 @@ html {
 
 /* ------------------------------------------------------------------ desktop: the player is a bar fixed to the bottom
    The panel used to follow the last song down the page. On a wide window it now stays in view while the list scrolls:
-   a frosted bar edge to edge (the same surface and hairline as the top bar), the strip itself kept to the page width. */
+   Both players use the entire rail inside the same safe-area gutters. */
 @media (min-width: 900px) {
   .rail {
     position: fixed;
@@ -3897,15 +3897,18 @@ html {
     right: 0;
     bottom: 0;
     z-index: 30;
-    padding: 10px 24px calc(10px + env(safe-area-inset-bottom));
+    padding: 10px max(var(--edge, 16px), env(safe-area-inset-right))
+      calc(10px + env(safe-area-inset-bottom)) max(var(--edge, 16px), env(safe-area-inset-left));
     background: rgba(250, 249, 247, 0.92);
     backdrop-filter: blur(10px);
     border-top: 1px solid var(--hair);
     box-shadow: 0 -6px 20px rgba(30, 30, 30, 0.06);
   }
-  .rail .np--panel {
-    max-width: 872px;
-    margin: 0 auto;
+  .rail > .np {
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+    margin: 0;
   }
   /* Room under the last song so the bar never covers it. */
   .app.has-strip {

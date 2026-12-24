@@ -39,9 +39,21 @@ export function QueuePreparation({ tracks, parallel, preload, cacheGb, windowsPr
   }, [cacheGb]);
   useEffect(() => {
     const online = () => queueAudio.retryFailed();
+    // WebKit can freeze pending status requests when leaving a guest tab.
+    // Returning to it doesn't necessarily generate an online event.
+    const resume = () => {
+      if (enabled && !document.hidden && window.AirwaveNative?.hubMode==='guest') online();
+    };
     window.addEventListener('online', online);
-    return () => { window.removeEventListener('online', online); queueAudio.update([]); };
-  }, []);
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      window.removeEventListener('online', online);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [enabled]);
+  useEffect(() => () => queueAudio.update([]), []);
   // DISCOVER-TIDY-001 (owner, 2026-11-19): the count shows once, as the small line above the Now playing queue
   // (ListLoadedNote). This keeps preparing the songs and draws nothing above the player.
   return null;

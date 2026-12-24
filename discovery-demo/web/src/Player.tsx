@@ -17,6 +17,7 @@ import './player-upcoming.css';
 import './player-inline.css';
 import './player-big.css';
 import './dock-centre.css';
+import './player-search.css';
 import { PlayingArtistHeart } from './FavArtists';
 import { volumeStore } from './volume-store';
 import { speakerQuietStore } from './speaker-quiet-store';
@@ -48,6 +49,18 @@ import { type DeckId } from './engine/audio-bus';
 import { PreviewMixer } from './engine/preview-mixer';
 import { onYtSignInChanged } from './engine/yt-sign-in';
 import { COMPLETE_S, ListenMeter, PROVIDER_LABEL, trackSource, trackSourceLabel, artistOf, classifyNext, classNames, fmtDuration, isSilent, qualifiesCompletion, consumeRepeat, type RepeatMode } from './util';
+
+/** A voluntary, external search. Never forward a source URL, library key or credential. */
+function RecordingSearch({ track }: { track: Track }) {
+  const artist = track.artist?.trim() || (track.artists ?? []).join(', ');
+  const query = [artist, track.title].filter(Boolean).join(' ').trim();
+  return <div className="np__search" role="group" aria-label="Search for this song">
+    <a href={`https://music.youtube.com/search?${new URLSearchParams({ q: query })}`}
+      target="_blank" rel="noopener noreferrer" aria-label={`Search YouTube Music for ${query}`}>YouTube Music <span aria-hidden="true">↗</span></a>
+    <a href={`https://www.youtube.com/results?${new URLSearchParams({ search_query: query })}`}
+      target="_blank" rel="noopener noreferrer" aria-label={`Search YouTube for ${query}`}>YouTube <span aria-hidden="true">↗</span></a>
+  </div>;
+}
 
 export interface Playing {
   /** A pressed, verified local song was sent before the queue render. */
@@ -373,7 +386,7 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // PREVIEW-FALLBACK-001: the public preview clip returned by a recovery pass that found no full song.
   const [recoveryPreview, setRecoveryPreview] = useState<{ key: string; url: string; provider: string } | null>(null);
   const [recoveryResolved, setRecoveryResolved] = useState<{ key: string; url: string | null } | null>(null);
-  const [found, setFound] = useState<{ key: string; id: string | null; url?: string; preview?: { url: string; provider: string } } | null>(null);
+  const [found, setFound] = useState<{ key: string; id: string | null; url?: string; preview?: { url: string; provider: string }; failure?: 'timeout' | 'request' } | null>(null);
   // STREAM-DL-001: this song's stream from its source while its download runs (engine/stream-pick.ts).
   const [streamOf, setStreamOf] = useState<{ key: string; url: string | null; started: boolean; failed: boolean; hls?: boolean } | null>(null);
   const [badVideo, setBadVideo] = useState<string | null>(null);
@@ -652,8 +665,10 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
       if (!live) throw error;
       return lookup();
     })
-      .then((r) => live && setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview }))
-      .catch(() => live && setFound({ key: playing.track.key, id: null }));
+      .then((r) => live && setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview,
+        failure: r.timedOut ? 'timeout' : undefined }))
+      .catch(error => live && setFound({ key: playing.track.key, id: null,
+        failure: error?.status === 408 || error?.status === 504 || error?.name === 'TimeoutError' ? 'timeout' : 'request' }));
     return () => {
       window.clearTimeout(retryTimer);
       live = false;
@@ -1392,7 +1407,22 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
   // the worst case): the bad note outranks the "only while playing" rule; other notes still hide.
   // PREVIEW-FALLBACK-004: except once a preview is playing — then the engine's error belongs to the
   // source that was replaced, and leaving it up showed a raw downloader message over the music.
-  const status = deferRestored ? null : err && !recoveryPreviewUrl ? (
+  // On the phone the native player may still be waiting for a source when
+  // the catalogue has already answered. A playing native deck takes priority.
+  const nativeState = native ? engineState() : null;
+  const lookupMiss = !heldShown && !deferRestored && canLocal && !pending && !hasSound && !localSource &&
+    needsLookup && lookedUp && !found?.id && !found?.url && !importedSource &&
+    !(nativeState?.id === key && (nativeState?.playing || nativeState?.soundingPlaying));
+  const searchOffered = !heldShown && !deferRestored && !importedSource && !pending && !hasSound &&
+    (lookupMiss || exhaustedRecovery.current === selectedRequest.current);
+  const status = deferRestored ? null : lookupMiss ? (
+    <p className="np__note np__note--bad" role="status">
+      <Glyph name="warning" size={12} /> {found?.failure === 'timeout' ? 'Song lookup timed out.'
+        : found?.failure === 'request' ? 'Couldn’t complete the song lookup.'
+        : 'No full recording matched this song.'}
+      {playReady && ' Press Play for the first ready song.'}
+    </p>
+  ) : err && !recoveryPreviewUrl ? (
     <p className="np__note np__note--bad" role="status">
       <Glyph name="warning" size={12} /> {err}
     </p>
@@ -1772,10 +1802,8 @@ export function Player({ playing, upNext, allowPreload = true, onResumeRestored,
               <span className="np__title">{t!.title}</span>
               {/* ARTIST-PAGE-001: the phone's docked strip opens the artist page too (owner report 2026-11-15). */}
               {onOpenArtist ? <ArtistNames track={t!} onOpen={onOpenArtist} className="np__artist" /> : <span className="np__artist">{artistOf(t!)}</span>}
-              {(!docked || (native && previewPick)) && status}
-              {docked && err && !previewPick && (
-                <p className="np__note np__note--bad" role="status" aria-live="polite">{err}</p>
-              )}
+              {(!docked || searchOffered || err || (native && previewPick)) && status}
+              {searchOffered && playing && <RecordingSearch track={playing.track} />}
               {/*
                 The docked strip is deliberately compact, so it carries no note lines — the same
                 reason `status` is hidden here. A blend still has to be announced, though, or a

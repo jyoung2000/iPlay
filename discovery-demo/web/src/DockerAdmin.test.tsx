@@ -18,6 +18,8 @@ const snapshot = {
 let admin = false;
 let allowSaved = false;
 let sharedDiscovery = false;
+let guestStart = false;
+let canPublish = false;
 let activity:()=>unknown;
 let users:()=>unknown;
 const calls = () => hubRequest.mock.calls.filter(([,p]) => p.action === 'preload-log').length;
@@ -27,7 +29,8 @@ const user = {id:'u1',name:'first-login',displayName:'Listener',email:'music@exa
 
 function AdminPage() {
   useAdmin();
-  return <><AdminUnlock/><DockerAdmin/></>;
+  const song={key:'dz:1',title:'Example',provider:'deezer',id:'1',platform_id:'1'} as const;
+  return <><AdminUnlock/><DockerAdmin queue={[song]} quick={[{...song,key:'dz:2'}]} artists={[{...song,key:'dz:3'}]}/></>;
 }
 async function openAdmin() {
   await act(async () => { render(<AdminPage/>) });
@@ -47,14 +50,17 @@ beforeEach(() => {
   admin = false;
   allowSaved = false;
   sharedDiscovery = false;
+  guestStart = false;
+  canPublish = false;
   activity = () => snapshot;
   users = () => [];
-  hubRequest.mockImplementation(async (_op:string,{action,allowSaved:next,sharedDiscovery:shared}) => {
+  hubRequest.mockImplementation(async (_op:string,{action,allowSaved:next,sharedDiscovery:shared,enabled}) => {
     if (action === 'unlock') admin = true;
     if (action === 'lock') admin = false;
     if (action === 'work'&&typeof next==='boolean') allowSaved=next;
     if (action === 'work'&&typeof shared==='boolean') sharedDiscovery=shared;
-    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestGb:1,personalGb:null,limitGb:100,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
+    if (action === 'guest-start') guestStart=enabled;
+    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestStart,canPublishGuestStart:canPublish,guestCount:3,guestGb:1,personalGb:null,limitGb:100,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
     return {admin,configured:true};
   });
@@ -67,6 +73,31 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   hubRequest.mockReset();
+});
+
+it('publishes a guest snapshot on explicit opt-in and can refresh or revoke it',async()=>{
+  canPublish=true;
+  await openAdmin();
+  const box=screen.getByRole('checkbox',{name:/start new guests/i}) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  expect(hubRequest.mock.calls.some(([,p])=>p.action==='guest-start')).toBe(false);
+  await act(async()=>{fireEvent.click(box)});
+  expect(hubRequest).toHaveBeenCalledWith('admin',expect.objectContaining({
+    action:'guest-start',enabled:true,queue:[expect.objectContaining({key:'dz:1'})],
+    quick:[expect.objectContaining({key:'dz:2'})],artists:[expect.objectContaining({key:'dz:3'})],
+  }));
+  expect(box.checked).toBe(true);
+  expect(screen.getByText(/3 songs shared/)).toBeTruthy();
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Update guest music'}))});
+  expect(hubRequest.mock.calls.filter(([,p])=>p.action==='guest-start')).toHaveLength(2);
+  await act(async()=>{fireEvent.click(box)});
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'guest-start',enabled:false});
+  expect(box.checked).toBe(false);
+});
+
+it('requires a library owner to publish even when the Admin tab is unlocked',async()=>{
+  await openAdmin();
+  expect((screen.getByRole('checkbox',{name:/start new guests/i}) as HTMLInputElement).disabled).toBe(true);
 });
 
 it('starts with admin-only playlist storage and reflects the server permission after each change',async()=>{

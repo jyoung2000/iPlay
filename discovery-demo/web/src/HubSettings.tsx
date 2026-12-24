@@ -114,10 +114,15 @@ function useListeningStatus(activity?:Activity) {
   },[library,enabled]);
 }
 
+export function useLinkedLibrary() {
+  return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
+}
+
 export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>boolean, initialSyncDone?:()=>void, activity?:Activity) {
   useListeningStatus(activity);
-  const latest=useRef({refresh,tracks,initialSyncDone});
-  latest.current={refresh,tracks,initialSyncDone};
+  const latest=useRef({refresh,tracks,initialSyncDone,busy});
+  latest.current={refresh,tracks,initialSyncDone,busy};
+  const deferred=useRef('');
   const signature=tracks.map(t=>t.key).join('\n');
   const discovering=busy();
   const lastQueue=useRef(signature);
@@ -128,6 +133,10 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     lastQueue.current=signature;
     wasBusy.current=discovering;
     if(!supported()||discovering||(!edited&&!resumed))return;
+    if(resumed && deferred.current && info.library===deferred.current) {
+      deferred.current='';
+      void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()});
+    }
     const timer=setTimeout(()=>{if(info.connected&&automatic())void syncNow?.()},resumed?0:350);
     return ()=>clearTimeout(timer);
   },[signature,discovering]);
@@ -135,7 +144,10 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
     let workLibrary='', lastWork=0, registeredWork='';
-    const refreshView=()=>{void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()})};
+    const refreshView=()=>{
+      if(latest.current.busy())deferred.current=info.library??'';
+      void latest.current.refresh().catch(()=>{message='Could not refresh your library.';notify()});
+    };
     const sync=async (choice?:Choice,manual=false)=>{
       if(!live)return;
       if(running){pending=true;pendingManual ||= manual;pendingChoice=choice??pendingChoice;return}
@@ -145,7 +157,9 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         const link=await hubRequest<Status>('info');
         if(!live||revision!==profileRevision)return;
         if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
+        const switched=link.library!==info.library || link.connected!==info.connected;
         info=link;
+        if(switched){deferred.current='';notify()}
         if(!info.connected){message='';conflicts=[];return}
         // Register this browser independently of the potentially large library
         // exchange. An old tab, a conflict or a failed sync can leave the server
@@ -175,6 +189,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
         if(status.changed){
+          if(latest.current.busy())deferred.current=link.library??'';
           try { await latest.current.refresh() }
           catch {
             if(live && info.library===link.library)message='Sync complete. Reopen jPlay to refresh your library.';
@@ -219,6 +234,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
     const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
     const wake=()=>{if(!document.hidden&&automatic())void sync()};
     const storage=(event:StorageEvent)=>{
+      if(info.library && automatic() && event.key==='jplay.library-revision.'+info.library)refreshView();
       if(!info.library||event.key!==syncKey(info.library))return;
       syncOverrides.delete(info.library);notify();if(automatic())void sync();
     };
@@ -236,7 +252,7 @@ export function useHubSync(refresh:()=>Promise<void>, tracks:Track[], busy:()=>b
       syncNow=undefined;
     };
   },[]);
-  return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
+  return useLinkedLibrary();
 }
 function subscribeAccount(listener:()=>void) {
   window.addEventListener(signal,listener);

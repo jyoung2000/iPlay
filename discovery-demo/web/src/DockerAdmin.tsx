@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { hubRequest } from './engine/downloads';
+import { guestOffer, type GuestSelection } from './engine/guest-start';
+import { queueAudio } from './engine/queue-audio';
 import { copyLogText } from './engine/copy-log-text';
 import { fmtBytes } from './util';
 import { DockerYouTubeAdmin } from './DockerYouTube';
@@ -22,7 +24,8 @@ type User = {
   taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
 };
 type Work = {compression?:string;enabled:boolean;linked:boolean;adaptive:boolean;allowSaved:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
-type Snapshot = {users:User[];work:Work & {sharedDiscovery:boolean;guestGb:number;personalGb:number|null}};
+type Snapshot = {users:User[];work:Work & {sharedDiscovery:boolean;guestGb:number;personalGb:number|null;
+  canPublishGuestStart?:boolean;guestStart?:boolean;guestCount?:number}};
 const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50,60,75,80,100];
 type PreloadEvent = {id:number;at:number;action:string;scope:string;track?:string;reason?:string;bytes?:number};
 type PreloadCache = {scope:string;bytes:number;limit:number;count:number;active:boolean};
@@ -205,10 +208,10 @@ function PreloadActivity() {
   </section>;
 }
 
-export function DockerAdmin(){
+export function DockerAdmin({queue=[],quick=[],artists=[]}:Partial<GuestSelection>){
   const admin = useSyncExternalStore(subscribe,() => access.admin);
   if (!window.AirwaveNative?.docker || !window.isSecureContext || !admin) return null;
-  return <AdminPanel/>;
+  return <AdminPanel queue={queue} quick={quick} artists={artists}/>;
 }
 
 type UserControls = {busy:boolean;run:(action:string,payload:Record<string,unknown>)=>Promise<void>};
@@ -385,7 +388,7 @@ function AdminUsers({users,...controls}:{users?:User[]} & UserControls) {
   </section>;
 }
 
-function AdminPanel(){
+function AdminPanel(selection:GuestSelection){
   const [data,setData]=useState<Snapshot>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -434,6 +437,9 @@ function AdminPanel(){
     finally{setBusy(false)}
   }
   const w=data?.work;
+  const canShare=w?.canPublishGuestStart && (selection.queue.length+selection.quick.length+selection.artists.length)>0;
+  const shareStarter=(enabled:boolean)=>void run('guest-start',
+    enabled ? guestOffer(selection,t=>queueAudio.sourceHint(t)) : {enabled:false});
   function select(label:string,key:'limitGb'|'savedGb'|'parallel'|'songs'|'guestGb',values:number[],unit=''){
     return <label>{label}<select className="field" disabled={busy} value={w?.[key]} onChange={e=>void run('work',{[key]:Number(e.target.value)})}>
       {values.map(n=><option key={n} value={n}>{key==='songs'&&n===10000?'All songs':n?n+unit:'Unlimited'}</option>)}
@@ -443,6 +449,20 @@ function AdminPanel(){
     <header><h2>Admin</h2><button className="push" onClick={()=>void run('lock')}>Lock admin mode</button></header>
     {error&&<p role="alert">{error}</p>}
     <AdminUsers users={data?.users} busy={busy} run={run}/>
+    {w&&<section className="hub-panel" aria-labelledby="guest-start-title">
+      <h3 id="guest-start-title">Guest listening</h3>
+      <label><input type="checkbox" checked={!!w.guestStart} disabled={busy || (!w.guestStart && !canShare)}
+        aria-describedby="guest-start-help" onChange={e=>shareStarter(e.target.checked)}/> Start new guests with my preloaded music</label>
+      <p id="guest-start-help">Share a snapshot of your queue, Quick picks and New from favorite artists.
+        Anyone visiting as a guest can see the song details and play available tracks.
+        Existing queues stay untouched. Your playlists, history and account details stay private.</p>
+      {!w.canPublishGuestStart ? <p>Sign in to your own library to publish music for guests.</p> :
+        !canShare && <p>Load music in Discover before sharing it with guests.</p>}
+      {w.guestStart && <>
+        <p role="status">{w.guestCount??0} songs shared. Update the snapshot to share your latest selection.</p>
+        <button type="button" className="btn" disabled={busy||!canShare} onClick={()=>shareStarter(true)}>Update guest music</button>
+      </>}
+    </section>}
     {w&&<section className="hub-panel">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>

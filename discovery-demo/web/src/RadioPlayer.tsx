@@ -62,7 +62,8 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
   if (!s) return null;
   const playlist = async (id: string) => { if (!t || busy) return; setBusy(true); try { await api.playlistEdit('add', { id, key: t.key, tracks: [t] }); setMessage(t.kind === 'radio-programme' ? 'Programme bookmark added. Playing it returns to the live station; this is not a recording.' : 'Song added to playlist.'); setMenu(false); } catch { setMessage('Could not add to playlist. Try again.'); } finally { setBusy(false); } };
   const newList = async () => { if (!t) return; const name = newListName.trim(); if (!name) return; setBusy(true); try { const v = await api.playlistEdit('create', { name, key: t.key, tracks: [t] }); setLists(v.lists); setMessage('Playlist created with this item.'); setMenu(false); } catch { setMessage('Could not create playlist.'); } finally { setBusy(false); } };
-  const timeline = broadcastTimeline(r.broadcast, r.identified ? t : null, snap, Date.now(), bufferOffset, r.songStart);
+  const timeline = broadcastTimeline(r.broadcast, r.identified ? t : null, snap, Date.now(),
+    r.publishedStart == null ? bufferOffset : -r.publishedStart, r.songStart);
   // RADIO-BEHIND-TRUE-001 (owner, 2026-11-19): "ensure the radio doesn't say behind live [when] it doesn't mean it".
   // A wall-clock estimate of the live edge ran ahead of a stream that arrives in bursts, so it read BEHIND LIVE with
   // nothing paused or rewound. Now only the listener's own pause or rewind puts them behind, and only while the

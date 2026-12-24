@@ -162,10 +162,14 @@
 .radio-player__status { grid-area:status; }
 .radio-playlists { grid-area:lists; }
 @media (min-width:900px) {
- .rail .radio-player { max-width:872px; margin-inline:auto; }
+ /* Give track credits and the timeline the extra space. Reserve enough
+    for all six transport buttons and keep Stop clear of the side actions. */
+ .np.radio-player { grid-template-columns:minmax(0,1.15fr) minmax(320px,1.3fr) clamp(164px,20vw,440px); }
+ .np.radio-player .radio-player__side { padding-right:24px; }
 }
 @media (max-width:899px) and (min-width:761px) {
- .np.radio-player { grid-template-columns:minmax(0,1fr) minmax(252px,1fr); grid-template-areas:"main timeline" "side controls" "status status" "lists lists"; }
+ .np.radio-player { grid-template-columns:minmax(0,1fr) minmax(304px,1fr); grid-template-areas:"main timeline" "side controls" "status status" "lists lists"; }
+ .np.radio-player .radio-player__timeline { padding-right:28px; }
  .radio-player__side { align-items:flex-start; flex-direction:row; flex-wrap:wrap; justify-content:flex-start; }
 }
 @media (max-width:899px) {
@@ -346,6 +350,28 @@ ul.radio-stations .radio-station__actions.song-actions .iconbtn.radio-station__s
 }
 .radio-player__station { font-weight:600; }
 .radio-player__credit .mq, .radio-player__identity small .mq, .radio-player__titleline strong .mq { display:block; max-width:100%; }
+
+/* Station and song names remain stationary on tablets and desktop.
+   The phone strip and station directory keep their compact scrolling text. */
+@media (min-width:740px) and (min-height:520px), (min-width:900px) {
+ .np.radio-player .radio-player__identity { flex:1; }
+ .np.radio-player .radio-player__identity .mq {
+   white-space:normal; -webkit-mask-image:none; mask-image:none;
+ }
+ .np.radio-player .radio-player__identity .mq__inner {
+   display:block; white-space:normal; overflow-wrap:anywhere;
+   animation:none; transform:none; will-change:auto;
+ }
+ .np.radio-player .radio-player__identity .mq__echo { display:none; }
+ .np.radio-player .radio-player__identity .artistlink {
+   white-space:normal; text-align:left; overflow-wrap:anywhere; max-width:100%;
+ }
+ .np.radio-player .radio-player__identity .radio-player__titleline .mq__inner {
+   font-size:clamp(15px,1.1vw,18px); font-weight:700; line-height:1.25;
+ }
+ .np.radio-player .radio-player__identity .radio-player__tags { max-width:100%; }
+ .np.radio-player .radio-player__tags .mq__inner { display:flex; flex-wrap:wrap; gap:4px 8px; }
+}
 
 /* RADIO-DOCK-GRID-001 (owner, 2026-12-13): "apply the UI fixes for the player on the now playing tab to the player on
    the radio tab". The phone song player (0.20.92, dock-centre.css) lays its controls on a fixed five-column grid: a

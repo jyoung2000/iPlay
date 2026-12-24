@@ -38,6 +38,62 @@ beforeEach(() => {
 });
 afterEach(async () => { await radioSession.stop(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('retains the delayed song across a live title change, crossing back and forth at the audible boundary',async()=>{
+  await tune();
+  Object.assign(f.snap,{position:40,received:45,paused:true});
+  await radioSession.pause();
+  priv().clear();
+  now+=30000;
+  f.snap.received=75;
+  await tick();
+  f.title='Luna - Sunset';
+  await priv().refreshMetadata(priv().generation);
+  expect(radioSession.get().broadcast?.title).toBe('Night Drive');
+  Object.assign(f.snap,{position:74.9,received:110,paused:false});
+  await tick();
+  expect(radioSession.get().broadcast?.title).toBe('Night Drive');
+  f.snap.position=75;
+  await tick();
+  expect(radioSession.get().broadcast?.title).toBe('Sunset');
+  f.snap.position=60;
+  await radioSession.rewind(15);
+  priv().clear();
+  expect(radioSession.get().broadcast?.title).toBe('Night Drive');
+});
+
+it('keeps the paused position when a browser pull finishes after the button press',async()=>{
+  await tune();
+  Object.assign(f.snap,{native:false,position:35,received:55});
+  await tick();
+  const session=priv() as unknown as {graph:unknown;nextAt:number};
+  session.graph={ctx:{currentTime:80},dispose:()=>{}};
+  session.nextAt=82;
+  let finish!: (response:Response)=>void;
+  vi.mocked(fetch).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}));
+  const request=priv().poll(priv().generation);
+  const pause=radioSession.pause();
+  f.snap.paused=true;
+  finish({ok:true,json:async()=>({...f.snap,position:37.5,paused:false})} as Response);
+  await Promise.all([request,pause]);
+  priv().clear();
+  const commands=vi.mocked(fetch).mock.calls.map(([u])=>JSON.parse(decodeURIComponent(String(u).split('?q=')[1]!)));
+  expect(commands.find(c=>c.op==='rewind')?.seconds).toBe(2.5);
+  expect(radioSession.get().snapshot).toMatchObject({paused:true,position:35});
+});
+
+it('rewinds from the sound being heard, including audio scheduled ahead in the browser', async()=>{
+  await tune();
+  const session=priv() as unknown as {graph:unknown;nextAt:number};
+  Object.assign(f.snap,{native:false,position:40,received:55});
+  await tick();
+  session.graph={ctx:{currentTime:80},dispose:()=>{}};
+  session.nextAt=82.25;
+  await radioSession.rewind(15);
+  priv().clear();
+  const commands=vi.mocked(fetch).mock.calls.map(([u])=>JSON.parse(decodeURIComponent(String(u).split('?q=')[1]!)));
+  expect(commands.find(c=>c.op==='rewind')?.seconds).toBe(17.25);
+});
+
 describe('the radio session measures the song clock from the audio (RADIO-CLOCK-001)', () => {
   it('anchors the song start where the fingerprint heard the sample, ending at the playhead', async () => {
     await tune();

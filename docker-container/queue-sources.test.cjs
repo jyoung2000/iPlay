@@ -24,12 +24,14 @@ test('a linked queue uses another provider’s existing library copy without mix
     {...track,key:'e',explicit:false},
     {...track,key:'f',version:'remix',isrc:null},
     {...track,key:'g',artist:'Different',isrc:null},
+    {...track,key:'h',title:'#One',isrc:null},
+    {...track,key:'i',title:'#One',isrc:null,version:'live'},
   ];
   const save=state.db.prepare('INSERT INTO records VALUES(?,?)');
   save.run('queue',JSON.stringify({result:{items:queue.map(track=>({track}))}}));
   save.run('list_tracks',JSON.stringify(list));
   const ask=held=>queueSources(state,{wantSources:true},{conflicts:[]},held,[[track.key,saved]]).cachedSources;
-  assert.deepEqual(ask(u=>u===saved),[['a',saved],['b',saved],[track.key,saved]]);
+  assert.deepEqual(ask(u=>u===saved),[['a',saved],['b',saved],['h',saved],[track.key,saved]]);
   assert.deepEqual(ask(()=>false),[]);
 });
 test('a cold linked client sees its own ready queue and saved files and loses evictions without an unrelated queue edit',t=>{

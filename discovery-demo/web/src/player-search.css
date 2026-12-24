@@ -1,0 +1,21 @@
+.np__search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.np__search a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 30px;
+  text-underline-offset: 3px;
+}
+.np__search a:focus-visible {
+  outline-offset: -2px;
+}
+.np--docked .np__search a {
+  min-height: 42px;
+}

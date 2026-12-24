@@ -11,6 +11,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { Track, RecItem, RecResult } from './api';
 import { api } from './api';
 import { App } from './App';
+import * as hub from './HubSettings';
+import { beginOrderSync, readOrder } from './engine/linked-order';
 import { LIST_LOOK_MS, listStart, resetShuffleNextForTests } from './util';
 
 const tracks = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase(), artists: ['Test'], provider: 'deezer', platform_id: key, preview: `/fixture/${key}`, tags: [] } as unknown as Track));
@@ -122,6 +124,34 @@ describe('Docker Discover queue start', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([{docker:true,linked:true},{hubAvailable:()=>true}])('renders the same remote shuffle across independent cache updates on %j',async bridge=>{
+    vi.stubGlobal('AirwaveNative',bridge);
+    vi.spyOn(hub,'useLinkedLibrary').mockReturnValue('test-linked');
+    beginOrderSync('test-linked').receive({version:1,keys:['d','c','b','a']});
+    shell.ready.add('b');
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(order()).toBe('dcba');
+    await update('a','c');
+    expect(order()).toBe('dcba');
+    await act(async()=>beginOrderSync('test-linked').receive({version:2,keys:['b','c','d','a']}));
+    expect(order()).toBe('bcda');
+    click('Fixture Shuffle');
+    await waitFor(()=>expect(readOrder('test-linked').pending).toBe(true));
+    expect(order()).toBe(readOrder('test-linked').keys.join(''));
+  });
+
+  it('keeps linked Docker rows in Android order even when the second song is the first playable one',async()=>{
+    vi.stubGlobal('AirwaveNative',{docker:true,linked:true});
+    shell.ready.add('b');
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(order()).toBe('abcd');
+    click('Play now playing queue');
+    expect(current()).toBe('b');
+    await update('a','b','d');
+    expect(order()).toBe('abcd');
+  });
   it('moves only the first cached track to the front as files arrive and pins that start during playback',async()=>{
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
