@@ -15,11 +15,11 @@ export function YouTubeMusicImport({onImported}:Props) {
   const [open,setOpen] = useState(false);
   const shell = window.AirwaveNative;
   if (!shell?.docker && (!shell?.hubAvailable?.() || shell.desktopHub)) return null;
-  return <div className="ytm-entry">
-    <div><h3>YouTube Music</h3><p>Bring your playlists and listening history into jPlay.</p></div>
+  return <section className="ytm-entry" aria-labelledby="ytm-entry-heading">
+    <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Add data from your listening history, liked music and saved playlists.</p></div>
     <button className="push" type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">Import from YouTube Music</button>
     {open && createPortal(<MusicDialog onImported={onImported} close={()=>setOpen(false)}/>,document.body)}
-  </div>;
+  </section>;
 }
 
 function MusicDialog({close,onImported}:Props & {close:()=>void}) {
@@ -31,6 +31,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const [link,setLink]=useState<YouTubeLink>();
   const [catalog,setCatalog]=useState<YouTubeLibrary>();
   const [selected,setSelected]=useState<string[]>([]);
+  const [saveLikes,setSaveLikes]=useState(false);
   const [likes,setLikes]=useState(false);
   const [url,setUrl]=useState('');
   const [pending,setPending]=useState(false);
@@ -44,7 +45,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const [attempt,setAttempt]=useState(0);
 
   function resetSelection() {
-    setSelected([]); setCatalog(undefined); setLikes(false); setUrl('');
+    setSelected([]); setCatalog(undefined); setLikes(false); setSaveLikes(false); setUrl('');
   }
   function dismissPopup() {
     popup.current?.close();
@@ -171,30 +172,36 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   }
   const choices=catalog?.playlists.filter(list=>selected.includes(list.id))??[];
   const busy=!!reading || saving || pending;
-  const canSave=!!(likes || choices.length || history?.songs.length);
+  const canSave=!!(likes || saveLikes || choices.length || history?.songs.length);
   async function save() {
     if (busy || !canSave) return;
     const controller=new AbortController();
     active.current=controller;
     setIssue('');setReading('Preparing import…');
     try {
-      const {input,capped}=await readYouTubeSelection(library,link?.connectionId??'',choices,likes,
+      const {input,capped}=await readYouTubeSelection(library,link?.connectionId??'',choices,likes || saveLikes,
         history?.songs??[],setReading,controller.signal);
-      if (choices.length || likes) {
+      if (choices.length || likes || saveLikes) {
         const status=await youtubeRequest<YouTubeLink>(library,'status');
         if (!status.connected || status.connectionId!==link?.connectionId || (await musicInfo()).library!==library)
           throw Error('Account changed');
       }
       controller.signal.throwIfAborted();
+      const importedLists=input.playlists.length;
+      if (saveLikes && input.likes.length && !input.playlists.some(p=>p.id==='LL')) {
+        input.playlists.push({id:'LL',name:'Liked Music',songs:input.likes});
+      }
+      if (!likes) input.likes=[];
       if (!input.likes.length && !input.history.length && !input.playlists.length) {
         setIssue('No available songs found in this selection. Try a different playlist or history file.');return;
       }
       setSaving(true); setReading('Saving to jPlay…');
       const counts=await importYouTubeMusic(input);
       setDone(counts);onImported?.();
+      if (counts.playlists || counts.signals) window.dispatchEvent(new Event('jplay-settings-saved'));
       const notes=[];
       if (capped.length) notes.push('Imported up to 500 songs per selection.');
-      if (choices.length>input.playlists.length) notes.push('Skipped empty or unavailable playlists.');
+      if (choices.length>importedLists) notes.push('Skipped empty or unavailable playlists.');
       setLimit(notes.join(' '));
     } catch {
       if (!controller.signal.aborted) setIssue('Import stopped. Check your account, connection and free playlist slots. Retrying skips existing imports.');
@@ -226,11 +233,13 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
             </div>}
         </section>
         {catalog && !pending && <fieldset disabled={busy}>
+          <label><input type="checkbox" checked={saveLikes} disabled={!saveLikes && selected.length>=50}
+            onChange={e=>setSaveLikes(e.target.checked)}/>Save liked music as a playlist</label>
           <label><input type="checkbox" checked={likes} onChange={e=>setLikes(e.target.checked)}/>Use liked music for recommendations</label>
-          <h3>Save playlists <span>{selected.length} selected</span></h3>
+          <h3>Save playlists <span>{selected.length+Number(saveLikes)} selected</span></h3>
           {!!catalog.playlists.length && <div className="ytm-lists">
             {catalog.playlists.map(list=><label key={list.id}>
-              <input type="checkbox" checked={selected.includes(list.id)} disabled={selected.length>=50 && !selected.includes(list.id)}
+              <input type="checkbox" checked={selected.includes(list.id)} disabled={selected.length+Number(saveLikes)>=50 && !selected.includes(list.id)}
                 onChange={e=>setSelected(e.target.checked?[...selected,list.id]:selected.filter(id=>id!==list.id))}/>
               <span>{list.name}</span><small>{list.count} tracks</small>
             </label>)}
@@ -239,7 +248,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
           <p>Paste a link for a playlist saved from another channel. jPlay saves a copy of up to 500 songs. Importing again keeps your local edits.</p>
           <div className="ytm-row"><input className="field" type="url" value={url} onChange={e=>setUrl(e.target.value)}
             aria-label="YouTube playlist link" placeholder="YouTube Music playlist link"/>
-            <button type="button" className="push" disabled={!playlistId(url)||selected.length>=50} onClick={()=>void loadMore(playlistId(url))}>Add link</button></div>
+            <button type="button" className="push" disabled={!playlistId(url)||selected.length+Number(saveLikes)>=50} onClick={()=>void loadMore(playlistId(url))}>Add link</button></div>
         </fieldset>}
         <section>
           <h3>Listening history</h3>

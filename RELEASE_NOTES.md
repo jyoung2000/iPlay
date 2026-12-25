@@ -1,3 +1,14 @@
+# jPlay 0.20.148 for Android and Docker
+
+- Linked devices keep the phone's queue order while Docker preloads upcoming songs. Library, profile and cache changes can sync even when the queue stays the same.
+- On iPad, a single ready song starts directly from a tap. If a lookup times out, the player can advance past an unavailable row without reordering the queue.
+- Docker spaces out catalog requests and skips device-only links in cache requests.
+- In Settings, choose Import from YouTube Music to save selected playlists and Liked Music. You can choose separately whether likes influence recommendations. Google sign-in requires server configuration.
+
+Android version code 208. Choose ARM64 for a 64-bit ARM phone or universal for ARM64 and x86_64. Windows remains on 0.20.146.
+
+For Docker, extract the Docker ZIP and follow the included README. The package contains the image archive and Unraid installer.
+
 # jPlay 0.20.147 for Android and Docker
 
 - In Settings, choose Import from YouTube Music to select a Google account, save playlists and use liked music for recommendations. Add a playlist from another channel by link or import recent listening history from Google Takeout.

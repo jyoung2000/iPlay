@@ -24,6 +24,20 @@ it('notifies the current library of order-only edits and remote clears without a
     expect(wake).toHaveBeenCalledExactlyOnceWith(2);
   }finally{stop();window.removeEventListener('jplay-queue-revision',capture)}
 });
+it('requests a library refresh for a cache-only change exactly once',async()=>{
+  vi.useFakeTimers();
+  const capture=vi.fn(),wake=vi.fn();
+  const send=vi.fn().mockResolvedValue({...hint,revision:0,queueRev:0,queueOrderVersion:0,syncVersion:17});
+  window.addEventListener('jplay-queue-revision',capture);
+  const stop=watchLinkedQueue('member','client-id',send,wake,()=>false);
+  try {
+    await vi.advanceTimersByTimeAsync(600);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(capture.mock.calls[0]![0].detail).toMatchObject({library:'member',refresh:true});
+    expect(send.mock.calls[1]![0].watchQueue.sync).toBe(17);
+    expect(wake).not.toHaveBeenCalled();
+  } finally { stop();window.removeEventListener('jplay-queue-revision',capture); }
+});
 it('leaves watching to the attached Android service and drops late responses after unlink',async()=>{
   vi.useFakeTimers();
   let native=true;

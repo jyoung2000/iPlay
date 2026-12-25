@@ -19,6 +19,15 @@ function setup(t){
   return {db,preload,log,line:event=>new Date(now).toISOString()+' '+event,advance:ms=>now+=ms};
 }
 
+test('download failures identify the operation without a URL or request body',t=>{
+  const {log}=setup(t),response=new EventEmitter();
+  response.statusCode=400;
+  log.observe('Shared','/hub/downloads',response);
+  response.jplayOperation='cache-config';
+  response.emit('finish');
+  assert.equal(log.latest({}).events[0].event,'downloads failed 400 cache-config');
+});
+
 test('Apple measurements have server time, bounded counts and a 24 hour lifetime',t=>{
   const {log,advance}=setup(t);
   const sample={stage:'passed',hiddenMs:25000,advancedMs:24000,transitions:2,mediaError:0};

@@ -49,6 +49,16 @@ it('imports only selected data after confirmation and reads all playlist pages',
   expect(save).toHaveBeenCalledWith({playlists:[{name:'On the road',id:'PL1234567890',songs:[song]}],likes:[song],history:[]});
   expect(hubRequest).toHaveBeenCalledWith('youtube',expect.objectContaining({pageToken:'next',connectionId:'original'}));
 });
+it('can save liked music without adding taste signals and requests immediate linked sync',async()=>{
+  const sync=vi.fn();
+  window.addEventListener('jplay-settings-saved',sync,{once:true});
+  open();
+  fireEvent.click(await screen.findByText('Save liked music as a playlist'));
+  fireEvent.click(screen.getByText('Import selected'));
+  await screen.findByText('Import complete');
+  expect(save).toHaveBeenCalledWith({playlists:[{id:'LL',name:'Liked Music',songs:[song]}],likes:[],history:[]});
+  expect(sync).toHaveBeenCalledOnce();
+});
 it('switching Google accounts waits for a new grant before offering another selection',async()=>{
   const replace=vi.fn();
   vi.spyOn(window,'open').mockReturnValue({closed:false,document:{body:{}},location:{replace},close:vi.fn()} as unknown as Window);

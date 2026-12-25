@@ -48,7 +48,7 @@ export class ServiceSync {
   private pendingClear='';
   private readonly retry=new SyncRetry();
   constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[];queueCleared?:boolean;queueChanged?:boolean;queueRev?:number;queuePending?:boolean}>, private refresh:(cleared:boolean,keys:string[],library:string)=>Promise<void>) {}
-  observe(state:{pageLive?:boolean;handoff?:{session?:string};linkedShuffleKeys?:string[];queueRev?:number;queueResetRev?:number;queueOrderVersion?:number}) {
+  observe(state:{pageLive?:boolean;handoff?:{session?:string};linkedShuffleKeys?:string[];queueRev?:number;queueResetRev?:number;queueOrderVersion?:number;syncRefresh?:boolean}) {
     const tookOwnership=this.foreground&&state.pageLive===false;
     this.foreground=state.pageLive!==false;
     if(this.foreground){this.retry.reset();this.pendingClear=''}
@@ -61,7 +61,7 @@ export class ServiceSync {
     }
     const newerQueue=Math.max(state.queueRev??0,state.queueResetRev??0)>(this.library?this.queueRev:0);
     const newerOrder=(state.queueOrderVersion??0)>(this.library?this.orderVersion:0);
-    if(!this.foreground && (newerQueue||newerOrder||state.linkedShuffleKeys)){
+    if(!this.foreground && (state.syncRefresh||newerQueue||newerOrder||state.linkedShuffleKeys)){
       if(Array.isArray(state.linkedShuffleKeys))this.shuffle=state.linkedShuffleKeys;
       void this.tick(true);
       return false;

@@ -132,6 +132,7 @@ function createUserLog(db,accountScope,clock=Date.now){
       const code=res.statusCode;
       if(code<400&&!requests.has(route))return;
       let event=area+(code>=400?' failed ':' response ')+code;
+      if(route==='/hub/downloads' && res.jplayOperation)event+=' '+res.jplayOperation;
       if(appleFile&&route==='/local-audio'&&code<400){
         // A successful two-byte Safari probe alone does not mean that
         // playback started. Record transfer size, never its path or URL.

@@ -110,8 +110,8 @@ internal class LinkedPlayback(
         cursor=next
         watchAfter=at+200L
         noteReset(current,data)
-        if(next.revision!=previous.revision || next.order!=previous.order)
-          player.notifyQueueRevision(current,next.revision,next.order)
+        if(next.revision!=previous.revision || next.order!=previous.order || next.sync!=previous.sync)
+          player.notifyQueueRevision(current,next.revision,next.order,next.sync!=previous.sync)
         if(next.playback!=previous.playback && !data.optBoolean("own")){
           lease.changed(next.playback)
           schedule(0)

@@ -312,7 +312,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       try{return localStorage.getItem('jplay.auto-sync.'+info.library)!=='off'}catch{return true}
     })();
     const library=info.connected&&automatic&&(info.preload || info.web) ? info.library : '';
-    const request=requestSources(library);
+    requestSources(library);
     if(!info.connected||!automatic||unsent.get(store)?.library!==info.library)unsent.delete(store);
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
@@ -335,7 +335,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
           info.web && typeof info.viewer==='boolean' && typeof window!=='undefined' && window.AirwaveNative?.account ?
             {automatic,preload:automatic,discovering} : {discovering},
-        ...request,...(publish.length?{cachedSources:publish}:{}),
+        ...(library ? requestSources(library) : {}),...(publish.length?{cachedSources:publish}:{}),
       });
       if(events.length){
         const current=unsent.get(store);

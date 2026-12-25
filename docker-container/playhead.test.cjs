@@ -187,6 +187,15 @@ test('compact watches see linked play, reorder, clear, reconnect and revocation 
   const removed=await sync(phone,second.rev,{}, {queueCleared:true});
   assert.equal((await sync(web,second.rev)).queueResetRev,removed.rev);
   await post(web,'playhead',{...poll,watchQueue:{rev:-1,order:3,playback:notice.revision}},400);
+  const fresh=await post(phone,'playhead',{...poll,watchQueue:{rev:0,order:0,playback:0,sync:0}});
+  const waitForData=post(phone,'playhead',{...poll,watchQueue:{rev:fresh.queueRev,order:fresh.queueOrderVersion,
+    playback:fresh.revision,sync:fresh.syncVersion}});
+  await pause();
+  await sync(web,removed.rev,{preferences:{mix:0.45}});
+  const data=await waitForData;
+  assert.ok(data.syncVersion>fresh.syncVersion);
+  assert.equal(data.queueRev,fresh.queueRev);
+  assert.equal(data.point,null);
   const revoke=watch(web,removed.rev,3,notice.revision+1,401);
   await pause();
   await post(phone,'rotate',{syncKey:token()});

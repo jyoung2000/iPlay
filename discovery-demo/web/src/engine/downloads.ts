@@ -107,6 +107,7 @@ declare global {
 }
 
 type Native = {
+  docker?: boolean;
   downloads?: (id: number, json: string) => void;
   playback?: (playing: boolean) => void;
   playbackState?: (json: string) => void;
@@ -147,6 +148,22 @@ export function hubRequest<T>(action: string, payload: unknown = {}): Promise<T>
 
 function call<T>(payload: Record<string, unknown>, waitMs = 30_000): Promise<T> {
   const n = native();
+  if (n?.docker) {
+    // Synced rows may have a device-only file or a catalog page. One such
+    // address must not invalidate the entire cache plan or trigger 400 polls.
+    const valid = (url:unknown):url is string => typeof url==='string' && urlAllowedFor('yt-dlp',url) && !new URL(url).port;
+    if (payload.op==='cache-config') {
+      for (const field of ['wanted','protected']) {
+        const list=payload[field];
+        if (Array.isArray(list)) payload[field]=list.filter(valid).slice(0,field==='wanted'?10000:3);
+      }
+    }
+    if (payload.op==='local' && !valid(payload.url) &&
+        !(typeof payload.url==='string' && urlAllowedFor('spotdl',payload.url)))
+      return Promise.resolve({file:null,running:false,cached:false,kept:false} as T);
+    if (payload.op==='start' && (payload.tool!=='yt-dlp' || !valid(payload.url)))
+      return Promise.reject(new Error('Source unavailable.'));
+  }
   if (!n?.downloads) return Promise.reject(new Error('Downloads are only available in the Windows and Android apps.'));
   if (!window.__awDl) install();
   return new Promise<T>((resolve, reject) => {
@@ -161,7 +178,7 @@ function call<T>(payload: Record<string, unknown>, waitMs = 30_000): Promise<T> 
 }
 
 /** Whether the shell can run spotDL for Spotify search (Windows only). */
-export const spotifySearchAvailable = (): boolean => downloadsAvailable();
+export const spotifySearchAvailable = (): boolean => downloadsAvailable() && !window.AirwaveNative?.docker;
 
 /** Spotify search through spotDL in the Windows shell. Resolves to spotDL's saved-song records. */
 export const spotifySearchRaw = (query: string, limit: number) =>

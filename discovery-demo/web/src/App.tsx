@@ -2349,9 +2349,9 @@ export function App() {
   useEffect(() => {
     engineSync.current = (st) => {
       logNativePlayback(st);
-      if(linkedLibrary && (st.queueResetRev||st.queueRev||st.queueOrderVersion)){
+      if(linkedLibrary && (st.syncRefresh||st.queueResetRev||st.queueRev||st.queueOrderVersion)){
         window.dispatchEvent(new CustomEvent('jplay-queue-revision',{detail:{
-          library:linkedLibrary,revision:Math.max(st.queueResetRev??0,st.queueRev??0),orderVersion:st.queueOrderVersion
+          library:linkedLibrary,refresh:st.syncRefresh,revision:Math.max(st.queueResetRev??0,st.queueRev??0),orderVersion:st.queueOrderVersion
         }}));
       }
       // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's

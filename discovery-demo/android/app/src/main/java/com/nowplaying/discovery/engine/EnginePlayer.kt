@@ -623,11 +623,11 @@ class EnginePlayer(
     }
   }
 
-  internal fun notifyQueueRevision(link: HubLink.Session, rev:Long,order:Long) {
+  internal fun notifyQueueRevision(link: HubLink.Session, rev:Long,order:Long,refresh:Boolean=false) {
     watchedLink = link
     watchedRevision = rev
     watchedOrder = order
-    linkedHint { put("queueRev",rev); put("queueOrderVersion",order) }
+    linkedHint { put("queueRev",rev); put("queueOrderVersion",order); if(refresh) put("syncRefresh",true) }
   }
 
   private fun publishCarShuffle() {

@@ -280,8 +280,8 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
-        <HubSettings preloadLabel={preloadLabel} />
         <YouTubeMusicImport onImported={onMusicImported}/>
+        <HubSettings preloadLabel={preloadLabel} />
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}

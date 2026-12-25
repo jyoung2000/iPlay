@@ -19,6 +19,22 @@
   let switching=false;
   const catalogReads=new Map();
   let catalogUntil=0;
+  // Leave room below the server's 600/minute limit. Pace metadata bursts
+  // without queuing controls, sync or media requests behind searches.
+  let nextRead=-Infinity;
+  async function catalogRequest(body){
+    const now=Date.now(), started=mode, session=stamp;
+    const slot=Math.max(now-4000,nextRead);
+    const delay=slot-now;
+    if(delay>4000)return {status:429,error:'Catalog is busy. Try again shortly.'};
+    nextRead=slot+125;
+    if(delay>0){
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      if(started!==mode||session!==stamp)return {error:'Session changed'};
+      if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
+    }
+    return post('request',body);
+  }
   // Share only identical in-flight reads, including the complete headers and
   // limits. Never share a mutation or reuse a response from another session.
   async function catalog(json){
@@ -29,7 +45,7 @@
       return result.error?result:{...result,wire:0};
     }
     if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
-    const result=post('request',body);
+    const result=catalogRequest(body);
     if(!read||json.length>16384||catalogReads.size>=128)return result;
     catalogReads.set(json,result);
     try{return await result}
@@ -88,7 +104,7 @@
         }
         if((route==='account'||(route==='ticket'&&data.upgraded))&&result.ok){
           catalogReads.clear();
-          catalogUntil=0;
+          catalogUntil=0;nextRead=-Infinity;
           mode=data.mode;
         }
         return data;
@@ -110,7 +126,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.147',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.148',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

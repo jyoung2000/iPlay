@@ -328,6 +328,22 @@ test('an immediately rejected first URL triggers a lookup while the following ro
   assert.deepEqual(ready.cachedSources,[['test-1',media(3)],['test-2',media(2)]]);
 });
 
+test('starts an earlier catalog match before a direct URL but bounds the wait on a stalled lookup',async t=>{
+  const {phone,open,resolvers,opts}=setup(t);
+  const a=phone(),service=open();
+  const row=key=>({track:{key,provider:'deezer',artist:'Artist',title:key}});
+  a.library(s=>write(s,{queue:from([row('first'),song(2),row('third'),song(4)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[]);
+  resolvers[0].task.emit('message',{key:'first',url:media(1)});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1),media(2)]);
+  opts.now+=4001;
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1),media(2),media(4)]);
+});
+
 test('an unanswered metadata-only first row gets a due retry while untouched rows keep advancing',async t=>{
   const {phone,open,resolvers,opts}=setup(t);
   const a=phone(),service=open();
@@ -608,6 +624,15 @@ test('new phone links immediately fill 110 rows after a resolver outage at 51, w
   assert.equal(reply.cachedSources.length,110);
 });
 
+test('only a queue conflict suppresses new verified cache hints',t=>{
+  const a=setup(t).phone();
+  a.library(s=>{
+    const sync=(conflict,url)=>queueSources(s,{cachedSources:[['key',url]],wantSources:true},{conflicts:[conflict]},()=>true);
+    assert.deepEqual(sync('preferences',media(1)).cachedSources,[['key',media(1)]]);
+    assert.deepEqual(sync('queue',media(2)).cachedSources,[['key',media(1)]]);
+  });
+});
+
 test('an existing alternate source satisfies both queue loading and the paired client, including after a stale hint',async t=>{
   const {phone,open,resolvers}=setup(t);
   const a=phone(),service=open();
@@ -667,7 +692,7 @@ test('real private sync activates Docker preloading without a browser and native
 
 // Build web/dist first. The test server stubs every provider and writes only
 // inert test bytes. Do not mock the browser bridge, the sync API or its database.
-if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser registers work and displays the first cached track even with an unresolved first row',{timeout:40000},async t=>{
+if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone order and offers the first verified file when the head fails',{timeout:40000},async t=>{
   const lifecycle={},base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'),lifecycle);
   const syncKey=token();
   const post=async (route,body,secret)=>{
@@ -696,14 +721,22 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser registers work and di
   assert.equal((await registered).status(),200);
   const queue=page.locator('ol[aria-label="Now playing queue"]');
   await queue.getByText('Fixture 2',{exact:true}).first().waitFor({timeout:12000});
-  await page.waitForFunction(()=>document.querySelector('ol.recs li')?.textContent?.includes('Fixture 2'),null,{timeout:12000});
-  assert.match(await queue.innerText(),/Fixture 1/);
+  await queue.locator('button[data-ready="true"][aria-label="Play Fixture 2"]').first().waitFor({timeout:12000});
+  assert.match(await queue.innerText(),/Fixture 1[\s\S]*Fixture 2[\s\S]*Fixture 3/);
   await queue.getByRole('button',{name:'Play Fixture 1',exact:true}).first().click({timeout:5000});
   const fallback=page.getByRole('button',{name:'Play first ready song',exact:true});
   await fallback.waitFor({timeout:12000});
   assert.equal(await fallback.isEnabled(),true);
-  assert.match(await queue.locator('li').first().innerText(),/Fixture 2/);
+  assert.match(await queue.locator('li').first().innerText(),/Fixture 1/);
+  await fallback.click();
+  await page.locator('.np__title').filter({hasText:'Fixture 2'}).first().waitFor({timeout:5000});
+  assert.match(await queue.locator('li').nth(1).innerText(),/Fixture 2/);
   const sync=await post('sync',{library:phone.library,since:0,changes:{},events:[],wantSources:true},phone.secret);
   assert.equal(sync.records.queue.result.items[0].track.title,'Fixture 1','the original queue is preserved');
   assert.deepEqual(sync.cachedSources,[['test-2',media(2)]]);
+  await page.getByRole('button',{name:'Settings',exact:true}).first().click({timeout:5000});
+  await page.getByRole('button',{name:'Import from YouTube Music',exact:true}).click({timeout:5000});
+  const dialog=page.getByRole('dialog',{name:'Import from YouTube Music'});
+  await dialog.getByRole('button',{name:'Close import'}).click({timeout:5000});
+  await dialog.waitFor({state:'hidden',timeout:3000});
 });

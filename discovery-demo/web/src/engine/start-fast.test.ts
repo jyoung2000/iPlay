@@ -22,7 +22,7 @@ class SlowHeavyBackend extends MemoryBackend {
 
 const row = (v: unknown) => {
   const now = Date.now() / 1000;
-  return { kind: 'search', v, size: JSON.stringify(v).length, created: now, expires: now + 600, accessed: now };
+  return { kind: 'search', format: 1, v, size: JSON.stringify(v).length, created: now, expires: now + 600, accessed: now };
 };
 
 const settled = async (p: Promise<unknown>) => {

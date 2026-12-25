@@ -43,6 +43,17 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it.each(['Source unavailable.', 'Source denied access (403).', 'Background retry deferred.'])('releases a rejected Docker source before retrying %s',async error=>{
+  const r=rig();
+  await r.loader.limits({parallel:1});
+  r.loader.update(tracks(3));
+  await tick();
+  r.fail('url:t0',error);
+  await tick();
+  expect(r.started).toEqual(['url:t0','url:t1']);
+  r.loader.dispose();
+});
+
 it('keeps a failed song in its place in the queue, ahead of the songs after it (PRELOAD-ORDER-001)', async () => {
   const r = rig();
   await r.loader.limits({ parallel: 1 });

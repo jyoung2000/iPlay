@@ -189,6 +189,7 @@ class State {
     db.exec('BEGIN IMMEDIATE');
     try {
       let rev=Number(db.prepare("SELECT value FROM meta WHERE id='revision'").get()?.value||0);
+      const initialRev=rev;
       if(since>rev)throw Error('Restored server. Reconnect to review your library.');
       let resetRev=Number(db.prepare("SELECT value FROM meta WHERE id='queueResetRev'").get()?.value||0);
       if(queueCleared&&!Object.hasOwn(changes,'queue'))changes={...changes,queue:null};
@@ -301,6 +302,7 @@ class State {
       if(radio&&typeof radio==='object'&&!Array.isArray(radio))result.radio=this.syncRadio(radio);
       db.exec('COMMIT');
       if(queueChanged)queueWatch.changed(this.library);
+      else if(rev!==initialRev)queueWatch.refresh(this.library);
       return result;
     }catch(err){db.exec('ROLLBACK');throw err}
   }

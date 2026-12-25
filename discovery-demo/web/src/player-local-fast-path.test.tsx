@@ -21,7 +21,7 @@ const { lookedUp, held, readyUrls, sourceHints, answers, recordingProbe, recordi
   recordingUrl: vi.fn(():string|null => null),
   lookedUp: [] as string[],
   /** What the catalogue answers for a song key: an id, or 'hang' for a lookup that never returns. */
-  answers: new Map<string, { id: string } | 'hang'>(),
+  answers: new Map<string, { id: string } | 'hang' | 'timeout'>(),
   /** Links the fake shell holds a finished download for. */
   held: new Set<string>(),
   /** What the preloader already knows: song key -> verified local link. */
@@ -60,6 +60,7 @@ vi.mock('./api', () => ({
     fullSong: (t: { key: string }) => {
       lookedUp.push(t.key);
       const answer = answers.get(t.key);
+      if (answer === 'timeout') return Promise.resolve({id:null, confident:false, timedOut:true});
       if (answer === 'hang') return new Promise(() => {});
       return Promise.resolve({ id: answer?.id ?? null, confident: Boolean(answer) });
     },
@@ -136,6 +137,21 @@ beforeEach(() => {
   setLocalMix(true);
 });
 afterEach(() => { cleanup(); resetEngineForTests(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('advances once after a timed-out Docker lookup even with an unusable preview',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  const selection=song('timeout');
+  selection.playback.preview='https://fixture.test/preview.mp3';
+  answers.set('timeout','timeout');
+  const onNext=vi.fn();
+  render(createElement(Player,{...props,playing:selection,onNext,onPlayReady:vi.fn()}));
+  await settle();
+  expect(document.querySelector('button[aria-label="Play first ready song"]')).toBeTruthy();
+  expect(onNext).not.toHaveBeenCalled();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(onNext).toHaveBeenCalledOnce();
+});
 
 it('checks the exact authorized recording before using a stale hint or asking the catalog', async () => {
   vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
@@ -269,6 +285,22 @@ function ipadQueue() {
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
   return {list,upNext,register};
 }
+
+it('opens a single ready file on the original iPad tap even with an empty prior projection',async()=>{
+  const list=appleGuest();
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const view=render(createElement(Player,{...props,readyTap,playing:null,upNext:[]}));
+  const a=document.querySelector('audio')!;
+  const play=vi.spyOn(a,'play');
+  readyTap.current!(list[0]!.track);
+  expect(play).toHaveBeenCalledOnce();
+  const src=a.getAttribute('src');
+  expect(src).toMatch(/^\/local-audio\?/);
+  view.rerender(createElement(Player,{...props,readyTap,playing:list[0]!,upNext:[]}));
+  await settle();
+  expect(a.getAttribute('src')).toBe(src);
+  expect(play).toHaveBeenCalledOnce();
+});
 
 it('starts the iPad guest playlist inside the blue row tap, before rendering a large queue',async()=>{
   const {list,upNext,register}=ipadQueue();

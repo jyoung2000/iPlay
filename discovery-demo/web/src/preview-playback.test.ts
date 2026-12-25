@@ -29,7 +29,7 @@ describe('a Deezer preview is resolved to a signed URL before it plays', () => {
   });
 
   it('still plays an address that is already playable', () => {
-    expect(player).toMatch(/\} else begin\(src\);/);
+    expect(player).toContain('} else begin(continuous.current?.src ?? src);');
   });
 });
 

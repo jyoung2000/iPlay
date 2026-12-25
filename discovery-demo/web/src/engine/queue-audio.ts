@@ -75,7 +75,7 @@ export async function resolveQueueSourceDetailed(track: Track, retry = false, ex
   const cached = String(track.provider) === 'imported' ? null : hubSource(track.key);
   if (cached && !retry && !avoidYouTube && !exclude.includes(cached) &&
       (!direct || exclude.includes(direct) || localLibrary.status(direct)!=='ready')) return { url: cached };
-  if (direct && !exclude.includes(direct)) return { url: direct };
+  if (direct && !avoidYouTube && !exclude.includes(direct)) return { url: direct };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
     : await api.fullSong(track, retry, exclude);

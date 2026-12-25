@@ -1,5 +1,5 @@
-type Cursor = {rev:number;order:number;playback:number};
-type Hint = {ok:boolean;own:boolean;queueRev?:number;queueOrderVersion?:number;queueResetRev?:number;revision:number};
+type Cursor = {rev:number;order:number;playback:number;sync:number};
+type Hint = {ok:boolean;own:boolean;queueRev?:number;queueOrderVersion?:number;queueResetRev?:number;revision:number;syncVersion?:number};
 type Request = {library:string;client:string;action:'poll';compact:true;watchQueue:Cursor};
 const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0;
 
@@ -7,7 +7,7 @@ const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0;
 // exchange. A held request must never queue a tap behind its timeout.
 export function watchLinkedQueue(library:string,client:string,send:(body:Request)=>Promise<Hint>,
   wakePlayback:(revision:number)=>void, nativeWatching:()=>boolean){
-  let cursor:Cursor={rev:0,order:0,playback:0};
+  let cursor:Cursor={rev:0,order:0,playback:0,sync:0};
   let closed=false,busy=false,timer:number|undefined;
   let retry=1000;
   function schedule(delay:number){
@@ -29,10 +29,11 @@ export function watchLinkedQueue(library:string,client:string,send:(body:Request
         schedule(60000);return;
       }
       const prev=cursor;
-      cursor={rev:Math.max(queueRev,queueResetRev),order:queueOrderVersion,playback:revision};
-      if(cursor.rev!==prev.rev||cursor.order!==prev.order){
+      cursor={rev:Math.max(queueRev,queueResetRev),order:queueOrderVersion,playback:revision,sync:valid(hint.syncVersion)?hint.syncVersion:0};
+      const refresh=cursor.sync!==prev.sync;
+      if(refresh||cursor.rev!==prev.rev||cursor.order!==prev.order){
         window.dispatchEvent(new CustomEvent('jplay-queue-revision',{detail:{
-          library,revision:cursor.rev,orderVersion:cursor.order,resetRevision:queueResetRev,
+          library,...(refresh?{refresh:true}:{}),revision:cursor.rev,orderVersion:cursor.order,resetRevision:queueResetRev,
         }}));
       }
       if(!hint.own&&revision!==prev.playback)wakePlayback(revision);

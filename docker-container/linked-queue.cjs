@@ -285,11 +285,13 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     const candidates=new Map(),missing=[],played=new Set(),behind=[];
     // Complete the previous pass before choosing this one. An unavailable
     // first upload can then hand its slot to a different link immediately.
+    let landed=false;
     for(const [url,{key}] of r.jobs){
       const row=await r.worker.handle({op:'local',url});
       if(row.running)continue;
       r.jobs.delete(url);
-      if(!r.held(url)){
+      if(r.held(url))landed=true;
+      else {
         r.retry.set(url,now()+900000);
         if(key){r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until:now()+900000});r.resolved.delete(key)}
       }
@@ -301,7 +303,9 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
     }
     const localOnly=new Set();
+    let barrier;
     const settings=r.library(s=>{
+      if(landed)require('./queue-watch.cjs').refresh(s.library);
       const plan=queuePlan(s.db,now(),r);
       if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
         finishFill.run(r.id);
@@ -336,7 +340,12 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       }
       for(const track of plan.ahead.slice(0,songs)){
         const url=choose(track);
-        if(url)candidates.set(url,track.key);else needLookup(track);
+        if(url)candidates.set(url,track.key);
+        else {
+          needLookup(track);
+          if(!barrier && recording(track) && !(r.lookup.get(track.key)?.after>now()))
+            barrier={key:track.key,index:candidates.size};
+        }
       }
       if(!r.id){
         const upcoming=JSON.parse(read(s.db,'upcoming')||'[]');
@@ -385,8 +394,13 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       }
     }
     resolve(r,missing,settings);
+    // A later direct link can resolve before the visible head. Give the
+    // earlier lookup one bounded turn without blocking on a dead provider.
+    if(!barrier)r.waiting=null;
+    else if(r.waiting?.key!==barrier.key)r.waiting={key:barrier.key,until:now()+4000};
+    const admitCount=barrier && now()<r.waiting.until ? barrier.index : wanted.length;
     let attempts=0;
-    for(const url of wanted){
+    for(const url of wanted.slice(0,admitCount)){
       if(r.jobs.size>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
       if(localOnly.has(url)||r.held(url)||r.jobs.has(url)||r.retry.get(url)>now())continue;
       if(!automatic())break;

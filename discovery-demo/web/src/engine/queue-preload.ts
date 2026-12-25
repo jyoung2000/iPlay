@@ -101,7 +101,7 @@ const RETRY_DELAYS = [0, 5000, 30_000, 120_000, 300_000];
  * hear the song. Treated as a rejection, the gated link is dropped at once and the chain reaches a
  * public upload of the same recording instead, with nothing to sign into and nothing to configure.
  */
-export const rejectedLink = (error: string | null) => /requested format.*not available|video unavailable|video has been removed|private video|not available in your country|confirm your age|inappropriate for some users/i.test(error ?? '');
+export const rejectedLink = (error: string | null) => /^(?:Source unavailable|Source denied access \(403\)|Background retry deferred)\.$|requested format.*not available|video unavailable|video has been removed|private video|not available in your country|confirm your age|inappropriate for some users/i.test(error ?? '');
 /**
  * Failed attempts on one link before the loader asks for a different source (SOURCE-SWAP-001).
  * Two, so a single flaky download does not throw away a good source, but a dead one is not retried

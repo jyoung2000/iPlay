@@ -395,10 +395,10 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       const source = url && localLibrary.src(url);
       if (!source?.startsWith('/local-audio?')) return;
       const nativeQueue=repeat==='off' && nativePlaylist(a);
-      // Coming back from the last song, the old projection can be empty.
-      // Let the layout effect decide from the new order in that case.
-      if(nativeQueue && !continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track)))return;
-      const ticket = nativeQueue ? queueTicket() : undefined;
+      // A single held track still needs play() inside the original touch.
+      // An idle or stale projection cannot promise a second playable row.
+      const ticket = nativeQueue && continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track))
+        ? queueTicket() : undefined;
       // iOS can withdraw activation during a queue render. Use the permanent
       // deck now and adopt this play promise at commit without reopening it.
       playbackSession();
@@ -980,7 +980,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       let live = true;
       const tap=tapped?.key===key && tapped.src===src ? tapped : null;
       const rows = !retry?.direct && fallbackKey.current!==key && !holdRestored() ? safariRows(a) : [];
-      if(rows.length>1){
+      if(rows.length>1 && (!tap || tap.ticket)){
         const q=openQueue(rows,()=>{
           if(continuous.current!==q)return;
           if(!reconcile.current())setDur(q.durations[q.index]??0);
@@ -1481,7 +1481,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   // either — is skipped rather than dead-ended (owner: "if a song really cant be played or found on
   // any platform just skip to next track"). Only where the app has nowhere else to go, guarded per
   // song, so a run of unavailable songs cannot skip-storm.
-  const unavailableKey = !holdRestored() && canLocal && lookedUp && !videoId && !foundSource && !localSource && !previewSrc && !rescue && !importedSource ? key : null;
+  const unavailableKey = !holdRestored() && canLocal && lookedUp && !videoId && !foundSource && !localSource && (!previewSrc || (window.AirwaveNative?.docker && found?.failure && playReady)) && !rescue && !importedSource ? key : null;
   const skippedUnavailable = useRef(new Set<string>());
   // `onNext` is a fresh prop each render, so hold it in a ref: depending on it would restart (and
   // clear) the timer on every re-render — during playback that is several times a second, and the
@@ -1490,8 +1490,11 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   skipNext.current = onNext;
   useEffect(() => {
     if (!canAdvance || !unavailableKey || skippedUnavailable.current.has(unavailableKey)) return;
-    skippedUnavailable.current.add(unavailableKey);
-    const t = setTimeout(() => skipNext.current(), 1200);
+    const t = setTimeout(() => {
+      if (pendingPlay() === false) return;
+      skippedUnavailable.current.add(unavailableKey);
+      skipNext.current();
+    }, 1200);
     return () => clearTimeout(t);
   }, [canAdvance, unavailableKey]);
   // PLAYER-SWIPE-001: on the phone's player, swipe the song left for the next one, right for the previous.

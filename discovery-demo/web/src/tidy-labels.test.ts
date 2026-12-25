@@ -78,9 +78,11 @@ describe('the now playing queue has a Play button beside Download and Clear', ()
       expect(g.indexOf('<ListDownloadButton')).toBeLessThan(g.indexOf('Clear now playing queue'));
     }
   });
-  it('plays grid picks first, then unmatched starting songs and the rest of the queue', () => {
-    expect(app).toMatch(/const seedsOnTop = visibleSeeds\.filter\(\(s\) => !queueRows\.some\(\(it\) => same\(it\.track, s\)\)\);/);
-    expect(app).toContain('const head = pickedCount(queueRows);');
-    expect(app).toContain('return [...queueRows.slice(0, head), ...playbackRows(seedsOnTop), ...queueRows.slice(head)];');
+  it('plays grid picks first, then unmatched starting songs and the rest of the queue', async () => {
+    expect(app).toContain('linkedQueueBase(queueRows, visibleSeeds)');
+    const {linkedQueueBase} = await import('./engine/linked-order');
+    const track = (key:string) => ({key,title:key,artist:'Fixture'} as import('./api').Track);
+    const rows = [{track:track('pick'),pickedFirst:true},{track:track('last')}] as import('./api').RecItem[];
+    expect(linkedQueueBase(rows,[track('seed'),track('last')]).map(r=>r.track.key)).toEqual(['pick','seed','last']);
   });
 });

@@ -10,7 +10,7 @@ function fixture(){
   let time=2000, next=0;
   const window={}, calls=[], callbacks=new Map();
   vm.runInNewContext(script,{
-    window, AbortSignal, Date:{now:()=>time},
+    window, AbortSignal, setTimeout, Date:{now:()=>time},
     document:{currentScript:{dataset:{mode:'guest'}},documentElement:{classList:{add(){}}}},
     fetch:(route,opts)=>new Promise(resolve=>calls.push({
       route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
@@ -64,6 +64,20 @@ test('only the outer catalogue 429 pauses calls, without delaying controls, retr
   assert.equal(calls.length,5);
   calls[4].finish();
   assert.deepEqual(await again,answer);
+});
+
+test('paces bursts before the server quota without delaying audio status',async()=>{
+  const {send,calls}=fixture();
+  const batch=Array.from({length:34},(_,i)=>send({...item,url:item.url+i}));
+  assert.equal(calls.length,33);
+  const status=send({op:'local'},'downloads');
+  assert.equal(calls[33].route,'/hub/downloads');
+  calls[33].finish({ok:true});
+  assert.ok((await status).ok);
+  await new Promise(resolve=>setTimeout(resolve,160));
+  assert.equal(calls.length,35);
+  for(const call of calls)if(call.route==='/hub/request')call.finish();
+  assert.ok((await Promise.all(batch)).every(r=>r.status===200));
 });
 
 test('a stale guest request and a stale cooldown never reach the new account',async()=>{

@@ -140,16 +140,17 @@ internal class HubLease {
 
 /** Never send track details on a held request. Only a normal lease exchange
  * can apply a playback point. Each pairing starts with a new cursor. */
-internal data class QueueWatchCursor(val revision:Long=0,val order:Long=0,val playback:Long=0) {
-  fun json()=JSONObject().put("rev",revision).put("order",order).put("playback",playback)
+internal data class QueueWatchCursor(val revision:Long=0,val order:Long=0,val playback:Long=0,val sync:Long=0) {
+  fun json()=JSONObject().put("rev",revision).put("order",order).put("playback",playback).put("sync",sync)
   companion object {
     fun from(data:JSONObject):QueueWatchCursor? {
       if(!data.optBoolean("ok"))return null
       val rev=data.optLong("queueRev",-1L)
       val order=data.optLong("queueOrderVersion",-1L)
       val playback=data.optLong("revision",-1L)
-      if(rev<0 || order<0 || playback<0)return null
-      return QueueWatchCursor(maxOf(rev,data.optLong("queueResetRev",0L)),order,playback)
+      val sync=data.optLong("syncVersion",0L)
+      if(rev<0 || order<0 || playback<0 || sync<0)return null
+      return QueueWatchCursor(maxOf(rev,data.optLong("queueResetRev",0L)),order,playback,sync)
     }
   }
 }

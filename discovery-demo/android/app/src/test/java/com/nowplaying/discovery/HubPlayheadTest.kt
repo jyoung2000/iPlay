@@ -49,7 +49,11 @@ class HubPlayheadTest {
     data.put("queueRev",0).put("queueResetRev",21L).put("queueOrderVersion",7)
     val cursor=QueueWatchCursor.from(data)!!
     assertEquals(QueueWatchCursor(21,7,9),cursor)
-    assertEquals(3,cursor.json().length())
+    assertEquals(4,cursor.json().length())
+    assertEquals(0L,cursor.json().getLong("sync"))
+    assertEquals(45L,QueueWatchCursor.from(data.put("syncVersion",45))!!.json().getLong("sync"))
+    assertNull(QueueWatchCursor.from(data.put("syncVersion",-1)))
+    data.remove("syncVersion")
     assertFalse(cursor.json().has("point"))
     assertNull(QueueWatchCursor.from(data.put("queueOrderVersion",-1)))
   }

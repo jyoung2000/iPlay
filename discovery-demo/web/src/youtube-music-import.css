@@ -26,6 +26,7 @@
 .ytm-dialog header button { margin-left:auto; font-size:24px; padding:0; color:var(--ink-2); width:36px; height:36px; }
 .ytm-dialog .ytm-text, .ytm-dialog a { font-size:13px; color:var(--accent); }
 .ytm-dialog .ytm-text { padding:8px 3px; }
+@media (hover: hover) { .ytm-dialog .ytm-text:hover { text-decoration:underline; } }
 .ytm-badge { display:grid; place-items:center; color:white; background:#c71c34; border-radius:50%; width:34px; height:34px; flex:none; }
 .ytm-body { overflow-y:auto; overscroll-behavior:contain; padding:0 20px; min-height:0; }
 .ytm-body section, .ytm-body fieldset, .ytm-body > div { margin:0; padding:18px 0; border:none; min-width:0; }

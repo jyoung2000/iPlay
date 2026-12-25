@@ -320,6 +320,9 @@ async function downloads(p,worker=dl,user=null,starter=null){
     // Report this like a failed job, not an HTTP session conflict (which
     // reloads the browser). A phone batch can continue with the next URL.
     if(error.retryAt)return {job:null,error:'Background retry deferred.'};
+    if(p.op==='start' && /too many downloads/i.test(error.message))fail(429);
+    if(p.op==='start' && /queue cache limit/i.test(error.message))
+      throw Object.assign(Error('Queue cache limit reached.'),{code:507});
     throw error;
   }
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
@@ -399,7 +402,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.147',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.148',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -739,10 +742,15 @@ const server=http.createServer(async(req,res)=>{
       if(watch!==undefined&&(!watch||input.action!=='poll'||input.compact!==true||
          ![watch.rev,watch.order,watch.playback].every(v=>Number.isSafeInteger(v)&&v>=0)))fail();
       const exchange=s=>require('./playhead.cjs').playhead(s,secret,input);
-      const snapshot=()=>user?accounts.library(user,exchange):exchange(state);
+      if(watch?.sync!==undefined&&(!Number.isSafeInteger(watch.sync)||watch.sync<0))fail();
+      const snapshot=()=>{
+        const point=user?accounts.library(user,exchange):exchange(state);
+        if(point && watch?.sync!==undefined)point.syncVersion=queueWatch.syncVersion(input.library);
+        return point;
+      };
       let result=snapshot();
       if(!result)fail(400);
-      if(watch&&result.queueRev<=watch.rev&&result.queueOrderVersion===watch.order&&result.revision===watch.playback){
+      if(watch&&watch.sync===result.syncVersion&&result.queueRev<=watch.rev&&result.queueOrderVersion===watch.order&&result.revision===watch.playback){
         await queueWatch.watch(input.library,hash(secret+'\n'+input.client),res);
         if(res.destroyed)return;
         if(state.device(secret)!==device||(user&&accounts.profile(secret)?.id!==user.id))fail(401);
@@ -852,6 +860,7 @@ const server=http.createServer(async(req,res)=>{
         throttle('avatar:'+user.id,40);
         if(!accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose a profile icon or a valid photo.'},400);
       }else if(p.action!=='read')fail(403);
+      if(p.action==='name'||p.action==='avatar')accounts.library(user,s=>queueWatch.refresh(s.library));
       const updated=accounts.profile(secret);
       const avatar=updated.avatar||null;
       const photo=device==='phone'&&avatar?.startsWith('photo-')?accounts.photo(avatar):null;
@@ -907,10 +916,13 @@ const server=http.createServer(async(req,res)=>{
       if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:p.email===''?'Keep an email address so you can sign in.':'Enter an available email address.'},400);
       if(route==='/hub/avatar'){
         throttle('avatar:'+user.id,40);
-        return accounts.avatar(user.id,p.avatar)?json(res,{ok:true}):json(res,{error:'Choose an icon or a supported photo.'},400);
+        if(!accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose an icon or a supported photo.'},400);
+        accounts.library(user,s=>queueWatch.refresh(s.library));
+        return json(res,{ok:true});
       }
       if(route==='/hub/name'){
         if(!accounts.displayName(user.id,p.name))return json(res,{error:'Enter a display name up to 80 characters.'},400);
+        accounts.library(user,s=>queueWatch.refresh(s.library));
         return json(res,{ok:true,name:String(p.name).trim()});
       }
     }
@@ -1017,7 +1029,7 @@ const server=http.createServer(async(req,res)=>{
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
         snapshot.profile={name:user.displayName||user.name,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})};
       }
-      const matched=p.wantSources&&!snapshot.conflicts.length?[
+      const matched=p.wantSources&&!snapshot.conflicts.includes('queue')?[
         ...(libraryWorker().savedSources?.()||[]),
         ...(native?youtube.matches(user.id,s,libraryWorker):[])
       ]:[];
@@ -1035,7 +1047,7 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/sync'){
       const snapshot=state.sync(p);
       queueActivity(snapshot);
-      const matched=p.wantSources&&!snapshot.conflicts.length?[
+      const matched=p.wantSources&&!snapshot.conflicts.includes('queue')?[
         ...(dl.savedSources?.()||[]),
         ...(native?youtube.matches('shared',state,()=>dl):[])
       ]:[];
@@ -1044,6 +1056,7 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&
       !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);
     if(route==='/hub/downloads'){
+      res.jplayOperation=ops.has(p.op)?p.op:'unsupported';
       if(!personal&&!savedAudio.allowed()&&!admin.has(secret)){
         if(['save-list','open-list','keep'].includes(p.op))fail(403);
         if(p.op==='start')p.cache=true;

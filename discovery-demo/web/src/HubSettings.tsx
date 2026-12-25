@@ -295,9 +295,9 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       },60);
     };
     const remoteEdit=(event:Event)=>{
-      const hint=(event as CustomEvent<{library:string;revision:number;orderVersion?:number;resetRevision?:number}>).detail;
+      const hint=(event as CustomEvent<{library:string;revision:number;orderVersion?:number;resetRevision?:number;refresh?:boolean}>).detail;
       if(!hint?.library||info.library!==hint.library||!automatic())return;
-      if(Math.max(hint.revision??0,hint.resetRevision??0)>revisionSeen ||
+      if(hint.refresh || Math.max(hint.revision??0,hint.resetRevision??0)>revisionSeen ||
         (hint.orderVersion??0)>readOrder(hint.library).version)queueEdited();
     };
     window.addEventListener('jplay-queue-edited',queueEdited);

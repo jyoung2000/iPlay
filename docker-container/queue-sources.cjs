@@ -126,7 +126,7 @@ function queueSources(state,request,reply,held,matched=[]) {
     }
     return checks.get(url);
   }
-  if(!reply.conflicts.length&&Array.isArray(request.cachedSources)){
+  if(!reply.conflicts.includes('queue')&&Array.isArray(request.cachedSources)){
     for(const entry of request.cachedSources.slice(0,MAX_HINTS)){
       if(!Array.isArray(entry))continue;
       const [key,url]=entry;
@@ -136,7 +136,10 @@ function queueSources(state,request,reply,held,matched=[]) {
     }
     while(cache.size>MAX_STORED)cache.delete(cache.keys().next().value);
     const next=JSON.stringify([...cache]);
-    if(next!==previous)db.prepare("INSERT OR REPLACE INTO meta VALUES('cachedSources',?)").run(next);
+    if(next!==previous){
+      db.prepare("INSERT OR REPLACE INTO meta VALUES('cachedSources',?)").run(next);
+      require('./queue-watch.cjs').refresh(state.library);
+    }
   }
   if(request.wantSources){
     const {hash}=require('./state.cjs');
