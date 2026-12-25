@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { publishCards } from './card-cache-context';
 import type { Track } from './api';
-import { dl, downloadsAvailable } from './engine/downloads';
+import { dl, downloadsAvailable, targetFor } from './engine/downloads';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { songSources } from './engine/song-sources';
 import { readySources } from './engine/ready-source';
-import type { CardCache } from './engine/queue-controls';
+import { cacheStateOf, type CardCache } from './engine/queue-controls';
 
 export const POLL_BUSY_MS = 300;
 export const POLL_IDLE_MS = 4000;
@@ -66,19 +66,36 @@ export function nextRings(prev: Rings, jobs: readonly { id?: string; url: string
 export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: string) => CardCache | null {
   const available = downloadsAvailable();
   const held = useRef<Rings>({});
-  const urls = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const t of tracks) {
-      const id = ownVideoId(t);
-      const url = id && sourceUrlFor(id);
-      if (url) m.set(t.key, url);
+  const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+  const source = useMemo(() => {
+    const rows = new Map<string, { track: Track; direct: string | null }>();
+    for (const track of tracks) {
+      const id = ownVideoId(track);
+      const direct = id ? sourceUrlFor(id) : docker && track.provider !== 'ytmusic' ? targetFor(track)?.url ?? null : null;
+      rows.set(track.key, { track, direct });
     }
-    return m;
-  }, [tracks]);
-  const currentUrls = useRef(urls);
-  currentUrls.current = urls;
-  const source = (key: string) => currentUrls.current.get(key) ?? songSources.get(key)
-    ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
+    return (key: string) => {
+      const row = rows.get(key);
+      if (!docker) return row?.direct ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
+      const track = row?.track;
+      if (String(track?.provider) === 'imported' || track?.url?.startsWith('imported:')) return null;
+      // The loader needs the complete track to find a verified recording alias.
+      // A stale provider URL must never hide the alternate file that succeeded.
+      const candidate = track ?? { key } as Track;
+      const ready = queueAudio.readyUrl(candidate);
+      if (ready && localLibrary.verified(ready)) return ready;
+      const hint = queueAudio.sourceHint(candidate);
+      if (hint && localLibrary.verified(hint)) return hint;
+      const playing = songSources.get(key);
+      if (playing && localLibrary.verified(playing)) return playing;
+      if (row?.direct && localLibrary.verified(row.direct)) return row.direct;
+      const remembered = readySources.get(key);
+      if (remembered && localLibrary.verified(remembered)) return remembered;
+      return playing ?? hint ?? row?.direct ?? remembered;
+    };
+  }, [tracks, docker]);
+  const currentSource = useRef(source);
+  currentSource.current = source;
 
   // PLAY-RING-004: asked often while a file is moving (the ring follows the real percent), rarely when nothing is; and
   // asked at once when the loader says something changed, so a short download is not over before the first look.
@@ -105,7 +122,7 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
           held.current = next;
           const changed = new Set([...Object.keys(before), ...Object.keys(next)].filter(url =>
             JSON.stringify(before[url]) !== JSON.stringify(next[url])));
-          publishCards(key => changed.has(source(key) ?? ''));
+          publishCards(key => changed.has(currentSource.current(key) ?? ''));
         }
         // Idle lists must not poll often: nothing is moving, so nothing can change the number.
         // While the player is fetching a pressed song its download is about to appear: keep looking for it.
@@ -135,13 +152,17 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       // are matched to a link, and those showed no progress at all.
       // READY-FIRST-001: the link the page learned last time (the loader's or the service's own), so a row can be
       // coloured at first paint from the memories rather than waiting for this session's answer.
-      const url = urls.get(key) ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
+      const url = source(key);
       const ring = url ? held.current[url] : undefined;
-      const card = queueAudio.cardOf(key, { kept: kept.has(key), percent: ring ? ring.percent : null });
-      if (card.state === 'ready') return card;
+      const verified = docker && !!url && localLibrary.verified(url);
+      let card = queueAudio.cardOf(key, { kept: kept.has(key) && (!docker || verified), percent: ring ? ring.percent : null });
+      if (card.state === 'ready') {
+        if (!docker || verified) return card;
+        card = cacheStateOf({ status: 'unknown', kept: false, percent: null, blocked: false, inTarget: true, error: null });
+      }
       // RING-CLOSE-001: the shell holds this song's file (the player fetched it, or a download just finished). The
       // ring reached 100 and then fell back to an empty outline, because only the loader's list was consulted.
-      if (url && localLibrary.status(url) === 'ready') return { ...card, state: 'ready', glyph: '✓', text: 'Ready in queue cache', progress: 100, indeterminate: false };
+      if (docker ? verified : url && localLibrary.status(url) === 'ready') return { ...card, state: 'ready', glyph: '✓', text: 'Ready in queue cache', progress: 100, indeterminate: false };
       if (card.state === 'downloading') return card;
       // The listener pressed this song and the player is still finding or fetching it: started, no number yet.
       if (!ring) return songSources.isFetching(key) ? { ...card, state: 'downloading', glyph: '↓', text: 'Caching', progress: 0, indeterminate: true } : card;
@@ -150,5 +171,5 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const p = ring.percent;
       return { ...card, state: 'downloading', glyph: '↓', text: p === null ? 'Caching' : `Caching · ${p}%`, progress: p ?? 0, indeterminate: p === null };
     };
-  }, [available, urls, kept]);
+  }, [available, source, kept, docker]);
 }

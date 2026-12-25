@@ -24,6 +24,8 @@
  * A candidate must be confidently the same recording; a near miss never makes a full song ready.
  */
 import type { Track } from '../api';
+import { CancelToken } from './net';
+import { sourceIdentity } from './source-failure';
 import { matchRecordings } from './identity';
 import { verifiedSourceFor } from './verified-sources';
 
@@ -67,6 +69,8 @@ export interface FullSongResult {
 export interface ChainOptions {
   /** Passed through to the provider clients (metering, cache refresh). */
   ctx?: unknown;
+  /** Include any direct-link validation in this same attempt. */
+  startedAt?: number;
   /** Upper bound on searches per provider, so one song cannot spend the whole beat. */
   maxQueries?: number;
   /** Results to ask each provider for. */
@@ -122,8 +126,14 @@ export function searchVariants(t: Pick<Track, 'title' | 'artists'>): string[] {
   const title = String(t.title ?? '').trim();
   const artists = (t.artists ?? []).map(a => String(a).trim()).filter(Boolean);
   const first = artists[0] ?? '';
+  // Apple supplies one display credit for a whole collaboration. Search
+  // for the lead first and retain the full credit for identity checks.
+  const lead = artists.length === 1 && first.includes(', ') && /, .*?(?:, | & )/.test(first)
+    ? first.split(', ')[0]!.trim() : first;
   const plain = withoutFeature(title);
   const out = [
+    `${lead} ${title}`,
+    ...(lead !== first ? [`${lead} ${plain}`] : []),
     `${first} ${title}`,
     `${first} ${plain}`,
     title,
@@ -155,9 +165,14 @@ class SourceTimeout extends Error {}
 async function boundedSearch(src: SearchSource, q: string, limit: number, ctx: unknown, ms: number) {
   if (ms <= 0) throw new SourceTimeout();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const token = ctx && typeof ctx === 'object' && !('token' in ctx) ? new CancelToken() : null;
+  const scope = token ? { ...ctx as object, token } : ctx;
   try {
-    return await Promise.race([src.search(q, limit, ctx), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new SourceTimeout()), ms);
+    return await Promise.race([src.search(q, limit, scope), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new SourceTimeout());
+        token?.cancel('Source deadline');
+      }, ms);
     })]);
   } finally {
     clearTimeout(timer);
@@ -170,15 +185,15 @@ async function boundedSearch(src: SearchSource, q: string, limit: number, ctx: u
  */
 async function askSource(
   src: SearchSource, t: Track, variants: string[], limit: number, ctx: unknown,
-  dead: (c: Track) => boolean, preferExplicit = false, onTimeout?: () => void,
+  dead: (c: Track) => boolean, preferExplicit = false, onTimeout?: () => void, budget = 4500,
 ): Promise<Track | null> {
-  const deadline = Date.now() + 4500;
+  const deadline = Date.now() + budget;
   for (const q of variants) {
     let results: Track[];
     try {
       results = await boundedSearch(src, q, limit, ctx, deadline - Date.now());
     } catch (error) {
-      if (error instanceof SourceTimeout) onTimeout?.();
+      if (error instanceof SourceTimeout || (error instanceof Error && /\b(?:429|50[234])\b|timed? ?out|catalog is busy/i.test(error.message))) onTimeout?.();
       return null; // this provider is not answering; the chain moves on
     }
     const same: Track[] = [];
@@ -221,22 +236,33 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   const limit = o.limit ?? DEFAULT_LIMIT;
   const variants = searchVariants(t).slice(0, Math.max(1, o.maxQueries ?? DEFAULT_MAX_QUERIES));
   // Compare on the link the downloader would actually be given, which is what failed.
-  const excluded = new Set(o.exclude ?? []);
+  const excluded = new Set((o.exclude ?? []).map(sourceIdentity));
   const dead = (c: Track): boolean => {
     if (!excluded.size) return false;
     const r = resultFor(c, 'match');
-    return (!!r.url && excluded.has(r.url)) || (!!r.id && [...excluded].some(x => x.includes(r.id!)));
+    return (!!r.url && excluded.has(sourceIdentity(r.url))) || (!!r.id && [...excluded].some(x => x.includes(r.id!)));
   };
 
-  const ask = (src: SearchSource, preferExplicit = false, queries = variants, count = limit) =>
-    askSource(src, t, queries, count, o.ctx, dead, preferExplicit, onTimeout);
+  // The queue releases a lookup at 20 seconds. Budget the whole chain,
+  // reserving time for later providers even if several never answer.
+  const deadline = (o.startedAt ?? Date.now()) + 16_000;
+  let remaining = [!o.avoidYouTube && s.ytm, !o.avoidYouTube && s.videos, s.sc,
+    s.bandcamp, s.audius, s.hearthis, s.archive].filter(Boolean).length;
+  const ask = (src: SearchSource, preferExplicit = false, queries = variants, count = limit) => {
+    const left = deadline - Date.now();
+    // Give the most likely catalogues up to 4.5 seconds. Unspent time
+    // rolls forward. Never issue another search after exhausting the budget.
+    const budget = Math.min(4500, Math.ceil(left * 2 / (remaining + 1)));
+    remaining = Math.max(0, remaining - 1);
+    return askSource(src, t, queries, count, o.ctx, dead, preferExplicit, onTimeout, budget);
+  };
 
   // SOURCE-VERIFIED-001: an exact recording the owner has confirmed by hand overrides search and
   // identity for that one song (e.g. a track that only exists under a re-uploader's name). The URL
   // is a public source the app already downloads from; it is skipped only if that very link already
   // failed this run, so a retry still falls through to the normal chain.
   const verified = verifiedSourceFor(t);
-  if (verified && !excluded.has(verified.url)) {
+  if (verified && !excluded.has(sourceIdentity(verified.url))) {
     return { id: null, source: verified.source, url: verified.url, note: verified.note };
   }
 
@@ -311,7 +337,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   // preview clip the catalogue search offers for this very recording (Apple iTunes, then Deezer) —
   // no account, no token — so the listener hears something rather than nothing. One query each: a
   // preview is a courtesy, not worth spending the download budget on.
-  const preview = await findPreview(s, t, variants[0], limit, o.ctx, onTimeout);
+  const preview = await findPreview(s, t, variants[0], limit, o.ctx, onTimeout, deadline + 2000);
   return { id: null, source: 'none', ...(preview ? { preview } : {}), ...(timedOut ? { timedOut: true } : {}) };
 }
 
@@ -320,7 +346,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
  * applies exactly as for a full download: a near miss never becomes a preview either.
  */
 async function findPreview(
-  s: ChainSources, t: Track, q: string | undefined, limit: number, ctx: unknown, onTimeout: () => void,
+  s: ChainSources, t: Track, q: string | undefined, limit: number, ctx: unknown, onTimeout: () => void, deadline: number,
 ): Promise<{ url: string; provider: 'apple' | 'deezer' } | null> {
   if (!q) return null;
   const legs: [SearchSource | null | undefined, 'apple' | 'deezer'][] = [[s.apple, 'apple'], [s.deezer, 'deezer']];
@@ -328,7 +354,7 @@ async function findPreview(
     if (!src) continue;
     let results: Track[];
     try {
-      results = await boundedSearch(src, q, limit, ctx, 2500);
+      results = await boundedSearch(src, q, limit, ctx, Math.min(2500, deadline - Date.now()));
     } catch (error) {
       if (error instanceof SourceTimeout) onTimeout();
       continue; // this catalogue is not answering; the next one still gets its turn

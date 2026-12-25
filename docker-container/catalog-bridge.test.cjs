@@ -6,11 +6,11 @@ const script=fs.readFileSync(path.join(__dirname,'hub.js'),'utf8');
 const item={url:'https://example.invalid/song',method:'GET',headers:{accept:'application/json'}};
 const answer={status:200,body:'e30=',wire:2,headers:{}};
 
-function fixture(session, BroadcastChannel){
+function fixture(session, BroadcastChannel, schedule=setTimeout){
   let time=2000, next=0;
   const window={BroadcastChannel}, calls=[], callbacks=new Map();
   vm.runInNewContext(script,{
-    window, AbortSignal, setTimeout, Date:{now:()=>time},
+    window, AbortSignal, setTimeout:schedule, Date:{now:()=>time},
     document:{currentScript:{dataset:{mode:'guest',session}},documentElement:{classList:{add(){}}}},
     fetch:(route,opts)=>new Promise(resolve=>calls.push({
       route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
@@ -86,6 +86,47 @@ test('tabs share catalog slots and backoff only within the same page session',as
   const other=c.send();
   c.calls[0].finish();
   assert.deepEqual(await other,answer);
+});
+
+test('simultaneous tabs keep a shared minute budget when reservations arrive asynchronously',async()=>{
+  const channels=[],timers=[],pending=[];
+  let now=0;
+  class Channel{
+    constructor(){channels.push(this)}
+    postMessage(data){for(const peer of channels)if(peer!==this)queueMicrotask(()=>peer.onmessage({data}))}
+  }
+  const schedule=(fn,delay)=>timers.push({fn,at:now+delay});
+  const tabs=[fixture('shared',Channel,schedule),fixture('shared',Channel,schedule)];
+  // Both tabs reserve before either sees its peer's message. Repeat the
+  // race at the dispatch cadence, then finish all accepted timers.
+  for(;now<64000;now+=125){
+    for(const tab of tabs){
+      tab.advance(125);
+      if(now<60000)pending.push(tab.send({...item,url:item.url+now}));
+    }
+    for(let i=timers.length-1;i>=0;i--)if(timers[i].at<=now)timers.splice(i,1)[0].fn();
+    await Promise.resolve();
+  }
+  const calls=tabs.flatMap(tab=>tab.calls);
+  assert.ok(calls.length>=480 && calls.length<=600,`dispatched ${calls.length} requests`);
+  for(const call of calls)call.finish();
+  const results=await Promise.all(pending);
+  assert.equal(results.filter(r=>r.status===429).length,pending.length-calls.length);
+});
+
+test('a play lookup has reserved capacity during a background burst but is still bounded',async()=>{
+  const timers=[];
+  const {send,calls}=fixture('test',undefined,(fn,ms)=>timers.push({fn,ms}));
+  const batch=Array.from({length:65},(_,i)=>send({...item,url:item.url+i}));
+  assert.equal(calls.length,33);
+  assert.equal((await send({...item,url:item.url+'overflow'})).status,429);
+  const taps=Array.from({length:8},(_,i)=>send({...item,url:item.url+'tap'+i,foreground:true}));
+  assert.ok(timers.slice(-8).every(t=>t.ms<=1000));
+  assert.equal((await send({...item,url:item.url+'overflow',foreground:true})).status,429);
+  for(const t of timers)t.fn();
+  await Promise.resolve();
+  for(const call of calls)call.finish();
+  assert.ok((await Promise.all([...taps,...batch])).every(r=>r.status===200));
 });
 
 test('paces bursts before the server quota without delaying audio status',async()=>{

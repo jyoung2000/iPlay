@@ -103,6 +103,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   delete (window as unknown as { AirwaveNative?: unknown }).AirwaveNative;
   resetAudio();
   resetNative();
@@ -413,10 +414,14 @@ it('links the known watch page when the selected recording is unavailable', asyn
 });
 
 it('distinguishes source timeouts, failed requests and successful native playback', async () => {
+  vi.useFakeTimers();
   vi.mocked(api.fullSong).mockResolvedValueOnce({ id: null, source: 'none', timedOut: true })
+    .mockRejectedValueOnce({ status: 504 })
     .mockRejectedValueOnce({ status: 502, message: 'private server details' });
   const view = render(createElement(Player, { ...props, docked: true, canAdvance: false, playing: song('slow') }));
   await settle();
+  expect(screen.queryByText(/Song lookup timed out/)).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
   expect(screen.getByText(/Song lookup timed out/)).toBeTruthy();
   view.rerender(createElement(Player, { ...props, docked: true, canAdvance: false, playing: song('other') }));
   await settle();
@@ -426,17 +431,45 @@ it('distinguishes source timeouts, failed requests and successful native playbac
   expect(screen.queryByRole('group', { name: 'Search for this song' })).toBeNull();
 });
 
-it('recovers a selected catalogue pick after one service 503 without another tap', async () => {
-  vi.mocked(api.fullSong).mockRejectedValueOnce({ status: 503 })
+it.each([408,429,503,504])('recovers a selected catalogue pick after one service %i without another tap', async status => {
+  vi.useFakeTimers();
+  vi.mocked(api.fullSong).mockRejectedValueOnce({ status })
     .mockResolvedValueOnce({ id: 'recovered01', source: 'match' });
   render(createElement(Player, { ...props, playing: song('quick') }));
   await settle();
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 760)); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(760); });
   await settle();
   expect(api.fullSong).toHaveBeenCalledTimes(2);
+  expect(api.fullSong).toHaveBeenLastCalledWith(expect.objectContaining({key:'quick'}),true,[],{foreground:true});
   // The source reached JS before the engine's first waiting report.
   await report({ id: 'quick', playing: false, waiting: true, buffering: true });
   expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'quick', source: expect.stringContaining('recovered01') } });
+});
+
+it.each(['selected another song','started playing'])('cancels a timed-out retry when the listener has %s',async change=>{
+  vi.useFakeTimers();
+  vi.mocked(api.fullSong).mockResolvedValueOnce({id:null,source:'none',timedOut:true});
+  const view=render(createElement(Player,{...props,playing:song('abandoned')}));
+  await settle();
+  if(change==='started playing')await report({id:'abandoned',playing:true});
+  else {
+    readyUrls.set('replacement',SRC_ONE);
+    view.rerender(createElement(Player,{...props,playing:song('replacement')}));
+  }
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(api.fullSong).toHaveBeenCalledOnce();
+  expect(props.onNext).not.toHaveBeenCalled();
+});
+
+it('keeps a playable timeout result without a second lookup',async()=>{
+  vi.useFakeTimers();
+  vi.mocked(api.fullSong).mockResolvedValueOnce({id:'playable001',source:'match',timedOut:true});
+  render(createElement(Player,{...props,playing:song('usable')}));
+  await settle();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(api.fullSong).toHaveBeenCalledOnce();
+  await report({id:'usable',playing:false,waiting:true});
+  expect(ops('load').at(-1)).toMatchObject({song:{source:expect.stringContaining('playable001')}});
 });
 
 it('does not resurrect a pick abandoned during a 503 retry', async () => {

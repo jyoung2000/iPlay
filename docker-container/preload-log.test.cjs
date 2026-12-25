@@ -43,6 +43,27 @@ test('preload logs redact raw source messages, preserve opaque IDs after restart
   assert.equal(db.size(),1);
 });
 
+test('failed recordings report a safe cause and retain the appropriate cooldown without provider output',t=>{
+  const now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const db=setup(t),scope=db.log.accountScope('fixture');
+  for(const [i,[error,reason,minutes]] of [
+    ['HTTP Error 404: Not Found','Source missing',15],
+    ['Requested format is not available','No playable format',15],
+    ['The downloaded audio file was empty.','Invalid audio output',15],
+    ['getaddrinfo ENOTFOUND','Network unavailable',2],
+    ['HTTP Error 503: Service Unavailable','Network unavailable',2],
+    ['ERROR: rejected synthetic request','Source unavailable',15],
+  ].entries()){
+    const url='https://private.test/song-'+i;
+    db.log.event('failed',scope,{url,error:error+' private-token '+url});
+    const row=db.log.latest()[0];
+    assert.equal(row.reason,reason);
+    assert.equal(db.log.retryAt(scope,url),now+minutes*60000);
+    assert.doesNotMatch(JSON.stringify(row),/private|https|token/);
+  }
+});
+
 test('background retry deadlines survive restarts and stay scoped to the failed source and library',t=>{
   let now=Date.now();
   t.mock.method(Date,'now',()=>now);

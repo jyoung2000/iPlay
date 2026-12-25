@@ -3,7 +3,7 @@
 param([switch]$CheckQueue)
 $ErrorActionPreference = 'Stop'
 $remote = 'root@192.168.8.119'
-$imageName = 'jplay-0.20.150.tar'
+$imageName = 'jplay-0.20.151.tar'
 $scriptName = 'install-jplay.sh'
 $templateName = 'my-jPlay.xml'
 $image = Join-Path $PSScriptRoot $imageName
@@ -27,7 +27,7 @@ foreach ($item in @($image, $script, $template)) {
         throw "Checksum mismatch for $file"
     }
 }
-$dir = '/mnt/user/appdata/jplay-install-150'
+$dir = '/mnt/user/appdata/jplay-install-151'
 & ssh.exe $remote "set -eu; test -d /mnt/user/appdata; docker info >/dev/null; mkdir -p $dir; chmod 700 $dir"
 if ($LASTEXITCODE) { throw 'Could not prepare the Unraid host. Check SSH access and Docker.' }
 # Windows OpenSSH scp treats C:\... arguments as remote names, so send bare file names from the package folder.
@@ -51,7 +51,7 @@ if ($CheckQueue) {
 }
 if ($LASTEXITCODE) { throw 'jPlay installation failed. See the server output above.' }
 function Test-JPlayHealth($Health) {
-    return ($Health.app -ceq 'jPlay' -and $Health.version -ceq '0.20.150' -and
+    return ($Health.app -ceq 'jPlay' -and $Health.version -ceq '0.20.151' -and
         $Health.ready -is [bool] -and $Health.ready -and
         $Health.monitor -is [bool] -and $Health.monitor)
 }

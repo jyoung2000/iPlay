@@ -9,7 +9,7 @@ import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
-import { guestQueueReady, temporaryGuest } from './engine/guest-start';
+import { guestDiscoveryRequested, guestQueueItems, guestQueueReady, temporaryGuest } from './engine/guest-start';
 import { AccountMenu, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
 import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
@@ -316,7 +316,8 @@ export function App() {
     if (id) void api.cancelJob(id).catch(() => undefined);
     return true;
   };
-  const finding = () => !!jobRef.current || discoveryStarting.current || customActive.current || similarRef.current || moodDiscoverRef.current;
+  const clearingQueue = useRef(false);
+  const finding = () => clearingQueue.current || !!jobRef.current || discoveryStarting.current || customActive.current || similarRef.current || moodDiscoverRef.current;
   const blockReplacement = () => {
     if (!finding()) return false;
     flash('Press Stop before replacing the queue.');
@@ -623,7 +624,7 @@ export function App() {
   const visibleSeeds = useMemo(() => seeds.filter(t => !expired.has(t.key)), [seeds, expiredSignature]);
   const pickBlocked = useMemo(() => new Set([...expired, ...hidden,
     ...Object.keys(flags).filter(k => flags[k]?.hide || flags[k]?.dislike)]), [flags, hidden, expiredSignature]);
-  const items = useMemo(() => dropExpired((result?.items ?? []).filter((x) => !hidden.has(x.track.key)), expired), [result, hidden, expiredSignature]);
+  const items = useMemo(() => dropExpired(guestQueueItems(result?.items ?? []).filter((x) => !hidden.has(x.track.key)), expired), [result, hidden, expiredSignature]);
 
   const applyResult = useCallback((r: RecResult, provisional = false) => {
     setResult((prev) => {
@@ -706,7 +707,7 @@ export function App() {
   const openFill = () => {
     // A sparse shared queue is complete for a guest. Find new music and
     // listening-based recommendations remain available on request.
-    if (guestQueueReady()) return;
+    if (guestQueueReady(heardNow(), playingKey)) return;
     if (autoClear && (window.AirwaveNative?.sessionDue?.() || refreshDue.current || refreshingIdle.current ||
         (!nativeClock && isNewSession(readStoppedAt(localStorage), Date.now())))) return;
     if (checkingDiscovery.current || finding() || result?.sample || queueList) return;
@@ -800,6 +801,7 @@ export function App() {
       if (stopped(generation)) return;
       const { job: id, active_job, reason } = await api.recommend();
       if (stopped(generation, id)) return;
+      if (id) guestDiscoveryRequested();
       discoveryStarting.current = false;
       setStartingDiscovery(false);
       if (id) {
@@ -834,6 +836,7 @@ export function App() {
       if (stopped(generation)) return;
       const { job: id } = await api.discoverCustom(criteria, exclude);
       if (stopped(generation, id)) return;
+      if (id) guestDiscoveryRequested();
       customJob.current = id;
       for (;;) {
         const status = await pollDiscovery(id, generation);
@@ -954,6 +957,10 @@ export function App() {
     if (blockReplacement()) return Promise.resolve(false);
     const generation = stopGeneration.current;
     const hold=!!linkedLibrary && !idle && !car;
+    // Publish the clear first. Only the initiating Docker tab starts an
+    // explicit refill. Other devices remain held until new rows arrive.
+    const docker = !!window.AirwaveNative?.docker;
+    clearingQueue.current = true;
     return (hold ? api.clearQueue(false,linkedLibrary) : api.clearQueue(idle)).then(
       (cleared) => {
         if(!idle){
@@ -971,8 +978,9 @@ export function App() {
         setRunErr(null);
         setFocusKey(null);
         setHidden(new Set());
-        if(hold){
-          clearLinkedPlayer();
+        if (hold || (docker && !idle)) clearLinkedPlayer();
+        if (hold && !docker) {
+          clearingQueue.current = false;
           flash('Queue cleared. Choose a song or find new music to start again.');
           return true;
         }
@@ -982,17 +990,21 @@ export function App() {
             await settingWrites.current;
             if (stopped(generation, cleared.refill?.job)) return;
             const { job: id, reason } = cleared.refill ?? await api.refill();
+            if (stopped(generation, id)) return;
             if (id) {
+              guestDiscoveryRequested();
               if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
               await follow(id, generation);
             } else if (reason) setRunErr(reason);
           } catch (e) {
-            setRunErr(`Could not find new songs: ${(e as Error).message}`);
+            if (!stopped(generation)) setRunErr(`Could not find new songs: ${(e as Error).message}`);
+          } finally {
+            clearingQueue.current = false;
           }
         })();
         return true;
       },
-      (e: Error) => { if (!idle) flash(`Could not clear the now playing queue: ${e.message}`); return false; },
+      (e: Error) => { clearingQueue.current = false; if (!idle) flash(`Could not clear the now playing queue: ${e.message}`); return false; },
     );
   };
 
@@ -1596,6 +1608,7 @@ export function App() {
     if (result?.sample || customActive.current || discoveryStarting.current || similarRef.current) return;
     // Don't submit a lifetime of unrelated keys or ask the engine to wait on hidden rows.
     const heard = heardNow();
+    if (clearingQueue.current || (!dry && guestQueueReady(heard, current))) return;
     const played = (result?.items ?? []).map(x => x.track.key).filter(key =>
       playedRef.current.has(key) || heard.has(key) || (dry && pickBlocked.has(key)));
     const generation = stopGeneration.current;
@@ -1860,7 +1873,7 @@ export function App() {
     // The Android service runs its timer only while the phone page is gone.
     if (!downloadsAvailable() && !mediaNativeAvailable()) return;
     const ticker = new ActiveDiscoveryTicker(async (currentKey, isCurrent) => {
-      if (!isCurrent() || finding()) return;
+      if (!isCurrent() || finding() || guestQueueReady(heardNow(), currentKey)) return;
       const generation = stopGeneration.current;
       const started = await api.activeRecommend(currentKey);
       if (started.job) await follow(started.job, generation);
@@ -1869,7 +1882,7 @@ export function App() {
     return () => { ticker.dispose(); activeDiscoveryTicker.current = null; };
   }, []);
   useEffect(() => {
-    if (playingKey && !engineAvailable()) logEvent('playback', songPlaying ? 'playing' : 'paused');
+    if (playingKey && !engineAvailable() && !window.AirwaveNative?.docker) logEvent('playback', songPlaying ? 'playing' : 'paused');
     const discoverPlaying = songPlaying && playingContext === null && !queueList && !result?.sample;
     activeDiscoveryTicker.current?.update({ playing: discoverPlaying, pageLive: false, mediaId: playingKey ?? '' });
   }, [songPlaying, playingKey, playingContext, queueList, result?.sample]);
@@ -2276,6 +2289,7 @@ export function App() {
         nudgeMood();
       })
       .then(() => {
+        if (clearingQueue.current || (!playingListRef.current && guestQueueReady(heardNow(), playingKey))) return;
         if (sample || !result || customActive.current || discoveryStarting.current || similarRef.current || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
         const generation = stopGeneration.current;
         return api
@@ -2726,9 +2740,9 @@ export function App() {
     return ()=>clearTimeout(timer);
   },[linkedLibrary,playing,songPlaying,radioStation]);
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
-  useEffect(() => { if (result) logEvent('queue', 'done', result.items.length); }, [result?.items.length]);
+  useEffect(() => { if (result) logEvent('queue', 'done', queueSongCount); }, [!!result, queueSongCount]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.
-  useQueueGenres(result, running, setResult);
+  useQueueGenres(guestQueueReady(heardNow(), playingKey) ? null : result, running, setResult);
   // ALLOWANCE-SEEN-001: every source the last discovery asked was refused for the day's allowance.
   const allowanceSpent = Object.values(result?.sources ?? {}).some((s) => s.state === 'budget');
   /** ALLOWANCE-ARCH-001: fill the background allowance at once (as "Check again" does) and look again. */

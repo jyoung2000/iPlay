@@ -13,6 +13,7 @@ import { cleanup, render } from '@testing-library/react';
 import { Player, type Playing } from './Player';
 import { resetEngineForTests, setLocalMix, setMixSlider } from './audio-engine';
 import { localLibrary } from './engine/local-audio';
+import { liveLog } from './engine/diagnostics';
 import * as bridge from './engine/downloads';
 import { mediaAction } from './engine/mobile-browser';
 
@@ -147,10 +148,34 @@ it('advances once after a timed-out Docker lookup even with an unusable preview'
   const onNext=vi.fn();
   render(createElement(Player,{...props,playing:selection,onNext,onPlayReady:vi.fn()}));
   await settle();
+  expect(document.querySelector('button[aria-label="Play first ready song"]')).toBeNull();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(750);});
+  expect(lookedUp).toEqual(['timeout','timeout']);
   expect(document.querySelector('button[aria-label="Play first ready song"]')).toBeTruthy();
   expect(onNext).not.toHaveBeenCalled();
   await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
   expect(onNext).toHaveBeenCalledOnce();
+});
+
+it.each([false,true])('retries a timed-out Docker pick in place and respects a yielded deck (%s)',async yielded=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
+  const selection=song('transient');
+  answers.set('transient','timeout');
+  const onNext=vi.fn();
+  render(createElement(Player,{...props,playing:selection,onNext}));
+  await settle();
+  if(yielded)act(()=>{window.dispatchEvent(new Event('jplay-yield-playback'));});
+  answers.set('transient',{id:'retrytrack1'});
+  const url='https://music.youtube.com/watch?v=retrytrack1';
+  held.add(url);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(750);});
+  await settle();
+  const a=document.querySelector('audio')!;
+  expect(lookedUp).toEqual(['transient','transient']);
+  expect(a.src).toContain(encodeURIComponent(url));
+  expect(a.paused).toBe(yielded);
+  expect(onNext).not.toHaveBeenCalled();
 });
 
 it('checks the exact authorized recording before using a stale hint or asking the catalog', async () => {
@@ -185,7 +210,50 @@ function appleGuest(){
   });
   return list;
 }
+it('reports Docker playback from the selected deck and recognizes progress without another playing event',async()=>{
+  vi.useFakeTimers();
+  const list=appleGuest(), onPausedChange=vi.fn();
+  liveLog.clear();
+  render(createElement(Player,{...props,playing:list[0]!,onPausedChange}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  const transitions=()=>liveLog.snapshot().filter(s=>/ playback (playing|buffering|paused|ended) /.test(s)).map(s=>s.slice(25));
+  const emit=(type:string)=>act(()=>{a.dispatchEvent(new Event(type));});
+  act(()=>{document.querySelectorAll('audio')[1]!.dispatchEvent(new Event('ended'));});
+  emit('play');
+  expect(transitions()).toEqual([]);
+  emit('playing');
+  expect(onPausedChange).toHaveBeenLastCalledWith(false);
+  a.currentTime=2;
+  emit('timeupdate');
+  emit('waiting');
+  emit('waiting');
+  expect(onPausedChange).toHaveBeenLastCalledWith(true);
+  a.currentTime=3;
+  emit('timeupdate');
+  expect(onPausedChange).toHaveBeenLastCalledWith(false);
+  a.pause();
+  emit('pause');
+  emit('play');
+  emit('waiting');
+  emit('playing');
+  a.currentTime=4;
+  emit('timeupdate');
+  act(()=>{vi.advanceTimersByTime(12000);});
+  expect(a.paused).toBe(true);
+  expect(onPausedChange).toHaveBeenLastCalledWith(true);
+  await a.play();
+  emit('playing');
+  a.pause();
+  Object.assign(a,{ended:true,currentTime:180});
+  emit('pause');
+  emit('ended');
+  expect(transitions()).toEqual(['playback playing 0','playback buffering 2000','playback playing 3000',
+    'playback paused 3000','playback playing 4000','playback ended 180000']);
+});
+
 it('advances across a suspended iPad page on one native source, preserving the relative clock', async()=>{
+  liveLog.clear();
   const list=appleGuest();
   const request=vi.spyOn(bridge,'hubRequest').mockResolvedValue({count:3});
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
@@ -205,12 +273,15 @@ it('advances across a suspended iPad page on one native source, preserving the r
   expect(original).toContain('/hub/apple-queue/');
   expect(request).toHaveBeenCalledWith('apple-queue',expect.objectContaining({urls:list.map(x=>readyUrls.get(x.track.key))}));
   const play=vi.spyOn(a,'play');
+  act(()=>{a.dispatchEvent(new Event('playing'));});
   act(()=>{a.currentTime=27;a.dispatchEvent(new Event('timeupdate'));});
   await settle();
   expect(adopted).toHaveBeenCalledWith('a3');
   expect(a.src).toBe(original);expect(a.currentTime).toBe(27);
   expect(play).not.toHaveBeenCalled();
   expect(a.paused).toBe(false);
+  act(()=>{a.pause();a.dispatchEvent(new Event('pause'));});
+  expect(liveLog.snapshot().filter(s=>s.includes('playback paused')).map(s=>s.slice(25))).toEqual(['playback paused 2000']);
 });
 it.each(['iPhone','iPad'])('keeps Safari on the same playing element when the second song is the last on %s', async device=>{
   const list=appleGuest().slice(0,2);

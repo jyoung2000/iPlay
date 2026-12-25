@@ -3,6 +3,7 @@ const {Worker}=require('node:worker_threads');
 const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
+const {retrySource}=require('./preload-log.cjs');
 const {queueSources,queueTracks,queueKeys,directSources,libraryAlternates}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
@@ -113,15 +114,16 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     return automatic()&&(!row||!!(row.automatic&&row.preload));
   }
   const scopes=new Map(),clients=new Map();
-  let search=null,resolver=null,turn=0;
+  const resolvers=new Map();
+  let search=null,turn=0;
   function stopSearch(){
     if(search)searches.handle(search.owner,{action:'stop',id:search.id});
     search=null;
   }
   function stop(scope){
     if(!scope||search?.scope===scope)stopSearch();
-    if(resolver&&(!scope||resolver.scope===scope)){
-      const {task}=resolver;resolver=null;void task.terminate();
+    for(const [slot,worker] of resolvers)if(!scope||worker.scope===scope){
+      resolvers.delete(slot);void worker.task.terminate();
     }
     for(const [id,r] of scopes)if(!scope||scope===r){
       r.worker.setQueueOrder?.([]);
@@ -192,18 +194,28 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     r.failed.delete(key);return [];
   }
   function defer(r,key,url,until){
-    r.retry.set(url,until);
+    const source=retrySource(url);
+    r.retry.set(source,until);
     // A full cache can end the pass before dispatch. Keep the preflight
     // history bounded even while new queues arrive under storage pressure.
     if(r.retry.size>10000)r.retry.delete(r.retry.keys().next().value);
     if(!key)return;
-    r.failed.set(key,[...new Set([...excluded(r,key),url])].slice(-8));
+    r.failed.set(key,[...new Set([...excluded(r,key),source])].slice(-8));
     if(r.failed.size>10000)r.failed.delete(r.failed.keys().next().value);
-    if(r.resolved.get(key)===url)r.resolved.delete(key);
+    if(r.resolved.has(key)&&retrySource(r.resolved.get(key))===source)r.resolved.delete(key);
+    // A new failure changes what the resolver must exclude. Neither a
+    // previous catalogue miss nor its late reply should delay this repair.
+    r.lookup.delete(key);
+    for(const worker of resolvers.values())if(worker.scope===r)worker.pending.delete(key);
   }
   function resolve(r,tracks,settings){
-    if(resolver||!tracks.length)return;
-    const parallel=limits().parallel;
+    if(!tracks.length||resolvers.size===2)return;
+    // A lookup for an unrelated tail can take minutes. Keep at most one
+    // additional single-request worker for failed sources, in queue order.
+    const slot=resolvers.has('main')?'repair':'main';
+    if(slot==='repair')tracks=tracks.filter(t=>excluded(r,t.key).length);
+    if(!tracks.length)return;
+    const parallel=slot==='repair'?1:limits().parallel;
     // Do not let a batch of bad links repeatedly take every resolver slot.
     // A due head retry cannot wait behind hundreds of untouched metadata
     // rows. Reserve one slot, then sweep the remaining queue before retries.
@@ -215,12 +227,18 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       const attempt=Math.min(2,(r.lookup.get(key)?.attempt??-1)+1);
       r.lookup.set(key,{attempt,after:now()+[60000,240000,900000][attempt]});
     }
-    const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,
-      resolveTracks:batch.map(track=>({track,exclude:excluded(r,track.key)}))});
-    resolver={scope:r,task};
+    const resolveTracks=batch.map(track=>{
+      // Older clients supplied only a singular credit. Full-song searches
+      // and their cache keys use the artists array, so keep the credit.
+      const artist=typeof track.artist==='string'&&track.artist.trim();
+      if(artist&&!array(track.artists).length)track={...track,artists:[artist]};
+      return {track,exclude:excluded(r,track.key)};
+    });
+    const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,resolveTracks});
+    resolvers.set(slot,{scope:r,task,pending});
     const finish=()=>{
-      if(resolver?.task!==task)return;
-      resolver=null;clearTimeout(timer);void task.terminate();
+      if(resolvers.get(slot)?.task!==task)return;
+      resolvers.delete(slot);clearTimeout(timer);void task.terminate();
       // Successfully matched rows may already have left r.resolved after
       // reaching disk. Only unanswered requests need another attempt.
       for(const key of pending)retry(key);
@@ -228,10 +246,10 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     };
     const timer=setTimeout(finish,180000);timer.unref();
     task.on('message',m=>{
-      if(resolver?.task!==task)return;
+      if(resolvers.get(slot)?.task!==task)return;
       if(m.done){finish();return}
       if(!pending.delete(m.key))return;
-      if(publicSource(m.url)&&allowed(m.url)&&!excluded(r,m.key).includes(m.url)){
+      if(publicSource(m.url)&&allowed(m.url)&&!excluded(r,m.key).includes(retrySource(m.url))){
         r.lookup.delete(m.key);r.resolved.set(m.key,m.url);schedule();
       }else retry(m.key);
     });
@@ -316,6 +334,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     let unresolved=false;
     function needLookup(track){
       unresolved=true;
+      for(const worker of resolvers.values())if(worker.scope===r&&worker.pending.has(track.key))return;
       if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
     }
     const localOnly=new Set();
@@ -323,6 +342,13 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     const settings=r.library(s=>{
       if(landed)require('./queue-watch.cjs').refresh(s.library);
       const plan=queuePlan(s.db,now(),r);
+      for(const key of r.resolved.keys())if(!plan.tracks.has(key))r.resolved.delete(key);
+      for(const [slot,worker] of resolvers)if(worker.scope===r){
+        for(const key of worker.pending)if(!plan.tracks.has(key))worker.pending.delete(key);
+        if(!worker.pending.size){
+          resolvers.delete(slot);void worker.task.terminate();
+        }
+      }
       if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
         finishFill.run(r.id);
         return null;
@@ -343,17 +369,23 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         // A failed catalogue lookup only delays the next lookup. A newly
         // synced direct link or a file already on disk can be used now.
         const ready=links.find(r.held);
-        if(ready)return ready;
-        alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
-        return alternate(track)||links.find(u=>{
+        if(!ready)alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
+        const choice=ready||alternate(track)||links.find(u=>{
           // Another tab, phone, or pre-restart job can already have proved
           // the preferred link unavailable. Try the next link on this row
           // immediately, before reserving a slot for the row after it.
-          const until=r.retry.get(u)>now()?r.retry.get(u):r.worker.cacheRetryAt?.(u);
+          const source=retrySource(u),retry=r.retry.get(source);
+          const until=retry>now()?retry:r.worker.cacheRetryAt?.(u);
           if(!until)return true;
-          if(!excluded(r,key).includes(u))defer(r,key,u,until);
+          if(!excluded(r,key).includes(source))defer(r,key,u,until);
           return false;
         });
+        // Commit a direct fallback through the same held-file check as a
+        // catalogue match. Inferred aliases and saved copies stay read-only.
+        if(choice&&choice!==hints.get(key)&&(excluded(r,key).length||
+            ready&&ready!==links[0]&&r.worker.cacheRetryAt?.(links[0]))&&directSources(track).includes(choice))
+          r.resolved.set(key,choice);
+        return choice;
       }
       const ahead=new Set(plan.ahead.map(t=>t.key));
       for(const track of plan.tracks.values()){
@@ -428,7 +460,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     let attempts=0,runningElsewhere=0;
     for(const url of wanted.slice(0,admitCount)){
       if(r.jobs.size+runningElsewhere>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
-      if(localOnly.has(url)||r.held(url)||r.jobs.has(url)||r.retry.get(url)>now())continue;
+      if(localOnly.has(url)||r.held(url)||r.jobs.has(url)||r.retry.get(retrySource(url))>now())continue;
       if(!automatic())break;
       try{
         const row=await r.worker.handle({op:'local',url});
@@ -448,6 +480,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         if(error.retryAt)attempts--;
         // A single rejected provider URL must not block every later queue row.
         defer(r,candidates.get(url),url,error.retryAt||now()+60000);
+        schedule();
       }
     }
     for(const map of [r.resolved,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);

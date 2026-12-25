@@ -8,8 +8,8 @@
  *  behave the same way as well".
  *
  * A song's state comes from two places: the queue cache (the automatic loader) and the Download button's own job.
- * The job is what the listener started and watched, so a finished job makes the song ready at once, and a running
- * job's percent drives the ring. Progress is only ever a real reported number; an unknown percent reads 0.
+ * Native shells report finished saves directly. Docker checks the current file because jobs outlive cache
+ * eviction and account changes. A running job's percent drives the ring. Progress is only ever a real reported number; an unknown percent reads 0.
  */
 import type { CardCache } from './queue-controls';
 
@@ -18,13 +18,14 @@ export interface SongJob { state: string; percent: number | null }
 
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
-/** The song's card with its Download job folded in: a finished job is ready, a running one is downloading. */
+/** The song's card with the Download job's live progress folded in. */
 export function withJob(card: CardCache | null, job: SongJob | null | undefined): CardCache | null {
   if (!job) return card;
   // ROW-DL-KEPT-001 (owner, 2026-11-22): "the download button should only be removed when the download button is
   // explictly pressed and the user permanaently saved and downloaded the song, not just that the song is currently
   // downloaded to the device". The listener's own finished download is what makes a song kept; a cached one is not.
   if (job.state === 'done') {
+    if (typeof window !== 'undefined' && window.AirwaveNative?.docker) return card;
     if (card?.state === 'ready') return { ...card, keptText: 'Kept in Music folder', kept: true, saving: null };
     return { state: 'ready', glyph: '✓', text: 'Downloaded', keptText: 'Kept in Music folder', kept: true, progress: 100, indeterminate: false };
   }

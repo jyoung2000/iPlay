@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BlockedUrl, BudgetExceeded, CancelToken, Cancelled, DEEZER_API_UA, FetchError, Http, HostPacer, Meter, hostAllowed, validateUrl,
   type HttpPort, type HttpRequest, type HttpResponse,
@@ -7,6 +7,25 @@ import {
 const enc = (s: string) => new TextEncoder().encode(s);
 const resp = (status: number, body = '', headers: Record<string, string> = {}): HttpResponse => ({ status, headers, body: enc(body) });
 const fastPacer = () => new HostPacer({}, 0);
+
+it('prioritizes the selected recording while preserving host spacing and progress for background work', async () => {
+  vi.useFakeTimers();
+  try {
+    const host = 'catalog.test', pacer = new HostPacer({}, 0.1);
+    const start = Date.now(), order: [string, number][] = [];
+    const enter = async (name:string, meter?:Meter) => {
+      await pacer.wait(host, undefined, undefined, meter);
+      order.push([name, Date.now()-start]);
+    };
+    const warm = new Meter(1000,1000);
+    await enter('first');
+    const jobs = [enter('background'),enter('warm',warm),enter('play',warm),enter('play2',warm)];
+    warm.foreground=true;
+    await vi.advanceTimersByTimeAsync(400);
+    await Promise.all(jobs);
+    expect(order).toEqual([['first',0],['warm',100],['play',200],['background',300],['play2',400]]);
+  } finally { vi.useRealTimers(); }
+});
 
 /** A scripted transport: each call pops the next response, and records the URLs it was asked for. */
 function scripted(...steps: (HttpResponse | Error)[]) {

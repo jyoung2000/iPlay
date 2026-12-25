@@ -40,6 +40,7 @@ async function heldBlob(src:string, signal:AbortSignal) {
  * playback from a new selection, or loop indefinitely on a permanent error. */
 export function rangePlayback(audio: HTMLAudioElement, ui: {
   loading(): void;
+  progressed(): void;
   stopped(message: string): void;
 }) {
   let timer: number | undefined;
@@ -94,7 +95,7 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
     }
     if(!active||generation!==attempt||appleFile()!==src)return;
     if(audio.ended)return cancel();
-    if(advanced(position)){pendingRetry=false;retries=0;return;}
+    if(advanced(position))return recovered();
     if(file&&!controller.signal.aborted){
       try {
         objectUrl=URL.createObjectURL(file);
@@ -120,12 +121,7 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
       if (audio.ended) return cancel();
       // A slow range can recover while the retry is waiting. Reopening it
       // then would interrupt the song just as the listener hears it.
-      if (advanced(position)) {
-        timer = undefined;
-        pendingRetry = false;
-        retries = 0;
-        return;
-      }
+      if (advanced(position)) return recovered();
       const src=appleFile();
       if(src&&retries===1&&position<1&&audio.readyState===0){
         void recoverFile(src,generation);
@@ -138,13 +134,20 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
   // A first packet timestamp can shift the clock while it still reads 0:00.
   // Keep the deadline and retry count until playback is visibly advancing.
   function advanced(from: number) {
-    return !audio.seeking && !audio.paused && !audio.error &&
+    return !audio.seeking && !audio.paused && !audio.error && !audio.ended &&
       audio.currentTime >= 1 && audio.currentTime - from >= 0.25;
   }
   function progressed() {
     if (!active || pendingRetry || !advanced(baseline)) return;
+    recovered();
+  }
+  // WebKit may resume without another playing event, even during backoff
+  // or the fallback fetch. Release the timer so a later stall can rearm it.
+  function recovered() {
+    pendingRetry = false;
     retries = 0;
     clear();
+    ui.progressed();
   }
   function moved() {
     baseline = position = audio.currentTime;
@@ -221,7 +224,7 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
       watch();
     },
     error: retry,
-    pause() { if (audio.paused && !audio.error && !pendingRetry) cancel(); },
+    pause() { if (audio.paused && !audio.error) cancel(); },
     cancel,dispose,
   };
 }

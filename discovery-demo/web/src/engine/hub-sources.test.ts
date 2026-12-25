@@ -14,9 +14,29 @@ const track = { provider: 'deezer', key: 'dz:1', title: 'First' } as Track;
 afterEach(() => {
   requestSources('');
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('Docker cache matches', () => {
+  it('confirms only current Docker files and rechecks removed mappings without assuming eviction', () => {
+    const accept = vi.spyOn(localLibrary, 'acceptServerFiles').mockImplementation(() => {});
+    const probe = vi.spyOn(localLibrary, 'checkHeld').mockResolvedValue();
+    vi.stubGlobal('window', { AirwaveNative: {docker:true,hubMode:'account'} });
+    requestSources('active');
+    const reply = {cachedSources:[[track.key,url],['bad',url+'&private=1']] as [string,string][], sourceVersion:'a'};
+    receiveSources('old',reply);
+    expect(accept).not.toHaveBeenCalled();
+    receiveSources('active',reply);
+    receiveSources('active',reply);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect([...accept.mock.calls[0]![0]]).toEqual([url]);
+    receiveSources('active',{cachedSources:[],sourceVersion:'b'});
+    expect(probe).toHaveBeenCalledWith([url]);
+    requestSources('@guest');
+    receiveSources('@guest',reply);
+    expect(accept).toHaveBeenCalledTimes(2);
+  });
+
   it('rehydrates a fresh Android foreground page from the service without confusing cache hints with local bytes', async()=>{
     const local=vi.spyOn(localLibrary,'status').mockReturnValue('missing');
     const info=vi.spyOn(downloads,'hubRequest').mockResolvedValue({library:'active',connected:true,preload:true});

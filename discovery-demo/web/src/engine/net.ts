@@ -49,6 +49,7 @@ export class BudgetExceeded extends FetchError {}
 export class Cancelled extends FetchError {}
 
 export interface HttpRequest {
+  foreground?: boolean;
   url: string;
   method?: string;
   headers?: Record<string, string>;
@@ -117,6 +118,8 @@ export class CancelToken {
 
 /** Counts bytes per category for one request and reports them to the daily store. */
 export class Meter {
+  /** Promote all remaining requests for this recording when Play joins a warm-up. */
+  foreground = false;
   counts: Record<string, number> = {};
   constructor(
     readonly cap: number,
@@ -172,19 +175,48 @@ async function pause(ms: number, port?: Pick<HttpPort, 'delay'>, token?: CancelT
 }
 
 /** Minimum spacing between calls to one host (Deezer documents 50 requests / 5 s). */
+type HostSlot = { meter?: Meter; token?: CancelToken; grant: () => void };
 export class HostPacer {
+  private queues = new Map<string, HostSlot[]>();
   private next = new Map<string, number>();
   constructor(
     private readonly spacing: Record<string, number>,
     private readonly fallback = 0.05,
   ) {}
-  async wait(host: string, clock?: Pick<HttpPort, 'delay'>, token?: CancelToken): Promise<void> {
-    const gapMs = (this.spacing[host] ?? this.fallback) * 1000;
-    const now = Date.now();
-    const at = Math.max(now, this.next.get(host) ?? 0);
-    this.next.set(host, at + gapMs);
-    const delay = at - now;
-    if (delay > 0) await pause(delay, clock, token);
+  async wait(host: string, clock?: Pick<HttpPort, 'delay'>, token?: CancelToken, meter?: Meter): Promise<void> {
+    const gap = (this.spacing[host] ?? this.fallback) * 1000;
+    const queue = this.queues.get(host);
+    if (!queue && (this.next.get(host) ?? 0) <= Date.now()) {
+      this.next.set(host, Date.now() + gap);
+      return;
+    }
+    const slots = queue ?? [];
+    const ready = new Promise<void>(grant => slots.push({grant, meter, token}));
+    if (!queue) {
+      this.queues.set(host, slots);
+      void this.drain(host, slots, gap, clock);
+    }
+    await ready;
+    token?.check();
+  }
+
+  // Pick the next caller when the host slot opens. This also promotes an
+  // already queued preload if the user selects it. Two taps at most before
+  // serving the oldest background request, without exceeding the host rate.
+  private async drain(host: string, slots: HostSlot[], gap: number, clock?: Pick<HttpPort, 'delay'>) {
+    let consecutive = 0;
+    while (slots.length) {
+      const wait = (this.next.get(host) ?? 0) - Date.now();
+      if (wait > 0) await pause(wait, clock);
+      const priority = consecutive < 2 ? slots.findIndex(s => s.meter?.foreground) : -1;
+      const [slot] = slots.splice(Math.max(0, priority), 1);
+      if (!slot!.token?.cancelled) {
+        this.next.set(host, Date.now() + gap);
+        consecutive = priority < 0 ? 0 : consecutive + 1;
+      }
+      slot!.grant();
+    }
+    this.queues.delete(host);
   }
 }
 
@@ -301,7 +333,7 @@ export class Http {
       opt.token?.check();
       validateUrl(current);
       const host = hostOf(current);
-      await this.pacer.wait(host, this.port, opt.token);
+      await this.pacer.wait(host, this.port, opt.token, opt.meter);
       opt.token?.check();
       let cap = opt.maxBytes;
       if (opt.meter) {
@@ -310,10 +342,11 @@ export class Http {
       }
       const post = hop === 0 && opt.method === 'POST';
       const headers = withIdentity(current, opt.headers);
+      const priority = opt.meter?.foreground ? {foreground:true} : {};
       const response = await this.port.request(
         post
-          ? { url: current, method: 'POST', headers, body: opt.body ?? '', timeoutMs: opt.timeoutMs }
-          : { url: current, method: 'GET', headers, timeoutMs: opt.timeoutMs },
+          ? { ...priority, url: current, method: 'POST', headers, body: opt.body ?? '', timeoutMs: opt.timeoutMs }
+          : { ...priority, url: current, method: 'GET', headers, timeoutMs: opt.timeoutMs },
         opt.token?.signal,
       );
       opt.token?.check();

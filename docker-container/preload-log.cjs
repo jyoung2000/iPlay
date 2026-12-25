@@ -5,7 +5,11 @@ const {randomBytes,createHmac}=require('node:crypto');
 // Short installation-specific IDs let admins follow a track across restarts.
 const actions=new Set(['android-range','android-file','started','cached','compressed','failed','evicted','cancelled','missing','restored','cleared','paused','resumed','limit','expired']);
 const reasons=new Set(['Queue changed','User request','Cache limit reached','Limit reduced','File missing on disk',
-  'Guest inactive','Removed from queue','Cache cleared','Adaptive network','Cache index unavailable','Replaced existing copy']);
+  'Guest inactive','Removed from queue','Cache cleared','Adaptive network','Cache index unavailable','Replaced existing copy',
+  'Background retry deferred.']);
+// A phone, a browser and a lookup may supply different hosts for one video.
+// Never collapse signed links, playlists or private URLs.
+const retrySource=url=>url.replace(/^https:\/\/(?:www\.)?youtube\.com\/watch\?v=([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
 function failure(error){
   const text=String(error||'');
   if(/ENOSPC|no space left|disk full/i.test(text))return 'Disk full';
@@ -14,6 +18,10 @@ function failure(error){
   if(/\b429\b|rate limit|too many requests/i.test(text))return 'Source rate limit';
   if(/timeout|timed out|ETIMEDOUT/i.test(text))return 'Network timeout';
   if(/\b(?:403|401)\b|sign in|forbidden/i.test(text))return 'Source denied access';
+  if(/\b(?:ECONNRESET|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH)\b|temporary failure in name resolution|HTTP (?:Error )?50[0234]\b/i.test(text))return 'Network unavailable';
+  if(/\b(?:404|410)\b|video (?:has been )?removed|track (?:was )?not found/i.test(text))return 'Source missing';
+  if(/requested format (?:is )?not available|no (?:audio|video) formats/i.test(text))return 'No playable format';
+  if(/without producing an audio file|audio file was empty|must produce exactly one audio file/i.test(text))return 'Invalid audio output';
   if(/ffmpeg|not available in this build/i.test(text))return 'Media tool error';
   return 'Source unavailable';
 }
@@ -36,17 +44,14 @@ function createPreloadLog(db,onEvent){
   // Network timeouts recover faster than an unavailable or denied source.
   const delays=new Map(), sourceMinutes=[15,60,360], networkMinutes=[2,8,30];
   function trackId(scope,url){
-    // Explicit public watch links may differ only by the host preferred
-    // by a device. Never collapse signed links, playlists or private URLs.
-    const source=url.replace(/^https:\/\/(?:www\.)?youtube\.com\/watch\?v=([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
-    return label(scope+'\n'+source,8);
+    return label(scope+'\n'+retrySource(url),8);
   }
   function remember(at,action,scope,track,reason){
     if(!track||(action!=='failed'&&action!=='cached'))return;
     const id=scope+'\n'+track;
     if(action==='cached'){delays.delete(id);return}
-    const minutes=reason==='Network timeout'?networkMinutes:
-      ['Source denied access','Source rate limit','Source unavailable'].includes(reason)?sourceMinutes:null;
+    const minutes=reason==='Network timeout'||reason==='Network unavailable'?networkMinutes:
+      ['Source denied access','Source rate limit','Source unavailable','Source missing','No playable format','Invalid audio output'].includes(reason)?sourceMinutes:null;
     if(!minutes)return;
     const prior=delays.get(id);
     const attempt=prior&&prior.at>at-day&&prior.minutes===minutes?Math.min(prior.attempt+1,minutes.length-1):0;
@@ -79,4 +84,4 @@ function createPreloadLog(db,onEvent){
   return {event,retryAt,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),
     guestScope:id=>'Guest '+label(id,6),accountScope:id=>'Account '+label(id,6)};
 }
-module.exports={createPreloadLog};
+module.exports={createPreloadLog,retrySource};

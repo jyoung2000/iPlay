@@ -32,6 +32,29 @@ describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-00
     expect(lib.status('url')).toBe('missing');
   });
 
+  it('keeps newer server confirmations when an older refresh or batch reports a miss', async () => {
+    const lib = new LocalLibrary(api({ localBatch: async () => ({ items: { url: { cached: false, kept: false } } }) }),
+      new ReadyMemo(), true);
+    lib.acceptServerFiles(['url']);
+    const older = lib.refresh('url');
+    lib.acceptServerFiles(['url']);
+    await older;
+    expect(lib.verified('url')).toBe(true);
+    const batch = lib.checkHeld(['url']);
+    lib.acceptGuestFiles(['url']);
+    await batch;
+    expect(lib.verified('url')).toBe(true);
+    await lib.checkHeld(['url']);
+    expect(lib.verified('url')).toBe(false);
+  });
+
+  it('does not certify a zero-byte Docker file', async () => {
+    const lib = new LocalLibrary(api({ local: async () => ({ file: {name: 'empty', bytes: 0}, running: false }) }),
+      new ReadyMemo(), true);
+    await lib.refresh('url');
+    expect(lib.verified('url')).toBe(false);
+  });
+
   it('shares a Docker deferral across rows without blocking a manual try or a completed file', async () => {
     let held = false;
     const start = vi.fn(async () => {

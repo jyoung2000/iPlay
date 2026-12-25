@@ -6,7 +6,7 @@ import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, type QueueAudioPort } from './queue-remote';
 import { DiscoveryExpiryMap, readySources } from './ready-source';
 import { onSwitchToLocal, serviceClient } from './service-client';
-import { youtubeAgeRefusal } from './source-failure';
+import { sourceIdentity, youtubeAgeRefusal } from './source-failure';
 import { ownVideoId } from './explicit-pref';
 import { rememberedSource } from './yt-signed-in';
 import { streamingCard } from './queue-controls';
@@ -73,16 +73,18 @@ export async function resolveQueueSourceDetailed(track: Track, retry = false, ex
   // EXPLICIT-PREFER-001: a clean own id is not used directly while the listener prefers explicit versions.
   const direct = (ownVideoId(track) ? sourceUrlFor(ownVideoId(track)) : null);
   const cached = String(track.provider) === 'imported' ? null : hubSource(track.key);
-  if (cached && !retry && !avoidYouTube && !exclude.includes(cached) &&
-      (!direct || exclude.includes(direct) || localLibrary.status(direct)!=='ready')) return { url: cached };
-  if (direct && !avoidYouTube && !exclude.includes(direct)) return { url: direct };
+  const failed = new Set(exclude.map(sourceIdentity));
+  const rejected = (url:string) => failed.size > 0 && failed.has(sourceIdentity(url));
+  if (cached && !retry && !avoidYouTube && !rejected(cached) &&
+      (!direct || rejected(direct) || localLibrary.status(direct)!=='ready')) return { url: cached };
+  if (direct && !avoidYouTube && !rejected(direct)) return { url: direct };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
     : await api.fullSong(track, retry, exclude);
   // SOURCE-CHAIN-001: a SoundCloud match arrives as a link, a YouTube Music one as a video id.
   const url = match.url ?? sourceUrlFor(match.id) ?? rescueSource({ links: track.url ? [{ url: track.url }] : [], shell: true });
   // The final track-link fallback must honour exclusions too, not resurrect the rejected link.
-  const full = url && !exclude.includes(url) ? url : null;
+  const full = url && !rejected(url) ? url : null;
   return full ? { url: full } : { url: null, preview: match.preview };
 }
 
@@ -96,7 +98,7 @@ function localQueue(): QueuePreloader {
   const unavailable = DiscoveryExpiryMap.forQueue(docker() && window.AirwaveNative?.hubMode === 'guest');
   return new QueuePreloader({
     library: localLibrary,
-    ...(docker() ? {heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
+    ...(docker() ? {repairOnRejection:true, heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
     known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready'),
     linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),

@@ -11,6 +11,8 @@ const {queueSources}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
+const catalogRequest=require('./catalog-pool.cjs').catalogPool(
+  (input,signal)=>bridge.request(JSON.stringify(input),signal,publicLookup));
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
@@ -403,7 +405,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.150',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.151',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1097,8 +1099,12 @@ const server=http.createServer(async(req,res)=>{
       if(typeof p.url!=='string'||p.url.length>8192||p.body!=null&&typeof p.body!=='string')fail();
       const headers={};
       for(const [k,v] of Object.entries(p.headers||{}))if(/^(accept(-language)?|content-type|user-agent|origin|referer|authorization|range|x-[\w-]+|client-token|app-platform|cookie)$/i.test(k)&&typeof v==='string'&&v.length<=8192&&!/[\n\r]/.test(v)&&!/^x-(forwarded|real-ip|original|rewrite|http-method|proxy)/i.test(k))headers[k]=v;
-      const answer=await bridge.request(JSON.stringify({url:u.href,method:p.method,body:p.body,headers,
-        maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000}),undefined,publicLookup);
+      // Session throttling, usage and authorization remain per caller. A
+      // stripped request header also disqualifies a request from sharing.
+      const answer=await catalogRequest(user?.id||hash(secret),{url:u.href,method:p.method,body:p.body,headers,
+        maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000},
+        {foreground:p.foreground===true,allHeadersAccepted:Object.keys(p.headers||{}).length===Object.keys(headers).length});
+      if(state.device(secret)!==device)fail(401);
       if(answer.error)return json(res,{error:'Catalog request failed.'});
       // Never expose infrastructure headers or the provider's session cookies.
       answer.headers=Object.fromEntries(Object.entries(answer.headers||{}).filter(([k])=>

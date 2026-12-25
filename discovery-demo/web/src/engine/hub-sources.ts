@@ -65,6 +65,17 @@ export function receiveSources(library: string, reply: SourceUpdate) {
     if (typeof key === 'string' && key && key.length <= 512 && shareable(url)) hints.set(key, url);
   }
   version = typeof reply.sourceVersion==='string' ? reply.sourceVersion : '';
+  // In the Docker client the linked account's range server is the
+  // local player. A phone still has to verify its own device cache.
+  if (version && typeof window !== 'undefined' && window.AirwaveNative?.docker &&
+      library !== '@guest' && window.AirwaveNative.hubMode !== 'guest' && !window.AirwaveNative.changingSession) {
+    const held = new Set(hints.values());
+    localLibrary.acceptServerFiles(held);
+    // Disappearing mappings may also mean a queue edit or the reply cap.
+    // Verify the actual files before removing any readiness.
+    const removed = [...new Set(before.values())].filter(url => !held.has(url));
+    for (let i = 0; i < removed.length; i += 100) void localLibrary.checkHeld(removed.slice(i, i + 100));
+  }
   if (before.size !== hints.size || [...hints].some(([key,url])=>before.get(key)!==url)) {
     for (const fn of listeners) fn(before);
   }

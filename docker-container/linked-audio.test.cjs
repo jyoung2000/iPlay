@@ -70,8 +70,9 @@ async function fixture(t,webDir,lifecycle={}){
   const root="const root='/data', web=path.resolve(__dirname,'web');";
   const listen="server.listen(4546,'0.0.0.0');";
   assert.ok(original.includes(root)&&original.includes(listen),'Check the disposable server paths and binding before starting');
+  const catalog=lifecycle.catalog?.toString()||"async()=>{throw Error('Offline fixture')}";
   const offline=`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;
-    require('./bridge.cjs').request=async()=>{throw Error('Offline fixture')};`;
+    require('./bridge.cjs').request=(${catalog});`;
   const mock=lifecycle.youtube?"require('./google-http.cjs').googleRequest=("+lifecycle.youtube.toString()+");":'';
   fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)

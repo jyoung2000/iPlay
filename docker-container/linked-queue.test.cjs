@@ -98,6 +98,28 @@ test('an owned full recording satisfies the first missing provider key before la
   assert.equal(resolvers[0].input.resolveTracks[0].track.key,first.track.key);
 });
 
+test('a broken ISRC source does not hide a matching held copy indexed by name and exact local watch alias',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open();
+  const songInfo={artist:'Artist',title:'Recording',duration:170,explicit:true};
+  const row={track:{...songInfo,key:'catalog',provider:'deezer',isrc:'USABC2312345',url:media(1)}};
+  const saved={...songInfo,key:'album',provider:'ytmusic',platform_id:'fixture0002',duration:171};
+  const held=media(2).replace('music.','www.');
+  a.dl.local.add(held);
+  a.dl.cacheRetryAt=url=>url===media(1)?Date.now()+900000:0;
+  a.library(s=>write(s,{queue:from([row,song(3)]),list_tracks:{album:saved},preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(3)]);
+  assert.equal(resolvers.length,0);
+  const sync=()=>a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources);
+  assert.deepEqual(sync(),[['catalog',held],['test-3',media(3)]]);
+  a.dl.local.delete(held);
+  assert.deepEqual(sync(),[['test-3',media(3)]]);
+  await service.tick();
+  assert.deepEqual(resolvers[0].input.resolveTracks,[{track:{...row.track,artists:['Artist']},exclude:[media(1)]}]);
+  assert.deepEqual(a.dl.starts,[media(3)],'read-only aliases must never be downloaded');
+});
+
 test('a failed source on another client uses its alternate before a later row without a wasted pass',async t=>{
   const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
   const first=song(1),second=song(2),third=song(3);
@@ -111,6 +133,107 @@ test('a failed source on another client uses its alternate before a later row wi
   await service.tick();
   assert.deepEqual(a.dl.starts,[alternate,media(3)]);
   assert.equal(resolvers.length,0);
+});
+
+test('a failed head gets a separate repair while the tail is resolving, without a duplicate request',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open(),original=a.dl.handle;
+  const tail={track:{key:'tail',provider:'catalog'}};
+  a.dl.handle=p=>p.op==='start'&&p.url===media(1)?{job:{id:'failed'}}:original(p);
+  a.library(s=>write(s,{queue:from([song(1),tail,song(2)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(resolvers[0].input.resolveTracks,[{track:tail.track,exclude:[]}]);
+  await service.tick();await service.tick();
+  assert.equal(resolvers.length,2);
+  assert.equal(resolvers[1].input.parallel,1);
+  assert.deepEqual(resolvers[1].input.resolveTracks,[{track:song(1).track,exclude:[media(1)]}]);
+  resolvers[1].task.emit('message',{key:'test-1',url:media(3)});
+  resolvers[1].task.emit('message',{done:true});
+  await service.tick();await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2),media(3)]);
+  assert.equal(resolvers.length,2);
+  assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources),
+    [['test-1',media(3)],['test-2',media(2)]]);
+});
+
+test('new direct failures supersede both stale lookup misses and stale worker replies',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open(),original=a.dl.handle;
+  const queue=rows=>a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  a.dl.handle=p=>p.op==='start'&&[media(1),media(2)].includes(p.url)?{job:{id:p.url}}:original(p);
+  queue([1,2].map(n=>({track:{key:'test-'+n,provider:'catalog'}})));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  resolvers[0].task.emit('message',{key:'test-1',url:null});
+  queue([song(1),song(2)]);
+  await service.tick();await service.tick();
+  assert.deepEqual(resolvers[1].input.resolveTracks,[1,2].map(n=>({track:song(n).track,exclude:[media(n)]})));
+  resolvers[1].task.emit('message',{key:'test-1',url:media(3)});
+  resolvers[1].task.emit('message',{key:'test-2',url:media(4)});
+  resolvers[1].task.emit('message',{done:true});
+  resolvers[0].task.emit('message',{key:'test-2',url:media(5)});
+  resolvers[0].task.emit('message',{done:true});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(3),media(4)]);
+});
+
+test('replacing the queue frees a stalled resolver immediately and discards its late answer',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open();
+  const queue=key=>a.library(s=>write(s,{queue:from([{track:{key,provider:'catalog'}}]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  queue('old');await service.tick();
+  queue('new');await service.tick();
+  assert.equal(resolvers[1].input.resolveTracks[0].track.key,'new');
+  resolvers[0].task.emit('message',{key:'old',url:media(1)});
+  resolvers[1].task.emit('message',{key:'new',url:media(2)});
+  await service.tick();await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal).cachedSources),[['new',media(2)]]);
+});
+
+test('a resolver cannot reintroduce a failed video through a different public watch host',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open(),original=a.dl.handle;
+  const failed=media(1).replace('music.','www.'),alias=media(1).replace('music.','');
+  const first={track:{key:'legacy',provider:'catalog',title:'Track',artist:'Artist',url:failed}};
+  a.dl.handle=p=>p.op==='start'&&p.url===failed?{job:{id:'failed'}}:original(p);
+  a.library(s=>write(s,{queue:from([first,song(2)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();await service.tick();
+  assert.deepEqual(resolvers[0].input.resolveTracks[0].exclude,[media(1)]);
+  resolvers[0].task.emit('message',{key:'legacy',url:alias});
+  resolvers[0].task.emit('message',{done:true});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  assert.equal(resolvers.length,1,'a duplicate source cannot trigger a tight repair loop');
+  opts.now+=60001;
+  await service.tick();
+  resolvers[1].task.emit('message',{key:'legacy',url:media(3)});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2),media(3)]);
+});
+
+test('a verified direct repair survives a restart and a stale queue sync without rewriting the queue',async t=>{
+  const {phone,open}=setup(t),a=phone(),service=open(),original=a.dl.handle;
+  const first=song(1),alternate='https://soundcloud.com/fixture/recovery';
+  first.track.links={soundcloud:{url:alternate}};
+  const attempts=[];
+  a.dl.handle=p=>{
+    if(p.op==='start'&&p.url===media(1)){attempts.push(p.url);return {job:{id:p.url}}}
+    return original(p);
+  };
+  const queue=from([first]);
+  a.library(s=>write(s,{queue,preferences:{discover_while_listening:false}}));
+  const repairs=()=>a.library(s=>JSON.parse(s.db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get()?.value||'[]'));
+  service.control(a.user,a.id,enabled);
+  await service.tick();await service.tick();
+  assert.deepEqual(repairs(),[],'no unverified repair may be shared');
+  await service.tick();
+  assert.deepEqual(repairs(),[['test-1',alternate]]);
+  assert.deepEqual(a.library(readQueue),queue);
+  service.stop();
+  a.library(s=>write(s,{queue:from([song(1)])}));
+  await open().tick();
+  assert.deepEqual(a.dl.starts,[alternate]);
+  assert.deepEqual(attempts,[media(1)]);
 });
 
 test('an active sequential queue sends the current song and its successors before prior rows, including replay',async t=>{

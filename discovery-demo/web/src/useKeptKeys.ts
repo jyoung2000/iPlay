@@ -4,6 +4,7 @@ import { dl, downloadsAvailable, targetFor } from './engine/downloads';
 import { localLibrary } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
 import { songSources } from './engine/song-sources';
+import { readySources } from './engine/ready-source';
 
 /** How long new links are gathered before the shell is asked about them. */
 export const KEPT_SETTLE_MS = 800;
@@ -25,6 +26,7 @@ const linkOf = (t: Track): string | null => targetFor(t)?.url ?? songSources.get
 export function useKeptKeys(tracks: Track[], rev: unknown = 0): ReadonlySet<string> {
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
   const available = downloadsAvailable();
+  const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
   // The list by its songs, not by the array handed in: a caller that builds a new array each time it draws must not
   // set off a round of questions each time.
   const sig = tracks.map((t) => t.key).join('\n');
@@ -34,9 +36,41 @@ export function useKeptKeys(tracks: Track[], rev: unknown = 0): ReadonlySet<stri
   const asked = useRef<{ sig: string; rev: unknown; book: Map<string, { url: string; kept: boolean }> } | null>(null);
   const [links, setLinks] = useState(0);
 
+  // Docker's batch reports both cached and kept files. Route it through the same
+  // library that owns verification and eviction instead of launching a parallel
+  // badge scan and another individual lookup per kept file.
+  useEffect(() => {
+    if (!available || !docker) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sources = new Map<string, string[]>();
+    const publish = () => {
+      const found = new Set<string>();
+      for (const [key, urls] of sources) if (urls.some(url => localLibrary.isKept(url))) found.add(key);
+      setKept(prev => prev.size === found.size && [...found].every(key => prev.has(key)) ? prev : found);
+    };
+    const observe = () => {
+      timer = undefined;
+      sources.clear();
+      const all = new Set<string>();
+      for (const t of list.current) {
+        if (String(t.provider) === 'imported' || t.url?.startsWith('imported:')) continue;
+        const urls = [queueAudio.readyUrl(t), queueAudio.sourceHint(t), targetFor(t)?.url, songSources.get(t.key), readySources.get(t.key)]
+          .filter((url): url is string => !!url && !url.startsWith('imported:'));
+        sources.set(t.key, urls);
+        for (const url of urls) all.add(url);
+      }
+      localLibrary.observe([...all]);
+      publish();
+    };
+    const later = () => { timer ??= setTimeout(observe, KEPT_SETTLE_MS); };
+    const off = [localLibrary.subscribe(publish), songSources.subscribe(later), queueAudio.subscribe(later)];
+    observe();
+    return () => { off.forEach(fn => fn()); clearTimeout(timer); };
+  }, [available, docker, sig, rev]);
+
   // New links arrive as songs are matched; gather them for a moment rather than asking on every one.
   useEffect(() => {
-    if (!available) return;
+    if (!available || docker) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const later = () => {
       if (timer) return;
@@ -48,10 +82,10 @@ export function useKeptKeys(tracks: Track[], rev: unknown = 0): ReadonlySet<stri
     };
     const offA = songSources.subscribe(later), offB = queueAudio.subscribe(later);
     return () => { offA(); offB(); if (timer) clearTimeout(timer); };
-  }, [available, sig]);
+  }, [available, docker, sig]);
 
   useEffect(() => {
-    if (!available) return;
+    if (!available || docker) return;
     // A different list, or a finished download: forget the answers.
     if (!asked.current || asked.current.sig !== sig || asked.current.rev !== rev) asked.current = { sig, rev, book: new Map() };
     const mine = asked.current, book = mine.book, songs = list.current;
@@ -96,7 +130,7 @@ export function useKeptKeys(tracks: Track[], rev: unknown = 0): ReadonlySet<stri
       }
     })();
     return () => { live = false; };
-  }, [available, sig, rev, links]);
+  }, [available, docker, sig, rev, links]);
 
   return kept;
 }

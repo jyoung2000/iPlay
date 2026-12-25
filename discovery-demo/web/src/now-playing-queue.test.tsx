@@ -7,6 +7,10 @@ import { api, type RecResult, type Track } from './api';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+const account = vi.hoisted(() => ({ library: '' }));
+vi.mock('./HubSettings', async (original) => ({
+  ...await original<typeof import('./HubSettings')>(), useLinkedLibrary: () => account.library,
+}));
 // Mock persistence only: render the real shared app, headings, rows and clear control.
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>();
@@ -21,11 +25,11 @@ vi.mock('./api', async (importOriginal) => {
   } };
 });
 const track = { key: 'queue-label-fixture', title: 'Queue label fixture', artist: 'Test artist', provider: 'deezer', platform_id: '1' } as Track;
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); account.library = ''; vi.unstubAllGlobals(); });
 beforeEach(() => {
   // Unrelated app background reads must not reach a real sidecar or the network.
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No sidecar in queue UI tests')));
-  vi.mocked(api.clearQueue).mockClear();
+  vi.mocked(api.clearQueue).mockReset().mockResolvedValue({ ok: true });
   vi.mocked(api.refill).mockReset().mockResolvedValue({ job: null });
   vi.mocked(api.seeds).mockResolvedValue({ seeds: [track] });
   vi.mocked(api.last).mockRejectedValue(new Error('No previous discovery'));
@@ -131,6 +135,35 @@ describe('Now playing queue shared Windows / Android UI', () => {
 // find and load 100 more songs for the user based on their current 3 slider settings, listening algorithm, and
 // listening mood".
 describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () => {
+  it('holds the synced clear and requests one explicit refill from the initiating Docker tab', async () => {
+    account.library = 'linked';
+    vi.stubGlobal('AirwaveNative', { docker: true, linked: true });
+    let finish!: () => void;
+    vi.mocked(api.clearQueue).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true });
+    }));
+    render(<App />);
+    const clear = await screen.findByRole('button', { name: 'Clear now playing queue' });
+    await waitFor(() => expect((clear as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clear);
+    fireEvent.click(clear);
+    expect(api.clearQueue).toHaveBeenCalledTimes(1);
+    expect(api.clearQueue).toHaveBeenCalledWith(false, 'linked');
+    expect(api.refill).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+  });
+
+  it('still holds the queue empty after a linked phone clear', async () => {
+    account.library = 'linked';
+    render(<App />);
+    const clear = await screen.findByRole('button', { name: 'Clear now playing queue' });
+    await waitFor(() => expect((clear as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clear);
+    expect(await screen.findByText(/Queue cleared. Choose a song/)).toBeTruthy();
+    expect(api.refill).not.toHaveBeenCalled();
+  });
+
   it('asks for a new queue only after the old one is cleared', async () => {
     const order: string[] = [];
     vi.mocked(api.clearQueue).mockImplementation(async () => { order.push('clear'); return { ok: true }; });

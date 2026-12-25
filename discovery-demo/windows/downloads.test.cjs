@@ -142,6 +142,52 @@ test('latest configuration cancels obsolete QUEUED jobs, lets a running one fini
 const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
 const keepAll = (dl, parallel, ...ids) => dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: ids.map(url), ...(parallel === undefined ? {} : { parallel }) });
 
+test('a source deferred while queued releases its slot to the next row without another provider attempt', async t => {
+  const {dl, active, options} = controlled(t);
+  const events = [];
+  options.onCacheEvent = (action, data) => events.push([action,data.url]);
+  keepAll(dl, 1, 'first', 'blocked', 'last');
+  start(dl, 'first'); start(dl, 'blocked'); start(dl, 'last');
+  await settle();
+  options.cacheRetryAt = u => u === url('blocked') ? Date.now() + 90000 : 0;
+  active[0].finish();
+  await settle();
+  assert.deepEqual(active.map(j => j.url), [url('first'),url('last')]);
+  assert.deepEqual(events.filter(([,u])=>u===url('blocked')), [['cancelled',url('blocked')]]);
+  assert.equal(dl.handle({op:'local',url:url('blocked')}).error, 'Background retry deferred.');
+  active[1].finish();
+  await settle();
+});
+
+test('an empty output never appears ready and its failure cannot reappear after a successful retry is evicted', async t => {
+  const {dl,active} = controlled(t);
+  const source=url('retry');
+  start(dl,'retry'); await settle();
+  active[0].finish(0); await settle();
+  assert.match(dl.handle({op:'local',url:source}).error,/empty/);
+  assert.equal(dl.hasLocal(source),false);
+  start(dl,'retry',false); await settle();
+  active[1].finish(20); await settle();
+  assert.equal(dl.hasLocal(source),true);
+  await dl.handle({op:'evict',url:source});
+  assert.equal(dl.handle({op:'local',url:source}).error,null);
+});
+
+test('truncated private queue entries disappear from both badge and playback probes', async t => {
+  const {dl,active,options} = controlled(t);
+  const source=url('truncated');
+  start(dl,'truncated'); await settle();
+  active[0].finish(20); await settle();
+  fs.truncateSync(dl.localFile(source),5);
+  assert.equal(dl.hasLocal(source),false);
+  assert.equal(dl.handle({op:'local-batch',urls:[source]}).items[source].cached,false);
+  assert.equal(dl.exportFile(source),null);
+  const restarted=createDownloads(options);
+  assert.equal(restarted.hasLocal(source),false);
+  assert.equal(restarted.localFile(source),null);
+  assert.equal(dl.localFile(source),null);
+});
+
 test('releases the next slot in current queue order after a reorder or an out-of-order lookup', async t => {
   const { dl, active } = controlled(t);
   keepAll(dl, 1, 'first', 'last', 'middle', 'second');

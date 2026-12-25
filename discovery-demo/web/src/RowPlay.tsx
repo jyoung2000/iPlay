@@ -9,9 +9,12 @@ import './row-play.css';
 import './song-row.css';
 import './tag-spacing.css';
 
-/** A song that plays from a file on this device (imported from a local music folder). */
-export function isLocalTrack(t: Pick<Track, 'provider'> & { url?: string | null }): boolean {
-  return String(t.provider) === 'imported' || String(t.url ?? '').startsWith('imported:');
+type RowSource = Pick<Track, 'provider'> & { url?: string | null };
+const importedTrack = (t: RowSource) => String(t.provider) === 'imported' || String(t.url ?? '').startsWith('imported:');
+
+/** A sync can carry the metadata of an Android file without its bytes. */
+export function isLocalTrack(t: RowSource): boolean {
+  return importedTrack(t) && !(typeof window !== 'undefined' && window.AirwaveNative?.docker);
 }
 
 /**
@@ -39,7 +42,7 @@ export function RowDownloadButton({ track, cache, kept = false, onDownload, onMp
   // So a cached song keeps its Download icon; only a kept copy (or a file of the listener's own) removes it, and the
   // ring is the listener's own download, not the queue caching the song to play it.
   const [exporting,setExporting] = useState(false);
-  if (isLocalTrack(track)) return null;
+  if (importedTrack(track)) return null;
   const browser = window.AirwaveNative?.docker;
   const offerKeep = browser || !(kept || cache?.kept);
   const saving = cache?.saving ?? null;

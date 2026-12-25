@@ -3,7 +3,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import type {RecResult,Track} from './api';
 import {QuickPicks} from './QuickPicks';
-import {guestOffer,guestPicks,guestQueueReady,installGuestStart,temporaryGuest} from './engine/guest-start';
+import {guestOffer,guestPicks,guestQueueReady,guestQueueItems,guestDiscoveryRequested,installGuestStart,temporaryGuest} from './engine/guest-start';
 import * as idb from './engine/idb';
 import { openLocalStore } from './engine/runtime';
 import { LocalApi } from './engine/local-api';
@@ -93,6 +93,59 @@ it('rotates verified guest picks without changing the other shelf or the Discove
   expect(guestPicks()?.quick).toEqual(data.queue.slice(0,9));
   expect(guestPicks()?.artists).toEqual(data.artists);
   expect(reopened.peek<RecResult>('last_result')?.items).toEqual(queue);
+});
+
+it('projects a legacy 372-song guest queue to verified rows without rewriting retained choices',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  const automatic=songs(1,372).map((track,i)=>({track,rank:i+1}));
+  const rows=[...automatic.slice(200),...automatic.slice(0,200)];
+  await store.put('guest_start_seen','installed');
+  await store.put('last_result',{phase:'final',items:rows});
+  const data=offer(115);
+  await installGuestStart(store,{...data,quick:[],artists:[],sources:data.sources.slice(0,115)});
+  const current=store.peek<RecResult>('last_result')!.items;
+  expect(current).toEqual(rows);
+  const visible=guestQueueItems(current);
+  expect(visible.map(r=>r.track.key)).toEqual(data.queue.map(t=>t.key));
+  expect(visible.map(r=>r.rank)).toEqual(visible.map((_,i)=>i+1));
+  expect(guestQueueReady()).toBe(true);
+  expect(guestQueueReady(new Set(data.queue.slice(1).map(t=>t.key)),'dz:1')).toBe(false);
+  const manual=[{...current[1]!,added:true},{...current[2]!,found:'custom' as const},current[3]!,
+    {...current[4]!,queuedAfter:current[3]!.track.key},{...current[5]!,pickedFirst:true}];
+  const newPick={...current[0]!,track:song(9001)};
+  guestDiscoveryRequested();
+  expect(guestQueueReady()).toBe(false);
+  expect(guestQueueItems([...manual,...current.slice(5),newPick]).map(r=>r.track.key))
+    .toEqual([...manual,...visible,newPick].map(r=>r.track.key));
+  expect(store.peek<RecResult>('last_result')!.items).toEqual(rows);
+});
+
+it('accepts a disjoint replacement once but does not restore a removal from the same offer',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.put('guest_start_seen','installed');
+  await store.put('guest_start_grids',{quick:['dz:9901'],artists:['dz:9902']});
+  await store.put('last_result',{phase:'final',items:[{track:song(9901)}]});
+  const data=offer(3);
+  await installGuestStart(store,data);
+  const current=store.peek<RecResult>('last_result')!.items;
+  expect(guestQueueItems(current).map(r=>r.track.key)).toEqual(['dz:1','dz:2','dz:3']);
+  const removed={phase:'final',items:[{track:song(9901)}]};
+  await store.put('last_result',removed);
+  await installGuestStart(store,data);
+  expect(store.peek('last_result')).toEqual(removed);
+  expect(guestQueueReady()).toBe(false);
+});
+
+it.each(['kept','cleared','playlist','linked'])('leaves returning %s guest queues unchanged',async mode=>{
+  const store=await Store.open(new MemoryBackend());
+  await store.put('guest_start_seen',mode==='kept'||mode==='cleared'?mode:'installed');
+  if(mode==='playlist')await store.put('queue_playlist',{id:'mine'});
+  if(mode==='linked')await store.put('hub_cursor_v1',{library:'mine'});
+  await store.put('last_result',{phase:'final',items:[{track:song(9900)},{track:song(1)}]});
+  await installGuestStart(store,offer());
+  const old=store.peek<RecResult>('last_result')!.items;
+  expect(guestQueueItems(old)).toBe(old);
+  expect(guestQueueReady()).toBe(false);
 });
 
 it('fills missing tiles from ready queue rows and excludes invalid or unconfirmed sources',async()=>{

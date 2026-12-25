@@ -14,7 +14,7 @@ import type { Track } from '../api';
 
 const tracks = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `t${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
 
-function rig() {
+function rig(repairOnRejection = false) {
   const states = new Map<string, string>();
   const errors = new Map<string, string>();
   const started: string[] = [];
@@ -27,7 +27,8 @@ function rig() {
     ensure: async (u: string) => { if (states.get(u) !== 'ready') { started.push(u); states.set(u, 'running'); } },
   };
   const loader = new QueuePreloader({
-    resolve: async (t: Track) => `url:${t.key}`,
+    repairOnRejection,
+    resolve: async (t: Track, _retry, exclude) => repairOnRejection && exclude?.length ? 'replacement' : `url:${t.key}`,
     remember: () => {},
     library,
     configure: async () => undefined,
@@ -42,6 +43,21 @@ function rig() {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
+
+it('repairs a rejected Docker source immediately and only counts the replacement after confirmation', async () => {
+  const r=rig(true), rows=tracks(1);
+  r.loader.update(rows);
+  await tick();
+  r.fail('url:t0','Source unavailable.');
+  await tick();
+  expect(r.started).toEqual(['url:t0','replacement']);
+  expect(r.loader.snapshotFor(rows).ready).toBe(0);
+  r.finish('replacement');
+  await tick();
+  expect(r.loader.readyUrl(rows[0]!)).toBe('replacement');
+  expect(r.loader.snapshotFor(rows).ready).toBe(1);
+  r.loader.dispose();
+});
 
 it.each(['Source unavailable.', 'Source denied access (403).', 'Background retry deferred.'])('releases a rejected Docker source before retrying %s',async error=>{
   const r=rig();

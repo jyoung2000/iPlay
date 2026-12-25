@@ -27,6 +27,14 @@ it('does not reintroduce the rejected URL through the track-link fallback', asyn
   expect(state.fullSong).toHaveBeenLastCalledWith(t, true, [url]);
 });
 
+it('excludes the same failed recording across watch host aliases and the final fallback', async () => {
+  const url = 'https://www.youtube.com/watch?v=fixture0001';
+  const t = {key:'retry',provider:'ytmusic',platform_id:'fixture0001',url,title:'Example',artists:['Test']} as Track;
+  state.fullSong.mockResolvedValueOnce({id:'fixture0001'}).mockResolvedValueOnce({id:'fixture0002'});
+  expect(await state.backend.resolve(t, true, [url])).toBeNull();
+  expect(await state.backend.resolve(t, true, [url])).toContain('fixture0002');
+});
+
 it('still downloads a usable track link when the search has no match', async () => {
   const url = 'https://soundcloud.com/artist/song';
   state.fullSong.mockResolvedValue({ id: null, source: 'none' });

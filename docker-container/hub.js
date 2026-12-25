@@ -31,15 +31,21 @@
     pace.onmessage=({data})=>{
       if(!stamp)return;
       const now=Date.now();
-      if(data==='slot')nextRead=Math.min(now+4125,Math.max(now-4000,nextRead)+125);
+      // Peer messages arrive after simultaneous reservations. Count those
+      // slots beyond the four-second local queue, or every saturated tab
+      // admits another request on every tick. Bound stale debt to one minute.
+      if(data==='slot')nextRead=Math.min(now+60000,Math.max(now-4000,nextRead)+125);
       else if(Number.isFinite(data)&&data>now)catalogUntil=Math.max(catalogUntil,Math.min(data,now+60000));
     };
   }catch{}
   async function catalogRequest(body){
     const now=Date.now(), started=mode, session=stamp;
     const slot=Math.max(now-4000,nextRead);
-    const delay=slot-now;
-    if(delay>4000)return {status:429,error:'Catalog is busy. Try again shortly.'};
+    // Spend an earlier slot on the selected song. Every request still
+    // advances the same shared clock. The extra second bounds priority debt.
+    const priority=body.foreground===true;
+    const delay=slot-now-(priority?4000:0);
+    if(delay>(priority?1000:4000))return {status:429,error:'Catalog is busy. Try again shortly.'};
     nextRead=slot+125;
     share('slot');
     if(delay>0){
@@ -145,7 +151,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.150',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.151',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

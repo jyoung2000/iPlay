@@ -9,7 +9,7 @@ function stalledDeck() {
     paused:false, ended:false, currentTime:28, error:null, readyState:0, seeking:false,
     play:vi.fn(async () => {}), pause:vi.fn(), load:vi.fn(() => { deck.currentTime=0; }),
   });
-  const ui = {loading:vi.fn(), stopped:vi.fn()};
+  const ui = {loading:vi.fn(), progressed:vi.fn(), stopped:vi.fn()};
   const playback = rangePlayback(deck as unknown as HTMLAudioElement, ui);
   return {deck, ui, playback};
 }
@@ -61,8 +61,8 @@ it.each(['partial','large','html'])('rejects %s iPad responses and keeps the ori
   playback.dispose();
 });
 
-it.each(['replaced','recovered'])('never overrides a %s iPad request with a late memory file',async kind=>{
-  const {element,playback,create,request}=appleFile();
+it.each(['replaced','recovered','paused'])('never overrides a %s iPad request with a late memory file',async kind=>{
+  const {element,playback,create,request,ui}=appleFile();
   let answer!:(r:Response)=>void;
   request.mockImplementation(()=>new Promise<Response>(resolve=>{answer=resolve;}));
   playback.play();
@@ -70,11 +70,21 @@ it.each(['replaced','recovered'])('never overrides a %s iPad request with a late
   if(kind==='replaced'){
     playback.dispose();
     expect(request.mock.calls[0]![1].signal.aborted).toBe(true);
+  }else if(kind==='paused'){
+    element.paused=true;
+    playback.pause();
+    expect(request.mock.calls[0]![1].signal.aborted).toBe(true);
   }else element.currentTime=2;
   answer(new Response('fixture',{headers:{'content-type':'audio/mp4'}}));
   await vi.advanceTimersByTimeAsync(20000);
   expect(create).not.toHaveBeenCalled();
   expect(element.play).toHaveBeenCalledOnce();
+  expect(ui.progressed).toHaveBeenCalledTimes(kind==='recovered'?1:0);
+  if(kind==='recovered'){
+    playback.waiting();
+    vi.advanceTimersByTime(11000);
+    expect(element.play).toHaveBeenCalledTimes(2);
+  }
   playback.dispose();
 });
 
@@ -104,6 +114,7 @@ it('recovers a stalled playhead, keeping its position and stopping retries after
   deck.currentTime=29;
   deck.dispatchEvent(new Event('timeupdate'));
   vi.advanceTimersByTime(60000);
+  expect(ui.progressed).toHaveBeenCalledOnce();
   expect(deck.play).toHaveBeenCalledTimes(2);
   expect(ui.stopped).not.toHaveBeenCalled();
 });
@@ -132,6 +143,7 @@ it('keeps a late start that advances before the scheduled retry', () => {
   playback.playing();
   deck.currentTime=28.4;
   vi.advanceTimersByTime(20000);
+  expect(ui.progressed).toHaveBeenCalledOnce();
   expect(deck.load).not.toHaveBeenCalled();
   expect(ui.stopped).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);

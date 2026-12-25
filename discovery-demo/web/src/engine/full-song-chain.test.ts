@@ -26,6 +26,37 @@ const cand = (o: Partial<Track> = {}): Track => ({
   duration: 180, ...o,
 } as Track);
 
+it('searches a joined Apple credit by the lead artist and keeps the recording checks', async () => {
+  const t = track({ provider: 'apple', title: 'Light', artists: ['BEYOND BORDERS, Hatsune Miku, slayr, XAMIYA & picco'], duration: 159 });
+  const hit = cand({ title:'Light', artists:['BEYOND BORDERS'], duration:159 });
+  const search = vi.fn(async (query:string) => query === 'BEYOND BORDERS Light' ?
+    [{...hit, artists:['Someone Else'], platform_id:'wrongartist'}, {...hit, duration:240, platform_id:'wronglength'}, hit] : []);
+  expect(await findFullSong(t, {ytm:{search},sc:null})).toMatchObject({id:'abcdefghijk'});
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
+it('reaches the final recording source before the preload deadline even after six stalls', async () => {
+  vi.useFakeTimers();
+  try {
+    const stale: AbortSignal[] = [];
+    const stalled = { search: (_q:string,_n:number,c:any) => {
+      stale.push(c.token.signal);
+      return new Promise<Track[]>(() => {});
+    }};
+    const find = findFullSong(track(), {ytm:stalled, videos:stalled, sc:stalled, bandcamp:stalled,
+      audius:stalled, hearthis:stalled, archive:{search:async()=>[cand({provider:'archive',url:'https://archive.org/example'})]}}, {ctx:{}});
+    await vi.advanceTimersByTimeAsync(18_001);
+    expect(await find).toMatchObject({url:'https://archive.org/example'});
+    expect(stale).toHaveLength(6);
+    expect(stale.every(signal=>signal.aborted)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('treats rate limiting as transient so the next user play can find a match', async () => {
+  expect(await findFullSong(track(), {ytm:{search:async()=>{throw new Error('HTTP 429 from test');}},sc:null})).toMatchObject({timedOut:true});
+});
+
 it('continues to an exact recording when the first catalogue hangs during discovery', async () => {
   vi.useFakeTimers();
   try {

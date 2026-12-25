@@ -1,4 +1,4 @@
-import type { RecResult, Track } from '../api';
+import type { RecItem, RecResult, Track } from '../api';
 import { hubRequest } from './downloads';
 import { buildFeedback2 } from './engine';
 import { receiveSources, requestSources, shareable } from './hub-sources';
@@ -49,12 +49,42 @@ export function guestPicks() { return guest() ? grids : undefined; }
 // Confirmations belong to this page's cookie and expire on a new offer.
 // A persisted URL or a song with just a preview cannot suppress initial discovery.
 let confirmedQueue=new Map<string,string>();
-export function guestQueueReady() {
-  if (!guest() || !confirmedQueue.size) return false;
+let starterRows=new Set<string>();
+let requested=false;
+const explicit=(row:RecItem)=>!!(row.added || row.pickedFirst || row.queuedAfter || row.found);
+function usingStarter() {
+  return guest() && !!confirmedQueue.size && guestStore?.peek(visited)==='installed' &&
+    !guestStore.peek('queue_playlist') && !guestStore.peek('hub_cursor_v1') &&
+    !guestStore.peek<RecResult>('last_result')?.sample;
+}
+
+export function guestDiscoveryRequested() {
+  if (guest()) requested=true;
+}
+
+export function guestQueueReady(heard?:ReadonlySet<string>,current?:string|null) {
+  if (requested || !usingStarter()) return false;
   return !!guestStore?.peek<RecResult>('last_result')?.items.some(({track})=>{
+    if (track.key===current || heard?.has(track.key)) return false;
     const url=confirmedQueue.get(track.key);
     return url && localLibrary.verified(url);
   });
+}
+
+// A returning guest can have hundreds of automatically appended catalog
+// rows. Keep the stored result intact, including any requested order, but
+// don't send cold rows to the player or preloader on each visit. Restrict
+// only the initial snapshot, so explicit discoveries still appear normally.
+export function guestQueueItems(rows:RecItem[]) {
+  if (!usingStarter()) return rows;
+  const anchors=new Set(rows.map(r=>r.queuedAfter).filter(Boolean));
+  const visible=rows.filter(row=>{
+    const key=row.track.key;
+    if (!starterRows.has(key) || explicit(row) || anchors.has(key)) return true;
+    const url=confirmedQueue.get(key);
+    return !!url && localLibrary.verified(url);
+  });
+  return visible.length===rows.length ? rows : visible.map((r,i)=>({...r,rank:i+1}));
 }
 export function rememberGuestPicks(next:Grids) {
   if (!guest()) return;
@@ -91,6 +121,8 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   if (!guest()) return;
   grids=undefined;
   confirmedQueue=new Map();
+  starterRows=new Set();
+  requested=false;
   guestStore=store;
   const seen = store.peek<boolean | 'kept' | 'cleared' | 'installed'>(visited);
   const sources = new Map((offer?.sources ?? []).filter(([key,url])=>key && shareable(url)));
@@ -98,10 +130,16 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   // Older browsers recorded a visit even for an empty offer. A stored URL
   // is only a hint, possibly belonging to an expired cookie. Look at actual
   // queue rows, session-confirmed files and guest choices instead.
-  const keptGrids=store.peek('guest_start_grids');
-  const eligible = typeof seen!=='string' && !store.peek('queue_playlist') && !store.peek('hub_cursor_v1') && !previous?.sample;
+  const keptGrids=store.peek<Record<keyof Grids,string[]|null>>('guest_start_grids');
+  const automatic = previous?.phase==='final' && previous.items.some(r=>!explicit(r));
+  // After the operator publishes a completely different offer, its
+  // predecessor can otherwise block the new one forever. A missing row
+  // from a known offer is a removal, not permission to restore that row.
+  const prior=store.peek<string[]>('guest_start_offer') ?? [...(keptGrids?.quick??[]),...(keptGrids?.artists??[])];
+  const replaced=seen==='installed' && automatic && !store.seeds().length && !!sources.size &&
+    !previous.items.some(r=>sources.has(r.track.key)) && !prior.some(key=>sources.has(key));
+  const eligible = (typeof seen!=='string'||replaced) && !store.peek('queue_playlist') && !store.peek('hub_cursor_v1') && !previous?.sample;
   const fresh = !previous?.items?.length && !keptGrids && !store.seeds().length;
-  const automatic = previous?.phase==='final' && previous.items.some(r=>!r.added && !r.pickedFirst && !r.queuedAfter);
   if (eligible && (fresh || automatic) && offer && sources.size) {
     const events=store.feedback();
     const feedback=buildFeedback2(events,Date.now()/1000);
@@ -115,7 +153,7 @@ export async function installGuestStart(store:Store, offer?:Starter) {
       // discovery already found a few files. Keep their rows and tap order.
       const current=previous?.items??[];
       const personal=!!keptGrids || events.length>0 || store.seeds().length>0 || !!store.peek<unknown[]>('playlists')?.length ||
-        current.some(r=>r.added || r.pickedFirst || r.queuedAfter);
+        current.some(explicit);
       const preserveOrder=personal || current.some(r=>sources.has(r.track.key) || localLibrary.verified(readySources.get(r.track.key) ?? ''));
       const additions=playbackRows(offered.filter(outsideGrid(current.map(r=>r.track))));
       const items=(preserveOrder ? [...current,...additions] : [...additions,...current]).map((r,i)=>({...r,rank:i+1}));
@@ -140,6 +178,11 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   if (!sources.size || !guest()) return;
   const keys=new Set((store.peek<RecResult>('last_result')?.items??[]).map(row=>row.track.key));
   confirmedQueue=new Map([...sources].filter(([key])=>keys.has(key)));
+  if (usingStarter() && !store.seeds().length) {
+    starterRows=new Set(keys);
+    const published=[...sources.keys()];
+    if (!store.peek('guest_start_offer') || replaced) await store.put('guest_start_offer',published);
+  }
   if (!grids && offer && keys.size) {
     const kept=store.peek<Record<keyof Grids,string[] | null>>('guest_start_grids');
     if (kept) {

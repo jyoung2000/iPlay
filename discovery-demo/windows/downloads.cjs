@@ -124,18 +124,19 @@ function createLibrary(saveDir) {
     peek(url) {
       const p = load().get(url);
       if (!p) return null;
-      try { return fs.statSync(p).isFile() ? p : null; }
-      catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+      const stat = fs.statSync(p, { throwIfNoEntry: false });
+      return stat?.isFile() && stat.size > 0 ? p : null;
     },
     get(url) {
       const p = load().get(url);
       if (!p) return null;
-      if (!fs.existsSync(p)) {
+      const stat = fs.statSync(p, { throwIfNoEntry: false });
+      if (!stat) {
         load().delete(url);
         save();
         return null;
       }
-      return p;
+      return stat.isFile() && stat.size > 0 ? p : null;
     },
     set(url, p) {
       load().set(url, p);
@@ -156,12 +157,19 @@ function createDownloads(cfg) {
   const library = createLibrary(cfg.libraryDir || saveDir);
   const cacheIndex = path.join(cacheDir, 'index.json');
   const cached = new Map();
+  // An interrupted disk write or truncation must not mark a row playable.
+  // Old cache indexes may lack the original byte count.
+  function cacheStat(entry) {
+    if (!entry) return null;
+    const stat = fs.lstatSync(path.join(cacheDir, entry.name), { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size || (Number.isSafeInteger(entry.bytes) && stat.size !== entry.bytes)) return null;
+    return stat;
+  }
   try {
     for (const [url, entry] of Object.entries(JSON.parse(fs.readFileSync(cacheIndex, 'utf8')))) {
       if (urlAllowedFor('yt-dlp', url) && entry && typeof entry.name === 'string' && /^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(entry.name)) {
-        const file = path.join(cacheDir, entry.name);
-        const stat = fs.statSync(file, { throwIfNoEntry: false });
-        if (stat?.isFile()) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0,
+        const stat = cacheStat(entry);
+        if (stat) cached.set(url, { bytes: stat.size, name: entry.name, display: safeName(entry.display || entry.name), at: Number(entry.at) || 0,
           ...(cfg.retainQueue && entry.released === true ? { released: true, releasedAbsent: entry.releasedAbsent === true } : {}) });
         else cfg.onCacheEvent?.('missing', { url, reason: 'File missing on disk' });
       }
@@ -271,7 +279,7 @@ function createDownloads(cfg) {
     const entry = cached.get(url);
     if (!entry) return null;
     const file = path.join(cacheDir, entry.name);
-    if (!fs.existsSync(file)) {
+    if (!cacheStat(entry)) {
       cfg.onCacheEvent?.('missing', { url, bytes: entry.bytes, reason: 'File missing on disk' });
       dropCache(url); persistCache(); return null;
     }
@@ -315,6 +323,13 @@ function createDownloads(cfg) {
         if (active[lane] >= (lane === 'background' ? backgroundParallel : FOREGROUND_SLOTS)) break;
         if (cfg.network && !cfg.network.permitted(j)) continue;
         if (j.state !== 'queued' || j.cancelled || j.dispatched || (j.background ? 'background' : 'foreground') !== lane) continue;
+        // An alias or another device can have failed while this job waited
+        // for a slot. Never charge a second provider failure for a deferral.
+        if (j.cache && j.background && !j.keep && cfg.cacheRetryAt?.(j.url)) {
+          j.error = 'Background retry deferred.';
+          cancel(j.id, j.error);
+          continue;
+        }
         // Docker shares background capacity across isolated libraries.
         // A user pressing play still gets the independent foreground lane.
         const slots = lane === 'background' ? cfg.network?.slots : undefined;
@@ -530,7 +545,7 @@ function createDownloads(cfg) {
       if (found.length !== 1) return fail(j, 'A song must produce exactly one audio file to enter the queue cache.');
       const original = found[0];
       const before = fs.statSync(original).size;
-      if (cfg.compressCache && !before) return fail(j, 'The downloaded audio file was empty.');
+      if (!before) return fail(j, 'The downloaded audio file was empty.');
       let src = original, bytes = before;
       if (smaller && j.background && !j.keep && path.dirname(smaller) === path.dirname(original)) {
         const stat = fs.lstatSync(smaller, { throwIfNoEntry: false });
@@ -842,13 +857,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const items = Object.create(null);
         for (const url of req.urls) {
           if (typeof url !== 'string' || (!urlAllowedFor('yt-dlp', url) && !urlAllowedFor('spotdl', url))) continue;
-          const entry = cached.get(url);
-          let held = false;
-          if (entry) {
-            try { held = fs.statSync(path.join(cacheDir, entry.name)).isFile(); }
-            catch (e) { if (e.code !== 'ENOENT') throw e; }
-          }
-          items[url] = { kept: library.peek(url) !== null, cached: held };
+          items[url] = { kept: library.peek(url) !== null, cached: !!cacheStat(cached.get(url)) };
         }
         return { items };
       }
@@ -864,8 +873,9 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const cachedPath = cachedFile(url);
         const p = keptPath || cachedPath;
         const running = [...jobs.values()].some((j) => j.url === url && (j.state === 'queued' || j.state === 'running'));
-        const failed = [...jobs.values()].reverse().find((j) => j.url === url && j.state === 'failed');
-        return { file: p ? { name: path.basename(p), bytes: fs.statSync(p).size } : null, kept: Boolean(keptPath), cached: Boolean(cachedPath), running, error: !p && !running ? failed?.error || null : null };
+        // Never resurrect an old failure after a successful retry was evicted.
+        const latest = [...jobs.values()].reverse().find((j) => j.url === url);
+        return { file: p ? { name: path.basename(p), bytes: fs.statSync(p).size } : null, kept: Boolean(keptPath), cached: Boolean(cachedPath), running, error: !p && !running ? latest?.error || null : null };
       }
       case 'open-list':
         return openList(req);
@@ -1040,7 +1050,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   // or move the playback eviction order for every track in a long queue.
   const exportFile = (url) => {
     if (!urlAllowedFor('yt-dlp',url) && !urlAllowedFor('spotdl',url)) return null;
-    const src = library.peek(url) || (cached.has(url) && path.join(cacheDir,cached.get(url).name));
+    const src = library.peek(url) || (cacheStat(cached.get(url)) && path.join(cacheDir,cached.get(url).name));
     return src && AUDIO_EXT.has(path.extname(src).slice(1).toLowerCase()) &&
       fs.lstatSync(src, {throwIfNoEntry:false})?.isFile() ? src : null;
   };
@@ -1049,7 +1059,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: limitBytes, count: cached.size, active: busy() });
   // Internal Docker metadata lookups must not count as plays or change eviction order.
   function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
-  const hasLocal = url => Boolean(library.peek(url) || (cached.has(url) && fs.statSync(path.join(cacheDir, cached.get(url).name), { throwIfNoEntry: false })?.isFile()));
+  const hasLocal = url => Boolean(library.peek(url) || cacheStat(cached.get(url)));
   function hold(url) {
     const entry = cached.get(url);
     if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }

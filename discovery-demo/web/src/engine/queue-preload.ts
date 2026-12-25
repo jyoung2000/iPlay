@@ -36,6 +36,7 @@ interface Backend {
   resolve(track: Track, retry?: boolean, exclude?: readonly string[], avoidYouTube?: boolean): Promise<string | null>;
   /** A terminal refusal of this upload means the rest of signed-out YouTube is not a fallback. */
   avoidYouTube?(track: Track, url: string, error: string | null): boolean;
+  repairOnRejection?: boolean;
   known?(track: Track): string | null;
   /** Read-only alternatives. Never pass a candidate to resolve, ensure or cache-config. */
   aliases?(track: Track): readonly string[];
@@ -178,7 +179,8 @@ export class QueuePreloader {
         if (e.url && backend.library.status(e.url) === 'ready') continue;
         if (before.get(key) === this.resolvedUrls.get(key)) this.resolvedUrls.delete(key);
         if (linked && this.manualKeys.get(key)==='play' && backend.streamable?.(key)) this.manualKeys.delete(key);
-        if (e.phase === 'downloading') continue;
+        // A verified replacement wins even if the old job never reports completion.
+        if (e.phase === 'downloading' && (!linked || backend.library.status(linked) !== 'ready')) continue;
         if (!linked && e.url !== before.get(key)) continue;
         // Replace the entry so a stale in-flight lookup cannot undo the new hint.
         const url = linked ?? this.resolvedUrls.get(key) ?? backend.known?.(e.track);
@@ -582,7 +584,12 @@ export class QueuePreloader {
         this.setExpired(e.track.key, true);
         return;
       }
-      if (e.attempts === 1) e.skippedQuickRetry = !e.url || rejectedLink(error);
+      if (e.attempts === 1) {
+        // Spend the first immediate retry on a fresh match, never the rejected
+        // link. Quota stops and background cooldowns keep their normal delays.
+        const repair = this.backend.repairOnRejection && rejectedLink(error) && error !== 'Background retry deferred.';
+        e.skippedQuickRetry = !e.url || (rejectedLink(error) && !repair);
+      }
       e.after = Date.now() + RETRY_DELAYS[Math.min(RETRY_DELAYS.length - 1, e.attempts - (e.skippedQuickRetry ? 0 : 1))]!;
       // Explicit rejection skips the link immediately; a transient error gets one quick retry.
       // Remember the failed link so the resolver actually tries a different upload/source.

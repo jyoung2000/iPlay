@@ -77,7 +77,9 @@ function libraryAlternates(db,tracks,hints,saved,held){
   function add(t){
     const info=recording(t);
     if(!info)return;
-    const urls=[saved.get(t.key),hints.get(t.key),...directSources(t)].filter(shareable);
+    // Probe aliases only against this library. A saved watch link may use
+    // a different host than the catalog, and must never trigger new work.
+    const urls=[...new Set([saved.get(t.key),hints.get(t.key),...recordingUrls(t),...directSources(t)].filter(shareable))];
     if(!urls.length)return;
     const row={...info,key:t.key,urls};
     index(byCode,info.isrc,row);index(byName,info.name,row);
@@ -87,8 +89,12 @@ function libraryAlternates(db,tracks,hints,saved,held){
   return (t,probe=held)=>{
     const info=recording(t);
     if(!info)return;
-    const candidates=byCode.get(info.isrc)||byName.get(info.name)||[];
-    for(const row of candidates){
+    // A dead direct link can put the target itself in the ISRC bucket.
+    // Exhaust that bucket first, then try tightly matched copies without
+    // an ISRC. Conflicting codes, edits or incompatible lengths never win.
+    const exact=byCode.get(info.isrc)||[];
+    const matches=byName.get(info.name)||[];
+    for(const row of new Set([...exact,...matches])){
       if(row.key===t.key||info.isrc&&row.isrc&&row.isrc!==info.isrc)continue;
       if(info.explicit!=null&&row.explicit!=null&&info.explicit!==row.explicit)continue;
       if(row.seconds&&info.seconds&&Math.abs(row.seconds-info.seconds)>3)continue;

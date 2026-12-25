@@ -15,6 +15,21 @@ async function open() {
   } } });
   return { api, asked };
 }
+it('cancels a stalled direct check, preserves foreground priority and uses a verified replacement', async () => {
+  const { api } = await open();
+  vi.useFakeTimers();
+  try {
+    const lookup=vi.spyOn(SoundCloud.prototype,'resolveLink').mockImplementation(() => new Promise(() => {}));
+    const replacement='https://soundcloud.com/artist/alternate';
+    vi.spyOn(SoundCloud.prototype,'search').mockResolvedValue([{...song,url:replacement}]);
+    const work=api.handle('POST','/api/full-song',{track:{...song,artist:'Artist',artists:[]},foreground:true});
+    await vi.advanceTimersByTimeAsync(18_500);
+    expect(lookup.mock.calls[0]![1]?.token?.cancelled).toBe(true);
+    expect(lookup.mock.calls[0]![1]?.meter?.foreground).toBe(true);
+    expect((await work).body).toMatchObject({source:'soundcloud',url:replacement});
+  } finally { vi.useRealTimers(); }
+});
+
 it('uses the selected public SoundCloud recording instead of looking for a replacement on YouTube first', async () => {
   const lookup = vi.spyOn(SoundCloud.prototype, 'resolveLink').mockResolvedValue(song);
   const { api, asked } = await open();

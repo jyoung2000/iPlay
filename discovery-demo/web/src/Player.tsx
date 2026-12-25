@@ -742,6 +742,25 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   const mode: Mode = localSrc || streaming ? 'local' : askingLocal || fetchingLocal ? 'none' : src ? 'preview' : canLocal ? 'none' : videoId ? 'full' : embed ? 'embed' : 'none';
   const hasSound = mode === 'full' || mode === 'local' || mode === 'preview';
   const onDeck = mode === 'local' || mode === 'preview';
+  // The Docker UI also shows Play during a lookup or a stall. Record actual
+  // transitions on the selected element, ignoring pauses from source changes.
+  type DeckState = 'playing' | 'buffering' | 'paused' | 'ended';
+  const deckReport = useRef<{state:DeckState; src:string; at:number} | null>(null);
+  const reportDeck = (a:HTMLAudioElement, state:DeckState) => {
+    if (!window.AirwaveNative?.docker || native || !onDeck || audio.current !== a) return;
+    const last = deckReport.current;
+    if (state === 'paused' && (!a.paused || a.ended || a.error || !last || last.state === 'ended' || last.src !== a.src)) return;
+    if (last?.state === state && last.src === a.src) return;
+    deckReport.current = { state, src:a.src, at:a.currentTime };
+    logEvent('playback',state,Math.round(seconds(a)*1000));
+  };
+  const resumed = (a:HTMLAudioElement) => {
+    if (!window.AirwaveNative?.docker || native || a !== audio.current || a.paused || a.ended || a.error || a.seeking) return;
+    reportDeck(a,'playing');
+    setLoading(false);
+    setPaused(false);
+    setErr(null);
+  };
   // VOLUME-BOOST-001: past 100% needs audio jPlay processes itself: the Android engine, or a song on this page's own
   // decks. YouTube's and SoundCloud's own players stop at their 100%.
   const canBoost = native || (mode !== 'full' && mode !== 'embed');
@@ -754,20 +773,37 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
 
   useEffect(() => {
     if (!playing || !needsLookup) return;
+    const selection = selectedRequest.current;
     let live = true;
     let retryTimer: number | undefined;
-    const lookup = () => api.fullSong(playing.track, canLocal);
-    lookup().catch(async error => {
-      if (!live || error?.status !== 503) throw error;
-      // A busy service or expired request can recover. Never retry an old selection.
-      await new Promise(resolve => { retryTimer = window.setTimeout(resolve, 700); });
-      if (!live) throw error;
-      return lookup();
-    })
-      .then((r) => live && setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview,
-        failure: r.timedOut ? 'timeout' : undefined }))
-      .catch(error => live && setFound({ key: playing.track.key, id: null,
-        failure: error?.status === 408 || error?.status === 504 || error?.name === 'TimeoutError' ? 'timeout' : 'request' }));
+    const wanted = () => {
+      if (!live || selection !== selectedRequest.current) return false;
+      const st = native ? engineState() : null;
+      return deckReport.current?.state !== 'playing' &&
+        !(st && st.id === key && (st.playing || (st.sounding === key && st.soundingPlaying)));
+    };
+    // Keep this row pending for one transient retry. Publishing an interim
+    // miss would arm the unavailable-song skip while the lookup is running.
+    const lookup = () => {
+      if (!wanted()) return;
+      void api.fullSong(playing.track, canLocal, [], {foreground:true}).then(r => {
+        if (!wanted()) return;
+        if (retryTimer === undefined && r.timedOut && !r.id && !r.url && (canLocal || !(r.preview?.url || previewSrc))) {
+          retryTimer = window.setTimeout(lookup, 700);
+          return;
+        }
+        setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview, failure: r.timedOut ? 'timeout' : undefined });
+      }, error => {
+        if (!wanted()) return;
+        const timeout = error?.status === 408 || error?.status === 504 || error?.name === 'TimeoutError';
+        if (retryTimer === undefined && (timeout || error?.status === 429 || error?.status === 503)) {
+          retryTimer = window.setTimeout(lookup, 700);
+          return;
+        }
+        setFound({ key: playing.track.key, id: null, failure: timeout ? 'timeout' : 'request' });
+      });
+    };
+    lookup();
     return () => {
       window.clearTimeout(retryTimer);
       live = false;
@@ -896,6 +932,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       if(!a.paused)logSound();
       return;
     }
+    deckReport.current = null;
     previous?.close();
     continuous.current=null;
     const retry=retryFile.current?.key===key ? retryFile.current : null;
@@ -989,6 +1026,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       const recovery = !continuous.current && src === localSrc && src.startsWith('/local-audio?')
         ? rangePlayback(a, {
           loading() { setLoading(true); setErr(null); },
+          progressed() { if (live) resumed(a); },
           stopped(message) { setLoading(false); setPaused(true); setErr(message); },
         }) : null;
       rangePlayer.current = recovery;
@@ -1017,10 +1055,9 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           if (a.readyState >= 1) seekOnce();
           else a.addEventListener('loadedmetadata', seekOnce, { once: true });
         }
-        // TRANSPORT-INTENT-001: opening the source (a lookup of seconds) must not restart a song the
-        // listener paused while it ran. Only a press still waiting on the engine can hold it back; a
-        // fresh selection (which clears the press) always starts.
-        if (retry?.paused || pendingPlay() === false) {
+        // A web lookup can outlast the native acknowledgement window. Keep
+        // Pause until an explicit Play or a new selection clears the intent.
+        if (retry?.paused || transportIntent.current?.play === false) {
           // Keep Safari's gesture hint across the switch to a paused file.
           if (retry?.direct && retry.paused && pendingPlay() !== false)
             setErr('Song ready. Tap Play to start listening.');
@@ -1945,13 +1982,17 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           crossOrigin={directAudio() && appleTouch() ? undefined : 'anonymous'}
           data-deck={id}
           onPlay={e => { if (id === deck) {
+            if (window.AirwaveNative?.docker && e.currentTarget.paused) return;
             playbackSession();
             if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
             setPaused(false);
           } syncPlayback(); }}
           onPlaying={(e) => {
             if (id !== deck) return;
-            if (rangePlayer.current) { rangePlayer.current.playing(); setPaused(false); }
+            if (window.AirwaveNative?.docker && (e.currentTarget.paused || e.currentTarget.ended || e.currentTarget.error)) return;
+            reportDeck(e.currentTarget,'playing');
+            rangePlayer.current?.playing();
+            if (rangePlayer.current || window.AirwaveNative?.docker) setPaused(false);
             if (directAudio() || rangePlayer.current) setErr(null);
             publishProgress(e.currentTarget);
             logSound();
@@ -1962,6 +2003,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           }}
           onPause={e => { if (id === deck) {
             if ((rangePlayer.current || continuous.current) && !e.currentTarget.paused) return;
+            reportDeck(e.currentTarget,'paused');
             if(!e.currentTarget.error)continuous.current?.pause();
             rangePlayer.current?.pause();
             setPaused(true);
@@ -1970,6 +2012,8 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
               writeResume(playing.track,playing.playback,seconds(e.currentTarget),lengthOf(e.currentTarget),Date.now(),true);
           } syncPlayback(); }}
           onWaiting={e => { if (id === deck) {
+            if (window.AirwaveNative?.docker && (e.currentTarget.paused || e.currentTarget.ended || e.currentTarget.error)) return;
+            reportDeck(e.currentTarget,'buffering');
             if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
             rangePlayer.current?.waiting(); setLoading(true);
           } }}
@@ -1982,6 +2026,8 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             const a = e.currentTarget;
             if (id !== deck) return;
             if(reconcile.current())return;
+            const last = deckReport.current;
+            if (last?.state === 'buffering' && last.src === a.src && a.currentTime >= 1 && a.currentTime - last.at >= 0.25) resumed(a);
             const position=seconds(a),length=lengthOf(a);
             if (!reportedClock.current && directAudio() && !a.paused && !a.seeking && position>=0.25) {
               reportedClock.current=true;
@@ -2005,14 +2051,16 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
             void mixer.current?.tick(mix, playThrough() / 100);
           }}
           onSeeked={(e) => { if(id===deck){
+            if (deckReport.current?.state === 'buffering') deckReport.current.at = e.currentTarget.currentTime;
             continuous.current?.seeked(e.currentTarget);
             if(reconcile.current())return;
             meter.current.seeked(seconds(e.currentTarget));
             publishProgress(e.currentTarget,true);
             syncPlayback();
           } }}
-          onEnded={() => {
+          onEnded={(e) => {
             if (id !== deck) return;
+            reportDeck(e.currentTarget,'ended');
             reconcile.current();
             continuous.current?.pause();
             rangePlayer.current?.cancel();

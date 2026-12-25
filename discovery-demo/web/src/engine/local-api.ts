@@ -47,6 +47,7 @@ import { buildTasteBlend, liveSession, tasteFit2, type TasteBlend } from './tast
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { bootNow, bootRequest } from './boot-marks';
 import { fold, matchRecordings } from './identity';
+import { sourceIdentity } from './source-failure';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
 import { ytSignedIn } from './yt-signed-in';
@@ -5069,18 +5070,23 @@ export class LocalApi {
 
   // A warm-up, an automatic preload and a Play tap may all arrive while
   // providers are matching the same recording. Only share identical policies.
-  private readonly matching = new Map<string, { work: Promise<FullSongResult>; refresh: boolean }>();
+  private readonly matching = new Map<string, { work: Promise<FullSongResult>; refresh: boolean; meter: Meter }>();
 
   private async fullSong(body: Dict): Promise<LocalResponse> {
     const raw: Dict | undefined = body['track'];
     if (!raw || typeof raw !== 'object' || !raw['title'] || !Array.isArray(raw['artists'] ?? [])) return fail(400, 'A track with a title is needed.');
     const t: Dict = { ...raw, artists: ((raw['artists'] as unknown[]) ?? []).map(String).slice(0, 6), title: String(raw['title']).slice(0, 200) };
+    if (!t['artists'].some((name:string) => name.trim()) && typeof t['artist'] === 'string' && t['artist'].trim() && t['provider'] !== 'imported') {
+      t['artists'] = [t['artist'].trim()];
+    }
     // Old saved SC rows retain display handles that newer provider mapping correctly strips.
     if (t['provider'] === 'soundcloud') {
       t['artists'] = (t['artists'] as string[]).map(stripHandle);
       if (typeof t['artist'] === 'string') t['artist'] = stripHandle(t['artist']);
     }
     const exclude = (Array.isArray(body['exclude']) ? (body['exclude'] as unknown[]).map(String) : []).slice(0, 8);
+    const failed = new Set(exclude.map(sourceIdentity));
+    const rejected = (url:string) => failed.size > 0 && failed.has(sourceIdentity(url));
     // FOLDER-IMPORT-PLAY-001: an imported file is its own full song. Answer from the track itself,
     // before the cache key (whose duration part differs between import and saved-list copies).
     if (t['provider'] === 'imported' && typeof t['url'] === 'string' && t['url'].startsWith('imported:') && t['url'].length <= 2000) {
@@ -5092,14 +5098,32 @@ export class LocalApi {
     const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}${preferExplicit ? '|explicit' : ''}`;
     const hit = this.store.cacheGet(key);
     const ctx = { meter: this.playbackMeter(), refresh: body['retry'] === true };
+    ctx.meter.foreground = body['foreground'] === true;
+    const startedAt = Date.now();
+    let directTimeout = false;
+    // A provider may never complete its direct URL check. Release the
+    // caller to the other recording matches and cancel any pending retry.
+    async function checkLink<T>(read:(token:CancelToken)=>Promise<T>):Promise<T|undefined> {
+      const token = new CancelToken();
+      let timer:ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([read(token), new Promise<undefined>(resolve => {
+          timer = setTimeout(() => {
+            directTimeout = true;
+            resolve(undefined);
+            token.cancel('Direct source deadline');
+          }, 3200);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
     // A selected SoundCloud upload is already a source, not a request to substitute a YouTube recording.
     // Re-read its public policy/identity; SNIP, BLOCK and mismatched edits never become full audio.
-    if (t['provider'] === 'soundcloud' && typeof t['url'] === 'string' && !exclude.includes(t['url'])) {
+    if (t['provider'] === 'soundcloud' && typeof t['url'] === 'string' && !rejected(t['url'])) {
       const u = (() => { try { return new URL(t['url'] as string); } catch { return null; } })();
       if (u?.protocol === 'https:' && ['soundcloud.com', 'www.soundcloud.com', 'on.soundcloud.com'].includes(u.hostname)) {
         try {
-          const direct = await this.sc.resolveLink(t['url'], ctx);
-          if (direct.url && !exclude.includes(direct.url) && matchRecordings(t as never, direct).verdict === 'same') {
+          const direct = await checkLink(token => this.sc.resolveLink(t['url'], { ...ctx, token }));
+          if (direct?.url && !rejected(direct.url) && matchRecordings(t as never, direct).verdict === 'same') {
             const out = { id: null, url: direct.url, source: 'soundcloud' };
             await this.store.cachePut(key, 'meta', out, 7 * 86400);
             return ok(out);
@@ -5123,7 +5147,8 @@ export class LocalApi {
     // SOURCE-HEARTHIS-002: a cached HearThis link is permission that can be withdrawn. Re-read the
     // creator's own public JSON and re-gate license/download/identity before reusing the link.
     if (!avoidYouTube && cachedPlayable && !exclude.length && hit && cached?.['source'] === 'hearthis' && typeof cached['url'] === 'string') {
-      const still = await this.hearthis.revalidate(String(cached['url']), { meter: this.playbackMeter() });
+      const still = await checkLink(token => this.hearthis.revalidate(String(cached['url']), { meter: ctx.meter, token }));
+      if (directTimeout) return ok({id:null,source:'none',timedOut:true});
       if (!still || matchRecordings(t as never, still).verdict !== 'same') {
         const out: FullSongResult = { id: null, source: 'none' };
         await this.store.cachePut(key, 'meta', out, NO_SOURCE_TTL);
@@ -5133,7 +5158,7 @@ export class LocalApi {
     }
     // SOURCE-SWAP-001: a caller naming dead links already knows the cached answer does not work,
     // so the cache is skipped entirely rather than handing back the link that just failed.
-    if (!avoidYouTube && own && !exclude.includes(`https://music.youtube.com/watch?v=${own}`)) {
+    if (!avoidYouTube && own && !rejected(`https://music.youtube.com/watch?v=${own}`)) {
       // Keep the working alternate learned after a terminal refusal across app restarts — unless a YouTube sign-in now
       // opens the song itself (YT-SIGNIN-FAST-001): then its own link streams at once, with no public copy to download.
       const ageAlternate = cached?.['source'] !== 'match' && cached?.['source'] !== 'video' && cached?.['source'] !== 'own';
@@ -5156,7 +5181,7 @@ export class LocalApi {
     }
     const cachedIsYouTube = cached?.['source'] === 'ytmusic' || cached?.['source'] === 'video';
     if (!avoidYouTube && cachedPlayable && !exclude.length && hit && (!retry || cached?.['id'] || cached?.['url'])) return ok(hit.value);
-    if (avoidYouTube && cachedPlayable && !cachedIsYouTube && hit && (cached?.['id'] || cached?.['url'])) return ok(hit.value);
+    if (avoidYouTube && !exclude.length && cachedPlayable && !cachedIsYouTube && hit && (cached?.['id'] || cached?.['url'])) return ok(hit.value);
     // SOURCE-CHAIN-001: ask every source that can produce a downloadable link, in order of
     // confidence, rather than recording "no source" after one YouTube Music query.
     let out: FullSongResult;
@@ -5165,10 +5190,11 @@ export class LocalApi {
         t['album'], t['isrc'], t['explicit'], exclude, avoidYouTube, ytSignedIn()]);
       const pending = this.matching.get(request);
       if (pending) {
+        if (ctx.meter.foreground) pending.meter.foreground = true;
         const shared = await pending.work;
         // A press may share a positive warm result, but must still bypass provider
         // caches if it requested a fresh attempt and the warm lookup missed.
-        if (!ctx.refresh || pending.refresh || shared.id || shared.url) return ok(shared);
+        if (!ctx.refresh || pending.refresh || shared.timedOut || shared.id || shared.url) return ok(shared);
         return this.fullSong(body);
       }
       const work = findFullSong(t as never, {
@@ -5183,8 +5209,8 @@ export class LocalApi {
         // platform holds the full recording (Apple iTunes first — it answers with no key at all).
         apple: this.apple as never,
         deezer: this.dz as never,
-      }, { ctx, exclude, avoidYouTube, preferExplicit });
-      this.matching.set(request, { work, refresh: ctx.refresh });
+      }, { ctx, startedAt, exclude, avoidYouTube, preferExplicit });
+      this.matching.set(request, { work, refresh: ctx.refresh, meter: ctx.meter });
       try { out = await work; }
       finally { this.matching.delete(request); }
     } catch (e) {
@@ -5192,8 +5218,9 @@ export class LocalApi {
       throw e;
     }
     const got = out.id || out.url;
+    if (!got && directTimeout) return ok({...out, timedOut:true});
     // A miss expires quickly: uploads appear over time, and the owner wants the list to fill in.
-    if (!avoidYouTube && !out.timedOut) await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
+    if (!avoidYouTube && !out.timedOut && (got || !exclude.length)) await this.store.cachePut(key, 'meta', out, got ? 7 * 86400 : NO_SOURCE_TTL);
     return ok(out);
   }
 

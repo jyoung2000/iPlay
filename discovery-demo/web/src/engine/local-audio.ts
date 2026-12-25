@@ -41,7 +41,7 @@ const EVENT_FALLBACK_MS = 10_000;
 
 export interface LocalApi {
   /** What the shell holds for a link: a finished file, or whether a download for it is in flight. */
-  local: (url: string) => Promise<{ file: DlFile | null; running: boolean; error?: string | null }>;
+  local: (url: string) => Promise<{ file: DlFile | null; running: boolean; kept?: boolean; error?: string | null }>;
   /** Read-only file facts, at most 100 URLs. Older shells may reject this operation. */
   localBatch?: (urls: string[]) => Promise<{ items: Record<string, { cached: boolean; kept: boolean }> }>;
   start: (url: string, label: string, background?: boolean, offline?:boolean) => Promise<unknown>;
@@ -63,7 +63,7 @@ const shellApi: LocalApi = {
  * than starting it in YouTube's player and having to yank it over.
  */
 export class LocalLibrary {
-  private readonly entries = new Map<string, { status: LocalStatus; error: string | null }>();
+  private readonly entries = new Map<string, { status: LocalStatus; error: string | null; kept?: boolean }>();
   private readonly listeners = new Set<() => void>();
   private readonly inFlight = new Map<string, Promise<void>>();
   // A deferral belongs to the URL, not a particular recommendation key.
@@ -159,8 +159,13 @@ export class LocalLibrary {
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
         const here = answer.cached || answer.kept;
         if (this.unverified.delete(url) && here) changed = true;
-        if (this.entries.get(url)?.status === (here ? 'ready' : 'missing')) continue;
-        this.entries.set(url, { status: here ? 'ready' : 'missing', error: null });
+        const previous = this.entries.get(url);
+        // Batch presence has no running-job field. Only the job lookup can end a running attempt.
+        if (!here && previous?.status === 'running') continue;
+        const status = here ? 'ready' : 'missing';
+        const kept = this.dockerWatch && answer.kept;
+        if (previous?.status === status && !!previous.kept === kept) continue;
+        this.entries.set(url, { status, error: null, kept });
         if (here) { this.deferred.delete(url); this.memo.remember(url); } else this.memo.forget(url);
         changed = true;
       }
@@ -233,6 +238,11 @@ export class LocalLibrary {
     return this.status(url) === 'ready' && !this.unverified.has(url);
   }
 
+  /** Docker reports both permanent and evictable copies in the same file lookup. */
+  isKept(url: string): boolean {
+    return this.verified(url) && !!this.entries.get(url)?.kept;
+  }
+
   /** A foreground, read-only batch. Missing aliases never reach ensure/start. */
   async checkHeld(urls: readonly string[]): Promise<void> {
     if (!this.api.localBatch || !urls.length || urls.length > 100) return;
@@ -258,23 +268,27 @@ export class LocalLibrary {
     this.set(url, 'ready');
   }
 
-  /** A guest snapshot is verified by Docker for this session. Publish a
-   * single update, without turning temporary access into a durable claim. */
-  acceptGuestFiles(urls:Iterable<string>): void {
+  /** Publish files confirmed for this Docker session without persisting temporary grants. */
+  acceptServerFiles(urls: Iterable<string>): void {
     this.seed();
-    let changed=false;
+    let changed = false;
     for (const url of urls) {
+      if (!url) continue;
       this.deferred.delete(url);
-      this.unverified.delete(url);
       this.unhydrated.delete(url);
-      if (this.entries.get(url)?.status==='ready') continue;
-      this.entries.set(url,{status:'ready',error:null});
-      changed=true;
+      if (this.unverified.delete(url) || this.entries.get(url)?.status !== 'ready') changed = true;
+      // Even a repeated confirmation supersedes an older lookup in flight.
+      // Both refresh and checkBatch compare this entry's identity.
+      this.entries.set(url, { status: 'ready', error: null, kept: !!this.entries.get(url)?.kept });
     }
     if (changed) {
       for (const listener of [...this.listeners]) listener();
       this.schedule();
     }
+  }
+
+  acceptGuestFiles(urls: Iterable<string>): void {
+    this.acceptServerFiles(urls);
   }
 
   /**
@@ -375,24 +389,28 @@ export class LocalLibrary {
     const pending = this.inFlight.get(url);
     if (pending) return pending;
     const before = this.entries.get(url);
+    const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
+    const stale = () => this.dockerWatch && (before !== this.entries.get(url) ||
+      (typeof window !== 'undefined' && window.AirwaveNative?.hubMode !== mode));
     const p = this.api
       .local(url)
       .then((r) => {
         // A guest snapshot or job completion may have landed while the
         // older status request was in flight. Keep the newer file ready.
-        if (this.dockerWatch && before !== this.entries.get(url) && this.verified(url)) return;
-        const status: LocalStatus = r.file ? 'ready' : r.running ? 'running' : 'missing';
+        if (stale()) return;
+        const here = r.file && (!this.dockerWatch || r.file.bytes > 0);
+        const status: LocalStatus = here ? 'ready' : r.running ? 'running' : 'missing';
         this.unverified.delete(url);
         // The shell's own answer about a link is what the memory is for; an error is not one (see catch).
         if (status === 'ready') this.memo.remember(url); else if (status === 'missing') this.memo.forget(url);
         this.memo.save();
-        this.set(url, status, r.error || null);
+        this.set(url, status, r.error || null, r.kept);
       })
       .catch((e: unknown) => {
         // A lost status reply isn't a confirmed eviction. Keep the verified
         // range URL available until Docker says the file is gone. Access is
         // checked by the server on every request, including after wake.
-        if (this.dockerWatch && this.status(url)==='ready' && !this.unverified.has(url)) return;
+        if (stale() || (this.dockerWatch && this.verified(url))) return;
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       })
       .finally(() => this.inFlight.delete(url));
@@ -432,7 +450,7 @@ export class LocalLibrary {
           const result = reply as {job?: unknown; cached?: boolean; kept?: boolean; file?: DlFile} | null;
           if (result?.job === null && (result.cached === true || result.kept === true) &&
               result.file && result.file.bytes > 0) {
-            this.acceptGuestFiles([url]);
+            this.acceptServerFiles([url]);
             return;
           }
         }
@@ -459,11 +477,12 @@ export class LocalLibrary {
     await this.ensure(url, label, true);
   }
 
-  private set(url: string, status: LocalStatus, error: string | null = null): void {
+  private set(url: string, status: LocalStatus, error: string | null = null, saved?: boolean): void {
     if(status==='ready')this.deferred.delete(url);
     const before = this.entries.get(url);
-    if (before?.status === status && before.error === error) return;
-    this.entries.set(url, { status, error });
+    const kept = this.dockerWatch && status === 'ready' && (saved ?? !!before?.kept);
+    if (before?.status === status && before.error === error && !!before.kept === kept) return;
+    this.entries.set(url, { status, error, kept });
     for (const l of [...this.listeners]) l();
     this.schedule();
   }

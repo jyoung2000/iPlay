@@ -1,3 +1,14 @@
+# jPlay 0.20.151 for Android and Docker
+
+- Play requests take priority over background searches. A slow provider leaves time for alternatives, and a transient lookup failure gets one automatic retry.
+- Search handles Apple Music collaborations with several artists in one credit. Docker checks for an alternate recording when a source fails and keeps the song in its queue position.
+- Docker counts verified files consistently in the queue and sidebar. Guests start with available shared songs. Clearing a Docker queue starts a new search with the current listening preferences.
+- Docker combines identical public catalog requests across listeners and reserves capacity for playback. Buffering and pauses are reported separately.
+
+Android version code 210. Choose ARM64 for a 64-bit ARM phone or universal for ARM64 and x86_64. Windows remains on 0.20.146.
+
+For Docker, extract the ZIP and follow the included README. Keep Safari open for automatic playback on iPad. Source availability still depends on the provider.
+
 # jPlay 0.20.150 for Android and Docker
 
 - Now playing keeps its order as songs load. The player prepares upcoming songs from the current position and skips unavailable sources without moving the rows.
