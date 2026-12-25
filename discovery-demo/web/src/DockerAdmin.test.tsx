@@ -62,7 +62,7 @@ beforeEach(() => {
     if (action === 'work'&&typeof next==='boolean') allowSaved=next;
     if (action === 'work'&&typeof shared==='boolean') sharedDiscovery=shared;
     if (action === 'guest-start') guestStart=enabled;
-    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestStart,canPublishGuestStart:canPublish,guestCount:3,guestGb:1,personalGb:null,limitGb:100,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
+    if (action === 'users') return {users:await users(),work:{allowSaved,sharedDiscovery,guestStart,canPublishGuestStart:canPublish,guestCount:3,guestGb:1,personalGb:null,limitGb:300,autoAllocate:true,queueBytes:6*1024**3,queueShares:2,savedGb:0,savedBytes:0,parallel:10,songs:10000,adaptive:false,enabled:true}};
     if (action === 'preload-log') return activity();
     if (action === 'user-log') return userLog(query);
     return {admin,configured:true};
@@ -314,10 +314,23 @@ it('stops user log polls on pause and discards an export when admin access is re
   expect(click).not.toHaveBeenCalled();
 });
 
-it('prepares all songs within a 100 GB queue by default, separately from permanent storage', async () => {
+it('shows aggregate and individual queue usage with independent fair allocation and private limits',async()=>{
+  users=()=>[{...user,queueUsedBytes:4*1024**3,queueLimitBytes:150*1024**3}];
+  await openAdmin();
+  expect(screen.getByText('6 GB of 300 GB used')).toBeTruthy();
+  const toggle=screen.getByRole('checkbox',{name:'Automatically allocate queue storage'}) as HTMLInputElement;
+  expect(toggle.checked).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:/Show details/}));
+  expect(screen.getByText(/4 GB used · 150 GB current allowance/)).toBeTruthy();
+  await act(async()=>{fireEvent.click(toggle)});
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',autoAllocate:false});
+  expect(hubRequest.mock.calls.some(([,p])=>p.action==='quota')).toBe(false);
+});
+
+it('prepares all songs within a 300 GB queue by default, separately from permanent storage', async () => {
   await openAdmin();
   const queue=screen.getByLabelText('jPlay queue cache') as HTMLSelectElement;
-  expect(queue.value).toBe('100');
+  expect(queue.value).toBe('300');
   const songs=screen.getByLabelText('Upcoming songs to prepare') as HTMLSelectElement;
   expect(songs.selectedOptions[0]?.textContent).toBe('All songs');
   expect(songs.value).toBe('10000');

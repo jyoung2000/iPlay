@@ -512,9 +512,11 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
     a.currentTime = 28.6; // the 95% point of a 30s deck has passed (MIXER-PLAY-THROUGH-001)
     await act(async () => { a.dispatchEvent(new Event('timeupdate')); });
     await settle();
-    expect(b.paused).toBe(true);expect(a.paused).toBe(false);
+    expect(b.paused).toBe(false);expect(a.paused).toBe(false);
+    expect(props.onNext).not.toHaveBeenCalled();
+    b.currentTime = 1.4;
     await act(async()=>{sourceEnded(a);});await settle();
-    expect(b.paused).toBe(false);expect(b.currentTime).toBe(0);
+    expect(b.paused).toBe(false);expect(b.currentTime).toBe(1.4);
   });
 
   it('keeps the blended-into full song on its deck after the handoff — no restart, no YouTube', async () => {
@@ -535,9 +537,10 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
     a.currentTime = 28.6; // the 95% point of a 30s deck has passed (MIXER-PLAY-THROUGH-001)
     await act(async () => { a.dispatchEvent(new Event('timeupdate')); });
     await settle();
-    expect(b.paused).toBe(true);
+    expect(b.paused).toBe(false);
+    b.currentTime=7;
     await act(async()=>{sourceEnded(a);});await settle();
-    expect(b.paused).toBe(false);b.currentTime=7;
+    expect(b.paused).toBe(false);
     expect(onNext).toHaveBeenCalled();
     view.rerender(createElement(Player, { ...props, onNext, playing: two, upNext: [] }));
     await settle();

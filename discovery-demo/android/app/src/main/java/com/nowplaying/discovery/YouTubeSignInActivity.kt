@@ -93,7 +93,7 @@ class YouTubeSignInActivity : Activity() {
     saving = true
     io.execute {
       YtCookies.init(applicationContext)
-      val (status, error) = YtCookies.save(header)
+      val (status, error) = YtCookies.save(header, intent.getStringExtra(EXTRA_ACCOUNT))
       if (status != null) Streams.forgetAgeFailures()
       Log.i(TAG, if (status != null) "signed in" else "sign-in not saved")
       main.post {
@@ -120,6 +120,7 @@ class YouTubeSignInActivity : Activity() {
   companion object {
     private const val TAG = "AirwaveYtCookies"
     const val EXTRA_ERROR = "error"
+    const val EXTRA_ACCOUNT = "accountId"
   }
 }
 

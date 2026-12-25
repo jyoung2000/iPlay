@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { parseCookies, createCookieStore, forUrl, withCookies, classifyTest, testSignIn, TEST_VIDEOS, MAX_INPUT } = require('./yt-cookies.cjs');
+const { parseCookies, createCookieStore, createCookieAccounts, forUrl, withCookies, classifyTest, testSignIn, TEST_VIDEOS, MAX_INPUT } = require('./yt-cookies.cjs');
 
 const now = 1_800_000_000_000;
 const later = Math.trunc(now / 1000) + 86400 * 300;
@@ -192,4 +192,27 @@ test('YT-SIGNIN-FAST-001: a signed-in run keeps yt-dlp\'s challenge cache; an an
   assert.ok(signed.indexOf('--cookies') < signed.indexOf('--'));
   assert.deepEqual(withCookies(args, null, 'node:x', 'C:/cache'), args);
   assert.ok(withCookies(args, 'C:/c.txt', null, null).includes('--no-cache-dir'));
+});
+
+test('account-keyed sign-ins persist independently and any one can be removed', () => {
+  const dir = tmpDir();
+  const store = createCookieAccounts({ dir, seal, now: () => now });
+  assert.equal(store.save('SAPISID=legacy-one').saved, true);
+  store.setActive('accountA1');
+  assert.equal(store.save('SAPISID=alpha-one; SID=alpha', 'accountA1').saved, true);
+  assert.equal(store.save('SAPISID=bravo-two; SID=bravo', 'accountB2').saved, true);
+  assert.ok(store.statuses().accounts.accountA1.saved && store.statuses().accounts.accountB2.saved);
+  const reopened = createCookieAccounts({ dir, seal, now: () => now });
+  assert.equal(reopened.active(), 'accountA1');
+  assert.equal(reopened.status('accountA1').saved, true);
+  assert.equal(reopened.status('accountB2').saved, true);
+  const run = reopened.openFor('https://www.youtube.com/watch?v=abc');
+  assert.ok(run && fs.readFileSync(run.path, 'utf8').includes('alpha-one'));
+  reopened.close(run, false);
+  reopened.clear('accountA1');
+  assert.equal(reopened.status('accountA1').saved, false);
+  assert.equal(reopened.status('accountB2').saved, true);
+  assert.equal(reopened.status().saved, false, 'an active removed account does not silently fall back');
+  reopened.setActive(null);
+  assert.equal(reopened.status().saved, true, 'the legacy sign-in is still intact');
 });

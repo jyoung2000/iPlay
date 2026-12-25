@@ -145,6 +145,7 @@ internal class HubMusicCopy(
     if (missing.length() > 10) return 0
     var sent = 0
     var budget = MAX_AUDIO
+    var startedPut: Long? = null
     val seen = mutableSetOf<String>()
     for (i in 0 until missing.length()) {
       val row = missing.optJSONArray(i) ?: continue
@@ -159,6 +160,14 @@ internal class HubMusicCopy(
       val digest = checksum(file) ?: continue
       val path = "/hub/queue-audio?library=" + URLEncoder.encode(library,"UTF-8") +
         "&key=" + URLEncoder.encode(key,"UTF-8") + "&u=" + URLEncoder.encode(url,"UTF-8") + "&ext=" + ext
+      // Leave room for the manifest under the server's per-minute limit.
+      // Slow uploads already consume this interval. Recheck consent and
+      // the unmetered network in request() after any wait.
+      startedPut?.let {
+        val delay = 1300L - (System.nanoTime() - it) / 1_000_000L
+        if (delay > 0) Thread.sleep(delay)
+      }
+      startedPut = System.nanoTime()
       val result = request(path, file = file, mime = types.getValue(ext), digest = digest)
       budget -= file.size
       if (result.optBoolean("rejected")) reject(Triple(library,key,url))

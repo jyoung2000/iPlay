@@ -55,7 +55,9 @@ export class ReadySourceMap {
     this.raw = raw;
     return (this.urls = urls);
   }
-  get(trackKey: string): string | null { return this.read().get(trackKey) ?? null; }
+  // A full queue pass should read shared WebView storage once per snapshot.
+  snapshot(): ReadonlyMap<string,string> { return this.read(); }
+  get(trackKey: string, snapshot = this.snapshot()): string | null { return snapshot.get(trackKey) ?? null; }
   /** Whether a link is known for this song, without guessing one. */
   has(trackKey: string): boolean { return this.read().has(trackKey); }
   forget(trackKey: string, url: string): void {
@@ -81,11 +83,12 @@ export class ReadySourceMap {
     if (!trackKey || trackKey.length > 200 || !urlAllowedFor('yt-dlp', url) || revocable(url) || urls.get(trackKey) === url) return false;
     urls.delete(trackKey);
     urls.set(trackKey, url);
-    while (urls.size > 500) urls.delete(urls.keys().next().value!);
+    while (urls.size > 10_000) urls.delete(urls.keys().next().value!);
     return true;
   }
   private persist(): void {
-    const text = JSON.stringify([...this.read()]);
+    // Keep the small on-disk history, while retaining the active queue in memory.
+    const text = JSON.stringify([...this.read()].slice(-500));
     try { this.storage?.setItem(KEY, text); this.raw = text; } catch { this.storage = undefined; }
   }
 }

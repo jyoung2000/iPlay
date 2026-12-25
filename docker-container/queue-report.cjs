@@ -1,6 +1,6 @@
 'use strict';
 // Read-only local operator report. Output contains counts, coarse statuses and timings only.
-// Match queue cache files, not permanent playlist files. The hint response is bounded at 1,000.
+// Match queue cache files, not permanent playlist files. The full queue response is bounded at 10,000.
 const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 const watch=process.argv[2]?.match(/^--watch=([\w-]{11})$/)?.[1];
@@ -26,8 +26,8 @@ const index=(scope)=>{
  return held;
 };
 function audit(){
-const now=Date.now(),limit=JSON.parse(get(db,'server_limits_v3')||'{}');
-const result={at:new Date().toISOString(),limitGB:Number(limit.limitGb)||null,depth:Number(limit.songs)||null,automatic:get(db,'background')!=='off',libraries:[]};
+const now=Date.now(),limit=JSON.parse(get(db,'server_limits_v4')||get(db,'server_limits_v3')||'{}');
+const result={at:new Date().toISOString(),limitGB:Number(limit.limitGb)||null,depth:Number(limit.songs)||null,autoAllocate:JSON.parse(get(db,'discovery_storage_v2')||'{}').autoAllocate!==false,automatic:get(db,'background')!=='off',libraries:[]};
 const users=db.prepare("SELECT a.account AS id,c.directory as cache,MAX(s.seen) as seen FROM account_sessions a JOIN devices d ON a.device=d.id JOIN sessions s ON d.id=s.id LEFT JOIN account_cache c ON c.account=a.account GROUP BY a.account ORDER BY seen DESC LIMIT 10").all();
 const pool=index('DiscoveryPool');
 for(const row of [{},...users]){
@@ -41,7 +41,7 @@ for(const row of [{},...users]){
  const cached=index(row.id?(row.cache?'Guests/'+row.cache:'Accounts/'+row.id+'/Audio'):'');
  const phone=db.prepare("SELECT max(s.seen) as seen,max(w.automatic) as automatic,max(w.preload) as preload FROM devices d JOIN sessions s ON d.id=s.id LEFT JOIN queue_work w ON w.device=d.id LEFT JOIN account_sessions a ON d.id=a.device WHERE (d.kind='phone' AND a.account=?) OR (d.kind='android' AND ?=1)").get(row.id||'',row.id?0:1);
  const r={conflicts:[]};
- queueSources({db:s},{wantSources:true},r,url=>cached.has(url));
+ queueSources({db:s},{wantSources:true,wantAllSources:true},r,url=>cached.has(url));
  const keys=new Set((r.cachedSources||[]).map(x=>x[0]));
  const flags=[...tracks.keys()].map(k=>keys.has(k));
  const browser=db.prepare("SELECT max(s.seen) AS seen FROM devices d JOIN sessions s ON s.id=d.id JOIN queue_work w ON w.device=d.id JOIN account_sessions a ON a.device=d.id WHERE d.kind IN ('account','viewer') AND a.account=? AND w.preload=1 AND w.automatic=1").get(row.id||'');
@@ -84,7 +84,7 @@ for(const row of [{},...users]){
    }
    if(row.id)probe.devices=db.prepare("SELECT d.kind,round((?-max(s.seen))/1000) AS ageSec,w.automatic,w.preload,count(*) n FROM account_sessions a JOIN devices d ON a.device=d.id JOIN sessions s ON s.id=d.id LEFT JOIN queue_work w ON w.device=d.id WHERE a.account=? GROUP BY d.kind,w.automatic,w.preload LIMIT 12").all(now,row.id);
  }
- result.libraries.push({scope:row.id?'private':'main',queue:tracks.size,webGrant:!!browser.seen&&now-browser.seen<3600000,limited:keys.size===1000,cachedFiles:cached.size,cacheMiB:cached.mib,missing:cached.missing,readyMatches:flags.filter(Boolean).length,readyPast51:flags.slice(51).filter(Boolean).length,first:flags[0]??null,probe,phoneSeenSec:phone.seen?Math.round((now-phone.seen)/1000):null,autoSync:phone.automatic,preload:phone.preload,positionAgeSec:head?.updatedAt?Math.round((now-head.updatedAt)/1000):null,playing:!!head?.playing&&now-head.updatedAt<25000});
+ result.libraries.push({scope:row.id?'private':'main',queue:tracks.size,webGrant:!!browser.seen&&now-browser.seen<3600000,limited:keys.size===10000,cachedFiles:cached.size,cacheMiB:cached.mib,missing:cached.missing,readyMatches:flags.filter(Boolean).length,readyPast51:flags.slice(51).filter(Boolean).length,first:flags[0]??null,probe,phoneSeenSec:phone.seen?Math.round((now-phone.seen)/1000):null,autoSync:phone.automatic,preload:phone.preload,positionAgeSec:head?.updatedAt?Math.round((now-head.updatedAt)/1000):null,playing:!!head?.playing&&now-head.updatedAt<25000});
  } finally{if(row.id)s.close()}
 }
 result.pool=pool.size;

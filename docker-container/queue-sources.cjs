@@ -45,6 +45,15 @@ function queueKeys(tracks,order,heard,{current,first,sequential,skip}={}){
   for(const key of visible)if(!heard.has(key))keys.add(key);
   return keys;
 }
+// Fill the active window first, then revisit earlier rows in the listener's
+// committed order. A shuffled queue may differ from the catalog insertion
+// order. Never introduce a stale key from a handoff or an old queue revision.
+function completeOrder(tracks,order,ahead){
+  const keys=new Set(ahead);
+  for(const key of order)if(tracks.has(key))keys.add(key);
+  for(const key of tracks.keys())keys.add(key);
+  return keys;
+}
 function directSources(track){
   const yt=id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
   return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
@@ -141,6 +150,9 @@ function sourcePlan(state,cache,matches){
 
 function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,selection}={}) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
+  // Old clients treat one bounded page as a complete replacement. Clients
+  // opting in can reconcile the entire queue using the same version digest.
+  const limit=request.wantAllSources===true?MAX_STORED:MAX_HINTS;
   const db=state.db;
   const previous=db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get()?.value||'[]';
   const rows=parse(previous,[]);
@@ -156,7 +168,7 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
     return checks.get(url);
   }
   if(!reply.conflicts.includes('queue')&&Array.isArray(request.cachedSources)){
-    for(const entry of request.cachedSources.slice(0,MAX_HINTS)){
+    for(const entry of request.cachedSources.slice(0,limit)){
       if(!Array.isArray(entry))continue;
       const [key,url]=entry;
       if(!validKey(key)||cache.get(key)===url)continue;
@@ -185,14 +197,14 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
     const order=shared ? (shared.keys.length ? shared.keys.filter(k=>tracks.has(k)) : [...tracks.keys()]) :
       Array.isArray(head?.order)?head.order:[];
     const sequential=head?.playing&&!head.shuffle&&Date.now()-head.updatedAt<=25000;
-    const ahead=queueKeys(tracks,order,heard,{current:head?.key,sequential});
+    const ahead=completeOrder(tracks,order,queueKeys(tracks,order,heard,{current:head?.key,sequential}));
     // A CarPlay list displays the committed order. Unlike sync it must not
     // move the playhead to the top or append unrelated saved-file hints.
-    const keys=selection?new Set([...ahead,...tracks.keys()].filter(key=>selection.has(key))):
+    const keys=selection?[...ahead].filter(key=>selection.has(key)):
       visibleOnly?new Set([...order,...tracks.keys()]):
-      new Set([head?.key,...ahead,...tracks.keys(),...cache.keys(),...matches.keys()]);
+      new Set([...ahead,head?.key,...cache.keys(),...matches.keys()]);
     for(const key of keys){
-      if(ready.size===MAX_HINTS)break;
+      if(ready.size===limit)break;
       const t=tracks.get(key);
       if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
       if(visibleOnly&&(!t||t.radio_station||/[\x00-\x1f]|^(?:file:|https?:|content:|[/\\]|[a-z]:[/\\])/i.test(key)))continue;
@@ -206,7 +218,7 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
       }
       if(candidate)ready.set(key,candidate);
     }
-    if(selection)return {tracks,ready,cache,ahead:new Set([...ahead,...tracks.keys()])};
+    if(selection)return {tracks,ready,cache,ahead};
     if(visibleOnly){
       const text=value=>typeof value==='string'?value.trim().slice(0,250):'';
       const items=Array.from(ready,([key,source])=>{
@@ -228,4 +240,4 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
 function carplayQueue(state,held,matched){
   return queueSources(state,{wantSources:true},{conflicts:[]},held,matched,{visibleOnly:true});
 }
-module.exports={queueSources,queueTracks,queueKeys,directSources,libraryAlternates,heldWatchAlias,carplayQueue};
+module.exports={queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,carplayQueue};

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { relayDiagnostics } from './engine/hub-diagnostics';
-import { readOrder } from './engine/linked-order';
+import { queueFingerprint, readOrder } from './engine/linked-order';
 import { SyncRetry } from './engine/sync-retry';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
@@ -127,18 +127,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
   useEffect(() => {
     if (synced && !window.AirwaveNative?.docker) return relayDiagnostics(synced);
   }, [synced]);
-  const queueProbe=useMemo(()=>{
-    if(queueIdentity===undefined)return;
-    // Inexpensive comparison only. Never use this value for identity, access
-    // control or conflict resolution. No titles or track keys enter the logs.
-    let hash=2166136261, count=queueIdentity?1:0;
-    for(let i=0;i<queueIdentity.length;i++){
-      const c=queueIdentity.charCodeAt(i);
-      if(c===10)count++;
-      hash=Math.imul(hash^c,16777619);
-    }
-    return {count,order:(hash>>>0).toString(16).padStart(8,'0')};
-  },[queueIdentity]);
+  const queueProbe=useMemo(()=>queueIdentity===undefined ? undefined : queueFingerprint(queueIdentity),[queueIdentity]);
   const latest=useRef({refresh,tracks,initialSyncDone,busy,queueProbe});
   latest.current={refresh,tracks,initialSyncDone,busy,queueProbe};
   const deferred=useRef('');
@@ -212,14 +201,20 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
             void refreshWork(link.library,()=>live);
           }
         }
-        // Discovery batches suppress the per-edit trigger above, never the minute tick.
+        // Discovery batches suppress the per-edit trigger above, never the regular sync.
         // The regular exchange checks for local edits in flight before replacing a queue.
         const probe=latest.current.queueProbe;
         const status=await (probe ? api.hubSync(choice,probe) : api.hubSync(choice));
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
-        if(status.changed || status.queueChanged || recheckView || (deferred.current && deferred.current===link.library && !latest.current.busy())){
+        // A background owner can consume a server revision before this view
+        // has seen it. Compare only against the local committed queue, never
+        // use a visual mismatch as permission to overwrite a pending edit.
+        const view=latest.current.queueProbe, committed=status.committedQueue;
+        const stale=view && committed && !status.queuePending && !conflicts.includes('queue') &&
+          (view.count!==committed.count || view.order!==committed.order);
+        if(status.changed || status.queueChanged || stale || recheckView || (deferred.current && deferred.current===link.library && !latest.current.busy())){
           recheckView=false;
           deferred.current='';
           if(status.queueCleared){deferred.current='';previous=''}
@@ -305,7 +300,14 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     const reconnect=()=>{refreshLinkedSources();queueEdited()};
     window.addEventListener('online',reconnect);
     window.addEventListener('jplay-hub-refresh',refreshView);
-    const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
+    // Watches are the fast path. Recover a missed hint promptly on a live
+    // page without waking a suspended browser or competing with the car.
+    let idleTicks=0;
+    const timer=window.setInterval(()=>{
+      if (++idleTicks < 4 && (!info.connected || document.hidden || conflicts.length)) return;
+      idleTicks=0;
+      if (!running && automatic()) void sync();
+    },15_000);
     const wake=()=>{
       if(document.hidden||!automatic())return;
       // The car or another tab can commit a replacement while this WebView
@@ -882,7 +884,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
             <button disabled={working} onClick={() => void run('sync')}>Sync now</button>
           </div>
           <div className="auto-library">
-            {!!info.library && <label><input type="checkbox" checked={automatic()} onChange={e=>setAutomatic(e.target.checked)}/>Automatically sync every minute</label>}
+            {!!info.library && <label><input type="checkbox" checked={automatic()} onChange={e=>setAutomatic(e.target.checked)}/>Automatically sync this library</label>}
             {!web && <label><input type="checkbox" checked={!!info.preload} disabled={working}
               onChange={e => void run('config',{preload:e.target.checked})}/>Preload upcoming music and find new songs on jPlay</label>}
             {!desktop && <AudioSyncNotice personal={info.work?.personal}/>}

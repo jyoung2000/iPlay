@@ -15,6 +15,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubLinkTest {
+  @Test fun fullQueueMappingsSurviveRestoreAndClearWithoutAcceptingExtraRows() {
+    val links = HubSources()
+    val rows = org.json.JSONArray()
+    val url = "https://music.youtube.com/watch?v=fixture0011"
+    val key = "catalog-" + "x".repeat(100)
+    repeat(10_001) { rows.put(org.json.JSONArray().put(key+it).put(url)) }
+    links.receive(JSONObject().put("cachedSources",rows))
+    val restored = HubSources().also { it.restore(links.encode()) }
+    assertEquals(url,restored.get(key+9999))
+    assertNull(restored.get(key+10000))
+    restored.receive(JSONObject())
+    assertTrue(restored.holds(url))
+    restored.receive(JSONObject().put("cachedSources",org.json.JSONArray()))
+    assertFalse(restored.holds(url))
+  }
+
   @Test fun queueResetAcknowledgementsCannotMoveBackwardsOrCrossPairings() {
     val session=HubLink.Session("l1","test-phone","s1",false)
     HubLink.acknowledgeReset(session.library,session.client,42)

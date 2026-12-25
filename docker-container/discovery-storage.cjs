@@ -11,7 +11,7 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
     CREATE INDEX IF NOT EXISTS discovery_url ON discovery_grants(url,released)`);
   const read=db.prepare("SELECT value FROM meta WHERE id=?");
   const write=db.prepare("INSERT OR REPLACE INTO meta VALUES('discovery_storage_v2',?)");
-  const options={sharedDiscovery:false,guestGb:1,personalGb:null,
+  const options={sharedDiscovery:false,guestGb:1,personalGb:null,autoAllocate:true,
     ...JSON.parse(read.get('discovery_storage_v2')?.value||read.get('discovery_storage')?.value||'{}')};
   if(fastSetup&&!read.get('private_queue_130')){
     // Follow the new queue default if the previous default was at its ceiling.
@@ -46,9 +46,13 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
     }
     return pool;
   }
-  function valid(n){return Number.isFinite(n)&&n>=0.25&&n<=100&&Number.isInteger(n*4)}
+  function valid(n){return Number.isFinite(n)&&n>=0.25&&n<=300&&Number.isInteger(n*4)}
   function configure(input){
     const next={...options};
+    if(Object.hasOwn(input,'autoAllocate')){
+      if(typeof input.autoAllocate!=='boolean')throw Error('Invalid queue allocation setting');
+      next.autoAllocate=input.autoAllocate;
+    }
     if(Object.hasOwn(input,'sharedDiscovery')){
       if(typeof input.sharedDiscovery!=='boolean')throw Error('Invalid sharing option');
       next.sharedDiscovery=input.sharedDiscovery;
@@ -67,7 +71,9 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
     else if(valid(gb))db.prepare('INSERT OR REPLACE INTO discovery_limits VALUES(?,?)').run(id,gb);
     else throw Error('Invalid discovery storage limit');
   }
-  const allowance=(id,admin)=>admin?limit():id?quota.get(id)?.gb??options.personalGb??limit():options.guestGb;
+  // Unlocking Admin in one tab must not change an automatically allocated
+  // account's physical cache limit for its paired phone.
+  const allowance=(id,admin)=>admin&&(!options.autoAllocate||!id)?limit():id?quota.get(id)?.gb??options.personalGb??limit():options.guestGb;
   function relinquish(scope,url,ifNeeded){
     if(!permission.get(scope,url))return;
     if(ifNeeded)release.run(scope,url);else remove.run(scope,url);
@@ -141,6 +147,6 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
   }
   return {view,clear,configure,allowance,setQuota,config:()=>({...options}),
     users:rows=>rows.map(row=>({...row,queueGb:quota.get(row.id)?.gb??null})),
-    active:()=>pool};
+    refresh:()=>{if(pool)current()},active:()=>pool};
 }
 module.exports={discoveryStorage};

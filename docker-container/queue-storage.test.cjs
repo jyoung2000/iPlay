@@ -30,6 +30,7 @@ test('changing a mounted folder preserves separate queue files and indexes, reve
   assert.equal(target.path,'/storage/Queue 1');
   assert.equal(shared.handle({op:'select',path:target.path}).active,'/data');
   const boot=open();
+  assert.deepEqual([...boot.indexedUsage().usage.values()].sort(),[4,5]);
   const newCache=boot.cacheFor(root);
   assert.equal(fs.readFileSync(path.join(newCache,file),'utf8'),'test');
   assert.equal(fs.readFileSync(path.join(boot.cacheFor(guest),file),'utf8'),'data2');

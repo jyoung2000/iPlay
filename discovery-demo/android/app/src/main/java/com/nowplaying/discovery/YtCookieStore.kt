@@ -69,7 +69,7 @@ class YtCookieStore(
   }
 
   /** One run's private cookies.txt; pass it to [close] when the run is over (in a finally). */
-  class Run internal constructor(val path: String, internal val before: String, internal val seen: Long) {
+  class Run internal constructor(val path: String, internal val before: String, internal val seen: Long, internal val owner: YtCookieStore) {
     internal var closed = false
   }
 
@@ -82,7 +82,7 @@ class YtCookieStore(
     return try {
       f.writeText(text)
       private(f)
-      Run(f.absolutePath, text, seen)
+      Run(f.absolutePath, text, seen, this)
     } catch (e: Exception) {
       f.delete(); null
     }
@@ -90,7 +90,7 @@ class YtCookieStore(
 
   /** Deletes the run's file; with [keep], first stores what YouTube refreshed in it (see [withFile]). */
   fun close(run: Run, keep: Boolean) {
-    if (run.closed) return
+    if (run.closed || run.owner !== this) return
     run.closed = true
     val f = File(run.path)
     try { if (keep) keepRefreshed(f, run.before, run.seen) } finally { f.delete() }

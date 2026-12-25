@@ -55,7 +55,7 @@ const withoutClientHints = (headers) => Object.fromEntries(Object.entries(header
  * Opens the sign-in window. Resolves `{ status }` after saving, `{ cancelled: true }` when the listener closes it, or
  * `{ error }`. `store` is the yt-cookies store; `electron` supplies BrowserWindow and session.
  */
-function openSignIn({ electron, parent, store }) {
+function openSignIn({ electron, parent, store, accountId }) {
   const { BrowserWindow, session } = electron;
   const ses = session.fromPartition(PARTITION);
   return new Promise((resolve) => {
@@ -81,7 +81,7 @@ function openSignIn({ electron, parent, store }) {
       if (!signedIn(cookies)) return;
       const parsed = fromSession(cookies);
       if (!parsed.ok) return finish({ error: parsed.error });
-      const status = store.save(parsed.text);
+      const status = store.save(parsed.text, accountId);
       if (status.error) return finish({ error: status.error });
       finish({ status });
     };

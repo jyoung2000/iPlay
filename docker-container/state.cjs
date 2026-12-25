@@ -231,7 +231,7 @@ class State {
         if(key==='preferences' && old && preferencesVersion!==2){
           const previous=JSON.parse(old.body);
           record={...value};
-          for(const field of ['queue_auto_clear','eq','mix','local_mix','play_through','audio']){
+          for(const field of ['queue_auto_clear','eq','mix','dj_intensity','local_mix','play_through','audio']){
             if(previous && Object.hasOwn(previous,field))record[field]=previous[field];
           }
         }

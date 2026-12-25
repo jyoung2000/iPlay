@@ -22,7 +22,7 @@ import javax.crypto.spec.GCMParameterSpec
 object YtCookies {
   private const val TAG = "AirwaveYtCookies"
   private const val ALIAS = "jplay_youtube_cookies_v1"
-  @Volatile private var store: YtCookieStore? = null
+  @Volatile private var store: YtCookieAccounts? = null
   /**
    * YT-COOKIES-RUNTIME-001: `quickjs:<path>` for yt-dlp's `--js-runtimes`, or null. Signed in, YouTube's stream links
    * need a JavaScript challenge solved; QuickJS ships with the app as libqjs.so (see jniLibs/README-qjs.md).
@@ -40,28 +40,31 @@ object YtCookies {
     if (js == null) js = java.io.File(context.applicationInfo.nativeLibraryDir, "libqjs.so").takeIf { it.canExecute() }?.let { "quickjs:${it.absolutePath}" }
     if (store != null) return
     synchronized(this) {
-      if (store == null) store = YtCookieStore(context.applicationContext.noBackupFilesDir, KeystoreVault)
+      if (store == null) store = YtCookieAccounts(context.applicationContext.noBackupFilesDir, KeystoreVault)
     }
   }
 
-  fun status(): YtCookieStore.Status = store?.status() ?: YtCookieStore.Status(false)
-  fun save(text: String): Pair<YtCookieStore.Status?, String?> =
-    store?.save(text) ?: (null to "jPlay is still starting. Try again in a moment.")
-  fun clear() { store?.clear() }
+  fun status(accountId: String? = null): YtCookieStore.Status = store?.status(accountId) ?: YtCookieStore.Status(false)
+  fun statusAll(): Map<String, YtCookieStore.Status> = store?.statusAll() ?: emptyMap()
+  fun active(): String? = store?.active()
+  fun select(accountId: String?): String? = store?.select(accountId)
+  fun save(text: String, accountId: String? = null): Pair<YtCookieStore.Status?, String?> =
+    store?.save(text, accountId) ?: (null to "jPlay is still starting. Try again in a moment.")
+  fun clear(accountId: String? = null) { store?.clear(accountId) }
 
   /**
    * YT-COOKIES-TEST-001: does YouTube accept the saved sign-in for an age-restricted video? Runs yt-dlp once (twice
    * only when the first test video is gone); blocking, call off the main thread. A working run keeps any cookies
    * YouTube refreshed, exactly as playback does.
    */
-  fun test(context: Context): YtCookieCheck.Result {
+  fun test(context: Context, accountId: String? = null): YtCookieCheck.Result {
     init(context)
     val s = store ?: return YtCookieCheck.Result(YtCookieCheck.Verdict.NONE, YtCookieCheck.message(YtCookieCheck.Verdict.NONE))
-    if (!s.hasCookies()) return YtCookieCheck.Result(YtCookieCheck.Verdict.NONE, YtCookieCheck.message(YtCookieCheck.Verdict.NONE))
+    if (s.status(accountId).saved.not()) return YtCookieCheck.Result(YtCookieCheck.Verdict.NONE, YtCookieCheck.message(YtCookieCheck.Verdict.NONE))
     if (!Downloads.awaitReady(context, 120_000)) return YtCookieCheck.Result(YtCookieCheck.Verdict.SETUP, YtCookieCheck.message(YtCookieCheck.Verdict.SETUP))
     var last = YtCookieCheck.Result(YtCookieCheck.Verdict.OTHER, YtCookieCheck.message(YtCookieCheck.Verdict.OTHER))
     for (video in YtCookieCheck.VIDEOS) {
-      val run = s.open() ?: return YtCookieCheck.Result(YtCookieCheck.Verdict.NONE, "The saved YouTube sign-in could not be read. Paste your cookies again.")
+      val run = s.open(accountId) ?: return YtCookieCheck.Result(YtCookieCheck.Verdict.NONE, "The saved YouTube sign-in could not be read. Paste your cookies again.")
       var ok = false
       try {
         val (done, output) = try {
@@ -89,7 +92,7 @@ object YtCookies {
   /** A private cookies.txt for one run on a YouTube [url], or null. Always [close] it in a finally. */
   fun openFor(url: String): YtCookieStore.Run? {
     val s = store ?: return null
-    if (!forUrl(url) || !s.hasCookies()) return null
+    if (!forUrl(url) || !s.status().saved) return null
     return s.open()?.also { Log.i(TAG, "signed-in run") }
   }
   fun close(run: YtCookieStore.Run?, keep: Boolean) { if (run != null) store?.close(run, keep) }
@@ -97,7 +100,7 @@ object YtCookies {
   /** Runs [block] with a private cookies.txt path for a YouTube [url], or null (no sign-in, or another source). */
   fun <T> withFileFor(url: String, block: (String?) -> T): T {
     val s = store
-    if (s == null || !forUrl(url) || !s.hasCookies()) return block(null)
+    if (s == null || !forUrl(url) || !s.status().saved) return block(null)
     return s.withFile { path ->
       if (path != null) Log.i(TAG, "signed-in run")
       block(path)

@@ -76,7 +76,7 @@ it('respects a saved browser opt-out and syncs immediately when enabled',async()
   hubRequest.mockResolvedValue({connected:true,web:true,account:'Test account',library:'browser-off'});
   const sync=vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
   render(<SyncedSettings/>);
-  const toggle=await screen.findByLabelText(/Automatically sync every minute/) as HTMLInputElement;
+  const toggle=await screen.findByLabelText(/Automatically sync this library/) as HTMLInputElement;
   expect(toggle.checked).toBe(false);
   expect(sync).not.toHaveBeenCalled();
   fireEvent.click(toggle);
@@ -147,7 +147,7 @@ it('recovers a timed-out queue exchange even if the service already consumed the
   await advance(1);
   expect(sync).toHaveBeenCalledTimes(2);
   expect(refresh).toHaveBeenCalledOnce();
-  await advance(30000);
+  await advance(12000);
   expect(sync).toHaveBeenCalledTimes(2);
 });
 
@@ -175,12 +175,27 @@ it('retries a failed view refresh on a no-op exchange and stops retrying after s
   render(<View order={['11','22']}/>);
   await advance(0);
   expect(refresh).toHaveBeenCalledTimes(1);
-  await advance(60000);
+  await advance(15000);
   expect(sync).toHaveBeenCalledTimes(2);
   expect(refresh).toHaveBeenCalledTimes(2);
-  await advance(60000);
+  await advance(15000);
   expect(sync).toHaveBeenCalledTimes(3);
   expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it('repairs a stale visible order on a no-op reply without treating it as a server edit', async () => {
+  const {sync,refresh,View,advance,unchanged}=linkedQueue();
+  sync.mockResolvedValueOnce({...unchanged,committedQueue:{count:2,order:'abcdef00'}});
+  const ui=render(<View order={['a','b']}/>);
+  await advance(0);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledWith(undefined);
+  const current=sync.mock.calls[0]![1]!;
+  sync.mockResolvedValue({...unchanged,committedQueue:current});
+  await advance(15000);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledOnce();
+  ui.unmount();
 });
 
 it('rereads a same-length reorder already committed by the service while the page was asleep', async () => {

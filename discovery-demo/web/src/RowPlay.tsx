@@ -32,6 +32,11 @@ export function RowPlayButton({ track, cache, onPlay, size = 16 }: { track: Trac
   return <PlayDisc ready={ready} local={local} ring={ring} playing={control.playing} onPlay={control.press} label={`${control.playing ? 'Pause' : 'Play'} ${track.title}`} title={control.playing ? 'Pause' : title} size={size} />;
 }
 
+export function androidExport() {
+  const native = window.AirwaveNative;
+  return !native?.docker && !native?.desktopHub && !!native?.hubAvailable?.();
+}
+
 /**
  * ROW-DL-STATE-001 (owner, 2026-11-22): "If a song is already downloaded remove the download icon, while a song is
  * downloading give it the same outline progress bar animation the play button has". One Download icon for every song
@@ -46,7 +51,7 @@ export function RowDownloadButton({ track, cache, kept = false, onDownload, onMp
   const [exporting,setExporting] = useState(false);
   if (importedTrack(track)) return null;
   const browser = window.AirwaveNative?.docker;
-  const offerKeep = browser || !(kept || cache?.kept);
+  const offerKeep = browser || (!(onMp3 && androidExport()) && !(kept || cache?.kept));
   const saving = cache?.saving ?? null;
   const busy = saving !== null;
   const p = saving ? Math.max(0, Math.min(100, Math.round(saving.progress))) : 0;

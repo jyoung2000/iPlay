@@ -21,6 +21,7 @@ import { QueueDownloadSettings } from './QueueDownloadSettings';
 import { Diagnostics } from './Diagnostics';
 import { DownloadsSettings } from './DownloadsSettings';
 import { YouTubeSignIn } from './YouTubeSignIn';
+import { YouTubeAccounts } from './YouTubeAccounts';
 import { YouTubeMusicImport } from './YouTubeMusicImport';
 import type { Downloads } from './Downloads';
 import { AudioSettings } from './AudioSettings';
@@ -665,6 +666,9 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
       {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
       {!window.AirwaveNative?.docker && downloads && <DownloadsSettings downloads={downloads} />}
       <Diagnostics />
+
+      {/* YT-ACCOUNTS-001: shared YouTube account list and bounded failover. */}
+      <YouTubeAccounts />
 
       {/* YT-COOKIES-001: the YouTube sign-in for age-restricted songs; Windows and Android apps only. */}
       <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />

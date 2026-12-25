@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import { CardCacheContext } from './card-cache-context';
-import { useListProgress } from './RowPlay';
+import { androidExport, useListProgress } from './RowPlay';
 import type { Track } from './api';
 import { dl, downloadsAvailable } from './engine/downloads';
 import { logEvent } from './engine/diagnostics';
@@ -103,7 +103,7 @@ export function ListDownloadButton({ tracks, label, showEmpty, onZip }: { tracks
       }}>
       <Glyph name="download" size={14} />
     </button>}
-    {!complete && (!onZip || !window.AirwaveNative?.docker) &&
+    {!complete && (!onZip || (!window.AirwaveNative?.docker && !androidExport())) &&
     <button
       type="button"
       className="iconbtn"

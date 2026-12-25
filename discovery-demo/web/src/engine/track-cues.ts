@@ -362,8 +362,18 @@ export async function decodeForCues(url: string): Promise<CuePcm | null> {
   const w = globalThis as unknown as { OfflineAudioContext?: OfflineCtor; webkitOfflineAudioContext?: OfflineCtor };
   const Ctor = w.OfflineAudioContext ?? w.webkitOfflineAudioContext;
   if (!Ctor || typeof fetch !== 'function') return null;
-  const response = await fetch(url);
+  // Work only on files already held by jPlay. Never follow a redirect to
+  // a provider, re-open a live stream or decode an unbounded recording.
+  const file = new URL(url, location.href);
+  if (file.protocol !== 'blob:' && (file.origin !== location.origin || file.pathname !== '/local-audio')) return null;
+  if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return null;
+  const response = await fetch(url, { redirect: 'error', cache: 'force-cache' });
   if (!response.ok) return null;
+  const length = Number(response.headers.get('Content-Length'));
+  if (!(length > 0 && length <= 24 * 1024 * 1024)) {
+    await response.body?.cancel();
+    return null;
+  }
   const buffer = await new Ctor(1, 1, CUE_RATE).decodeAudioData(await response.arrayBuffer());
   const mono = new Float32Array(buffer.length);
   for (let c = 0; c < buffer.numberOfChannels; c += 1) {

@@ -49,7 +49,7 @@ describe('Settings search and section menu on the real page', () => {
     show();
     expect(search('listening mood')[0]).toBe('Follow my listening mood');
     expect(search('new songs')[0]).toBe('New songs per discovery');
-    expect(search('crossfader')).toEqual(expect.arrayContaining(['Crossfader', 'Transition length']));
+    expect(search('crossfade')).toEqual(expect.arrayContaining(['DJ crossfade', 'Intensity']));
     expect(search('equalizer')).toEqual(expect.arrayContaining(['Equalizer on', '10-band equalizer']));
     expect(search('genre run')[0]).toBe('Longest run of one genre');
     expect(search('reset')).toEqual(expect.arrayContaining(['Reset the app to defaults']));

@@ -13,7 +13,7 @@ import * as downloads from './downloads';
 const plan={enabled:true,songs:1000};
 const song=(i:number)=>({key:'track'+i,provider:'ytmusic',platform_id:String(i).padStart(11,'0')} as Track);
 const url=(i:number)=>'https://music.youtube.com/watch?v='+song(i).platform_id;
-afterEach(()=>{phoneQueueAudio.reset();localStorage.clear();requestSources('');vi.restoreAllMocks();vi.unstubAllGlobals();});
+afterEach(()=>{phoneQueueAudio.reset();vi.useRealTimers();localStorage.clear();requestSources('');vi.restoreAllMocks();vi.unstubAllGlobals();});
 function setup(){
   requestSources('lib');
   const send=vi.spyOn(downloads,'hubRequest').mockResolvedValue({queued:true});
@@ -71,6 +71,57 @@ it('never reads the queue for an old server, disabled transfer, or a different l
   expect(send).not.toHaveBeenCalled();
 });
 
+it('offers freshly landed files and continues through the queue without another metadata sync',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true});
+  const {send,transfer}=setup();
+  let changed=()=>{};
+  let ready=false;
+  const unsubscribe=vi.fn();
+  vi.spyOn(localLibrary,'subscribe').mockImplementation(fn=>{changed=fn;return unsubscribe});
+  vi.spyOn(localLibrary,'observe').mockImplementation(()=>{});
+  vi.mocked(localLibrary.status).mockImplementation(()=>ready?'ready':'missing');
+  send.mockResolvedValueOnce({queued:true,copied:10}).mockResolvedValueOnce({queued:true,copied:0});
+  const rows = Array.from({length:113},(_,i)=>song(i));
+  transfer.update('lib',plan,()=>rows);
+  expect(send).not.toHaveBeenCalled();
+  ready=true;
+  changed(); changed();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(send).toHaveBeenCalledOnce();
+  receiveSources('lib',{sourceVersion:'next',cachedSources:rows.slice(0,10).map(t=>[t.key,url(Number(t.platform_id))])});
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(send).toHaveBeenCalledTimes(2);
+  const batch=(call:number)=>(send.mock.calls[call]![1] as {pairs:string[][]}).pairs;
+  expect(batch(1)[0]).toEqual(['track10',url(10)]);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(batch(2).map(x=>x[0])).toEqual(['track110','track111','track112']);
+  localStorage.setItem('jplay.auto-sync.lib','off');
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('does not let stale completions, re-pairs, or overlapping sync ticks dispatch more files',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true});
+  const {send,transfer}=setup();
+  vi.spyOn(localLibrary,'subscribe').mockReturnValue(()=>{});
+  vi.spyOn(localLibrary,'observe').mockImplementation(()=>{});
+  let resolve!:(reply:unknown)=>void;
+  send.mockReturnValueOnce(new Promise(done=>{resolve=done}));
+  const rows=()=>[song(1),song(2)];
+  transfer.update('lib',plan,rows);
+  await vi.advanceTimersByTimeAsync(25000);
+  transfer.update('lib',plan,rows);
+  expect(send).toHaveBeenCalledOnce();
+  transfer.update('',undefined,rows);
+  requestSources('new');
+  resolve({queued:true,copied:1});
+  await vi.advanceTimersByTimeAsync(80000);
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it('negotiates the transfer only on a confirmed automatic Android sync and stops on opt-out',async()=>{
   const {send}=setup();
   vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true});
@@ -80,7 +131,9 @@ it('negotiates the transfer only on a confirmed automatic Android sync and stops
   const store=await Store.open(new MemoryBackend());
   const rows=vi.fn(()=>[song(1)]);
   const sync=()=>syncHub(store,undefined,false,undefined,undefined,undefined,rows);
-  await sync();
+  const status=await sync();
+  expect(status.committedQueue).toEqual({count:1,order:expect.stringMatching(/^[0-9a-f]{8}$/)});
+  expect(send).toHaveBeenCalledWith('sync',expect.objectContaining({wantAllSources:true,wantSources:true}));
   expect(send).toHaveBeenLastCalledWith('queue-audio',{library:'lib',pairs:[['track1',url(1)]]});
   expect(phoneQueueAudio.priority('track1',Date.now())).toBe('wait');
   localStorage.setItem('jplay.auto-sync.lib','off');

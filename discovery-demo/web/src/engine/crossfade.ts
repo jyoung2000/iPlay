@@ -1,9 +1,6 @@
 /**
- * MIXER-001 — the single mixing slider and the crossfade maths behind it.
- *
- * One continuous value from 0 to 100 decides everything, per the owner's brief: no separate knobs
- * for duration, curve or effects. Higher asks for a longer, more gradual blend — never for more
- * volume.
+ * Crossfade planning. djPlan chooses timing from the pair, independently of
+ * intensity. The original mixPlan scale stays available for planner parity.
  *
  * Everything here is pure arithmetic so it can be tested without an AudioContext. The scheduling
  * and the gain ramps live in `audio-bus.ts`.
@@ -49,7 +46,7 @@ export const PLAY_THROUGH_MAX = 100;
 export const PLAY_THROUGH_DEFAULT = 100;
 /** FULL-COMPLETION-001: migrate even old saved 50–95% values; not a user-adjustable overlap. */
 export const clampPlayThrough = (_v: unknown): number => PLAY_THROUGH_DEFAULT;
-/** Legacy offline-plan arithmetic, retained for analysis/parity only; live players require source end. */
+/** The live DJ supplies its own safe floor, never the legacy user preference. */
 const playedFraction = (v: number | undefined): number =>
   v !== undefined && Number.isFinite(v) && v >= 0.5 && v <= 1 ? v : MIN_PLAYED_FRACTION;
 /**
@@ -435,3 +432,30 @@ export function equalPower(progress: number): { out: number; in: number } {
 
 /** Where the incoming song should be cued so the two land together at the blend's end. */
 export const incomingStartOffset = (): number => 0;
+
+/** Local, ready songs only. Keep in sync with engine/DjPlan.kt. A pair with
+ * stable matching beats can share up to four bars. Opposing rhythms need a
+ * shorter handover, and unmeasured tracks get a conservative equal-power mix.
+ * The intensity controls colour, never timing or master gain. */
+export function djPlan(intensity: number, out: number, incoming: number, a?: TrackCues | null, b?: TrackCues | null) {
+  const value = clampSlider(intensity);
+  if (!value || !Number.isFinite(out) || !Number.isFinite(incoming) || Math.min(out, incoming) < 12) return null;
+  // Reject stale measurements and never seek past more than a short silent lead-in.
+  const from = a && Math.abs(a.duration - out) < 1 ? a : null;
+  const to = b && Math.abs(b.duration - incoming) < 1 && b.start <= 2 ? b : null;
+  const grid = gridUsable(from?.tail) ? from.tail : null;
+  const head = gridUsable(to?.head) ? to.head : null;
+  const compatible = grid && head && Math.abs(foldedRatio(grid.bpm, head.bpm) - 1) <= 0.025;
+  const window = compatible ? Math.min(8, 16 * 60 / grid.bpm) : grid && head ? 2.4 : 3.6;
+  const budget = Math.min(window, out * 0.05, incoming * 0.12);
+  // Fixed planner ceiling exceeds the budget, leaving the music to set the duration.
+  const p = mixPlan(65, out, incoming, { minPlayedFraction: 1 - budget / out, outCues: from, inCues: to, maxNudge: 0.025 });
+  if (p.seconds < MIN_USEFUL_SECONDS) return null;
+  const style: TransitionStyle = value <= 20 ? 'blend' : value <= 65 ? 'bass-swap' : 'filter';
+  const swapSeconds = p.swapSeconds || Math.min(0.4, p.seconds / 4);
+  return {
+    startAt: p.startAt, endAt: p.endAt, seconds: p.seconds, rate: p.rate, inStart: p.inStart, beat: p.beat, style,
+    swapAt: p.swapAt ?? (p.seconds - swapSeconds) / 2, swapSeconds,
+    intensity: value,
+  };
+}

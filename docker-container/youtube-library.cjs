@@ -197,7 +197,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       access_type:'offline',prompt:'select_account consent',scope,state,code_challenge_method:'S256',
       code_challenge:createHash('sha256').update(verifier).digest('base64url')});
     const url='https://accounts.google.com/o/oauth2/v2/auth?'+query;
-    if(id.startsWith('phone:')){
+    if(id.startsWith('phone:')||id.startsWith('ytphone:')){
       // The Android app and system browser do not share cookies. Hand the
       // browser a short-lived launch URL without the phone bearer or verifier.
       attempt.launch={ticket:nonce(),url,until:now()+90000};

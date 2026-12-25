@@ -1,0 +1,27 @@
+.yta { display:grid; gap:14px; }
+.yta__head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.yta__head h2 { margin:0 0 4px; }
+.yta__head p { margin:0; color:var(--ink-2); font-size:13px; max-width:66ch; }
+.yta__auto { margin:0; max-width:36ch; }
+.yta__add { display:grid; gap:6px; }
+.yta__add > div { display:flex; gap:8px; flex-wrap:wrap; }
+.yta__add input { flex:1 1 240px; min-width:0; }
+.yta__add label { font-size:13px; color:var(--ink-2); }
+.yta__list { display:grid; gap:10px; }
+.yta__card { border:1px solid var(--hair); border-radius:12px; padding:12px; display:grid; gap:10px; background:var(--panel); }
+.yta__card[data-active=true] { border-color:var(--accent); }
+.yta__card header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.yta__card h3 { display:inline; margin:0; font-size:15px; }
+.yta__card p { margin:4px 0 0; color:var(--ink-2); font-size:13px; }
+.yta__active { display:inline-block; margin-left:8px; padding:2px 8px; border-radius:999px; background:var(--accent); color:#fff; font-size:11px; font-weight:700; vertical-align:2px; }
+.yta__actions { display:flex; gap:8px; flex-wrap:wrap; }
+.yta__delete { margin-left:auto; color:var(--danger); }
+.yta__msg { margin:0; color:var(--success,#278355); font-size:13px; }
+.yta__error { margin:0; color:var(--danger); font-size:13px; }
+.yta__empty { margin:0; color:var(--ink-2); font-size:13px; }
+.yta-health { display:grid; gap:4px; padding:8px 10px; border-radius:8px; background:var(--hair); font-size:12px; }
+.yta-health[data-state=temporarily_unavailable], .yta-health[data-state=needs_sign_in], .yta-health[data-state=expired] { color:var(--danger); }
+.yta-health__cool { position:relative; height:18px; border-radius:4px; overflow:hidden; background:var(--panel); }
+.yta-health__cool span { position:absolute; inset:0; background:var(--accent); opacity:.3; }
+.yta-health__cool small { position:relative; display:block; padding:2px 6px; font-size:11px; color:var(--ink-2); }
+@media (pointer:coarse) { .yta__actions button, .yta__card header button { min-height:44px; } }

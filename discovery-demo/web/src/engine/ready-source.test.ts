@@ -10,6 +10,16 @@ function storage() {
   };
 }
 
+it('keeps a long active queue while bounding the persisted lookup history',()=>{
+  const s=storage();
+  const sources=new ReadySourceMap(s);
+  const url='https://soundcloud.com/user/test-song';
+  sources.rememberMany(Array.from({length:1000},(_,i)=>({key:String(i),url})));
+  expect(sources.get('0')).toBe(url);
+  expect(sources.get('999')).toBe(url);
+  expect(new ReadySourceMap(s).snapshot().size).toBe(500);
+});
+
 it('restores a verified source link on a cold launch instead of repeating a network search', () => {
   const s = storage();
   const one = new ReadySourceMap(s);

@@ -65,6 +65,7 @@ export const SWEEP_PARKED_HZ = 20;
 export interface TransitionShape {
   swapAt: number;
   swapSeconds: number;
+  intensity?: number;
 }
 
 export interface Deck {
@@ -414,15 +415,18 @@ export function createAudioBus(ctx: BusContext, initialEq: EqConfig = EQ_DEFAULT
         const swapSeconds = Math.max(CUT_SECONDS, Math.min(shape.swapSeconds, span - CUT_SECONDS));
         const swapStart = at + Math.max(CUT_SECONDS, Math.min(shape.swapAt, span - swapSeconds));
         const swapEnd = swapStart + swapSeconds;
+        const intensity = Math.max(0, Math.min(100, shape.intensity ?? 100));
+        const duck = BASS_DUCK_DB * intensity / 100;
+        const sweep = BASS_HZ * (SWEEP_TOP_HZ / BASS_HZ) ** (Math.max(0, intensity - 65) / 35);
         if (to) {
-          rampParam(to.bass.gain, BASS_DUCK_DB, at, at + CUT_SECONDS);
-          to.bass.gain.setValueAtTime(BASS_DUCK_DB, swapStart);
-          chainParam(to.bass.gain, BASS_DUCK_DB, 0, swapStart, swapEnd);
+          rampParam(to.bass.gain, duck, at, at + CUT_SECONDS);
+          to.bass.gain.setValueAtTime(duck, swapStart);
+          chainParam(to.bass.gain, duck, 0, swapStart, swapEnd);
         }
         if (from) {
-          laterRamp(from.bass.gain, BASS_DUCK_DB, at, swapStart, swapEnd);
+          laterRamp(from.bass.gain, duck, at, swapStart, swapEnd);
           // Having given up the lows, the outgoing song thins out from the bottom as it leaves.
-          if (style === 'filter' && at + span - swapEnd > CUT_SECONDS) laterRamp(from.sweep.frequency, SWEEP_TOP_HZ, at, swapEnd, at + span, true);
+          if (style === 'filter' && at + span - swapEnd > CUT_SECONDS) laterRamp(from.sweep.frequency, sweep, at, swapEnd, at + span, true);
         }
         liveDeck = target;
         return liveDeck;

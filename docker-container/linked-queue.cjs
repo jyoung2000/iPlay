@@ -4,7 +4,7 @@ const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
 const {retrySource}=require('./preload-log.cjs');
-const {queueSources,queueTracks,queueKeys,directSources,libraryAlternates,heldWatchAlias}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
 const array=value=>Array.isArray(value)?value:[];
@@ -12,7 +12,7 @@ const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.val
 const save=(db,id,value)=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(id,String(value));
 const record=(db,id)=>JSON.parse(db.prepare('SELECT body FROM records WHERE id=?').get(id)?.body||'null');
 const clean=t=>typeof t?.key==='string'&&t.key.length>0&&t.key.length<=512&&t.provider!=='imported'&&
-  !t.key.startsWith('imported:')&&t.kind!=='radio-programme';
+  !t.key.startsWith('imported:')&&t.kind!=='radio-programme'&&!t.radio_station;
 const source=track=>directSources(track)[0]??null;
 // The handoff window and the worker's taste sample are both bounded. Neither
 // is a complete play history. Cache only song identities for this library
@@ -73,7 +73,8 @@ function queuePlan(db,now,scope={}){
   const keys=queueKeys(tracks,order,heard,{current,first:shuffle&&heard.has(first)?null:first,
     sequential:active&&!shuffle,skip:k=>history?.skipped.has(k)&&history.keys.get(k)>baseline});
   const ahead=[...keys].map(k=>tracks.get(k));
-  return {queue,items,tracks,ahead,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
+  const earlier=[...completeOrder(tracks,order,keys)].slice(ahead.length).map(k=>tracks.get(k));
+  return {queue,items,tracks,ahead,earlier,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
 // Each authenticated device grants queue work for its own session. The
@@ -107,15 +108,15 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       AND (d.kind='phone' OR NOT EXISTS (
         SELECT 1 FROM account_sessions p JOIN devices pd ON pd.id=p.device JOIN queue_work pw ON pw.device=pd.id
         WHERE p.account=a.id AND pd.kind='phone' AND (pw.automatic=0 OR pw.preload=0)))
-    GROUP BY a.id ORDER BY phoneActive DESC,seen DESC LIMIT 8`);
+    GROUP BY a.id ORDER BY phoneActive DESC,seen DESC,a.id`);
   const activeUsers=()=>users?.all({$cutoff:now()-3600000})??[];
   function permitted(id){
     const row=policy.get(id);
     return automatic()&&(!row||!!(row.automatic&&row.preload));
   }
-  const scopes=new Map(),clients=new Map();
+  const scopes=new Map(),clients=new Map(),lastServed=new Map();
   const resolvers=new Map();
-  let search=null,turn=0;
+  let search=null,turn=0,lookupTurn=0,rotation=0;
   function stopSearch(){
     if(search)searches.handle(search.owner,{action:'stop',id:search.id});
     search=null;
@@ -210,10 +211,17 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   }
   function resolve(r,tracks,settings){
     if(!tracks.length||resolvers.size===2)return;
-    // A lookup for an unrelated tail can take minutes. Keep at most one
-    // additional single-request worker for failed sources, in queue order.
+    // A lookup for an unrelated tail can take minutes. Share the existing
+    // single-request repair worker with another library's waiting head.
     const slot=resolvers.has('main')?'repair':'main';
-    if(slot==='repair')tracks=tracks.filter(t=>excluded(r,t.key).length);
+    const main=resolvers.get('main');
+    if(main?.scope===r){
+      // A newly selected song or source repair has priority. If a whole
+      // catalog request deadline passes without progress, let the spare
+      // worker try untouched rows rather than idle for the 3-minute batch.
+      const urgent=tracks.filter(t=>t.key===r.current||excluded(r,t.key).length);
+      if(urgent.length||now()-main.progress<20000)tracks=urgent;
+    }
     if(!tracks.length)return;
     const parallel=slot==='repair'?1:limits().parallel;
     // Do not let a batch of bad links repeatedly take every resolver slot.
@@ -235,7 +243,9 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       return {track,exclude:excluded(r,track.key)};
     });
     const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,resolveTracks});
-    resolvers.set(slot,{scope:r,task,pending});
+    r.lastLookup=++lookupTurn;
+    const batchState={scope:r,task,pending,progress:now()};
+    resolvers.set(slot,batchState);
     const finish=()=>{
       if(resolvers.get(slot)?.task!==task)return;
       resolvers.delete(slot);clearTimeout(timer);void task.terminate();
@@ -249,9 +259,11 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(resolvers.get(slot)?.task!==task)return;
       if(m.done){finish();return}
       if(!pending.delete(m.key))return;
+      batchState.progress=now();
       if(publicSource(m.url)&&allowed(m.url)&&!excluded(r,m.key).includes(retrySource(m.url))){
-        r.lookup.delete(m.key);r.resolved.set(m.key,m.url);schedule();
+        r.lookup.delete(m.key);r.resolved.set(m.key,m.url);
       }else retry(m.key);
+      schedule();
     });
     task.on('exit',()=>{clearTimeout(timer);finish()});
     task.on('error',finish);
@@ -315,7 +327,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         mood_log:record(s.db,'mood_log')||[]}});
     if(id)search={id,rev,scope:r,owner};
   }
-  async function run(r){
+  async function run(r,batches){
     const {parallel,songs}=limits();
     const candidates=new Map(),missing=[],played=new Set(),behind=[];
     // Complete the previous pass before choosing this one. An unavailable
@@ -342,6 +354,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     const settings=r.library(s=>{
       if(landed)require('./queue-watch.cjs').refresh(s.library);
       const plan=queuePlan(s.db,now(),r);
+      r.current=plan.current;
       for(const key of r.resolved.keys())if(!plan.tracks.has(key))r.resolved.delete(key);
       for(const [slot,worker] of resolvers)if(worker.scope===r){
         for(const key of worker.pending)if(!plan.tracks.has(key))worker.pending.delete(key);
@@ -396,17 +409,19 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
           r.resolved.set(key,choice);
         return choice;
       }
-      const ahead=new Set(plan.ahead.map(t=>t.key));
-      for(const track of plan.tracks.values()){
-        if(!plan.heard.has(track.key))continue;
+      // Earlier rows are eligible when the configured window covers the
+      // queue. Do not expand a deliberately short rolling window, re-pin
+      // played copies, or resurrect a released file after eviction.
+      const complete=songs===10000||!!r.id&&songs>=plan.tracks.size;
+      for(const track of plan.earlier){
         const url=choose(track);
         if(url)played.add(url);
-        if(songs===10000&&!ahead.has(track.key))behind.push([track,url]);
+        if(complete&&(!url||!r.held(url)&&!r.released.has(url)))behind.push([track,url]);
       }
       for(const track of plan.ahead){
         if(candidates.size>=songs)break;
         const url=choose(track);
-        if(url)candidates.set(url,track.key);
+        if(url){if(!candidates.has(url))candidates.set(url,track.key)}
         else {
           needLookup(track);
           if(!barrier && recording(track) && !excluded(r,track.key).length && !(r.lookup.get(track.key)?.after>now()))
@@ -445,7 +460,8 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     const health=r.id?await r.worker.handle({op:'health'}):r.worker.health?.();
     if(scopes.get(r.id)!==r)return;
-    if(health?.cache_limit_bytes>0&&health.cache_bytes-(health.cache_reclaimable_bytes||0)>=health.cache_limit_bytes)return;
+    if(health?.cache_limit_bytes===0||
+        health?.cache_limit_bytes>0&&health.cache_bytes-(health.cache_reclaimable_bytes||0)>=health.cache_limit_bytes)return;
     // All songs also covers earlier rows, after upcoming songs. Never evict
     // a played song just to reload another one. Reserve the per-job size cap.
     const free=health?.cache_limit_bytes?health.cache_limit_bytes-health.cache_bytes:Infinity;
@@ -460,12 +476,15 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         }
       }
     }
-    resolve(r,missing,settings);
+    if(missing.length)batches.push({r,missing,settings});
     // A later direct link can resolve before the visible head. Give the
     // earlier lookup one bounded turn without blocking on a dead provider.
-    if(!barrier)r.waiting=null;
-    else if(r.waiting?.key!==barrier.key)r.waiting={key:barrier.key,until:now()+4000};
-    const admitCount=barrier && now()<r.waiting.until ? barrier.index : wanted.length;
+    // Bound the wait by the first playable candidate being delayed. A long
+    // series of missing metadata rows must not keep resetting this deadline.
+    const blocked=barrier&&wanted[barrier.index];
+    if(!blocked)r.waiting=null;
+    else if(r.waiting?.url!==blocked)r.waiting={url:blocked,until:now()+4000};
+    const admitCount=blocked && now()<r.waiting.until ? barrier.index : wanted.length;
     let attempts=0,runningElsewhere=0;
     for(const url of wanted.slice(0,admitCount)){
       if(r.jobs.size+runningElsewhere>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
@@ -496,7 +515,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     for(const map of [r.resolved,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);
   }
   async function tick(){
-    if(!automatic()){stop();return}
+    if(!automatic()){stop();lastServed.clear();return}
     const active=new Map();
     if(linked()&&permitted(owner.get()?.id||''))active.set('',null);
     // Consenting account pages can finish preparing their own queue even
@@ -505,13 +524,29 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     // wins, and a guest cannot grant background work to any account.
     for(const user of activeUsers())active.set(user.id,user);
     for(const [id,r] of scopes)if(!active.has(id))stop(r);
+    for(const id of lastServed.keys())if(!active.has(id))lastServed.delete(id);
     if(network.gate[0]||!active.size)return;
-    const pending=[...active.values()];
-    const at=turn++%pending.length;
+    // Keep the same per-tick work bound while giving every eligible library
+    // a turn, even if eight busier phones continually refresh their leases.
+    // An unselected library keeps its in-flight jobs and resolver.
+    const pending=[...active.keys()].filter(Boolean).sort((a,b)=>(lastServed.get(a)||0)-(lastServed.get(b)||0)).slice(0,8);
+    if(active.has(''))pending.unshift('');
+    pending.push(...pending.splice(0,rotation++%pending.length));
+    const batches=[];
     let firstError;
-    for(const user of [...pending.slice(at),...pending.slice(0,at)]){
+    for(const id of pending){
+      lastServed.set(id,++turn);
       // One unavailable account must not block all the other linked libraries.
-      try{await run(scopeFor(user))}catch(err){firstError??=err}
+      try{
+        await run(scopeFor(active.get(id)),batches);
+      }catch(err){if(err.code!==429)firstError??=err}
+    }
+    // A fast-failing library should never immediately retake a freed slot
+    // while another library has not had a chance to resolve its first song.
+    for(const {r,missing,settings} of batches.sort((a,b)=>(a.r.lastLookup||0)-(b.r.lastLookup||0))){
+      if(network.gate[0]||!automatic()||resolvers.size===2)break;
+      if(scopes.get(r.id)!==r)continue;
+      try{resolve(r,missing,settings)}catch(err){firstError??=err}
     }
     if(firstError)throw firstError;
   }

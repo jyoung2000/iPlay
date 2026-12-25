@@ -537,15 +537,28 @@ object Downloads {
     .put("saved_at", s.savedAt ?: JSONObject.NULL).put("expires_at", s.expiresAt ?: JSONObject.NULL).put("problem", s.problem ?: JSONObject.NULL)
 
   fun handle(context: Context, req: JSONObject): JSONObject = FolderImport.dlAnswer(context, req) ?: when (val op = req.optString("op")) {
-    "yt-cookies" -> { YtCookies.init(context); cookieView(YtCookies.status()) }
+    "yt-cookies" -> { YtCookies.init(context); cookieView(YtCookies.status(req.optString("accountId").ifEmpty { null })) }
     "yt-cookies-save" -> {
       YtCookies.init(context)
-      val (status, error) = YtCookies.save(req.optString("text"))
+      val (status, error) = YtCookies.save(req.optString("text"), req.optString("accountId").ifEmpty { null })
       if (status != null) Streams.forgetAgeFailures()
       if (error != null) JSONObject().put("error", error) else cookieView(status!!)
     }
-    "yt-cookies-test" -> YtCookies.test(context).json(System.currentTimeMillis())
-    "yt-cookies-clear" -> { YtCookies.init(context); YtCookies.clear(); Streams.forgetAgeFailures(); cookieView(YtCookies.status()) }
+    "yt-cookies-test" -> YtCookies.test(context, req.optString("accountId").ifEmpty { null }).json(System.currentTimeMillis())
+    "yt-cookies-clear" -> {
+      val accountId = req.optString("accountId").ifEmpty { null }
+      YtCookies.init(context); YtCookies.clear(accountId); Streams.forgetAgeFailures(); cookieView(YtCookies.status(accountId))
+    }
+    "yt-accounts" -> {
+      YtCookies.init(context)
+      val accounts = JSONObject()
+      YtCookies.statusAll().forEach { (id, status) -> accounts.put(id, cookieView(status)) }
+      JSONObject().put("active", YtCookies.active() ?: JSONObject.NULL).put("accounts", accounts)
+    }
+    "yt-accounts-active" -> {
+      YtCookies.init(context)
+      JSONObject().put("active", YtCookies.select(req.optString("accountId").ifEmpty { null }) ?: JSONObject.NULL)
+    }
     "listening-history" -> ListeningHistory.list(context, req.optBoolean("clear"))
     "health" -> health(context)
     "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false), req.optBoolean("offline", false))))

@@ -3,6 +3,7 @@ import { dl, downloadsAvailable, type YtCookieStatus, type YtCookieTest } from '
 import { ytSignInChanged } from './engine/yt-sign-in';
 import { setYtSignedIn } from './engine/yt-signed-in';
 import { DockerYouTubeSettings } from './DockerYouTube';
+
 import './youtube-sign-in.css';
 
 /**

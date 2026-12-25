@@ -22,12 +22,14 @@ internal class BridgeWorkers(providerThreads: Int) {
   private val hub = workers(2, 16)
   // A copy can span several minutes. Never leave a stale copy waiting across a re-pair.
   private val copies = workers(2, 0)
+  private val queueAudio = workers(1, 0)
 
   fun download(request: JSONObject, handle: () -> JSONObject, reply: (JSONObject) -> Unit) {
     val executor = when (request.optString("op")) {
       "save-list" -> copies
       "hub" -> when (request.optString("action")) {
         "copy-saved" -> copies
+        "queue-audio" -> queueAudio
         "info", "session-control", "config", "show" -> controls
         else -> hub
       }
@@ -55,5 +57,6 @@ internal class BridgeWorkers(providerThreads: Int) {
     controls.shutdownNow()
     hub.shutdownNow()
     copies.shutdownNow()
+    queueAudio.shutdownNow()
   }
 }

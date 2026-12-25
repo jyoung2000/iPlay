@@ -125,8 +125,11 @@ test('a staged phone transfer blocks duplicate jobs and cannot publish after a g
   assert.deepEqual(files(),[]);
   await post(a.phone,'queue-work',{library:a.library,...grant});
   await ask([pair(1)]);
-  await sync({since:initial.rev,changes:{queue:null},queueCleared:true});
+  const cleared=await sync({since:initial.rev,changes:{queue:null},queueCleared:true});
   await put(1,409);
+  await sync({since:cleared.rev,changes:{queue}});
+  await put(1,409);
+  assert.deepEqual((await ask([pair(1)])).missing,[pair(1)]);
   assert.deepEqual(files(),[]);
 });
 

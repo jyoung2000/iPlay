@@ -1218,6 +1218,13 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const nextPreview = upNext[0]?.preview ?? null;
   const nextTrack = upNext[0]?.track ?? null;
   const repeatingThis = repeat === 'one' || repeat === 'once' || repeat === 'twice';
+  const dj = !native && canAdvance && allowPreload && !repeatingThis && src && src === localSrc ? mix : 0;
+  // A manual selection, a changed queue, or turning DJ off must also stop
+  // an audible or about-to-start spare. A promoted deck is already current.
+  useLayoutEffect(() => {
+    const m = mixer.current;
+    return () => m?.interrupt();
+  }, [key, src, nextKey, dj > 0]);
   // QueuePreparation owns background downloads. The mixer may read an
   // existing file but must not jump a shuffled Next ahead of the queue.
   const nextReady = canLocal && nextTrack && !repeatingThis
@@ -1494,7 +1501,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     // If a blend ran, the next song is already playing on the other deck. Hand the deck over so
     // the load effect leaves it running instead of restarting it from zero.
     const endedKey = keyRef.current;
-    const blended = native || directAudio() ? null : await mixer.current?.handoff(mix) ?? null;
+    const blended = native || directAudio() || !canAdvance ? null : await mixer.current?.handoff(mix) ?? null;
     if (keyRef.current !== endedKey) return; // a manual skip won while play() was pending
     if (blended) {
       promoted.current = blended.key;
@@ -2037,6 +2044,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           }}
           onPause={e => { if (id === deck) {
             if ((rangePlayer.current || continuous.current) && !e.currentTarget.paused) return;
+            if (e.currentTarget.paused && !e.currentTarget.ended) mixer.current?.interrupt();
             reportDeck(e.currentTarget,'paused');
             if(!e.currentTarget.error && !e.currentTarget.ended)continuous.current?.pause();
             rangePlayer.current?.pause();
@@ -2045,7 +2053,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             if(playing && mode==='local' && !holdRestored() && !e.currentTarget.ended)
               writeResume(playing.track,playing.playback,seconds(e.currentTarget),lengthOf(e.currentTarget),Date.now(),true);
           } syncPlayback(); }}
-          onWaiting={e => { if (id === deck) {
+          onWaiting={e => {
+            if (id === deck || mixer.current?.overlapping) mixer.current?.interrupt();
+            if (id === deck) {
             if (window.AirwaveNative?.docker && (e.currentTarget.paused || e.currentTarget.ended || e.currentTarget.error)) return;
             reportDeck(e.currentTarget,'buffering');
             if(!e.currentTarget.paused)continuous.current?.watch(e.currentTarget);
@@ -2082,7 +2092,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             }
             noteResume(position, length || 0);
             // The blend has to begin before this song ends, so it is driven from the playhead.
-            void mixer.current?.tick(mix, playThrough() / 100);
+            if (!native && !directAudio()) void mixer.current?.tick(dj);
           }}
           onSeeked={(e) => { if(id===deck){
             if (deckReport.current?.state === 'buffering') deckReport.current.at = e.currentTarget.currentTime;
@@ -2113,6 +2123,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             mediaAction(() => { void onEndRef.current(); });
           }}
           onError={(e) => {
+            if (id === deck || mixer.current?.overlapping) mixer.current?.interrupt();
             if (id === deck && continuous.current) { resetQueue.current(true); return; }
             if (id === deck && rangePlayer.current) { rangePlayer.current.error(); return; }
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file

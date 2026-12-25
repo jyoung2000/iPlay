@@ -120,7 +120,7 @@ describe('jPlay music server',()=>{
       return {...reply,records:delta.changes};
     });
     expect(browser.get('settings')).toEqual({...shared,daily_mb:40});
-    const edited = {...shared,queue_auto_clear:true,mix:0,local_mix:false,audio:true};
+    const edited = {...shared,queue_auto_clear:true,mix:0,dj_intensity:37,local_mix:false,audio:true};
     await browser.put('settings',{...edited,daily_mb:40});
     await exchange(browser,'server',async delta=>{
       expect(delta.changes.preferences).toEqual(edited);

@@ -46,11 +46,11 @@ describe('Docker cache matches', () => {
     const reply={cachedSources:[[track.key,url]] as [string,string][],sourceVersion:'v1'};
     receiveSources('active',reply);
     expect(hubSource(track.key)).toBe(url);
-    expect(requestSources('active')).toEqual({wantSources:'v1'});
+    expect(requestSources('active')).toEqual({wantSources:'v1',wantAllSources:true});
     here.mockReturnValue(false);
     expect(hubSource(track.key)).toBeNull();
     refreshLinkedSources();
-    expect(requestSources('active')).toEqual({wantSources:true});
+    expect(requestSources('active')).toEqual({wantSources:true,wantAllSources:true});
     receiveSources('active',reply);
     expect(accept).toHaveBeenCalledTimes(2);
     shell.changingSession=true;
@@ -78,6 +78,17 @@ describe('Docker cache matches', () => {
     await applyPhoneUpdate({library:'active',sources});
     expect(hubSource(track.key)).toBeNull();
   });
+  it('accepts a full linked queue, bounds extra rows, and respects an explicit clear', () => {
+    requestSources('large');
+    const pairs = Array.from({length:10001}, (_, i):[string,string] => ['track'+i,url]);
+    receiveSources('large',{sourceVersion:'latest',cachedSources:pairs});
+    expect(hubSource('track9999')).toBe(url);
+    expect(hubSource('track10000')).toBeNull();
+    receiveSources('large',{sourceVersion:'latest'});
+    expect(hubSource('track9999')).toBe(url);
+    receiveSources('large',{sourceVersion:'latest',cachedSources:[]});
+    expect(hubSource('track9999')).toBeNull();
+  });
   it('publishes ready public matches for queue and playlist items only', async () => {
     const store = await Store.open(new MemoryBackend());
     await store.put('last_result', { items: [{ track }, { track: {key:'private'} }, { track: {key:'waiting'} }] });
@@ -102,9 +113,9 @@ describe('Docker cache matches', () => {
   it('opens a known match without a provider lookup and still honors a failed source', async () => {
     const lookup = vi.spyOn(api, 'fullSong').mockResolvedValue({id:'fixture0002'} as never);
     const mark = vi.spyOn(localLibrary,'markReady');
-    expect(requestSources('one')).toEqual({wantSources:true});
+    expect(requestSources('one')).toEqual({wantSources:true,wantAllSources:true});
     receiveSources('one',{cachedSources:[[track.key,url]],sourceVersion:'v1'});
-    expect(requestSources('one')).toEqual({wantSources:'v1'});
+    expect(requestSources('one')).toEqual({wantSources:'v1',wantAllSources:true});
     expect(await resolveQueueSourceDetailed(track)).toEqual({url});
     expect(lookup).not.toHaveBeenCalled();
     expect(mark).not.toHaveBeenCalled();

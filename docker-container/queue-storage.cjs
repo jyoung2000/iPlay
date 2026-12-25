@@ -120,8 +120,11 @@ function queueStorage(db,root,volume='/storage',env=process.env){
     }
     db.prepare('DELETE FROM cache_paths WHERE scope=?').run(scope);
   }
-  function stats(){
-    let queueBytes=0,incomplete=0;
+  // Seed the in-memory allocator once at startup, including libraries that
+  // have not reopened a worker since the last restart.
+  function indexedUsage(){
+    const usage=new Map();
+    let incomplete=0;
     for(const {scope,location} of db.prepare('SELECT scope,location FROM cache_paths').all()){
       if(location!==active)incomplete++;
       try{
@@ -129,10 +132,17 @@ function queueStorage(db,root,volume='/storage',env=process.env){
         if(!isDir(dir))continue;
         const index=path.join(dir,'index.json');
         if(!fs.lstatSync(index,{throwIfNoEntry:false})?.isFile())continue;
+        let bytes=0;
         for(const item of Object.values(JSON.parse(fs.readFileSync(index,'utf8'))))
-          if(Number.isSafeInteger(item?.bytes)&&item.bytes>0)queueBytes+=item.bytes;
+          if(Number.isSafeInteger(item?.bytes)&&item.bytes>0)bytes+=item.bytes;
+        if(bytes)usage.set(scope,bytes);
       }catch{ /* A newly created cache may not have an index yet. */ }
     }
+    return {usage,incomplete};
+  }
+  function stats(){
+    const {usage,incomplete}=indexedUsage();
+    const queueBytes=[...usage.values()].reduce((sum,bytes)=>sum+bytes,0);
     const s=fs.statfsSync(resolve(active));
     return {total:s.blocks*s.bsize,free:s.bavail*s.bsize,used:(s.blocks-s.bfree)*s.bsize,queueBytes,incomplete};
   }
@@ -157,6 +167,6 @@ function queueStorage(db,root,volume='/storage',env=process.env){
     return {ok:true,active,pending,pendingUnavailable,hostPath:hostPath(active),path:v,parent:v==='/'?null:path.posix.dirname(v),
       folders:children.map(p=>({path:p,name:path.posix.basename(p)})),...stats()};
   }
-  return {handle,cacheFor,forget};
+  return {handle,cacheFor,forget,identity,indexedUsage};
 }
 module.exports={queueStorage};

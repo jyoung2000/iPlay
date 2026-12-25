@@ -124,7 +124,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal((await put()).status,200);
   assert.equal((await post('downloads',playlist)).held,1);
   assert.equal((await media(guest))[0],404);
-  assert.equal(await page.getByLabel('jPlay queue cache').inputValue(),'100');
+  assert.equal(await page.getByLabel('jPlay queue cache').inputValue(),'300');
   assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'10000');
   assert.equal(await page.getByLabel('jPlay download slots').inputValue(),'10');
   assert.deepEqual(await guest.evaluate(()=>window.AirwaveNative.preloadPlan),{parallel:10,songs:10000});

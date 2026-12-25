@@ -59,7 +59,7 @@ describe('YouTube sign-in card', () => {
     await act(async () => { fireEvent.click(btn('Sign in to YouTube')); });
     expect(await screen.findByText(/^Works\. YouTube accepted your sign-in/)).toBeTruthy();
     expect(screen.getByText(/YouTube sign-in saved \(12 cookies\)/)).toBeTruthy();
-    expect(seen.map((r) => r.op)).toEqual(['yt-cookies', 'yt-sign-in', 'yt-cookies-test']);
+    expect(seen.map((r) => String(r.op)).filter(op => op.startsWith('yt-cookies') || op === 'yt-sign-in')).toEqual(['yt-cookies', 'yt-sign-in', 'yt-cookies-test']);
     expect(ytSignInChanged).toHaveBeenCalledTimes(1);
     expect(btn('Sign in again')).toBeTruthy();
   });

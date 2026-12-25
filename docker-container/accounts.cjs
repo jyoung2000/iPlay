@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {State,hash}=require('./state.cjs');
 const {presets,thumbnail}=require('./profile-icon.cjs');
+const {youtubeAccounts:createYoutubeAccounts}=require('./youtube-accounts.cjs');
 const derive=promisify(scrypt);
 const random=()=>randomBytes(32).toString('base64url');
 const normalize=email=>String(email||'').trim().toLowerCase();
@@ -13,6 +14,7 @@ const normalize=email=>String(email||'').trim().toLowerCase();
 // server-generated account id selects a library, never an email or request path.
 function accounts(state,root){
   const db=state.db;
+  const youtubeAccountRegistry=createYoutubeAccounts(db);
   db.exec(`CREATE TABLE IF NOT EXISTS accounts(
     id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, salt BLOB NOT NULL, verifier BLOB NOT NULL, display_name TEXT);
     CREATE TABLE IF NOT EXISTS account_sessions(device TEXT PRIMARY KEY, account TEXT NOT NULL);
@@ -210,6 +212,6 @@ function accounts(state,root){
     const personal=new State(dir);
     try{return fn(personal)}finally{personal.db.close()}
   }
-  return {authenticate,profile,adoptCache,claimedCache,canClaim,signInViewer,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list};
+  return {authenticate,profile,adoptCache,claimedCache,canClaim,signInViewer,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list,youtubeAccounts:youtubeAccountRegistry};
 }
 module.exports={accounts};

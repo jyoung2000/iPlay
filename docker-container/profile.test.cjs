@@ -131,7 +131,7 @@ async function verifyProfile(base,admin,restart,{loopback=false}={}){
     passwordChangedAt??=row.passwordChangedAt;
     assert.equal(row.passwordChangedAt,passwordChangedAt);
     assert.equal(row.allowSaved,false);
-    const exposed=new Set(['id','name','displayName','email','avatar','hasPassword','passwordChangedAt','disabled','sessions','usage','nowPlaying','taste','queueGb','allowSaved']);
+    const exposed=new Set(['id','name','displayName','email','avatar','hasPassword','passwordChangedAt','disabled','sessions','usage','nowPlaying','taste','queueGb','queueUsedBytes','queueLimitBytes','allowSaved']);
     assert.deepEqual(Object.keys(row).filter(field=>!exposed.has(field)),[],'Unexpected data in the admin profile');
     assert.ok(![oldPassword,newPassword,admin].some(secret=>JSON.stringify(users).includes(secret)));
   }

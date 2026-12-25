@@ -1658,6 +1658,10 @@ class EnginePlayer(
       preparedNextKey = null
       return
     }
+    // The listener can enable DJ after the next file has already opened.
+    // Analysis is deduplicated and performed on the background reader.
+    measureCues(next)
+    queue.current?.song?.takeIf { it.id == loadedKey && streamingKey != it.id }?.let(::measureCues)
     if (next.id == preparedNextKey && next.source == preparedSource) return
     // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
     if (preparedNextKey != null) engine.setNext(null, null)
@@ -1675,9 +1679,6 @@ class EnginePlayer(
         if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
         engine.setNext(next.id, source, next.source)
-        // Both songs of the coming blend are measured now, minutes before it is needed.
-        measureCues(next)
-        queue.current?.song?.takeIf { it.id == loadedKey && streamingKey != it.id }?.let(::measureCues)
       }
     }
   }

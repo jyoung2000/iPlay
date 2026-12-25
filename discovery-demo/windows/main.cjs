@@ -15,7 +15,7 @@ const brandFolders = require('./brand-folders.cjs');
 const { createStreams } = require('./streams.cjs');
 const { createHls } = require('./hls.cjs');
 const { createScResolver } = require('./sc-hls.cjs');
-const { createCookieStore } = require('./yt-cookies.cjs');
+const { createCookieAccounts } = require('./yt-cookies.cjs');
 const { createYtdlp, jsRuntime } = require('./ytdlp-tools.cjs');
 const { openSignIn, clearSignInWindow } = require('./yt-sign-in.cjs');
 
@@ -86,7 +86,7 @@ let ytCookies = null;
 const cookieStore = () => {
   if (ytCookies) return ytCookies;
   if (!app.isReady() || !safeStorage.isEncryptionAvailable()) return null;
-  return (ytCookies = createCookieStore({
+  return (ytCookies = createCookieAccounts({
     dir: path.join(app.getPath('userData'), 'youtube-sign-in'),
     seal: { encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) },
   }));
@@ -168,7 +168,7 @@ ipcMain.handle('aw:http', async (event, json, id) => {
 async function desktopHub({action,payload={}}) {
   const origin='https://jplay.jymedia.cc';
   const file=path.join(app.getPath('userData'),'jplay-linked.bin');
-  if(!['info','pair','unlink','sync','preload','work'].includes(action))throw Error('Unsupported sync action.');
+  if(!['info','pair','unlink','sync','preload','work','profile','youtube-accounts'].includes(action))throw Error('Unsupported sync action.');
   const linked=fs.existsSync(file);
   if(!linked&&action==='info')return {connected:false,web:true};
   if(!safeStorage.isEncryptionAvailable())throw Error('Windows protected storage is unavailable.');
@@ -202,7 +202,7 @@ ipcMain.handle('aw:dl', async (event, json) => {
     if (req.op === 'yt-sign-in') {
       const store = cookieStore();
       if (!store) return { error: 'This PC cannot keep a YouTube sign-in (Windows encryption is unavailable).' };
-      const out = await openSignIn({ electron: require('electron'), parent: win, store });
+      const out = await openSignIn({ electron: require('electron'), parent: win, store, accountId: req.accountId });
       return out.status ?? out;
     }
     if (req.op === 'yt-cookies-clear') await clearSignInWindow(require('electron'));

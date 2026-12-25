@@ -66,7 +66,7 @@ test('a queue reset retires only that library’s queue and survives stale disco
 test('older apps can edit discovery sliders without erasing v2 audio and queue settings',t=>{
   const {state}=fixture(t);
   const write=(since,preferences,preferencesVersion)=>state.sync({library:state.library,since,events:[],changes:{preferences},preferencesVersion});
-  const set={queue_auto_clear:false,eq:[1,0],mix:3,local_mix:false,play_through:100,audio:false};
+  const set={queue_auto_clear:false,eq:[1,0],mix:3,dj_intensity:64,local_mix:false,play_through:100,audio:false};
   const first=write(0,{popularity:0.2,...set},2);
   const older=write(first.rev,{popularity:0.9});
   assert.deepEqual(older.records.preferences,{popularity:0.9,...set});
@@ -249,7 +249,7 @@ test('Tower applies fast settings once, preserves saved quota and distinguishes 
   service=make(true);
   const {enabled,adaptive,limitGb,savedGb,parallel,songs}=service.status();
   assert.deepEqual({enabled,adaptive,limitGb,savedGb,parallel,songs},
-    {enabled:true,adaptive:false,limitGb:100,savedGb:25,parallel:10,songs:10000});
+    {enabled:true,adaptive:false,limitGb:300,savedGb:25,parallel:10,songs:10000});
   service.configure(false);service.setAdaptive(true);service.setLimits({songs:50,parallel:4,limitGb:16});
   service.close();db.restart();
   service=make(true);
@@ -276,11 +276,11 @@ test('Tower upgrades only the queue quota once and leaves the previous settings 
   assert.equal(service.cacheLimit(),20,'a normal upgrade preserves a configured quota');
   service.close();db.restart();
   service=launch(true);
-  assert.equal(service.cacheLimit(),100);
+  assert.equal(service.cacheLimit(),300);
   assert.equal(service.status().enabled,false);
   assert.equal(service.status().savedGb,8);
   assert.deepEqual(service.plan(),{parallel:3,songs:10000});
-  assert.throws(()=>service.setLimits({limitGb:100.25}),/Invalid cache setting/);
+  assert.throws(()=>service.setLimits({limitGb:300.25}),/Invalid cache setting/);
   assert.throws(()=>service.setLimits({songs:10001}),/Invalid cache setting/);
   service.setLimits({limitGb:40});
   service.close();db.restart();
@@ -301,7 +301,7 @@ test('the 50 GB Tower upgrade prepares all songs once without changing unrelated
     gate:new Int32Array(1),status:()=>({}),setAdaptive:on=>assert.equal(on,true),onResume:()=>()=>{}
   },allowed:()=>true,dl:{handle(){}}});
   let service=open();
-  assert.equal(service.cacheLimit(),100);
+  assert.equal(service.cacheLimit(),300);
   assert.deepEqual(service.plan(),{parallel:5,songs:10000});
   assert.equal(service.status().savedGb,7);
   assert.equal(service.compression(),'compact');
@@ -313,6 +313,27 @@ test('the 50 GB Tower upgrade prepares all songs once without changing unrelated
   assert.deepEqual(JSON.parse(db.state.db.prepare("SELECT value FROM meta WHERE id='server_limits_v2'").get().value),old);
   service.close();
 });
+test('the old 100 GB ceiling migrates once and leaves custom limits and rollback settings intact',t=>{
+  const {background}=require('./background.cjs');
+  const db=fixture(t);
+  const save=db.state.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+  const v3={limitGb:100,parallel:6,songs:500,savedGb:12};
+  save.run('server_limits_v3',JSON.stringify(v3));
+  for(const id of ['fast_setup_122','ten_slots_123','queue_cache_130'])save.run(id,'1');
+  const open=()=>background({state:db.state,fastSetup:true,
+    network:{gate:new Int32Array(1),status:()=>({}),setAdaptive(){},onResume:()=>()=>{}},
+    allowed:()=>true,dl:{handle(){}}});
+  let bg=open();
+  assert.equal(bg.cacheLimit(),300);
+  assert.deepEqual(bg.plan(),{parallel:6,songs:500});
+  assert.equal(bg.status().savedGb,12);
+  bg.setLimits({limitGb:100});
+  bg.close();db.restart();bg=open();
+  assert.equal(bg.cacheLimit(),100);
+  assert.deepEqual(JSON.parse(db.state.db.prepare("SELECT value FROM meta WHERE id='server_limits_v3'").get().value),v3);
+  bg.close();
+});
+
 test('shared cache uses all ten slots when idle and retains changed limits across restarts', async t=>{
   const {background}=require('./background.cjs');
   const db=fixture(t);
@@ -341,7 +362,7 @@ test('shared cache uses all ten slots when idle and retains changed limits acros
   assert.deepEqual(configs.at(-1).wanted,Array.from({length:12},(_,i)=>'fixture-'+i));
   scheduler.prioritize({wanted:['first','fixture-0'],protected:['playing'],limitGb:2,parallel:1,manualOnly:true});
   assert.deepEqual(configs.at(-1),{
-    op:'cache-config',limitGb:100,parallel:10,keepQueued:true,
+    op:'cache-config',limitGb:300,parallel:10,keepQueued:true,
     wanted:['first',...Array.from({length:12},(_,i)=>'fixture-'+i)],protected:['playing'],
   });
   assert.throws(()=>scheduler.prioritize({protected:['a','b','c','d']}));

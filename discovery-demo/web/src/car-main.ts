@@ -314,7 +314,7 @@ async function startService(n: FullBridge): Promise<void> {
     bootReport('engine');
     if (canLink) {
       void bootstrap.then(() => linked.tick());
-      setInterval(() => void linked.tick(),30000);
+      setInterval(() => void linked.tick(),15_000);
     }
     // RADIO-001: the service page remains alive with the phone closed, naming broadcasts and
     // crediting only unique, recognised music actually consumed by the same native engine.

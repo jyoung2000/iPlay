@@ -33,6 +33,7 @@ function setup(t){
   const state=new State(dir);
   const users=accounts(state,dir),dl=worker(),owned=new Map();
   const privateDownloads=u=>{
+    if(opts.busyAccount===u.id)throw Object.assign(Error('No idle worker'),{code:429});
     if(!owned.has(u.id))owned.set(u.id,worker());
     return owned.get(u.id);
   };
@@ -282,6 +283,122 @@ test('a prefix on cooldown from another client does not consume this pass or its
   assert.deepEqual(a.dl.starts.slice(3),[media(0),media(1),media(2)]);
 });
 
+test('a private full window backfills heard rows in committed order and leaves released copies alone',async t=>{
+  const {phone,open,opts}=setup(t),a=phone(),service=open();
+  opts.songs=6;
+  const order=[5,3,1,2,4,6].map(n=>song(n).track.key);
+  a.library(s=>{
+    write(s,{queue:from([1,2,3,4,5,6].map(song)),preferences:{discover_while_listening:false}});
+    const set=s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+    set.run('queue_order_v1',JSON.stringify({keys:order,version:2}));
+    set.run('listening_handoff_v1',JSON.stringify({key:'test-2',heard:order.slice(0,3),playing:true,updatedAt:opts.now}));
+  });
+  const held=[],released=[],original=a.dl.handle;
+  a.dl.hold=url=>held.push(url);
+  a.dl.handle=p=>{
+    if(p.op==='evict'){assert.equal(p.ifNeeded,true);released.push(p.url)}
+    return original(p);
+  };
+  service.control(a.user,a.id,enabled);
+  await service.tick();await service.tick();await service.tick();
+  const expected=[2,4,6,5,3,1].map(media);
+  assert.deepEqual(a.dl.starts,expected);
+  assert.deepEqual(released,[5,3,1].map(media));
+  assert.deepEqual(a.library(s=>queueSources(s,{wantSources:true,wantAllSources:true},{conflicts:[]},a.dl.hasLocal))
+    .cachedSources.map(row=>row[1]),expected);
+  a.dl.local.delete(media(3));
+  await service.tick();
+  assert.deepEqual(a.dl.starts,expected,'the release must not cause a download/eviction loop');
+  assert.deepEqual(held,[]);
+});
+
+test('a stalled metadata prefix shares one deadline for the same waiting playable song',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
+  const rows=[1,2,3].map(n=>({track:{key:'missing-'+n,artist:'Test',title:'Missing '+n,provider:'catalog'}}));
+  a.library(s=>write(s,{queue:from([...rows,song(4)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  opts.now+=3000;
+  resolvers[0].task.emit('message',{key:'missing-1',url:null});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[]);
+  opts.now+=1001;
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(4)]);
+});
+
+test('more than eight linked queues take turns without dropping jobs or bypassing network suspension',async t=>{
+  const {phone,open,gate,state,opts}=setup(t),service=open();
+  const listeners=Array.from({length:13},()=>phone());
+  for(const a of listeners){
+    a.library(s=>write(s,{queue:from([1,2,3,4].map(song)),preferences:{discover_while_listening:false}}));
+    service.control(a.user,a.id,enabled);
+  }
+  gate[0]=1;await service.tick();
+  assert.ok(listeners.every(a=>!a.dl.starts.length));
+  gate[0]=0;await service.tick();
+  const first=listeners.filter(a=>a.dl.starts.length);
+  assert.equal(first.length,8);
+  const busy=listeners.find(a=>!a.dl.starts.length);
+  opts.busyAccount=busy.user.id;
+  for(const a of first)state.db.prepare('UPDATE sessions SET seen=? WHERE id=?').run(opts.now+500,a.id);
+  await service.tick();
+  assert.deepEqual(busy.dl.starts,[]);
+  assert.ok(listeners.every(a=>a===busy||a.dl.starts.length>=3));
+  opts.busyAccount=null;
+  await service.tick();await service.tick();await service.tick();await service.tick();
+  for(const a of listeners)assert.deepEqual(a.dl.starts,[1,2,3,4].map(media));
+});
+
+test('a slow metadata library does not monopolize both resolver slots across clients',async t=>{
+  const {phone,open,resolvers}=setup(t),service=open();
+  const listeners=[phone(),phone(),phone()];
+  for(const [i,a] of listeners.entries()){
+    a.library(s=>write(s,{queue:from([{track:{key:'missing-'+i,provider:'catalog'}}]),preferences:{discover_while_listening:false}}));
+    service.control(a.user,a.id,enabled);
+  }
+  await service.tick();
+  assert.equal(resolvers.length,2);
+  assert.equal(resolvers[1].input.parallel,1);
+  resolvers[1].task.emit('message',{done:true});
+  await service.tick();
+  assert.equal(resolvers.length,3);
+  assert.equal(new Set(resolvers.map(x=>x.input.resolveTracks[0].track.key)).size,3);
+});
+
+test('an unanswered batch leaves capacity to resolve later tracks, without repeating the blocked rows',async t=>{
+  const {phone,open,resolvers,opts}=setup(t),a=phone(),service=open();
+  const rows=Array.from({length:15},(_,i)=>({track:{key:'row-'+i,provider:'catalog'}}));
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(resolvers[0].input.resolveTracks.length,9);
+  opts.now+=20001;
+  await service.tick();
+  assert.equal(resolvers[1].input.parallel,1);
+  assert.deepEqual(resolvers[1].input.resolveTracks.map(x=>x.track.key),['row-9','row-10','row-11']);
+  resolvers[1].task.emit('message',{key:'row-10',url:media(2)});
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  assert.equal(resolvers.length,2);
+});
+
+test('a zero-byte share pauses source resolution and downloads until budget is available',async t=>{
+  const {phone,open,resolvers}=setup(t),a=phone(),service=open();
+  a.library(s=>write(s,{queue:from([song(1),{track:{key:'metadata',provider:'catalog'}}]),preferences:{discover_while_listening:false}}));
+  const original=a.dl.handle;
+  let limit=0;
+  a.dl.handle=p=>p.op==='health'?{cache_bytes:0,cache_limit_bytes:limit}:original(p);
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(resolvers.length,0);
+  assert.deepEqual(a.dl.starts,[]);
+  limit=256*1024**2;
+  await service.tick();
+  assert.equal(resolvers.length,1);
+  assert.deepEqual(a.dl.starts,[media(1)]);
+});
+
 test('phone policy, global switch, network backoff and unlink gate each private library across restarts',async t=>{
   const {state,phone,open,gate,opts}=setup(t);
   const a=phone(),b=phone();
@@ -465,6 +582,28 @@ test('a sleeping client cannot continue work after unlink or a phone veto',async
     await service.tick();
     assert.deepEqual(owned.get(user.id).starts,[1,2,3].map(media));
   }
+});
+
+test('a completed shuffle restarts once to finish earlier rows and retires its idle grant after all copies arrive',async t=>{
+  const {state,phone,open,opts}=setup(t),a=phone(),service=open();
+  const order=[3,4,1,5,2].map(n=>song(n).track.key);
+  a.library(s=>{
+    write(s,{queue:from([1,2,3,4,5].map(song)),preferences:{discover_while_listening:false}});
+    const set=s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)');
+    set.run('queue_order_v1',JSON.stringify({keys:order,version:1}));
+    set.run('listening_handoff_v1',JSON.stringify({key:'test-2',heard:order,shuffle:true,playing:false,
+      updatedAt:opts.now,positionMs:1000,durationMs:1000,repeat:'off'}));
+  });
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[3,4,1].map(media));
+  service.stop();
+  opts.now+=3700000;
+  const resumed=open();
+  await resumed.tick();
+  assert.deepEqual(a.dl.starts,[3,4,1,5,2].map(media));
+  await resumed.tick();
+  assert.equal(state.db.prepare('SELECT count(*) n FROM queue_fills').get().n,0);
 });
 
 test('an immediately rejected first URL triggers a lookup while the following row is available',async t=>{

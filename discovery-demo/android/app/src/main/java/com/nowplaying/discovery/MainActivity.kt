@@ -73,6 +73,7 @@ class MainActivity : Activity() {
   private var pendingImportId: Int? = null
   /** YT-SIGNIN-001: the page's `yt-sign-in` request waiting on the YouTube sign-in screen. */
   private var pendingSignInId: Int? = null
+  private var pendingSignInAccount: String? = null
   private data class JsonExport(val id: Int, val fileName: String)
   private var pendingJsonExport: JsonExport? = null
   private data class AudioRequest(val id: Int, val view: WebView, val export: AudioExport)
@@ -452,6 +453,7 @@ class MainActivity : Activity() {
           pendingFolderId = null
           pendingImportId = null
           pendingSignInId = null
+          pendingSignInAccount = null
           root.removeView(v)
           v.destroy()
           recovering = true
@@ -657,9 +659,11 @@ class MainActivity : Activity() {
           if (web !== view) return@post
           if (pendingSignInId != null) { replyDownload(view, id, JSONObject().put("error", "The YouTube sign-in is already open.")); return@post }
           pendingSignInId = id
+          pendingSignInAccount = req.optString("accountId").ifEmpty { null }
           try {
             @Suppress("DEPRECATION")
-            startActivityForResult(Intent(this@MainActivity, YouTubeSignInActivity::class.java), REQ_YT_SIGNIN)
+            startActivityForResult(Intent(this@MainActivity, YouTubeSignInActivity::class.java)
+              .putExtra(YouTubeSignInActivity.EXTRA_ACCOUNT, pendingSignInAccount), REQ_YT_SIGNIN)
           } catch (e: Exception) {
             pendingSignInId = null
             replyDownload(view, id, JSONObject().put("error", e.message ?: "Could not open the YouTube sign-in."))
@@ -902,11 +906,17 @@ class MainActivity : Activity() {
     }
     if (requestCode == REQ_YT_SIGNIN) {
       val id = pendingSignInId ?: return
+      val accountId = pendingSignInAccount
       pendingSignInId = null
+      pendingSignInAccount = null
       val error = data?.getStringExtra(YouTubeSignInActivity.EXTRA_ERROR)
       pool.execute {
         val out = when (resultCode) {
-          RESULT_OK -> runCatching { Downloads.handle(applicationContext, JSONObject().put("op", "yt-cookies")) }.getOrElse { JSONObject().put("error", it.message) }
+          RESULT_OK -> runCatching {
+            val req = JSONObject().put("op", "yt-cookies")
+            if (accountId != null) req.put("accountId", accountId)
+            Downloads.handle(applicationContext, req)
+          }.getOrElse { JSONObject().put("error", it.message) }
           RESULT_CANCELED -> JSONObject().put("cancelled", true)
           else -> JSONObject().put("error", error ?: "YouTube did not finish signing in.")
         }

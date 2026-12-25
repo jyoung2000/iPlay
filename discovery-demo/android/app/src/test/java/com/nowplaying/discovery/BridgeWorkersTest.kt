@@ -13,7 +13,7 @@ class BridgeWorkersTest {
 
   @Test fun syncAndQueueControlsFinishWhenAllCatalogueThreadsAndBothCopiesAreBlocked() {
     val workers = BridgeWorkers(4)
-    val started = CountDownLatch(6)
+    val started = CountDownLatch(7)
     val release = CountDownLatch(1)
     fun hold() {
       started.countDown()
@@ -21,7 +21,7 @@ class BridgeWorkersTest {
     }
     try {
       repeat(4) { workers.providers.execute { hold() } }
-      for (req in listOf(request("hub", "copy-saved"), request("save-list"))) {
+      for (req in listOf(request("hub", "copy-saved"), request("save-list"), request("hub", "queue-audio"))) {
         workers.download(req, { hold(); JSONObject() }) {}
       }
       assertTrue(started.await(5, TimeUnit.SECONDS))
@@ -30,6 +30,8 @@ class BridgeWorkersTest {
         workers.download(req, { JSONObject().put("ok", true) }) { replies.add(it) }
         assertEquals(true, replies.poll(5, TimeUnit.SECONDS)?.optBoolean("ok"))
       }
+      workers.download(request("hub", "queue-audio"), { error("must not start a stale manifest") }) { replies.add(it) }
+      assertTrue(replies.poll(5, TimeUnit.SECONDS)?.getString("error")?.contains("busy") == true)
       // Extra copies get a reply immediately instead of starting much later on another account.
       workers.download(request("hub", "copy-saved"), { JSONObject() }) { replies.add(it) }
       assertTrue(replies.poll(5, TimeUnit.SECONDS)?.getString("error")?.contains("Retry") == true)

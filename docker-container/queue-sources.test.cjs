@@ -96,6 +96,32 @@ test('source hints persist beyond one sync window and prioritize the current son
   assert.deepEqual(get().slice(0,3),[pairs[1220],pairs[1210],pairs[0]]);
 });
 
+test('an opted-in sync reconciles a complete 10,000-row map and notices an eviction beyond the old window',t=>{
+  const state=fixture(t);
+  const pairs=Array.from({length:10000},(_,i)=>['track-'+i,'https://soundcloud.com/fixture/song-'+i]);
+  const queue={result:{items:pairs.map(([key])=>({track:{key}}))}};
+  state.db.prepare("INSERT INTO records VALUES('queue',?)").run(JSON.stringify(queue));
+  const earlier=[pairs[8000],pairs[6000],pairs[1234]].map(([key])=>key);
+  const order=[...earlier,pairs[9999][0],pairs[4][0]];
+  state.db.prepare("INSERT INTO meta VALUES('queue_order_v1',?)").run(JSON.stringify({keys:order,version:2}));
+  state.db.prepare("INSERT INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify({key:pairs[9999][0],heard:earlier}));
+  const gone=new Set(),held=u=>!gone.has(u);
+  const get=(wantSources=true,extra={})=>queueSources(state,{wantAllSources:true,wantSources,...extra},{conflicts:[]},held);
+  const full=get(true,{cachedSources:pairs});
+  assert.equal(full.cachedSources.length,10000);
+  assert.deepEqual(full.cachedSources.slice(0,2),[pairs[9999],pairs[4]]);
+  assert.deepEqual(full.cachedSources.slice(-3),[pairs[8000],pairs[6000],pairs[1234]]);
+  assert.equal(get(full.sourceVersion).cachedSources,undefined);
+  const legacy=queueSources(state,{wantSources:full.sourceVersion},{conflicts:[]},held);
+  assert.equal(legacy.cachedSources.length,1000);
+  gone.add(pairs[1234][1]);
+  const update=get(full.sourceVersion);
+  assert.equal(update.cachedSources.length,9999);
+  assert.notEqual(update.sourceVersion,full.sourceVersion);
+  assert.equal(update.cachedSources.some(([k])=>k===pairs[1234][0]),false);
+  assert.equal(get(update.sourceVersion).cachedSources,undefined);
+});
+
 test('song switches reuse only revision-matched library metadata and still probe the current files',t=>{
   const {db}=fixture(t);
   db.exec('ALTER TABLE records ADD COLUMN rev INTEGER');

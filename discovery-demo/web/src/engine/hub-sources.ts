@@ -4,6 +4,7 @@ import type { Track } from '../api';
 import type { Store } from './store';
 
 type Pair = [string, string];
+const MAX_LINKED_SOURCES = 10_000;
 export type SourceUpdate = { cachedSources?: Pair[]; sourceVersion?: string };
 // Only public track identifiers can travel with a sync. Never share signed
 // streaming URLs, local file paths, private SoundCloud links or credentials.
@@ -23,12 +24,13 @@ export function cachedSources(store: Store): Pair[] {
   for (const {track} of queue?.items ?? []) if (track?.key) tracks.set(track.key,track);
   for (const [key,track] of Object.entries(store.peek<Record<string,Track>>('list_tracks') ?? {})) if (!tracks.has(key)) tracks.set(key,track);
   const pairs: Pair[] = [];
+  const links = readySources.snapshot();
   for (const [key,track] of tracks) {
     if (!key || key.length>512 || String(track?.provider)==='imported') continue;
     const direct = track?.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : track?.url;
-    const url = [readySources.get(key),direct].find(candidate=>shareable(candidate) && localLibrary.status(candidate)==='ready');
-    if (url) pairs.push([key, url]);
-    if (pairs.length === 1000) break;
+    const url = [readySources.get(key,links),direct].find(candidate=>shareable(candidate) && localLibrary.status(candidate)==='ready');
+    if (url && (!version || hints.get(key)!==url)) pairs.push([key, url]);
+    if (pairs.length === MAX_LINKED_SOURCES) break;
   }
   return pairs;
 }
@@ -62,15 +64,15 @@ export function requestSources(library: string) {
     if (before.size) for (const fn of listeners) fn(before);
   }
   if (checkedAt && (Date.now() < checkedAt || Date.now() - checkedAt >= 60_000)) refreshLinkedSources();
-  return library ? { wantSources: version || true } : {};
+  return library ? { wantSources: version || true, wantAllSources: true } : {};
 }
 export function receiveSources(library: string, reply: SourceUpdate) {
   if (!library || active !== library || !Array.isArray(reply.cachedSources)) return;
-  if (version && version === reply.sourceVersion) return;
+  if (version && version === reply.sourceVersion && (reply.cachedSources.length || !hints.size)) return;
   if (linkedWeb() && window.AirwaveNative?.changingSession) return;
   const before = new Map(hints);
   hints.clear();
-  for (const pair of reply.cachedSources.slice(0, 1000)) {
+  for (const pair of reply.cachedSources.slice(0, MAX_LINKED_SOURCES)) {
     if (!Array.isArray(pair)) continue;
     const [key, url] = pair;
     if (typeof key === 'string' && key && key.length <= 512 && shareable(url)) hints.set(key, url);

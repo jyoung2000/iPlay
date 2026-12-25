@@ -34,8 +34,6 @@
 .audio-settings__heading output {
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
-  /* "100 — Long & Creative" is one phrase: let it drop to its own line whole rather than break
-     after the ampersand, which read as two unrelated words at phone width. */
   white-space: nowrap;
 }
 .audio-settings .audio-settings__range {
@@ -55,8 +53,8 @@
   box-shadow: none;
 }
 .audio-settings__scale {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  justify-content: space-between;
   gap: 4px;
   color: var(--ink-2);
   font-size: 12px;

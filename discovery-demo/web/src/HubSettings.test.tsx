@@ -78,7 +78,7 @@ it('syncs the Android queue immediately on pairing and offers cache playback for
   expect(screen.queryByRole('checkbox',{name:/Save playlist and album folders/})).toBeNull();
 });
 
-it('syncs every minute on Android, reports the actual song and stops both when disabled',async()=>{
+it('syncs every 15 seconds on active Android, reports the actual song and stops both when disabled',async()=>{
   (window as { AirwaveNative?: unknown }).AirwaveNative={hubAvailable:()=>true, downloads:()=>undefined};
   hubRequest.mockResolvedValue({connected:true,library:'timer-phone',work:{enabled:false}});
   const sync=vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],rev:1,changed:false});
@@ -90,12 +90,12 @@ it('syncs every minute on Android, reports the actual song and stops both when d
   await act(async()=>{render(<Linked/>)});
   const tick=(n:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(n)});
   expect(sync).toHaveBeenCalledTimes(1);
-  await tick(59999);
+  await tick(14999);
   expect(sync).toHaveBeenCalledTimes(1);
   expect(hubRequest).toHaveBeenCalledWith('presence',expect.objectContaining({state:'playing',title:'Example'}));
   await tick(1);
   expect(sync).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByLabelText(/Automatically sync every minute/));
+  fireEvent.click(screen.getByLabelText(/Automatically sync this library/));
   expect(localStorage.getItem('jplay.auto-sync.timer-phone')).toBe('off');
   expect(hubRequest).toHaveBeenCalledWith('presence',expect.objectContaining({state:'idle'}));
   hubRequest.mockClear();
@@ -105,7 +105,7 @@ it('syncs every minute on Android, reports the actual song and stops both when d
   expect(hubRequest.mock.calls.some(([action])=>action==='presence')).toBe(false);
   await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Sync now'}))});
   expect(sync).toHaveBeenCalledTimes(3);
-  await act(async()=>{fireEvent.click(screen.getByLabelText(/Automatically sync every minute/))});
+  await act(async()=>{fireEvent.click(screen.getByLabelText(/Automatically sync this library/))});
   expect(sync).toHaveBeenCalledTimes(4);
 });
 

@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { dl, hubRequest, type YtAccounts } from './engine/downloads';
+import { ytSignInChanged } from './engine/yt-sign-in';
+import { setYtSignedIn } from './engine/yt-signed-in';
+import './youtube-accounts.css';
+
+type Observation = { state?: string; scope?: string; cooldownUntil?: number; checkedAt?: number; seenAt?: number };
+type Account = {
+  id: string; label: string; createdAt?: number; connected?: boolean; oauthEnabled?: boolean;
+  /** Only the server's Docker-side OAuth grant; never a credential. */
+  health?: Record<string, Observation>;
+};
+type Snapshot = { rev: number; accounts: Account[]; activeId?: string | null; autoSwitch?: boolean; lastAutoSwitch?: { from?: string; to?: string; at?: number } | null };
+type HealthReport = { state: string; scope: 'account' | 'project' | 'network' | 'unknown'; cooldownUntil?: number; lastCheckedAt?: number };
+
+const platform = /Android/i.test(navigator.userAgent) ? 'android' : 'windows';
+const stateLabel: Record<string, string> = {
+  available: 'Available', connected: 'Signed in', needs_sign_in: 'Sign in again', expired: 'Expired',
+  checking: 'Checking', temporarily_unavailable: 'Temporarily unavailable', unknown: 'Unknown',
+};
+
+function nextEligible(snap: Snapshot, from: string, local: YtAccounts | null, docker: boolean): Account | null {
+  const start = snap.accounts.findIndex(a => a.id === from);
+  if (start < 0) return null;
+  for (let step = 1; step <= snap.accounts.length; step++) {
+    const account = snap.accounts[(start + step) % snap.accounts.length];
+    if (!account || account.id === from) continue;
+    const health = account.health?.[platform];
+    if (health && (health.state === 'temporarily_unavailable' || health.state === 'needs_sign_in' || health.state === 'expired' || (health.cooldownUntil && health.cooldownUntil > Date.now()))) continue;
+    if (docker ? account.connected !== true : local?.accounts?.[account.id]?.saved !== true) continue;
+    return account;
+  }
+  return null;
+}
+
+function CooldownBar({ until }: { until?: number }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!until || until <= Date.now()) return null;
+  const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  const total = Math.max(seconds, 1);
+  return <div className="yta-health__cool" role="progressbar" aria-label="Time until this account can be tried again" aria-valuemin={0} aria-valuemax={total} aria-valuenow={0}>
+    <span style={{ width: '100%' }} />
+    <small>Retry in {seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m` : `${Math.ceil(seconds / 60)}m`}</small>
+  </div>;
+}
+
+/**
+ * YT-ACCOUNTS-001: shared account list, per-account local sign-in status, manual selection,
+ * bounded auto-switch on account-scoped failure and an explicit delete action. The shared
+ * profile API stores labels, selection and health only; cookies and tokens stay in the native
+ * shell or on the Docker server.
+ */
+export function YouTubeAccounts() {
+  const heading = useId();
+  const native = typeof (window.AirwaveNative as { downloads?: unknown } | undefined)?.downloads === 'function' && !window.AirwaveNative?.docker;
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [local, setLocal] = useState<YtAccounts | null>(null);
+  const [linkError, setLinkError] = useState(false);
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [testing, setTesting] = useState('');
+  const switching = useRef(false);
+  const snapRef = useRef<Snapshot | null>(null);
+  snapRef.current = snap;
+
+  const loadLocal = useCallback(async () => {
+    if (!native) return;
+    try { setLocal(await dl.ytAccounts()); } catch { /* bridge unavailable */ }
+  }, [native]);
+
+  const adopt = useCallback(async (next: Snapshot) => {
+    setSnap(next);
+    if (native) {
+      await dl.ytAccountsActive(next.activeId ?? null).catch(() => undefined);
+      const current = await dl.ytAccounts().catch(() => null);
+      if (current) setLocal(current);
+      setYtSignedIn(next.activeId ? current?.accounts?.[next.activeId]?.saved === true : true);
+      ytSignInChanged();
+    }
+  }, [native]);
+
+  const load = useCallback(async () => {
+    try {
+      const result = await hubRequest<Snapshot>('youtube-accounts', { action: 'list' });
+      if (!result || typeof result.rev !== 'number' || !Array.isArray(result.accounts)) { setLinkError(true); return; }
+      setLinkError(false);
+      await adopt(result);
+    } catch {
+      setLinkError(true);
+      return;
+    }
+    await loadLocal();
+  }, [adopt, loadLocal]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const mutate = useCallback(async (action: string, data: Record<string, unknown> = {}) => {
+    const current = snapRef.current;
+    if (!current) return;
+    setBusy(action); setError(''); setMessage('');
+    try {
+      const result = await hubRequest<Snapshot>('youtube-accounts', { action, rev: current.rev, ...data });
+      snapRef.current = result;
+      setSnap(result);
+      if (action === 'select' || action === 'add' || action === 'remove' || action === 'switch') await adopt(result);
+      if (action === 'switch') {
+        const from = result.lastAutoSwitch?.from ? result.accounts.find(a => a.id === result.lastAutoSwitch?.from)?.label : '';
+        const to = result.lastAutoSwitch?.to ? result.accounts.find(a => a.id === result.lastAutoSwitch?.to)?.label : '';
+        if (from && to) setMessage(`Switched from ${from} to ${to} because ${from} was temporarily unavailable.`);
+      }
+      return result;
+    } catch (e) {
+      const text = e instanceof Error && e.message ? e.message : 'Could not update YouTube accounts.';
+      setError(text);
+      await load();
+    } finally {
+      setBusy('');
+    }
+  }, [adopt, load]);
+
+  const add = async () => {
+    const name = label.trim();
+    if (!name) { setError('Enter a label for the account.'); return; }
+    const out = await mutate('add', { label: name });
+    if (out) setLabel('');
+  };
+
+  const remove = async (account: Account) => {
+    if (!window.confirm(`Delete ${account.label}? Its shared account entry and local sign-in on every linked platform will be removed.`)) return;
+    const result = await mutate('remove', { accountId: account.id });
+    if (!result) return;
+    if (native) {
+      await dl.ytCookiesClear(account.id).catch(() => undefined);
+      await loadLocal();
+      ytSignInChanged();
+    }
+  };
+
+  const report = async (accountId: string, health: HealthReport) => {
+    const current = snapRef.current;
+    if (!current) return;
+    try {
+      const result = await hubRequest<Snapshot>('youtube-accounts', { action: 'health', rev: current.rev, accountId, platform, ...health });
+      snapRef.current = result;
+      setSnap(result);
+      if (native) await loadLocal();
+    } catch { /* health is a best-effort observation */ }
+  };
+
+  useEffect(() => {
+    if (!snap || snap.autoSwitch === false || switching.current || busy) return;
+    const active = snap.accounts.find(a => a.id === snap.activeId);
+    const health = active?.health?.[platform];
+    if (!active || health?.state !== 'temporarily_unavailable' || health.scope !== 'account') return;
+    const next = nextEligible(snap, active.id, local, !native);
+    if (!next) return;
+    switching.current = true;
+    void mutate('switch', { fromAccountId: active.id, toAccountId: next.id, reason: 'rate-limited', platform })
+      .finally(() => { switching.current = false; });
+  }, [snap, local, native, platform, busy, mutate]);
+
+  const nativeSignIn = async (accountId: string) => {
+    setBusy('signin'); setError(''); setMessage('');
+    try {
+      const out = await dl.ytSignIn(accountId);
+      if ('cancelled' in out) setMessage('Sign-in closed. Nothing was saved.');
+      else {
+        await loadLocal();
+        setYtSignedIn(out.saved);
+        ytSignInChanged();
+        await report(accountId, { state: out.saved ? 'available' : 'needs_sign_in', scope: 'account' });
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not sign in.'); }
+    finally { setBusy(''); }
+  };
+
+  const nativeClear = async (accountId: string) => {
+    setBusy('clear'); setError(''); setMessage('');
+    try {
+      await dl.ytCookiesClear(accountId);
+      await loadLocal();
+      ytSignInChanged();
+      await report(accountId, { state: 'needs_sign_in', scope: 'account' });
+      setMessage('Sign-in removed from this device. Other accounts are unchanged.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not remove the sign-in.'); }
+    finally { setBusy(''); }
+  };
+
+  const test = async (accountId: string) => {
+    setTesting(accountId); setError(''); setMessage('');
+    try {
+      const result = await dl.ytCookiesTest(accountId);
+      if (result.ok) await report(accountId, { state: 'available', scope: 'account' });
+      else if (result.verdict === 'rotated' || result.verdict === 'none') await report(accountId, { state: 'needs_sign_in', scope: 'account' });
+      else if (result.verdict === 'bot') await report(accountId, { state: 'temporarily_unavailable', scope: 'account' });
+      else await report(accountId, { state: 'unknown', scope: 'account' });
+      setMessage(result.message);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not test the sign-in.'); }
+    finally { setTesting(''); }
+  };
+
+  const dockerConnect = async (accountId: string) => {
+    setBusy('connect'); setError(''); setMessage('');
+    let popup: Window | null = null;
+    try {
+      popup = window.open('about:blank', '_blank', 'popup,width=540,height=720');
+      if (popup) { popup.opener = null; popup.document.body.textContent = 'Opening Google sign-in…'; }
+      const result = await hubRequest<{ url?: string; connected?: boolean; enabled?: boolean }>('youtube', { action: 'connect', accountId });
+      if (!result.url) throw new Error('Google sign-in is not configured on this server.');
+      if (popup) popup.location.replace(result.url); else window.location.assign(result.url);
+      for (let i = 0; i < 40; i++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const status = await hubRequest<{ connected?: boolean }>('youtube', { action: 'status', accountId });
+        if (status.connected) { await load(); setMessage('Google account connected.'); return; }
+      }
+      throw new Error('Google sign-in did not finish. Try again.');
+    } catch (e) {
+      popup?.close();
+      setError(e instanceof Error ? e.message : 'Could not connect Google.');
+    } finally { setBusy(''); }
+  };
+
+  if (linkError && !snap) return null;
+  if (!snap) return null;
+  return <section className="card yta" aria-labelledby={heading}>
+    <div className="yta__head">
+      <div>
+        <h2 id={heading}>YouTube accounts</h2>
+        <p>Add as many accounts as you want. Credentials stay charged on the device or server that added them; only labels, selection and status sync.</p>
+      </div>
+      <label className="chk yta__auto">
+        <input type="checkbox" checked={snap.autoSwitch !== false} disabled={!!busy}
+          onChange={e => void mutate('auto-switch', { enabled: e.target.checked })}/>
+        <span className="box" aria-hidden="true"/>
+        <span>Auto-switch if one account is unavailable</span>
+      </label>
+    </div>
+    {message && <p className="yta__msg" role="status">{message}</p>}
+    {error && <p role="alert" className="yta__error">{error}</p>}
+    <form className="yta__add" onSubmit={e => { e.preventDefault(); void add(); }}>
+      <label htmlFor={`${heading}-label`}>New account label</label>
+      <div>
+        <input id={`${heading}-label`} value={label} maxLength={40} placeholder="e.g. Main account"
+          onChange={e => setLabel(e.target.value)} disabled={!!busy}/>
+        <button type="submit" className="btn--primary" disabled={!!busy || !label.trim()}>Add account</button>
+      </div>
+    </form>
+    {!snap.accounts.length && <p className="yta__empty">No YouTube accounts saved yet.</p>}
+    <div className="yta__list">
+      {snap.accounts.map(account => {
+        const active = snap.activeId === account.id;
+        const own = local?.accounts?.[account.id];
+        const ownLabel = native ? (own?.saved ? 'Signed in on this device' : own?.problem || 'Not signed in on this device') : (account.connected ? 'Google connected' : 'Google not connected');
+        const observations = Object.entries(account.health ?? {}).filter(([, h]) => h?.state && h.state !== 'available' || h?.cooldownUntil);
+        return <article key={account.id} className="yta__card" data-active={active || undefined}>
+          <header>
+            <div><h3>{account.label}</h3>{active && <span className="yta__active">Active</span>}<p>{ownLabel}</p></div>
+            <button type="button" className="push" disabled={!!busy || active} onClick={() => void mutate('select', { accountId: account.id })}>
+              {active ? 'In use' : 'Use this account'}
+            </button>
+          </header>
+          {observations.map(([who, h]) => <div className="yta-health" key={who} data-state={h.state}>
+            <span>{who}: {stateLabel[h.state ?? 'unknown'] ?? h.state ?? 'Unknown'}</span>
+            <CooldownBar until={h.cooldownUntil}/>
+          </div>)}
+          <div className="yta__actions">
+            {native ? <>
+              <button type="button" className="push" disabled={!!busy} onClick={() => void nativeSignIn(account.id)}>{own?.saved ? 'Sign in again' : 'Sign in on this device'}</button>
+              <button type="button" className="push" disabled={!!busy || !own?.saved} onClick={() => void test(account.id)}>
+                {testing === account.id ? 'Testing…' : 'Test sign-in'}
+              </button>
+              <button type="button" className="push" disabled={!!busy || !own} onClick={() => void nativeClear(account.id)}>Remove sign-in here</button>
+            </> : <>
+              <button type="button" className="push" disabled={!!busy} onClick={() => void dockerConnect(account.id)}>{account.connected ? 'Reconnect Google' : 'Connect with Google'}</button>
+              {account.connected && <button type="button" className="push" disabled={!!busy} onClick={async () => {
+                setBusy('disconnect'); setError('');
+                try { await hubRequest('youtube', { action: 'disconnect', accountId: account.id }); await load(); }
+                catch (e) { setError(e instanceof Error ? e.message : 'Could not disconnect Google.'); }
+                finally { setBusy(''); }
+              }}>Disconnect Google</button>}
+            </>}
+            <button type="button" className="push yta__delete" disabled={!!busy} onClick={() => void remove(account)}>Delete account</button>
+          </div>
+        </article>;
+      })}
+    </div>
+  </section>;
+}

@@ -1,35 +1,51 @@
-import { clampSlider, requestedSeconds } from './crossfade';
+import { clampSlider, djPlan, MIN_USEFUL_SECONDS, requestedSeconds } from './crossfade';
 import type { AudioBus, DeckId } from './audio-bus';
+import { trackCues, type CueLibrary } from './track-cues';
 
 export interface MixCandidate { key: string; preview?: string | null }
 const what = (url: string): 'full song' | 'preview' =>
   url.startsWith('/local-audio') || url.startsWith('blob:') ? 'full song' : 'preview';
 
-/** FULL-COMPLETION-001: only a short entrance AFTER the preceding source finished. */
+/** Fallback when overlap isn't safe (previews, short songs, unknown duration). */
 export const entranceSeconds = (slider: number, duration: number): number =>
   Math.min(2, requestedSeconds(clampSlider(slider)), Number.isFinite(duration) && duration > 0 ? duration * 0.1 : 2);
 
-/** A preloaded second deck, silent until active.ended; cues or old settings cannot shorten a song. */
+/** Keep the current identity until ended. DJ may open the prepared deck
+ * under it, but a pause, seek, queue change or failed start always restores
+ * the current deck. No second lookup or source reload during promotion. */
 export class PreviewMixer {
   active: DeckId = 'a';
   private generation = 0;
   private candidate: MixCandidate | null = null;
   private ready = false;
   private pending = false;
+  private local = false;
+  private joined = false;
+  private attempted = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private measured = '';
+  private settleAt: number | null = null;
 
   constructor(
     private readonly decks: Record<DeckId, HTMLAudioElement>,
     private readonly bus: () => AudioBus | null,
     private readonly resolve: (url: string) => Promise<string>,
     private readonly status: (text: string) => void,
+    private readonly cues: CueLibrary = trackCues,
   ) {}
   get other(): DeckId { return this.active === 'a' ? 'b' : 'a'; }
-  get overlapping(): boolean { return false; }
+  get overlapping(): boolean { return this.joined; }
+
+  private disarm(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
 
   private clear(restore: boolean): void {
     this.generation += 1;
-    const wasPending = this.pending;
-    this.pending = this.ready = false;
+    this.disarm();
+    const wasPending = this.pending || this.joined;
+    this.pending = this.ready = this.joined = this.local = this.attempted = false;
     this.candidate = null;
     const spare = this.decks[this.other];
     spare.pause(); spare.removeAttribute('src'); spare.load();
@@ -37,8 +53,23 @@ export class PreviewMixer {
     if (restore || wasPending) this.bus()?.cut(this.active);
   }
   cancel(): void { this.clear(true); }
-  /** Seeking current playback is not a reason to throw away a correctly preloaded next source. */
-  seeked(): void { if (this.pending) this.cancel(); else this.bus()?.cut(this.active); }
+  interrupt(): void {
+    this.disarm();
+    if (!this.joined && !this.pending) return;
+    this.generation++;
+    this.joined = this.pending = false;
+    const spare = this.decks[this.other];
+    spare.pause();
+    spare.playbackRate = 1;
+    if (!spare.error && spare.currentTime > 0) spare.currentTime = 0;
+    this.bus()?.cut(this.active);
+  }
+  /** Keep a valid preload on a seek. */
+  seeked(): void {
+    this.interrupt();
+    this.attempted = false;
+    this.bus()?.cut(this.active);
+  }
 
   /** An explicit selection may reuse an exact local cue. Never play a stale or partly consumed deck. */
   takePrepared(key: string, url: string): DeckId | null {
@@ -56,6 +87,7 @@ export class PreviewMixer {
     this.clear(false);
     if (!next?.preview) { this.status('No next song queued.'); return; }
     this.candidate = next;
+    this.local = local;
     const generation = this.generation, incoming = this.decks[this.other];
     this.status('Preparing the next song…');
     try {
@@ -64,20 +96,82 @@ export class PreviewMixer {
       if (local) incoming.preload = 'auto';
       incoming.src = url; incoming.playbackRate = 1; incoming.preservesPitch = true;
       incoming.load(); this.ready = true;
-      this.status(`Ready for the next ${what(url)} — after 100% of this song.`);
+      this.status(local ? 'Next full song ready for DJ crossfade.' : `Ready for the next ${what(url)} — after 100% of this song.`);
     } catch {
       if (generation === this.generation) this.status('Next song unavailable; current song continues.');
     }
   }
 
-  /** Playhead ticks deliberately cannot start another song, regardless of saved play-through. */
-  async tick(_slider: number, _savedPlayThrough?: number): Promise<void> {}
+  /** Timeupdate is coarse. Arm a short timer near the cue, then recheck the
+   * actual playhead so a buffering deck never crosses on a wall clock. */
+  async tick(slider: number, _legacy?: number): Promise<void> {
+    const a = this.decks[this.active], target = this.other, b = this.decks[target];
+    if (this.settleAt !== null) {
+      const delta = Math.max(0, a.currentTime - this.settleAt) * 0.016;
+      a.playbackRate += Math.sign(1 - a.playbackRate) * Math.min(delta, Math.abs(1 - a.playbackRate));
+      this.settleAt = a.playbackRate === 1 ? null : a.currentTime;
+    }
+    if (!slider || a.paused || a.seeking || a.error) { if (!a.ended) this.interrupt(); return; }
+    const bus = this.bus();
+    if (this.joined || this.pending || this.attempted || !this.ready || !this.local || !this.candidate ||
+        !bus || a.ended || b.readyState < 3 || b.error || b.seeking || !b.paused || b.ended) return;
+    const from = a.currentSrc || a.src, to = b.currentSrc || b.src;
+    if (this.measured !== from + '\n' + to) {
+      this.measured = from + '\n' + to;
+      const generation = this.generation;
+      void this.cues.get(from).then(() => { if (generation === this.generation) void this.cues.get(to); });
+    }
+    if (a.duration - a.currentTime > 10) return;
+    const plan = djPlan(slider, a.duration, b.duration, this.cues.peek(from), this.cues.peek(to));
+    if (!plan) return;
+    const delay = plan.startAt - a.currentTime;
+    this.disarm();
+    if (delay > 0.012) {
+      if (delay < 1) this.timer = setTimeout(() => { void this.tick(slider); }, Math.max(16, delay * 1000));
+      return;
+    }
+    if (plan.endAt - a.currentTime < MIN_USEFUL_SECONDS) return;
+    const generation = this.generation;
+    this.pending = this.attempted = true;
+    try {
+      b.preservesPitch = true;
+      b.playbackRate = plan.rate;
+      if (plan.inStart > 0) b.currentTime = plan.inStart;
+      await b.play();
+      if (generation !== this.generation) return;
+      const late = Math.max(0, a.currentTime - plan.startAt);
+      if (a.paused || a.seeking || a.ended || b.paused || b.error || b.ended || plan.seconds - late < MIN_USEFUL_SECONDS) {
+        this.interrupt();
+        return;
+      }
+      bus.transitionTo(target, plan.seconds - late, plan.style, { ...plan, swapAt: plan.swapAt - late });
+      this.joined = true;
+      this.status('DJ crossfade in progress.');
+    } catch {
+      if (generation === this.generation) this.interrupt();
+    } finally {
+      if (generation === this.generation) this.pending = false;
+    }
+  }
 
   /** Natural end only; metadata promotion follows a successfully started source, never preloading. */
   async handoff(slider: number): Promise<{ key: string; deck: DeckId } | null> {
     const outgoing = this.decks[this.active], target = this.other, incoming = this.decks[target];
     const bus = this.bus();
-    if (!clampSlider(slider) || !bus || !outgoing.ended || outgoing.seeking || this.pending ||
+    if (!outgoing.ended || outgoing.seeking) return null;
+    this.disarm();
+    if (this.joined || this.pending) {
+      if (!slider || !bus || !this.joined || !this.candidate || incoming.paused || incoming.ended || incoming.error) {
+        this.interrupt();
+        return null;
+      }
+      const key = this.candidate.key;
+      this.settleAt = incoming.playbackRate === 1 ? null : incoming.currentTime;
+      this.active = target;
+      this.clear(false);
+      return { key, deck: target };
+    }
+    if (!clampSlider(slider) || !bus ||
         !this.ready || !this.candidate || incoming.readyState < 3 || incoming.error) return null;
     const candidate = this.candidate, generation = this.generation;
     this.pending = true;

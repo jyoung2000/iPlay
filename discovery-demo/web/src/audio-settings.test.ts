@@ -9,7 +9,6 @@ import { AudioSettings } from './AudioSettings';
 import { SettingsView } from './Settings';
 import type { Settings } from './api';
 import { EQ_BANDS_HZ, EQ_DEFAULTS, EQ_PRESETS, SOLFEGGIO, applyPreset, headroomTrimDb } from './engine/eq';
-import { MIX_LABELS } from './engine/crossfade';
 
 // The stylesheet is read from disk: a `?raw` import of a CSS file is processed, not returned verbatim.
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'audio-settings.css'), 'utf8');
@@ -103,44 +102,44 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
   it('defaults safely without writing on mount, then reflects saved settings', () => {
     const onSettings = vi.fn();
     const { rerender } = render(panel(null, onSettings));
-    expect([slider('Transition length').min, slider('Transition length').max, slider('Transition length').step, slider('Transition length').value]).toEqual(['0', '100', '1', '0']);
+    expect(checkbox('Blend songs').checked).toBe(false);
+    expect(slider('Intensity').disabled).toBe(true);
+    expect([slider('Intensity').min, slider('Intensity').max, slider('Intensity').step, slider('Intensity').value]).toEqual(['1', '100', '1', '50']);
     expect(checkbox('Equalizer on').checked).toBe(false);
     expect(checkbox('Safety limiter').checked).toBe(true);
     rerender(panel({ ...saved, mix: 67, eq: { ...EQ_DEFAULTS, on: true, preampDb: -3 } }, onSettings));
-    expect(slider('Transition length').value).toBe('67');
+    expect(slider('Intensity').value).toBe('67');
+    expect(checkbox('Blend songs').checked).toBe(true);
     expect(slider('Preamp').value).toBe('-3');
     expect(checkbox('Equalizer on').checked).toBe(true);
     expect(onSettings).not.toHaveBeenCalled();
   });
 
-  it.each([1, 24, 25, 26, 49, 50, 51, 74, 75, 76, 99, 100, 0])('saves granular mix %i immediately and only patches mix', (mix) => {
+  it.each([1, 24, 25, 26, 49, 50, 51, 74, 75, 76, 99, 100])('saves granular mix %i immediately and only patches mix', (mix) => {
     const onSettings = vi.fn();
-    render(panel({ ...saved, mix: mix === 0 ? 37 : 0 }, onSettings));
-    fireEvent.change(slider('Transition length'), { target: { value: String(mix) } });
+    render(panel({ ...saved, mix: 37 }, onSettings));
+    fireEvent.change(slider('Intensity'), { target: { value: String(mix) } });
     expect(onSettings).toHaveBeenCalledExactlyOnceWith({ mix });
   });
 
-  it('provides five plain labels, a linked readout and truthful playback limitations', () => {
+  it('has one toggle and one intensity control with a linked readout', () => {
     render(panel({ ...saved, mix: 100 }));
-    const section = screen.getByRole('region', { name: 'Crossfader' });
-    // Blend length, and (MIXER-PLAY-THROUGH-002) how much of a song plays before it starts.
+    const section = screen.getByRole('region', { name: 'DJ crossfade' });
+    expect(within(section).getAllByRole('checkbox')).toHaveLength(1);
     expect(within(section).getAllByRole('slider').map((s) => s.getAttribute('aria-label') ?? s.id.split('-').pop())).toEqual(['mix']);
-    for (const label of MIX_LABELS) expect(within(section).getByText(label, { exact: true })).toBeTruthy();
-    expect(slider('Transition length').getAttribute('aria-valuetext')).toBe('100 — Long & Creative');
-    const ids = slider('Transition length').getAttribute('aria-describedby')!.split(' ');
+    expect(slider('Intensity').getAttribute('aria-valuetext')).toBe('100%');
+    const ids = slider('Intensity').getAttribute('aria-describedby')!.split(' ');
     const readout = document.getElementById(ids[0]!)!;
     expect(readout.tagName).toBe('OUTPUT');
-    expect(readout.getAttribute('for')).toBe(slider('Transition length').id);
+    expect(readout.getAttribute('for')).toBe(slider('Intensity').id);
     const text = section.textContent!;
     // The owner's rule: the full song always plays. The mixer never trades it for a preview; it
     // reaches full songs by downloading them (LOCAL-AUDIO-001) and says so.
     expect(text).not.toMatch(/selects 30-second previews/);
     expect(text).toMatch(/full song/i);
     expect(text).toMatch(/100%/);
-    expect(text).toMatch(/before the next starts/);
-    expect(text).toMatch(/fade-in/);
-    expect(text).toMatch(/master volume/);
-    expect(text).not.toMatch(/95%|bass handoff|beatmatching/);
+    expect(text).toMatch(/chooses when to blend/);
+    expect(text).not.toMatch(/transition length|play before|seconds/i);
   });
 
   it('uses all ten engine bands and all engine presets', () => {
@@ -182,15 +181,17 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
     expect(bank.closest('.eqr')?.querySelector('.eqr__scale')?.textContent).toMatch(/\+12.*0.*[−-]12/s);
   });
 
-  it('locks transitions to 100% even when saved settings asked for an early overlap', () => {
+  it('keeps a legacy positive intensity, ignores old lengths and remembers the last setting across a toggle', () => {
     const onSettings = vi.fn();
     const {rerender} = render(panel({...saved,mix:100,play_through:70},onSettings));
     expect(screen.queryByRole('slider',{name:'Play before blending'})).toBeNull();
-    expect(screen.getByText('100% — full song')).toBeTruthy();
-    expect(screen.getByText(/Always plays 100%/)).toBeTruthy();
-    rerender(panel({...saved,play_through:95},onSettings));
-    expect(screen.getByText('100% — full song')).toBeTruthy();
-    expect(onSettings).not.toHaveBeenCalled();
+    expect(screen.queryByRole('slider',{name:'Transition length'})).toBeNull();
+    fireEvent.click(checkbox('Blend songs'));
+    expect(onSettings).toHaveBeenLastCalledWith({mix:0,dj_intensity:100});
+    rerender(panel({...saved,mix:0,dj_intensity:100,play_through:95},onSettings));
+    expect(slider('Intensity').disabled).toBe(true);
+    fireEvent.click(checkbox('Blend songs'));
+    expect(onSettings).toHaveBeenLastCalledWith({mix:100});
   });
 
   it('explains mandatory local full-song playback and never offers an iframe fallback switch', () => {
@@ -246,7 +247,7 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
   it('normalizes corrupt stored values without overwriting storage on mount', () => {
     const onSettings = vi.fn();
     render(panel({ ...saved, mix: 999, eq: { ...EQ_DEFAULTS, gains: [99], preampDb: -99 } }, onSettings));
-    expect(slider('Transition length').value).toBe('100');
+    expect(slider('Intensity').value).toBe('100');
     expect(slider('32 Hz').value).toBe('12');
     expect(slider('64 Hz').value).toBe('0');
     expect(slider('Preamp').value).toBe('-12');

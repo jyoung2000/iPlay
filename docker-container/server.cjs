@@ -42,6 +42,25 @@ function validGoogleSession(session,id,serverConsent){
   const grant=googleSession.get(session);
   return !!id&&googleGrant(grant?.kind,session,grant?.id)===id;
 }
+function validYoutubeSession(session,id,serverConsent){
+  if(validGoogleSession(session,id,serverConsent))return true;
+  const grant=googleSession.get(session);
+  const m=/^yt(?:phone)?:([\w-]{43}):([\w-]{8,64})$/.exec(id||'');
+  if(!grant||!m||m[1]!==grant.id)return false;
+  return !!accounts.youtubeAccounts.snapshot(grant.id).accounts.find(a=>a.id===m[2]);
+}
+function youtubeGrantFor(user,device,accountId){
+  if(!user||!accountId||!accounts.youtubeAccounts.snapshot(user.id).accounts.find(a=>a.id===accountId))return null;
+  return (device==='phone'||device==='android'?'ytphone:':'yt:')+user.id+':'+accountId;
+}
+function youtubeAccountsView(user){
+  const snap=accounts.youtubeAccounts.snapshot(user.id);
+  return {...snap,accounts:snap.accounts.map(a=>{
+    const status=youtube.account('status','yt:'+user.id+':'+a.id,'','');
+    const phone=youtube.account('status','ytphone:'+user.id+':'+a.id,'','');
+    return {...a,connected:status.connected||phone.connected,oauthEnabled:status.enabled};
+  })};
+}
 const googleCookie=(res,binding,secure)=>res.setHeader('Set-Cookie','jpyt='+binding+
   '; Path=/hub/youtube/return; Max-Age='+(binding?'600':'0')+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
 const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
@@ -60,10 +79,13 @@ const join=(...parts)=>path.join(root,...parts);
 const appleSessions=require('./apple-queue.cjs').appleQueue(join('AppleQueue'));
 const compatible=require('./apple-audio.cjs').appleAudio(join('AppleAudio'));
 const storage=require('./queue-storage.cjs').queueStorage(db,root);
+const queueBudget=require('./queue-budget.cjs').queueBudget(storage.indexedUsage().usage);
+const adoptedCache=db.prepare('SELECT directory FROM account_cache WHERE account=?');
 const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.status());
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
 function downloader(dir,scope='Shared',onEvent){
   const options={
+    queueBudget:queueBudget.open(storage.identity(dir)),
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
     cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),cacheIdentity:retrySource,
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
@@ -113,7 +135,10 @@ const discoveryStorage=require('./discovery-storage.cjs').discoveryStorage(db,
   process.env.JPLAY_FAST_SETUP_122==='1');
 const guestStart=require('./guest-start.cjs').guestStart(db,owner=>owner?personalWorker(null,owner).dl:dl);
 const guestMedia=require('./guest-media.cjs').guestMedia(db,guestStart);
-const storageStatus=()=>({...savedAudio.status(),...discoveryStorage.config(),...guestStart.status()});
+function storageStatus(snapshot=queueBudget.snapshot()){
+  return {...savedAudio.status(),...discoveryStorage.config(),...guestStart.status(),
+    queueBytes:snapshot.queueBytes,queueShares:snapshot.queueShares};
+}
 const guests=new Map();
 network.onResume(()=>{dl.pump();discoveryStorage.active()?.pump();for(const guest of guests.values())guest.dl.pump()});
 const guestRoot=join('Guests');
@@ -126,7 +151,7 @@ function personalWorker(secret,user){
     // An inactive tab should not reserve a downloader for half an hour while
     // a new listener waits. Keep active work and all on-disk data intact.
     if(guests.size>=12){
-      const idle=[...guests].filter(([,item])=>!item.account && Date.now()-item.used>=15000 && !item.dl.busy())
+      const idle=[...guests].filter(([,item])=>Date.now()-item.used>=15000 && !item.dl.busy())
         .sort((a,b)=>a[1].used-b[1].used)[0];
       if(idle){idle[1].dl.shutdown();guests.delete(idle[0])}
     }
@@ -134,9 +159,12 @@ function personalWorker(secret,user){
     const dir=user&&!user.cacheId?join('Accounts',user.id,'Audio'):path.join(guestRoot,id);
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     const worker=downloader(dir,user ? accountScope(user.id) : guestScope(id));
-    guests.set(id,{dl:worker,account:user?.id});
+    guests.set(id,{dl:worker,used:Date.now(),account:user?.id,budget:queueBudget.open(storage.identity(dir))});
   }
-  const item=guests.get(id);item.used=Date.now();
+  const item=guests.get(id);
+  // A scheduler scan is not a new listener. Otherwise the first twelve
+  // libraries renew each other indefinitely and a later account never runs.
+  if(secret)item.used=Date.now();
   if(user&&!item.account){
     item.dl.setCacheScope?.(accountScope(user.id));
     item.account=user.id;
@@ -144,12 +172,22 @@ function personalWorker(secret,user){
   // A guest can claim an existing cache on sign-up. Adopt the same server
   // quota as a signed-in browser or linked phone without losing those files.
   const unlocked=!!secret&&admin.has(secret);
-  const limitGb=discoveryStorage.allowance(user?.id,unlocked);
-  if(item.limitGb!==limitGb){
-    item.dl.handle({op:'cache-config',limitGb,parallel:10,keepQueued:true});
-    item.limitGb=limitGb;
-  }
-  return {dl:discoveryStorage.view(item.dl,id,unlocked,limitGb)};
+  item.unlocked=unlocked;
+  if(user)item.budget.touch();
+  applyAllowance(item);
+  return {dl:discoveryStorage.view(item.dl,id,unlocked,item.limitGb)};
+}
+function applyAllowance(item){
+  const limitGb=discoveryStorage.allowance(item.account,item.unlocked);
+  if(item.limitGb===limitGb)return;
+  item.dl.handle({op:'cache-config',limitGb,parallel:10,keepQueued:true});
+  item.limitGb=limitGb;
+}
+function updateBudget(){
+  queueBudget.configure(background.cacheLimit(),discoveryStorage.config().autoAllocate);
+  for(const item of guests.values())applyAllowance(item);
+  discoveryStorage.refresh();
+  background.schedule();
 }
 function prune(){
   userLog.prune();
@@ -170,6 +208,7 @@ function prune(){
     // expires the guest cookie. State.sessions() removes expired sessions.
     if(accounts.claimedCache(id)||validGuest.get(id))continue;
     storage.forget(path.join(guestRoot,id));
+    queueBudget.forget('Guests/'+id);
     discoveryStorage.clear(id);
     savedAudio.forgetGuest(path.join(guestRoot,id));
     preloadLog.event('expired',guestScope(id),{reason:'Guest inactive'});
@@ -389,6 +428,7 @@ async function downloads(p,worker=dl,user=null,starter=null){
 }
 const background=require('./background.cjs').background({state,accounts,dl,held:dl.hasLocal,allowed,network,searches,
   privateDownloads:user=>personalWorker(null,user).dl,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
+updateBudget();
 const queueAudio=require('./queue-audio.cjs').queueAudio(db,background);
 const queueUploads=new Set();
 prune();setInterval(prune,300000).unref();
@@ -464,7 +504,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.153',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.154',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -522,7 +562,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='GET'&&route==='/hub/youtube/launch'){
       if(!secure)fail(403);
       throttle('yt-launch:'+address,30);
-      const result=youtube.launch(url.searchParams.get('ticket'),req.headers.host,validGoogleSession);
+      const result=youtube.launch(url.searchParams.get('ticket'),req.headers.host,validYoutubeSession);
       googleCookie(res,result.binding,true);
       res.writeHead(302,{Location:result.url});
       return res.end();
@@ -531,7 +571,7 @@ const server=http.createServer(async(req,res)=>{
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
       // cookie binds Google's return to the browser that initiated consent.
       const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
-      const consent=await youtube.callback(url.searchParams,binding,req.headers.host,validGoogleSession);
+      const consent=await youtube.callback(url.searchParams,binding,req.headers.host,validYoutubeSession);
       googleCookie(res,'',secure);
       res.setHeader('Content-Type','text/html; charset=utf-8');
       if(consent.phone)return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connected to jPlay</title><h1>YouTube Music connected</h1><p>Return to the jPlay app to choose what to import.</p>');
@@ -750,8 +790,12 @@ const server=http.createServer(async(req,res)=>{
         }
         if(input.action==='users'){
           const users=discoveryStorage.users(listening.users(accounts.list(),usage));
-          return json(res,{users:users.map(u=>({...u,allowSaved:canSaveLibrary(db,u.id)})),
-            work:{...storageStatus(),canPublishGuestStart:device==='web'||canSetPassword}});
+          const snapshot=queueBudget.snapshot();
+          return json(res,{users:users.map(u=>{
+            const adopted=adoptedCache.get(u.id)?.directory;
+            const scope=adopted?'Guests/'+adopted:'Accounts/'+u.id+'/Audio';
+            return {...u,allowSaved:canSaveLibrary(db,u.id),...snapshot.details(scope)};
+          }),work:{...storageStatus(snapshot),canPublishGuestStart:device==='web'||canSetPassword}});
         }
         if(input.action==='guest-start'){
           if(input.enabled===false)return json(res,guestStart.disable());
@@ -770,6 +814,7 @@ const server=http.createServer(async(req,res)=>{
         }
         if(input.action==='quota'){
           discoveryStorage.setQuota(input.id,input.limitGb);
+          updateBudget();
           return json(res,{ok:true});
         }
         if(input.action==='change'){
@@ -778,8 +823,9 @@ const server=http.createServer(async(req,res)=>{
           return json(res,{ok:true});
         }
         if(input.action==='work'){
-          if(['sharedDiscovery','guestGb','personalGb'].some(key=>Object.hasOwn(input,key))){
+          if(['sharedDiscovery','guestGb','personalGb','autoAllocate'].some(key=>Object.hasOwn(input,key))){
             discoveryStorage.configure(input);
+            updateBudget();
             return json(res,storageStatus());
           }
           if(Object.hasOwn(input,'allowSaved')){
@@ -788,7 +834,9 @@ const server=http.createServer(async(req,res)=>{
           }
           if(typeof input.adaptive==='boolean')return json(res,background.setAdaptive(input.adaptive));
           if(typeof input.enabled==='boolean')return json(res,background.configure(input.enabled));
-          return json(res,background.setLimits(input));
+          const updated=background.setLimits(input);
+          updateBudget();
+          return json(res,updated);
         }
         if(!input.id||input.id===user?.id)fail(403);
         accounts.manage(input.id,input.action);
@@ -903,7 +951,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
-         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/youtube'].includes(route))&&
+         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
          !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
@@ -918,7 +966,7 @@ const server=http.createServer(async(req,res)=>{
       return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
     }
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
+    const p=await body(req,route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/apple-queue'&&!native){
       throttle('apple-queue:'+hash(secret),30);
@@ -975,6 +1023,26 @@ const server=http.createServer(async(req,res)=>{
       const photo=device==='phone'&&avatar?.startsWith('photo-')?accounts.photo(avatar):null;
       return json(res,{name:updated.displayName,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})});
     }
+    if(route==='/hub/youtube-accounts'){
+      if(!user)fail(403);
+      const action=p.action||'list';
+      if(action==='list')return json(res,youtubeAccountsView(user));
+      try{
+        const result=accounts.youtubeAccounts.mutate(user.id,p.rev,action,p);
+        const added=result.added;
+        let snapshot=result.snapshot;
+        if(action==='remove'){
+          youtube.account('disconnect','yt:'+user.id+':'+String(p.accountId||''),'','');
+          youtube.account('disconnect','ytphone:'+user.id+':'+String(p.accountId||''),'','');
+        }
+        snapshot=youtubeAccountsView(user);
+        return json(res,{...snapshot,...(added?{added}:{})});
+      }catch(e){
+        if(e.code==='conflict')return json(res,{error:e.message,snapshot:youtubeAccountsView(user)},409);
+        if(e.code==='invalid')return json(res,{error:e.message},400);
+        throw e;
+      }
+    }
     if(route==='/hub/work'){
       if(Object.keys(p).length||!native)fail(403);
       return json(res,{personal,enabled:background.permitted(hash(secret)),savedCopy:true,allowSaved:canSave()});
@@ -1003,8 +1071,15 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/preload'&&!background.permitted(hash(secret)))return json(res,{count:0});
     if(route==='/hub/youtube'){
-      const session=hash(secret),id=googleGrant(device,session,user?.id);
-      if(!validGoogleSession(session,id,false))fail(403);
+      const session=hash(secret);
+      let id=youtubeGrantFor(user,device,p.accountId);
+      if(p.accountId&&!id)return json(res,{error:'Choose a saved YouTube account.',code:'unknown-account'},400);
+      if(!id){
+        const active=user?accounts.youtubeAccounts.snapshot(user.id).activeId:null;
+        const activeId=youtubeGrantFor(user,device,active);
+        id=(activeId&&validYoutubeSession(session,activeId,false))?activeId:googleGrant(device,session,user?.id);
+      }
+      if(!validYoutubeSession(session,id,false))fail(403);
       if(native){
         if(!secure||!p.library)fail(403);
       }else if(!origin||(new URL(origin).protocol!=='https:'&&
@@ -1012,7 +1087,7 @@ const server=http.createServer(async(req,res)=>{
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
       if(['library','playlist','items','likes'].includes(p.action)){
         throttle('yt-import:'+(user?.id||session),120);
-        return json(res,await youtube.music(id,p,()=>validGoogleSession(session,id,false)));
+        return json(res,await youtube.music(id,p,()=>validYoutubeSession(session,id,false)));
       }
       if(p.action==='connect')throttle('google:'+address,8);
       const site=native?'https://'+req.headers.host:new URL(origin).origin;
@@ -1130,7 +1205,8 @@ const server=http.createServer(async(req,res)=>{
         (p.queueCleared===true || (p.changes?.queue===null && snapshot.records.queue===null)))background.reset(user);
       if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
       if(p.queueWork?.discovering===true)background.client(user);
-      if(Object.hasOwn(p.changes,'queue')||p.events?.length)background.schedule();
+      if(Object.hasOwn(p.changes,'queue')||p.events?.length||
+         p.wantSources===true||p.queueWork?.preload===true)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,

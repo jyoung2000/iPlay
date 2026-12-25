@@ -2,6 +2,7 @@ package com.nowplaying.discovery.engine
 
 import com.nowplaying.discovery.dsp.EqConfig
 import com.nowplaying.discovery.dsp.MixBus
+import com.nowplaying.discovery.dsp.TransitionShape
 import com.nowplaying.discovery.dsp.TransitionStyle
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.max
@@ -37,11 +38,9 @@ fun interface CuePlanner {
 /**
  * The service-owned playback engine: two decks into the parity-tested [MixBus], one [AudioOutput].
  *
- * Automatic handoffs have a hard decoder-end gate: settings, container durations, cue tails and
- * legacy planners can never start or promote the spare while the current source still has PCM.
- * The original plays unattenuated through its last frame. Only then does the next source start at
- * frame zero, at its own tempo, with a slider-controlled fade-in. Promotion preserves that ramp.
- * Repeat-one restarts the original instead; explicit loads/seeks remain listener-controlled.
+ * Decoder end is always the promotion gate. With DJ enabled, two prepared local
+ * files can overlap before then. The default, a live stream, a short clip and
+ * a repeat always keep the original on its own through its last frame.
  *
  * Threading: every public method only enqueues a command. Commands run on the engine thread between
  * quanta, so [MixBus] (not thread-safe, like an AudioContext's graph) is only ever touched by one
@@ -69,7 +68,7 @@ class AudioEngine(
     fun onStarted(key: String) {}
     /** The active song reached its end and nothing was blended in: the controller decides what's next. */
     fun onEnded(key: String, heard: Heard) {}
-    /** Decoder-end handoff: [key] is now current, starting at frame zero with its fade intact. */
+    /** Decoder-end handoff: [key] is now current, retaining its playhead and fade. */
     fun onAdvanced(key: String, outgoing: Heard) {}
     /** Repeat-one restarted [key]. */
     fun onRepeated(key: String, heard: Heard) {}
@@ -106,7 +105,7 @@ class AudioEngine(
     val planar = arrayOf(left, right)
   }
 
-  private enum class NextState { NONE, READY }
+  private enum class NextState { NONE, READY, BLENDING }
 
   val bus = MixBus(initialEq = initialEq)
   private val decks = mapOf("a" to Deck("a"), "b" to Deck("b"))
@@ -121,6 +120,8 @@ class AudioEngine(
   private var mix = 0
   private var repeatOne = false
   private var next = NextState.NONE
+  private var plan: BlendPlan? = null
+  private var planned = false
   private var endedReported: String? = null
   /**
    * FULL-END-001 (owner, 2026-11-22): "for some reason songs do not finish their last second, ensure songs can play
@@ -256,8 +257,7 @@ class AudioEngine(
   fun seekWith(jump: (PcmSource) -> Unit) = post {
     val deck = decks.getValue(active)
     val src = deck.source ?: return@post
-    fadeUntil = 0.0
-    bus.cut(active)
+    rewindBlend()
     jump(deck.given ?: src)
     endedReported = null
     ending = null
@@ -266,25 +266,24 @@ class AudioEngine(
 
   fun seekTo(frame: Long) = post {
     val src = decks.getValue(active).source ?: return@post
-    // Seeking is explicit; keep the prepared song, but end any current fade-in.
-    fadeUntil = 0.0
-    bus.cut(active)
+    rewindBlend()
     src.seekTo(frame)
     endedReported = null
     ending = null
     output.flush()
   }
 
-  /**
-   * Store analysis for compatibility. Cues never shorten the live source or skip an incoming intro.
-   */
-  fun setCues(key: String, measured: TrackCues?) = post { if (measured == null) cues.remove(key) else cues[key] = measured }
+  fun setCues(key: String, measured: TrackCues?) = post {
+    if (measured == null) cues.remove(key) else cues[key] = measured
+    if (next == NextState.READY) planned = false
+  }
 
   fun setEq(config: EqConfig) = post { bus.setEq(config) }
   /** The mixer slider, 0 (off) .. 100. Turning it off cancels a blend, as Player.tsx does. */
   fun setMix(slider: Int) = post {
+    if (mix == slider) return@post
     mix = slider.coerceIn(0, 100)
-    if (mix == 0) { fadeUntil = 0.0; bus.cut(active) }
+    if (mix == 0) rewindBlend() else planned = false
   }
   /** Legacy persisted percentages are accepted for compatibility, never used to shorten a song. */
   @Suppress("UNUSED_PARAMETER")
@@ -435,6 +434,11 @@ class AudioEngine(
   private fun renderQuantum(offset: Int): Boolean {
     val live = decks.getValue(active)
     val spare = decks.getValue(other)
+    // Ease the incoming tempo back to its natural rate after promotion.
+    (live.source as? StretchSource)?.let {
+      it.rate += (1 - it.rate).coerceIn(-SETTLE_PER_QUANTUM, SETTLE_PER_QUANTUM)
+      if (it.rate == 1.0 && !it.stretching) live.source = live.given
+    }
     val liveRead = fill(live)
     val src0 = live.source
     // STUTTER-FREE-001: the live song has no decoded audio and has not ended, so there is nothing to
@@ -448,7 +452,7 @@ class AudioEngine(
     }
     liveShort = liveRead < QUANTUM && live.source?.ended != true
     live.heard += liveRead
-    silence(spare) // HARD INVARIANT: a prepared source is never read alongside the live source.
+    if (!renderOverlap(live, spare, liveRead)) silence(spare)
     // MixBus.process reads its inputs AND writes its output at the same offset, and the deck buffers
     // are one quantum long, so render at 0 into a quantum-sized scratch and place it in the chunk.
     bus.process(decks.getValue("a").planar, decks.getValue("b").planar, quantumOut, 0)
@@ -503,6 +507,63 @@ class AudioEngine(
     deck.right.fill(0f)
   }
 
+  /** Prepare once near the end, then drive the transition from rendered
+   * frames. Pausing freezes both playheads and the bus automation together. */
+  private fun renderOverlap(live: Deck, spare: Deck, liveRead: Int): Boolean {
+    if (mix <= 0 || repeatOne || next == NextState.NONE || live.localSource == null || spare.localSource == null) return false
+    val source = live.source ?: return false
+    val incoming = spare.given ?: return false
+    if (next == NextState.READY) {
+      val at = (source.positionFrames - liveRead) / RATE
+      val duration = seconds(source.durationFrames)
+      if (!duration.isFinite() || duration - at > 10 || incoming.error != null) return false
+      if (!planned) {
+        planned = true
+        plan = djPlan(mix, duration, seconds(incoming.durationFrames), cues[live.key], cues[spare.key])
+        val cue = ((plan?.inStart ?: 0.0) * RATE).toLong()
+        if (cue != incoming.positionFrames) incoming.seekTo(cue)
+        spare.cuedAt = cue
+        spare.source = if (plan?.rate != null && plan?.rate != 1.0) StretchSource(incoming).apply { rate = plan!!.rate } else incoming
+      }
+      val p = plan ?: return false
+      if (at < p.startAt || !incoming.ready || incoming.ended) return false
+      val remaining = p.endAt - at
+      if (remaining < MIN_USEFUL_SECONDS) return false
+      val shape = p.swapAt?.let { TransitionShape(it - (at - p.startAt), p.swapSeconds, mix) }
+      bus.transitionTo(spare.id, remaining, p.style, shape)
+      next = NextState.BLENDING
+      spare.key?.let {
+        listener.onBlendPlanned(it, p)
+        listener.onBlendStarted(it, remaining, p.style)
+      }
+    }
+    val n = fill(spare)
+    if (n < QUANTUM || incoming.error != null) {
+      // Never fade out the working deck into an underrun or failed decoder.
+      rewindBlend()
+      planned = true
+      return false
+    }
+    spare.heard += n
+    return true
+  }
+
+  /** Restore the active deck while preserving the next decoded file. */
+  private fun rewindBlend() {
+    val spare = decks.getValue(other)
+    if (next == NextState.BLENDING || spare.cuedAt > 0) {
+      spare.given?.seekTo(0)
+      spare.heard = 0
+      next = NextState.READY
+    }
+    spare.source = spare.given
+    spare.cuedAt = -1
+    plan = null
+    planned = false
+    fadeUntil = 0.0
+    bus.cut(active)
+  }
+
   /** preview-mixer.ts `finish`: the incoming song keeps its playhead; the old deck is emptied. */
   private fun promote(live: Deck, spare: Deck) {
     previous.getAndSet(null)?.audio?.close()
@@ -533,9 +594,15 @@ class AudioEngine(
     }
     val spare = decks.getValue(other)
     val incoming = spare.source
-    // HARD INVARIANT: do not trust a planner, cues, play-through setting or container duration.
-    // Only a decoder-confirmed end after rendering the original's final PCM permits a handoff.
+    // Only a decoder-confirmed end can promote the next song. Never rewind
+    // a deck whose entrance has already been heard under the outgoing tail.
+    if (next == NextState.BLENDING) {
+      bus.cut(spare.id)
+      promote(live, spare)
+      return
+    }
     if (next == NextState.READY && incoming != null && incoming.ready && !incoming.ended && incoming.error == null) {
+      if (incoming is StretchSource) incoming.rate = 1.0
       incoming.seekTo(0)
       // Reuse only the slider's requested duration, never the historical overlap scheduling math.
       // Keep short incoming songs audible at full level for most of their own duration.
@@ -576,6 +643,7 @@ class AudioEngine(
   /** preview-mixer.ts `cancel`: forget the spare and put all the level back on the live deck. */
   private fun cancelBlend(resetGain: Boolean = true) {
     val spare = decks.getValue(other)
+    val restore = resetGain || next == NextState.BLENDING
     if (next != NextState.NONE || spare.source != null) {
       spare.source?.close()
       spare.source = null
@@ -583,8 +651,10 @@ class AudioEngine(
       spare.key = null
     }
     spare.cuedAt = -1
+    planned = false
+    plan = null
     next = NextState.NONE
-    if (resetGain) { fadeUntil = 0.0; bus.cut(active) }
+    if (restore) { fadeUntil = 0.0; bus.cut(active) }
   }
 
   /** The live song's last read came up short: nothing (or not enough) was decoded to play. */
@@ -603,7 +673,7 @@ class AudioEngine(
       buffering = playing && src != null && !src.ended && liveShort,
       positionFrames = max(0L, (src?.positionFrames ?: 0L) - pending),
       durationFrames = src?.durationFrames ?: PcmSource.UNKNOWN,
-      blendingInto = if (bus.currentTime < fadeUntil) live.key else null,
+      blendingInto = if (next == NextState.BLENDING) decks.getValue(other).key else if (bus.currentTime < fadeUntil) live.key else null,
     )
   }
 

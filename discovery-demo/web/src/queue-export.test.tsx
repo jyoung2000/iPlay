@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { RecItem, Track } from './api';
 import { ListDownloadButton } from './ListDownloadBar';
+import { RowDownloadButton } from './RowPlay';
 import { Results } from './Results';
 import { dl } from './engine/downloads';
 import { queueAudio } from './engine/queue-audio';
@@ -151,6 +152,22 @@ it('rejects unavailable or invalid Docker audio before offering a file to Safari
   vi.stubGlobal('fetch',send);
   for (const expected of [/caching/,/prepare/,/empty/]) await expect(downloadMp3(song('a'))).rejects.toThrow(expected);
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('shows one download arrow on Android for the full queue and each exportable song',async()=>{
+  vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true,exportAudioAvailable:()=>true,downloads:vi.fn()});
+  vi.spyOn(queueAudio,'snapshotFor').mockReturnValue({total:2,ready:1} as never);
+  const zip=vi.fn(), mp3=vi.fn(), keep=vi.fn(), track=song('a');
+  render(<><ListDownloadButton tracks={[track,song('b')]} onZip={zip}/>
+    <RowDownloadButton track={track} cache={null} onDownload={keep} onMp3={mp3}/>
+    <RowDownloadButton track={song('c')} cache={null} onDownload={keep}/></>);
+  expect(screen.queryByRole('button',{name:/offline/i})).toBeNull();
+  const controls=screen.getAllByRole('button');
+  expect(controls).toHaveLength(3);
+  await act(async()=>{for(const button of controls) fireEvent.click(button)});
+  expect(zip).toHaveBeenCalledOnce();
+  expect(mp3).toHaveBeenCalledWith(track);
+  expect(keep).toHaveBeenCalledWith(song('c'));
 });
 
 it('keeps native offline actions separate and sends only local references with original positions',async()=>{

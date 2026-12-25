@@ -517,15 +517,17 @@ export interface Settings {
    * `engine/audio-bus.ts` for why iframe playback can never be filtered.
    */
   eq?: { on: boolean; presetId: string; gains: number[]; preampDb: number; limiter: boolean };
-  /** The single mixing slider, 0 (off) to 100 (long and creative). MIXER-001. */
+  /** DJ crossfade. 0 is off, 1..100 is the active intensity. */
   mix?: number;
+  /** Last active intensity, retained when the DJ switch is turned off. */
+  dj_intensity?: number;
   /**
    * Download full songs (bundled yt-dlp, to the Music folder) so the decks can play them and the
    * equaliser and crossfader reach them. LOCAL-AUDIO-001. Without it, full songs play in
    * YouTube's player, which the engine cannot touch.
    */
   local_mix?: boolean;
-  /** "Play before blending": percent of each song that plays before the crossfader starts, 50..100. Default 95. */
+  /** Legacy field kept at 100 for peers without automatic DJ timing. */
   play_through?: number;
   /** The improved (v2) ranking engine; false falls back to the original scorer. */
   rank_v2?: boolean;

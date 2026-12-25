@@ -3,6 +3,7 @@ package com.nowplaying.discovery.engine
 import com.nowplaying.discovery.dsp.TransitionStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -373,6 +374,65 @@ class AudioEngineTest {
     return Triple(AudioEngine(out, planner, events, cuePlanner = cuePlanner), events, out)
   }
   private val anyCues = TrackCues(10.0, 0.0, 10.0, 10.0, null, null)
+
+  @Test fun measuredDjMovesTheBassOnTheGridAndIntensityDoesNotSetTheLength() {
+    val a = TrackCues(200.0, 0.0, 200.0, 200.0, null, BeatGrid(120.0, 0.0, 2.0))
+    val b = TrackCues(180.0, 0.0, 180.0, 180.0, BeatGrid(119.0, 0.0, 2.0), null)
+    val quiet = djPlan(5, 200.0, 180.0, a, b)!!
+    val vivid = djPlan(100, 200.0, 180.0, a, b)!!
+    assertEquals(TransitionStyle.BLEND, quiet.style)
+    assertEquals(TransitionStyle.FILTER, vivid.style)
+    assertEquals(8.0, vivid.seconds, 1e-6)
+    assertEquals(quiet.seconds, vivid.seconds, 1e-6)
+    assertEquals(BeatFit.LOCKED, vivid.beat)
+    assertEquals(120.0 / 119, vivid.rate, 1e-6)
+    assertEquals(4.0, vivid.swapAt!! + vivid.swapSeconds / 2, 1e-6)
+    assertTrue(djPlan(100, 200.0, 180.0, a, b.copy(head = BeatGrid(91.0, 0.0, 2.0)))!!.seconds <= 2.4)
+    assertNull(djPlan(0, 200.0, 180.0, a, b))
+    assertNull(djPlan(50, 200.0, Double.NaN, a, b))
+  }
+
+  @Test fun djRendersBothLocalSourcesThenPromotesOnceWithoutReplayingTheIntro() {
+    val (eng, events, output) = engine()
+    val b = Tone(660.0, 80.0)
+    eng.setMix(50)
+    eng.load("a", Tone(440.0, 80.0), startFrame = 76 * 48000L, localSource = "file-a")
+    eng.setNext("b", b, "file-b")
+    eng.renderQuanta(quantaFor(2.0))
+    assertEquals("a", eng.snapshot.key)
+    assertEquals("b", eng.snapshot.blendingInto)
+    assertTrue(toneLevel(output, 440.0, 1.6, 2.0) > 0.10)
+    assertTrue(toneLevel(output, 660.0, 1.6, 2.0) > 0.10)
+    val atPause = b.positionFrames
+    eng.pause(); eng.renderQuanta(32)
+    assertEquals(atPause, b.positionFrames)
+    eng.play(); eng.renderQuanta(quantaFor(2.2))
+    assertEquals(listOf("blend:b:bass-swap", "advanced:b"), events.log)
+    assertEquals("b", eng.snapshot.key)
+    assertTrue(b.positionFrames > 3.5 * 48000)
+    assertTrue(b.seeks.isEmpty())
+    eng.close()
+  }
+
+  @Test fun disablingDjOrSeekingRestoresTheCurrentLocalDeckAndKeepsTheCue() {
+    val (eng, events, _) = engine()
+    val b = Tone(660.0, 80.0)
+    eng.setMix(80)
+    eng.load("a", Tone(440.0, 80.0), startFrame = 77 * 48000L, localSource = "file-a")
+    eng.setNext("b", b, "file-b")
+    eng.renderQuanta(50)
+    assertTrue(b.positionFrames > 0)
+    eng.seekTo(70 * 48000L); eng.renderQuanta(10)
+    assertEquals(0L, b.positionFrames)
+    eng.seekTo(77 * 48000L); eng.renderQuanta(10)
+    assertTrue(b.positionFrames > 0)
+    eng.setMix(0); eng.renderQuanta(10)
+    assertNull(eng.snapshot.blendingInto)
+    assertEquals(0L, b.positionFrames)
+    eng.renderQuanta(quantaFor(3.0))
+    assertEquals(1, events.log.count { it == "advanced:b" })
+    eng.close()
+  }
 
   @Test fun handoffHappensOnlyAfterTheLastOriginalFrameAndIncomingStartsAtZero() {
     val (eng, ev, out) = engine()

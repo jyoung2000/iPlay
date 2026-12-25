@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 // Design sources: Fable (.card/.card__top/.icon-btn) and Astra (56px list artwork, 44px targets, one accent).
 const here = dirname(fileURLToPath(import.meta.url));
 const css = readFileSync(join(here, 'styles.css'), 'utf8');
+const layout = readFileSync(join(here, 'listing-layout.css'), 'utf8');
 const results = readFileSync(join(here, 'Results.tsx'), 'utf8');
 
 describe('the song card (SONG-CARD-001)', () => {
@@ -123,7 +124,7 @@ describe('the song card (SONG-CARD-001)', () => {
     expect(results).toContain('<SongCredits track={t}');
   });
 
-  it('levels the artwork with the title and artist, not with the whole row', () => {
+  it('puts the queue artwork and title together in the first grid row', () => {
     // Three bands: rank/cover/title, the reason line and tags, one row of controls (Find similar
     // sound is an icon in that row since UI-MOOD-001, so its own band is gone).
     const areaText = /\.rec \{[^}]*grid-template-areas:\s*((?:'[^']*'\s*)+);/.exec(css)?.[1] ?? '';
@@ -133,8 +134,18 @@ describe('the song card (SONG-CARD-001)', () => {
     expect(rows[2]).toEqual(['.', '.', 'actions', 'actions', 'actions']);
     expect(rows).toHaveLength(3);
     expect(css).toMatch(/\.rec__rank \{[^}]*align-self: center;/);
-    expect(css).toMatch(/\.rec__art \{[^}]*align-self: center;/);
-    expect(css).toMatch(/\.rec__text \{[^}]*align-self: center;/);
+  });
+
+  it('top-aligns both the artwork and the title column across all three responsive lists', () => {
+    const rules = [...layout.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+    for (const selector of ['.rec__art', '.rec__text', '.track > .art', '.track__text', '.radio-station__art', '.radio-station__body']) {
+      const alignment = rules.filter(([, selectors, declarations]) =>
+        selectors!.split(',').some(s => s.trim().endsWith(selector)) && declarations!.includes('align-self:'),
+      ).at(-1);
+      expect(alignment?.[2], selector).toContain('align-self: start;');
+    }
+    // Radio's scrolling label otherwise extends two pixels above its title column.
+    expect(layout).toMatch(/\.radio-station__name \{[^}]*margin-block: 0;[^}]*padding-block: 0;/);
   });
 
   it('keeps the rank beside the cover and title on a phone, only in their row', () => {
@@ -180,7 +191,6 @@ describe('the song card (SONG-CARD-001)', () => {
 
   it('reserves the largest cover size and sizes the three lists from their available widths', () => {
     expect(results).toMatch(/<Art src=\{[^}]*\} size=\{ROW_COVER\} \/>/);
-    const layout = readFileSync(join(here, 'listing-layout.css'), 'utf8');
     expect(readFileSync(join(here, 'main.tsx'), 'utf8')).toContain("import './listing-layout.css'");
     expect(readFileSync(join(here, 'row-cover.ts'), 'utf8')).toMatch(/ROW_COVER = 112;/);
     expect(layout).toMatch(/\.recs,[^{}]*\.tracks--saved,[^{}]*\.radio-stations \{\s*container: song-list \/ inline-size/);

@@ -133,7 +133,7 @@ test('a linked viewer can unlock Admin, retain songs for its Android phone, and 
   const gb=async headers=>(await post(headers,'downloads',{op:'health'})).cache_limit_bytes/1024**3;
   assert.equal(await gb(guest),2);
   assert.equal(await gb(member),4);
-  assert.notEqual(await gb(viewer),3,'unlocked admin uses the independent admin allowance');
+  assert.equal(await gb(viewer),3,'admin access cannot bypass the same library quota');
   assert.equal((await post(guest,'saved-cache',{action:'status'})).enabled,true);
   assert.equal((await post(viewer,'downloads',{op:'local',url})).kept,true);
   const sync={library:paired.library,since:0,changes:{},events:[],wantSources:true};

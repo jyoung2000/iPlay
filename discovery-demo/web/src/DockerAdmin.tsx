@@ -6,6 +6,7 @@ import { copyLogText } from './engine/copy-log-text';
 import { fmtBytes } from './util';
 import { DockerYouTubeAdmin } from './DockerYouTube';
 import { AdminLogs, type UserLogPage } from './AdminLogs';
+import { AdminSources } from './AdminSources';
 import { ProfileIcon } from './ProfileIcon';
 import './docker-admin.css';
 
@@ -19,15 +20,15 @@ type Access = {admin:boolean;configured:boolean};
  */
 type User = {
   id:string; name:string; displayName?:string|null; email?:string|null; avatar?:string|null;
-  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null; allowSaved?:boolean;
+  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null; queueUsedBytes?:number; queueLimitBytes?:number|null; allowSaved?:boolean;
   usage?:{totalBytes:number;dayBytes:number;tenMinuteBytes:number;since:number|null;lastSeen:number|null;ip:string|null;location:string|null};
   nowPlaying?:{title:string;artist:string;state:'playing'|'paused'|'recent';at:number}|null;
   taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
 };
 type Work = {compression?:string;enabled:boolean;linked:boolean;adaptive:boolean;allowSaved:boolean;waiting:boolean;monitored:boolean;speed:number;downloading:number;searching:boolean;limitGb:number;savedGb:number;savedBytes:number;parallel:number;songs:number};
-type Snapshot = {users:User[];work:Work & {sharedDiscovery:boolean;guestGb:number;personalGb:number|null;
+type Snapshot = {users:User[];work:Work & {autoAllocate?:boolean;queueBytes?:number;queueShares?:number;sharedDiscovery:boolean;guestGb:number;personalGb:number|null;
   canPublishGuestStart?:boolean;guestStart?:boolean;guestCount?:number}};
-const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50,60,75,80,100];
+const queueLimits=[0.25,0.5,1,2,4,6,8,10,12,16,20,25,30,40,50,60,75,80,100,125,150,175,200,225,250,275,300];
 type PreloadEvent = {id:number;at:number;action:string;scope:string;track?:string;reason?:string;bytes?:number};
 type PreloadCache = {scope:string;bytes:number;limit:number;count:number;active:boolean};
 type Activity = {admin:true; events:PreloadEvent[]; caches:PreloadCache[]};
@@ -290,6 +291,10 @@ function UserDetails({user,busy,run,label}:{user:User;label:string} & UserContro
         </> : <small>No listening profile yet.</small>}
       </div>
     </div>
+    {user.queueUsedBytes!==undefined && <p className="admin-queue-share">
+      Queue · {cacheSize(user.queueUsedBytes)} used{user.queueLimitBytes!=null
+        ? ' · '+cacheSize(user.queueLimitBytes)+' current allowance' : ' · Inactive'}
+    </p>}
     <div className="admin-user-actions">
       <label className="admin-user-quota">Private queue limit
         <select className="field" disabled={busy} value={user.queueGb??''}
@@ -491,11 +496,23 @@ function AdminPanel(selection:GuestSelection){
         !w.monitored?'No host traffic monitor is connected. jPlay runs at full speed.':
         'Pause background discovery and downloads for other traffic. Resume after five quiet seconds.'}</p>
       <p role="status">{w.waiting?'Waiting for a quiet network':w.searching?'Finding music':w.downloading?w.downloading+' downloads':'Ready'}{w.speed>0?' · '+w.speed+' Mbps link':''}</p>
+      {w.autoAllocate!==undefined && <div className="admin-budget">
+        <div className="admin-budget__title"><strong>Queue storage</strong>
+          <span>{cacheSize(w.queueBytes??0)} of {w.limitGb} GB used</span></div>
+        <progress aria-label="Queue storage used" max={w.limitGb*1024**3} value={w.queueBytes??0}/>
+        <label><input type="checkbox" checked={w.autoAllocate} disabled={busy} aria-describedby="queue-budget-help"
+          onChange={e=>void run('work',{autoAllocate:e.target.checked})}/> Automatically allocate queue storage</label>
+        <p id="queue-budget-help">{w.autoAllocate ?
+          'Split space fairly across active libraries. Paired devices count once. Smaller limits leave room for other listeners.' :
+          'Libraries can use available space up to their individual limits. The server total still applies.'}
+          {' '}Idle files count toward the total. See Users → Details for each account’s usage and limit.</p>
+        {(w.queueBytes??0)>=w.limitGb*1024**3 && <p role="status">The queue budget is full. Existing music stays available until space opens up.</p>}
+      </div>}
       <label><input type="checkbox" checked={!!w.sharedDiscovery} disabled={busy} aria-describedby="discovery-storage-help"
         onChange={e=>void run('work',{sharedDiscovery:e.target.checked})}/> Share discovery storage between guests and non-admins</label>
       <p id="discovery-storage-help">{w.sharedDiscovery?
-        'One discovery cache uses the jPlay queue limit. Each library can reuse public songs it requests. Saved music, queue order and profiles stay private.':
-        'Each guest and account has a separate cache. Set a different limit for an account under Users.'} Admin storage stays separate.</p>
+        'The shared cache counts as one library. Listeners can reuse public songs they request. Saved music, queue order and profiles stay private.':
+        'Each library has its own private cache within the server budget.'}</p>
       <div className="admin-limits">
         <label>Queue audio
           <select value={w.compression??'balanced'} disabled={busy} onChange={e=>void run('work',{compression:e.target.value})}>
@@ -510,7 +527,7 @@ function AdminPanel(selection:GuestSelection){
           {select('Guest queue limit','guestGb',queueLimits,' GB')}
           <label>Default account queue limit<select className="field" disabled={busy} value={w.personalGb??''}
             onChange={e=>void run('work',{personalGb:e.target.value?Number(e.target.value):null})}>
-            <option value="">Use jPlay queue limit</option>
+            <option value="">{w.autoAllocate?'Automatic share':'Use jPlay queue limit'}</option>
             {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
           </select></label>
         </>}
@@ -523,6 +540,7 @@ function AdminPanel(selection:GuestSelection){
       <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering a limit keeps existing files. A full queue pauses new downloads until a song is removed or a played or skipped song can make room.</p>
     </section>}
     <DockerStorage/>
+    <AdminSources/>
     <PreloadActivity/>
     <DockerYouTubeAdmin/>
     <form className="hub-panel" onSubmit={e=>{

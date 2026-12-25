@@ -148,7 +148,7 @@ function createLibrary(saveDir) {
 function createDownloads(cfg) {
   // Only the container coordinates a shared ten-slot scheduler.
   const parallelMax = cfg.network?.slots ? 10 : PARALLEL_MAX;
-  const cacheMaxGb = cfg.network?.slots ? 100 : 20;
+  const cacheMaxGb = cfg.network?.slots ? 300 : 20;
   // The queue cache is private and evictable. A deliberate Download is copied to the user's Music
   // folder and never counted against, or removed by, this limit.
   const cacheDir = cfg.cacheDir || path.join(cfg.tempRoot, 'audio-cache');
@@ -204,10 +204,15 @@ function createDownloads(cfg) {
   // WIN-MAIN-001: validate the index once at startup. A maintenance beat does no disk scan.
   let totalBytes = [...cached.values()].reduce((n, e) => n + e.bytes, 0);
   const cacheBytes = () => totalBytes;
+  const budget = cfg.queueBudget;
+  budget?.update(totalBytes);
+  // Quotas can change while other account workers or a phone are writing.
+  const availableLimit = () => budget ? Math.min(limitBytes, budget.limit()) : limitBytes;
   if (cached.size) cfg.onCacheEvent?.('restored', { bytes: totalBytes });
   function dropCache(url) {
     totalBytes -= cached.get(url)?.bytes ?? 0;
     cached.delete(url);
+    budget?.update(totalBytes);
   }
   function persistCache() {
     const file = `${cacheIndex}.tmp`;
@@ -240,6 +245,7 @@ function createDownloads(cfg) {
     // Docker may receive a shorter queue or a lower quota from a different
     // session. Neither event grants permission to remove a loaded track.
     if (cfg.retainQueue && !extra) return;
+    const limit = availableLimit();
     const rankOf = (url) => (wantedRank.has(url) ? wantedRank.get(url) : -1);
     const mine = forUrl !== null && wantedRank.has(forUrl) ? wantedRank.get(forUrl) : null;
     const evictable = (url) => {
@@ -250,7 +256,7 @@ function createDownloads(cfg) {
       return mine !== null && wantedRank.get(url) > mine;
     };
     let bytes = cacheBytes() - (cached.get(forUrl)?.bytes ?? 0);
-    if (bytes + extra <= limitBytes) return;
+    if (bytes + extra <= limit) return;
     const discard = [];
     const candidates = [...cached].filter(([url]) => evictable(url)).sort((a, b) => {
       const ra = rankOf(a[0]);
@@ -260,11 +266,11 @@ function createDownloads(cfg) {
       return rb - ra;
     });
     for (const [url, e] of candidates) {
-      if (bytes + extra <= limitBytes) break;
+      if (bytes + extra <= limit) break;
       discard.push([url, e]);
       bytes -= e.bytes;
     }
-    if (bytes + extra > limitBytes) throw new Error('The wanted or protected songs and this download exceed the queue cache limit. Increase it in Settings.');
+    if (bytes + extra > limit) throw new Error('The wanted or protected songs and this download exceed the queue cache limit. Increase it in Settings.');
     for (const [url, e] of discard) {
       fs.unlinkSync(path.join(cacheDir, e.name));
       dropCache(url);
@@ -303,7 +309,8 @@ function createDownloads(cfg) {
     if (!cfg.retainQueue || !urlAllowedFor('yt-dlp',url) || !AUDIO_EXT.has(ext) ||
         !Number.isSafeInteger(bytes) || bytes < 12 || bytes > 96 * 1024 ** 2) refuse(400);
     if (incoming || busyUrl(url) || hasLocal(url)) refuse(409);
-    if (cacheBytes() + bytes > limitBytes) refuse(507);
+    budget?.touch();
+    if (cacheBytes() + bytes > availableLimit()) refuse(507);
     const id = crypto.randomUUID(), name = id + '.' + ext;
     const file = path.join(cacheDir, id + '.part'), dest = path.join(cacheDir, name);
     const transfer = incoming = {key, url};
@@ -313,17 +320,19 @@ function createDownloads(cfg) {
         if (incoming !== transfer || transfer.cancelled || hasLocal(url)) refuse(409);
         const stat = fs.lstatSync(file, {throwIfNoEntry:false});
         if (!stat?.isFile() || stat.size !== bytes) refuse(400);
-        if (cacheBytes() + bytes > limitBytes) refuse(507);
+        if (cacheBytes() + bytes > availableLimit()) refuse(507);
         check(); // Final synchronous session, queue and policy check before rename.
         const prior = cached.get(url);
         fs.renameSync(file, dest);
         dropCache(url);
         cached.set(url,{name,bytes,display:'audio.'+ext,at:Date.now()});
         totalBytes += bytes;
+        budget?.update(totalBytes);
         try { persistCache(); }
         catch (error) {
           dropCache(url);
           if (prior) { cached.set(url, prior); totalBytes += prior.bytes; }
+          budget?.update(totalBytes);
           fs.rmSync(dest,{force:true});
           throw error;
         }
@@ -458,7 +467,7 @@ function createDownloads(cfg) {
     }
     return { ready: tools.every((t) => t.present), runs_spotdl: true, tools, saves_to: saveDir,
       ...(cfg.retainQueue ? { cache_reclaimable_bytes: reclaimable } : {}),
-      cache_bytes: cacheBytes(), cache_limit_bytes: limitBytes, stream: Boolean(cfg.streams) };
+      cache_bytes: cacheBytes(), cache_limit_bytes: availableLimit(), stream: Boolean(cfg.streams) };
   }
 
   async function keep(url) {
@@ -601,18 +610,36 @@ function createDownloads(cfg) {
         }
       }
       const display = src === original ? path.basename(src) : path.parse(original).name + '.m4a';
-      if (bytes > limitBytes) return fail(j, 'This song is larger than the queue cache limit. Increase it in Settings.');
+      budget?.touch();
+      if (bytes > availableLimit()) return fail(j, 'This song is larger than the queue cache limit. Increase it in Settings.');
       // Pass the song's own URL: its rank in the listening order decides what it may displace, and
       // a re-download of a song already cached must never evict the copy it is replacing.
       try { prune(bytes, j.background, j.url); } catch (e) { return fail(j, e.message); }
       const name = `${j.id}${path.extname(src).toLowerCase()}`;
       const dest = path.join(cacheDir, name);
-      try { fs.renameSync(src, dest); } catch { await fs.promises.copyFile(src, dest); }
+      try { fs.renameSync(src, dest); } catch {
+        // A cross-mount copy yields to other libraries. Recheck immediately
+        // before publishing. No other worker can enter the synchronous commit.
+        try {
+          await fs.promises.copyFile(src, dest);
+          if (budget) prune(bytes, j.background, j.url);
+        } catch (error) {
+          fs.rmSync(dest,{force:true});
+          throw error;
+        }
+      }
       const replaced = cached.get(j.url);
       dropCache(j.url);
       totalBytes += bytes;
       cached.set(j.url, { bytes, name, display: safeName(display), at: Date.now() });
-      persistCache();
+      budget?.update(totalBytes);
+      try { persistCache(); } catch (error) {
+        dropCache(j.url);
+        if (replaced) { cached.set(j.url,replaced); totalBytes+=replaced.bytes; }
+        budget?.update(totalBytes);
+        fs.rmSync(dest,{force:true});
+        throw error;
+      }
       if (bytes < before) cfg.onCacheEvent?.('compressed', { url: j.url, bytes: before - bytes });
       cfg.onCacheEvent?.('cached', { url: j.url, bytes, reason: replaced ? 'Replaced existing copy' : undefined });
       if (replaced) fs.rm(path.join(cacheDir, replaced.name), { force: true }, () => {});
@@ -663,7 +690,8 @@ function createDownloads(cfg) {
     const retryAt = cache && background && cfg.cacheRetryAt?.(url);
     if (retryAt) throw Object.assign(new Error('Background retry deferred.'), { retryAt });
     const running = [...jobs.values()].filter((x) => x.state === 'queued' || x.state === 'running').length;
-    if (cfg.retainQueue && cache && cacheBytes() >= limitBytes &&
+    if (cache) budget?.touch();
+    if (cfg.retainQueue && cache && cacheBytes() >= availableLimit() &&
         ![...cached].some(([key, entry]) => entry.released && !protectedUrls.has(key))) {
       throw Object.assign(new Error('Queue cache limit reached.'), { code: 507 });
     }
@@ -749,11 +777,12 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       case 'yt-cookies-clear': {
         const store = cfg.cookies?.();
         if (!store) return { error: 'This build cannot keep a YouTube sign-in.' };
+        const target = typeof store.forAccount === 'function' ? store.forAccount(req.accountId) : store;
         // YT-COOKIES-TEST-001: one yt-dlp run on an age-restricted video with the saved sign-in.
         if (req.op === 'yt-cookies-test') {
           const exe = cfg.ytdlp ? cfg.ytdlp() : path.join(cfg.toolsDir, 'yt-dlp.exe');
           if (!fs.existsSync(exe)) return { ok: false, verdict: 'setup', message: 'jPlay is still setting up its YouTube tools. Test again in a minute.', tested_at: Date.now() };
-          return testSignIn(store, (args) => new Promise((resolve) => {
+          return testSignIn(target, (args) => new Promise((resolve) => {
             let output = '';
             const child = (cfg.spawnImpl || spawn)(exe, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', NO_COLOR: '1', ...(cfg.js ? cfg.js.env : {}) } });
             const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 90_000);
@@ -763,9 +792,18 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
             child.on('close', (code) => { clearTimeout(timer); resolve({ code, output }); });
           }), Date.now, cfg.js ? cfg.js.arg : null);
         }
-        if (req.op === 'yt-cookies') return store.status();
-        if (req.op === 'yt-cookies-clear') return store.clear();
-        return store.save(String(req.text ?? ''));
+        if (req.op === 'yt-cookies') return target.status();
+        if (req.op === 'yt-cookies-clear') return target.clear();
+        return target.save(String(req.text ?? ''));
+      }
+      case 'yt-accounts': {
+        const store = cfg.cookies?.();
+        return store?.statuses ? store.statuses() : { active: null, accounts: {} };
+      }
+      case 'yt-accounts-active': {
+        const store = cfg.cookies?.();
+        if (!store?.setActive) return { error: 'This build cannot keep YouTube accounts.' };
+        return store.setActive(req.accountId ?? null);
       }
       case 'spotify-search':
         return searchSpotify(req.query, req.limit);
@@ -817,6 +855,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
           if (changed) persistCache();
         }
         try { prune(); } catch (e) { limitBytes = previousLimit; protectedUrls = previousProtected; wantedRank = previousWanted; throw e; }
+        budget?.cap(limitBytes);
         if (previousLimit !== limitBytes) cfg.onCacheEvent?.('limit', { bytes: limitBytes });
         backgroundParallel = nextParallel;
         manualOnly = req.manualOnly === true;
@@ -833,7 +872,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         }
         // A raised limit must start queued songs now, not when a running download happens to end.
         pump();
-        return { bytes: cacheBytes(), limitBytes, parallel: backgroundParallel };
+        return { bytes: cacheBytes(), limitBytes:availableLimit(), parallel: backgroundParallel };
       }
       case 'cache-clear': {
         if (incoming) incoming.cancelled = true;
@@ -1104,8 +1143,9 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       fs.lstatSync(src, {throwIfNoEntry:false})?.isFile() ? src : null;
   };
 
-  const busy = () => !!incoming || active.foreground > 0 || active.background > 0;
-  const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: limitBytes, count: cached.size, active: busy() });
+  const busy = () => !!incoming || active.foreground > 0 || active.background > 0 ||
+    [...jobs.values()].some(job=>job.state==='queued'||job.state==='running');
+  const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: availableLimit(), count: cached.size, active: busy() });
   // Internal Docker metadata lookups must not count as plays or change eviction order.
   function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
   const hasLocal = url => Boolean(library.peek(url) || cacheStat(cached.get(url)));

@@ -4,6 +4,7 @@ import java.util.IdentityHashMap
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** crossfade.ts `TransitionStyle`. */
@@ -33,7 +34,7 @@ enum class TransitionStyle(val id: String) {
  * [currentTime], between quanta; [process] renders one 128-frame quantum.
  */
 /** audio-bus.ts `TransitionShape`: when the low end changes hands, in seconds from the transition's start. */
-data class TransitionShape(val swapAt: Double, val swapSeconds: Double)
+data class TransitionShape(val swapAt: Double, val swapSeconds: Double, val intensity: Int = 100)
 
 class MixBus(val ctx: RenderContext = RenderContext(), initialEq: EqConfig = EqConfig.DEFAULTS) {
   class Deck internal constructor(
@@ -143,14 +144,17 @@ class MixBus(val ctx: RenderContext = RenderContext(), initialEq: EqConfig = EqC
       val swapSeconds = max(CUT_SECONDS, min(shape!!.swapSeconds, span - CUT_SECONDS))
       val swapStart = at + max(CUT_SECONDS, min(shape.swapAt, span - swapSeconds))
       val swapEnd = swapStart + swapSeconds
+      val intensity = shape.intensity.coerceIn(0, 100)
+      val duck = BASS_DUCK_DB * intensity / 100.0
+      val sweep = BASS_HZ * (SWEEP_TOP_HZ / BASS_HZ).pow(max(0, intensity - 65) / 35.0)
       if (to != null) {
-        rampParam(to.bass.gain, BASS_DUCK_DB, at, at + CUT_SECONDS)
-        to.bass.gain.setValueAtTime(BASS_DUCK_DB.toFloat(), swapStart)
-        chainParam(to.bass.gain, BASS_DUCK_DB, 0.0, swapStart, swapEnd)
+        rampParam(to.bass.gain, duck, at, at + CUT_SECONDS)
+        to.bass.gain.setValueAtTime(duck.toFloat(), swapStart)
+        chainParam(to.bass.gain, duck, 0.0, swapStart, swapEnd)
       }
       if (from != null) {
-        laterRamp(from.bass.gain, BASS_DUCK_DB, at, swapStart, swapEnd)
-        if (style == TransitionStyle.FILTER && at + span - swapEnd > CUT_SECONDS) laterRamp(from.sweep.frequency, SWEEP_TOP_HZ, at, swapEnd, at + span, true)
+        laterRamp(from.bass.gain, duck, at, swapStart, swapEnd)
+        if (style == TransitionStyle.FILTER && at + span - swapEnd > CUT_SECONDS) laterRamp(from.sweep.frequency, sweep, at, swapEnd, at + span, true)
       }
       liveDeck = target
       return liveDeck

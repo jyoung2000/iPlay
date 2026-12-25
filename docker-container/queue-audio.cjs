@@ -34,6 +34,9 @@ function queueAudio(db,background,now=Date.now){
       if(s.library!==library)fail(403);
       const {tracks,ready,cache,ahead}=queueSources(s,{wantSources:true},{conflicts:[]},
         worker.hasLocal,worker.savedSources(),{selection:pairs});
+      // A clear invalidates outstanding phone offers, even when a new
+      // queue immediately reuses the same track key, metadata and source.
+      const reset=s.db.prepare("SELECT value FROM meta WHERE id='queueResetRev'").get()?.value;
       const rows=[];
       let n=0;
       for(const key of ahead){
@@ -51,7 +54,7 @@ function queueAudio(db,background,now=Date.now){
         const present=ready.get(key)||(worker.hasLocal(url)?url:heldWatchAlias(url,worker.hasLocal));
         if(!present&&(background.preparing(ctx.account,key)||
           [...known,url].some(u=>!(committing&&worker.importing(u))&&worker.busyUrl(u))))continue;
-        const identity=hash(JSON.stringify([key,track.title,track.artist,track.artists,track.isrc,
+        const identity=hash(JSON.stringify([reset,key,track.title,track.artist,track.artists,track.isrc,
           track.provider,track.platform_id,track.version,track.versions,duration,directSources(track)]));
         rows.push({key,url,present,identity,duration});
       }

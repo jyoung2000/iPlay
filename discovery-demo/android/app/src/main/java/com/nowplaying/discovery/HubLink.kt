@@ -17,10 +17,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.security.SecureRandom
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
 internal val hubPublicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
@@ -36,14 +33,14 @@ internal class HubSources {
   fun holds(url: String): Boolean = links.containsValue(url)
   fun encode(): String = JSONArray().apply { links.forEach { (key,url) -> put(JSONArray().put(key).put(url)) } }.toString()
   fun restore(raw: String?) {
-    if (raw == null || raw.length > 1024 * 1024) return
+    if (raw == null || raw.length > 32 * 1024 * 1024) return
     runCatching { receive(JSONObject().put("cachedSources",JSONArray(raw))) }
   }
   fun clear() { links = emptyMap() }
   fun receive(reply: JSONObject) {
     val rows = reply.optJSONArray("cachedSources") ?: return // unchanged version
     links = buildMap {
-      for (i in 0 until minOf(rows.length(), 1000)) {
+      for (i in 0 until minOf(rows.length(), 10_000)) {
         val row = rows.optJSONArray(i) ?: continue
         val key = row.opt(0) as? String ?: continue
         val url = row.opt(1) as? String ?: continue
@@ -73,9 +70,7 @@ internal class HubTransfers {
  * browser code is ever returned to the settings view. */
 internal object HubLink {
   // Both WebViews can sync. Never accumulate stale manifests behind an upload.
-  private val queueCopies = ThreadPoolExecutor(0,1,30L,TimeUnit.SECONDS,SynchronousQueue()) { task ->
-    Thread(task, "jPlay queue sync").apply { isDaemon = true }
-  }
+  private val queueCopyActive = AtomicBoolean(false)
   // A playhead poll can see a queue reset before the library catches up.
   // Keep the watermark local to this pairing, never to a shared account ID.
   private data class Reset(val library:String,val client:String,val revision:Long)
@@ -305,7 +300,7 @@ internal object HubLink {
         return reply
       }
       "show" -> return JSONObject().put("code",p.getString("sync",""))
-      "queue-audio" -> return JSONObject().put("queued",enqueueAudio(context.applicationContext,data))
+      "queue-audio" -> return supplyQueue(context.applicationContext,data)
       "copy-saved" -> return copySaved(data, { p.all }, localAudio(context))
       "saved-matches" -> return copySaved(data, { p.all }, { null }, matchesOnly = true)
       "config" -> {
@@ -351,7 +346,7 @@ internal object HubLink {
         return reply
       }
       "discovery" -> return discover(data,{p.all})
-      "preload","revoke","sessions","work","presence","profile" -> return post(open(p,"/hub/$action"),data)
+      "preload","revoke","sessions","work","presence","profile","youtube-accounts" -> return post(open(p,"/hub/$action"),data)
       else -> error("Unknown music server action")
     }
     return info(p)
@@ -500,22 +495,26 @@ internal object HubLink {
     }.getOrDefault(false)
   }
 
-  private fun enqueueAudio(context: Context, data: JSONObject): Boolean {
-    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-    val network = cm.activeNetwork ?: return false
+  // Queue copies run on a dedicated bridge worker. Report progress so
+  // the next batch need not wait for another full library exchange.
+  private fun supplyQueue(context: Context, data: JSONObject): JSONObject {
+    val skipped = JSONObject().put("queued",false)
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return skipped
+    val network = cm.activeNetwork ?: return skipped
     val work = queueCopy(data, { prefs(context).all }, { Downloads.queueCopy(context,it) }, {
       network == cm.activeNetwork &&
         cm.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
-    }) { url -> network.openConnection(url) as HttpsURLConnection } ?: return false
+    }) { url -> network.openConnection(url) as HttpsURLConnection } ?: return skipped
+    if (!queueCopyActive.compareAndSet(false,true)) return skipped.put("busy",true)
     return try {
-      queueCopies.execute {
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-        // A future sync rechecks the manifest. Never surface a URL or a
-        // credential through the bridge or the platform exception logger.
-        runCatching { work() }
-      }
-      true
-    } catch (_: RejectedExecutionException) { false }
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+      JSONObject().put("queued",true).put("copied",work())
+    } catch (_: Exception) {
+      // No provider URL, credential or local path crosses the bridge on failure.
+      skipped
+    } finally {
+      queueCopyActive.set(false)
+    }
   }
 
   internal fun queueCopy(

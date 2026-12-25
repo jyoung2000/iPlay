@@ -3,6 +3,18 @@ import { matchRecordings } from './identity';
 import { pickedCount, playbackRows } from './queue-context';
 import { restoreOrder } from './shuffle-order';
 
+export function queueFingerprint(queueIdentity: string) {
+  // Inexpensive comparison only. Never use this value for identity, access
+  // control or conflict resolution. No titles or track keys enter the logs.
+  let hash=2166136261, count=queueIdentity?1:0;
+  for(let i=0;i<queueIdentity.length;i++){
+    const c=queueIdentity.charCodeAt(i);
+    if(c===10)count++;
+    hash=Math.imul(hash^c,16777619);
+  }
+  return {count,order:(hash>>>0).toString(16).padStart(8,'0')};
+}
+
 export type QueueOrder = { version: number; keys?: string[] };
 type Snapshot = { version: number; keys: string[]; pending?: boolean };
 const signal = 'jplay-queue-order';

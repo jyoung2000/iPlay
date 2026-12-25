@@ -24,8 +24,18 @@
 ul.radio-stations .radio-station__art {
   width: var(--row-cover);
   height: var(--row-cover);
+  align-self: start;
   border-radius: var(--cover-radius);
   box-shadow: 0 2px 5px rgb(0 0 0 / 12%);
+}
+/* A cover can span several grid rows. Anchor the text independently so
+   missing credits, tags or extra controls cannot shift the title down. */
+.recs > .rec:not(.history-row) .rec__text,
+.saved-queue .tracks--saved > .track > .track__text,
+ul.radio-stations .radio-station__body { align-self: start; }
+.radio-stations .radio-station__info > h2 > .radio-station__name {
+  margin-block: 0;
+  padding-block: 0;
 }
 .recs > .rec:not(.history-row) .rec__art .art {
   width: 100%;
@@ -84,7 +94,6 @@ ul.radio-stations .radio-station__art {
     'art played duration'
     'actions actions actions';
 }
-.saved-queue .tracks--saved > li.track > .art { align-self: center; }
 .saved-queue .saved-queue__number { display: none; }
 .saved-queue .saved-queue__duration {
   display: block;

@@ -39,6 +39,11 @@ function fixture(t){
 test('private defaults, quota overrides and the sharing policy survive reopening',t=>{
   const {open,storage}=fixture(t);
   assert.equal(storage.config().sharedDiscovery,false);
+  assert.equal(storage.config().autoAllocate,true);
+  assert.throws(()=>storage.configure({autoAllocate:1}));
+  storage.configure({autoAllocate:false});
+  assert.equal(open().config().autoAllocate,false);
+  storage.configure({autoAllocate:true});
   assert.equal(storage.allowance(null,false),1);
   assert.equal(storage.allowance('member',false),10);
   storage.configure({sharedDiscovery:true,guestGb:2,personalGb:8});
@@ -47,7 +52,7 @@ test('private defaults, quota overrides and the sharing policy survive reopening
   assert.equal(restored.config().sharedDiscovery,true);
   assert.equal(restored.allowance(null,false),2);
   assert.equal(restored.allowance('member',false),3);
-  assert.equal(restored.allowance('member',true),10);
+  assert.equal(restored.allowance('member',true),3);
   assert.equal(restored.users([{id:'member'}])[0].queueGb,3);
   restored.setQuota('member',null);
   assert.equal(restored.allowance('member',false),8);
@@ -55,7 +60,7 @@ test('private defaults, quota overrides and the sharing policy survive reopening
   assert.equal(restored.allowance(null,false),100);
   restored.setQuota('member',100);
   assert.equal(restored.allowance('member',false),100);
-  for(const gb of [0,-1,0.3,100.25,'5',Infinity]){
+  for(const gb of [0,-1,0.3,300.25,'5',Infinity]){
     assert.throws(()=>storage.setQuota('member',gb));
     assert.throws(()=>storage.configure({guestGb:gb}));
   }

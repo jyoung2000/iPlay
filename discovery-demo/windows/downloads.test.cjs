@@ -336,14 +336,14 @@ test('Docker quota changes keep unplayed files and only reclaim a released song 
   reopened.shutdown();
 });
 
-test('Docker supports a 100 GB queue without raising the desktop ceiling', t => {
+test('Docker supports a 300 GB queue without raising the desktop ceiling', t => {
   const network = require('../../docker-container/network.cjs').networkGate();
   t.after(() => network.close());
   const docker = controlled(t, network).dl;
   const desktop = controlled(t).dl;
-  const config = { op: 'cache-config', limitGb: 100 };
-  assert.equal(docker.handle(config).limitBytes, 100 * 1024 ** 3);
-  assert.throws(() => docker.handle({ ...config, limitGb: 100.25 }), /100 GB/);
+  const config = { op: 'cache-config', limitGb: 300 };
+  assert.equal(docker.handle(config).limitBytes, 300 * 1024 ** 3);
+  assert.throws(() => docker.handle({ ...config, limitGb: 300.25 }), /300 GB/);
   assert.throws(() => desktop.handle(config), /20 GB/);
 });
 

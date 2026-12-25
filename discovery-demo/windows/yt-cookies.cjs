@@ -167,10 +167,10 @@ function createCookieStore({ dir, seal, now = Date.now }) {
     fs.mkdirSync(runs, { recursive: true });
     const p = path.join(runs, `${crypto.randomUUID()}.txt`);
     try { fs.writeFileSync(p, text, { mode: 0o600 }); } catch { return null; }
-    return { path: p, before: text, seen: version, closed: false };
+    return { path: p, before: text, seen: version, closed: false, dir };
   }
   function close(run, keep) {
-    if (!run || run.closed) return;
+    if (!run || run.closed || run.dir !== dir) return;
     run.closed = true;
     try {
       if (!keep) return;
@@ -183,6 +183,85 @@ function createCookieStore({ dir, seal, now = Date.now }) {
     }
   }
   return { status, save, clear, openFor, close };
+}
+
+/**
+ * One account-keyed store over createCookieStore. The old single file remains
+ * the legacy account. Every other opaque id gets its own sealed file under
+ * youtube-sign-in/yt-accounts; removing one account never touches another.
+ */
+function createCookieAccounts({ dir, seal, now = Date.now }) {
+  const ID = /^[A-Za-z0-9_-]{8,64}$/;
+  const legacy = createCookieStore({ dir, seal, now });
+  const none = createCookieStore({ dir: path.join(dir, 'yt-accounts', '__none__'), seal, now });
+  const stores = new Map();
+  const activeFile = path.join(dir, 'yt-active-account.json');
+  let active = null;
+  let explicitNone = false;
+  try {
+    const stored = JSON.parse(fs.readFileSync(activeFile, 'utf8'));
+    if (typeof stored.active === 'string' && ID.test(stored.active)) active = stored.active;
+    else if (stored.active === null && stored.legacy === false) explicitNone = true;
+  } catch { /* first use or unreadable marker: legacy stays selected */ }
+  function remember(id, none = false) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(activeFile, JSON.stringify({ active: id, legacy: !none }));
+  }
+  function storeFor(id) {
+    if (!id) return legacy;
+    if (!ID.test(id)) throw new Error('Unknown YouTube account.');
+    if (!stores.has(id)) {
+      const accountDir = path.join(dir, 'yt-accounts', id);
+      fs.mkdirSync(accountDir, { recursive: true, mode: 0o700 });
+      stores.set(id, createCookieStore({ dir: accountDir, seal, now }));
+    }
+    return stores.get(id);
+  }
+  function current(id) { return id ? storeFor(id) : active ? storeFor(active) : explicitNone ? none : legacy; }
+  function status(accountId) { return current(accountId).status(); }
+  function save(text, accountId) { return current(accountId).save(text); }
+  function clear(accountId) {
+    const result = current(accountId).clear();
+    if (accountId && active === accountId && !result.saved) {
+      // Removing the selected account leaves no silent fallback to a different credential.
+      active = null;
+      explicitNone = true;
+      try { remember(null, true); } catch { /* marker is only a convenience */ }
+    }
+    return result;
+  }
+  function openFor(url, accountId) { return current(accountId).openFor(url); }
+  function close(run, keep) {
+    // Runs created by current() always belong to a createCookieStore child.
+    for (const store of [legacy, ...stores.values()]) store.close(run, keep);
+  }
+  function setActive(accountId) {
+    if (accountId === null || accountId === undefined || accountId === '') {
+      active = null;
+      explicitNone = false;
+      remember(null, false);
+      return { active };
+    }
+    if (typeof accountId !== 'string' || !ID.test(accountId)) throw new Error('Unknown YouTube account.');
+    active = accountId;
+    explicitNone = false;
+    remember(active);
+    return { active };
+  }
+  function statuses() {
+    const accounts = {};
+    const legacyStatus = legacy.status();
+    if (legacyStatus.saved || legacyStatus.problem) accounts.legacy = legacyStatus;
+    for (const id of stores.keys()) accounts[id] = stores.get(id).status();
+    try {
+      for (const id of fs.readdirSync(path.join(dir, 'yt-accounts'))) {
+        if (!ID.test(id) || accounts[id]) continue;
+        accounts[id] = storeFor(id).status();
+      }
+    } catch { /* no per-account directory yet */ }
+    return { active, accounts };
+  }
+  return { status, save, clear, openFor, close, setActive, statuses, active: () => active, forAccount: (id) => id ? storeFor(id) : active ? storeFor(active) : explicitNone ? none : legacy };
 }
 
 /**
@@ -270,4 +349,4 @@ function withCookies(args, cookiesPath, js = null, cacheDir = null) {
   return a;
 }
 
-module.exports = { parseCookies, createCookieStore, forUrl, withCookies, classifyTest, testResult, testArgs, testSignIn, TEST_VIDEOS, MAX_INPUT };
+module.exports = { parseCookies, createCookieStore, createCookieAccounts, forUrl, withCookies, classifyTest, testResult, testArgs, testSignIn, TEST_VIDEOS, MAX_INPUT };

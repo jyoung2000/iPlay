@@ -10,7 +10,7 @@ import { parseEq } from './eq';
 import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile';
 import { isSimilarityPercent } from './similar-sound';
 import { beginRadioSync, type RadioReply } from './radio-library';
-import { beginOrderSync, type QueueOrder } from './linked-order';
+import { beginOrderSync, queueFingerprint, type QueueOrder } from './linked-order';
 import type { LinkedDiagnostics } from './hub-diagnostics';
 
 type Fields = Record<string, unknown>;
@@ -18,7 +18,7 @@ type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids
 type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[]; queueCleared:boolean; queueBaseRev:number };
 type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[]; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueClearRejected?:boolean };
 type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile};
-export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueChanged?:boolean; queuePending?:boolean };
+export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueChanged?:boolean; queuePending?:boolean; committedQueue?:{count:number;order:string} };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
@@ -54,6 +54,7 @@ function preferences(value: unknown): Fields {
   if (typeof s.genre_run_limit === 'number' && [0,3,5,8].includes(s.genre_run_limit)) out.genre_run_limit = s.genre_run_limit;
   if (s.eq && typeof s.eq === 'object' && !Array.isArray(s.eq)) out.eq = parseEq(s.eq);
   if (typeof s.mix === 'number' && Number.isFinite(s.mix)) out.mix = clampSlider(s.mix);
+  if (typeof s.dj_intensity === 'number' && Number.isFinite(s.dj_intensity) && s.dj_intensity > 0) out.dj_intensity = Math.max(1, clampSlider(s.dj_intensity));
   if (typeof s.play_through === 'number') out.play_through = clampPlayThrough(s.play_through);
   return out;
 }
@@ -373,11 +374,15 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         else localStorage.setItem('jplay.library-revision.'+info.library,String(Math.max(status.rev,status.queueRev??0)));
       } catch { /* foreground refresh still runs */ }
     }
-    if (phone && queueTracks) {
-      // Only offer the committed queue, never an in-flight edit or a conflict.
-      const eligible = library && info.preload && !status.queuePending && !status.conflicts.includes('queue');
-      try { phoneQueueAudio.update(eligible ? library : '',plan,()=>queueTracks(info.library)); }
-      catch { phoneQueueAudio.reset(); } // Optional audio work cannot fail a completed sync.
+    if (queueTracks) {
+      // A phone view can share this request with a service which already
+      // consumed the change. Describe the committed queue even on a no-op.
+      const settled = automatic && !status.queuePending && !status.conflicts.includes('queue');
+      try {
+        const tracks=settled && (queueProbe || phone) ? queueTracks(info.library) : undefined;
+        if (tracks) status.committedQueue = queueFingerprint(tracks.map(t=>t.key).join('\n'));
+        if (phone) phoneQueueAudio.update(settled && info.preload ? library : '',plan,()=>tracks??[]);
+      } catch { if (phone) phoneQueueAudio.reset(); } // Optional work must not fail a completed sync.
     }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
     return status;

@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type CSSProperties } from 'react';
 import type { Settings } from './api';
 import { REASON_TEXT, reason as engineReason, subscribeEngine } from './audio-engine';
-import { MIX_LABELS, MIX_MAX, MIX_MIN, clampSlider, mixLabel } from './engine/crossfade';
+import { MIX_MAX, clampSlider } from './engine/crossfade';
 import {
   EQ_BANDS_HZ, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB, EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB,
   EQ_PRESETS,
@@ -53,6 +53,7 @@ const nearestBandHz = (hz: number): number => EQ_BANDS_HZ.reduce((a, b) => (Math
 export function AudioSettings({ settings, onSettings }: Props) {
   const id = useId();
   const mix = clampSlider(settings?.mix ?? 0);
+  const intensity = mix || clampSlider(settings?.dj_intensity ?? 0) || 50;
   const eq = parseEq(settings?.eq);
   const updateEq = (patch: Partial<EqConfig>) => onSettings({ eq: { ...eq, ...patch } });
   const preset = matchesPreset(eq) ? eq.presetId : 'custom';
@@ -75,36 +76,34 @@ export function AudioSettings({ settings, onSettings }: Props) {
         {REASON_TEXT[reason]}
       </p>
       <section className="audio-settings__section" aria-labelledby={`${id}-mix-heading`}>
-        <h4 id={`${id}-mix-heading`}>Crossfader</h4>
+        <h4 id={`${id}-mix-heading`}>DJ crossfade</h4>
+        <label className="chk audio-settings__toggle">
+          <input type="checkbox" checked={mix > 0} aria-describedby={`${id}-mix-help`}
+            onChange={(event) => onSettings(event.target.checked ? { mix: intensity } : { mix: 0, dj_intensity: intensity })} />
+          <span className="box" aria-hidden="true" />
+          <span>Blend songs</span>
+        </label>
         <div className="audio-settings__heading">
-          <label htmlFor={`${id}-mix`}>Transition length</label>
+          <label htmlFor={`${id}-mix`}>Intensity</label>
           <output id={`${id}-mix-output`} htmlFor={`${id}-mix`}>
-            {mix} — {mixLabel(mix)}
+            {intensity}%
           </output>
         </div>
         <div className="dial audio-settings__range">
           <input
-            id={`${id}-mix`} type="range" min={MIX_MIN} max={MIX_MAX} step={1} value={mix}
-            aria-valuetext={`${mix} — ${mixLabel(mix)}`}
-            aria-describedby={`${id}-mix-output ${id}-mix-help ${id}-mix-style`}
-            style={fill(mix, MIX_MIN, MIX_MAX)}
+            id={`${id}-mix`} type="range" min={1} max={MIX_MAX} step={1} value={intensity} disabled={!mix}
+            aria-valuetext={`${intensity}%`}
+            aria-describedby={`${id}-mix-output ${id}-mix-help`}
+            style={fill(intensity, 1, MIX_MAX)}
             onChange={(event) => onSettings({ mix: clampSlider(Number(event.target.value)) })}
           />
         </div>
         <div className="audio-settings__scale" aria-hidden="true">
-          {MIX_LABELS.map((label) => <span key={label}>{label}</span>)}
+          <span>Subtle</span><span>Vivid</span>
         </div>
         <p className="note" id={`${id}-mix-help`}>
-          Always plays 100% of the current song before the next starts. No ending is faded away,
-          skipped or overlapped. Older play-through settings cannot start a song early.
-        </p>
-        <div className="audio-settings__heading">
-          <span>Play before transition</span>
-          <output>100% — full song</output>
-        </div>
-        <p className="note" id={`${id}-mix-style`}>
-          After the full song finishes, this control adds a short fade-in to the next full song,
-          up to two seconds. It does not change master volume. Off is a clean handoff, with no fade-in.
+          {mix ? 'jPlay chooses when to blend ready full songs. Higher intensity trades the bass between tracks and filters the outgoing song.'
+            : 'Play each song to the end. Turn on blending for automatic transitions between ready full songs.'}
         </p>
       </section>
 

@@ -2012,6 +2012,7 @@ export class LocalApi {
     if ('eq' in body) cur['eq'] = parseEq(body['eq']);
     if ('local_mix' in body) cur['local_mix'] = body['local_mix'] === true;
     if ('mix' in body) cur['mix'] = clampSlider(Number(body['mix']));
+    if ('dj_intensity' in body) cur['dj_intensity'] = clampSlider(Number(body['dj_intensity'])) || 50;
     if ('play_through' in body) cur['play_through'] = clampPlayThrough(body['play_through']);
     delete cur['ranking_formula']; // derived from the active algorithm on every read, never stored
     // Keep the stored record sparse. Saving a device limit on a fresh client

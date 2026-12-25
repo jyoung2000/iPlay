@@ -11,10 +11,10 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
   let work=false;
   // Only an explicit change from a linked client configures the shared cache.
   // Browser queue snapshots must never reset the server-wide limits.
-  const defaults={limitGb:100,parallel:10,songs:10000};
+  const defaults={limitGb:300,parallel:10,songs:10000};
   // Keep rollback images on their own supported limits (20 and 50 GB).
-  const limitsKey='server_limits_v3';
-  let limits={...defaults,...JSON.parse(read(limitsKey)||read('server_limits_v2')||read('server_limits')||'{}')};
+  const limitsKey='server_limits_v4';
+  let limits={...defaults,...JSON.parse(read(limitsKey)||read('server_limits_v3')||read('server_limits_v2')||read('server_limits')||'{}')};
   // The Tower installer opts into a single migration. Future restarts must
   // never reset an administrator's changes or the saved music quota.
   if(fastSetup && !read('fast_setup_122')){
@@ -42,6 +42,13 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
       save('queue_cache_130',1);
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error}
+  }
+  // Leave v3 readable by the previous container. Upgrade the former 100 GB
+  // ceiling once. A smaller admin limit, saved quota and discovery depth stay.
+  if(!read('queue_budget_154')){
+    if(limits.limitGb===100)limits.limitGb=defaults.limitGb;
+    save(limitsKey,JSON.stringify(limits));
+    save('queue_budget_154',1);
   }
   // Keep the live decks and the head of the listening order when the cache
   // fills. A linked browser may supply priorities but never change the quota.
