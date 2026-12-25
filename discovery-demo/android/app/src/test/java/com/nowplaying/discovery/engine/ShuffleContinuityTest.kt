@@ -101,18 +101,75 @@ class ShuffleContinuityTest {
     assertNull(q.advance(true))
   }
 
-  @Test fun reshufflingAnEntirelyRecentPlaylistStillChangesTheActualNextSong() {
+  @Test fun reshufflingAnEntirelyRecentPlaylistWaitsForFreshStreamsAndDownloads() {
     val times = mapOf("a" to 1L, "b" to 2L, "c" to 3L, "d" to 4L)
-    val q = PlayQueue<String>({ it }, { true }, Random(7), shuffledAt = { times[it] },
+    val q = PlayQueue<String>({ it }, { it in times }, Random(7), shuffledAt = { times[it] }, canStream = { it == "stream" },
       clock = { 10L }, shuffleWindowMs = 100L)
     q.set(times.keys.toList(), 3)
     q.shuffle = true
-    assertEquals(0, q.peekNextPressed())
+    assertNull(q.peekNextPressed())
     q.reshuffle()
-    assertEquals(1, q.peekNextPressed())
-    assertEquals(1, q.advance(true))
-    assertEquals(0, q.advance(false))
-    assertEquals(2, q.advance(true))
+    assertNull(q.peekAfterEnd())
+    assertNull(q.advanceFetchable { true })
+    q.insertSpaced(listOf("stream", "download"))
+    assertEquals("stream", q.items[q.advance(false)!!])
+    assertEquals("download", q.items[q.advanceFetchable { true }!!])
+    assertNull(q.advance(true))
+  }
+
+  @Test fun staleCopiesAndRestartsCannotEraseADockerHeardFlag() {
+    data class Row(val id: String, val heard: Boolean = false)
+    fun rows() = PlayQueue<Row>({ it.id }, { true }, heardBefore = { it.heard }).apply { shuffle = true }
+    val q = rows()
+    q.set(listOf(Row("now"), Row("peer")), 0)
+    q.refresh(listOf(Row("now"), Row("peer", true)))
+    q.refresh(listOf(Row("now"), Row("peer")))
+    assertNull(q.advance(false))
+    q.stageLinked(listOf(Row("peer"), Row("fresh")))
+    assertEquals("fresh", q.current?.id)
+    val back = rows()
+    back.restore(q.items, q.control())
+    back.set(q.items + Row("now"), back.index)
+    assertNull(back.advance(true))
+    assertTrue(back.alreadyPlayed("peer"))
+    assertTrue(back.alreadyPlayed("now"))
+    back.insertSpaced(listOf(Row("next")))
+    assertEquals("next", back.items[back.advance(false)!!].id)
+  }
+
+  @Test fun repeatedRefillsAcrossAFullDriveNeverReopenOldRows() {
+    val seen = linkedSetOf<String>()
+    var q = queue()
+    q.set(listOf("start"), 0)
+    seen += "start"
+    repeat(32) { batch ->
+      val added = (1..10).map { "track-$batch-$it" }
+      q.insertSpaced(added)
+      repeat(10) { step ->
+        val i = q.advance(pressed = step % 2 == 0)!!
+        assertTrue("batch $batch replayed " + q.current, seen.add(q.items[i]))
+      }
+      assertNull(q.advance(false))
+      assertNull(q.advance(true))
+      val saved = q.control()
+      val old = q.items
+      q = queue().apply { restore(old, saved); newSession(); reshuffle() }
+      assertNull(q.advanceFetchable { true })
+    }
+    assertEquals(321, seen.size)
+  }
+
+  @Test fun stagedAndLegacyQueuesCannotInventAForwardPressAfterAnExhaustedRound() {
+    val q = queue()
+    val songs = listOf("a", "b", "c")
+    q.set(songs, 0)
+    repeat(2) { assertNotNull(q.advance(true)) }
+    val legacy = q.control().copy(index = 0, trail = emptyList())
+    q.stageLinked(songs)
+    assertNull(q.peekAfterEnd())
+    assertNull(q.advance(true))
+    q.restore(songs, legacy)
+    assertNull(q.peekAfterEnd())
     assertNull(q.advance(true))
   }
 }

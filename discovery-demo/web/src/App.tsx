@@ -58,7 +58,7 @@ import { preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { moodMovable } from './engine/mood-apply';
-import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
+import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, rememberQueueStarts, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
 import { MAX_ARTIST_RUN, rowArtist, runArtist } from './engine/artist-variety';
 import { isNative, phoneWait } from './engine/native-http';
 import { ActiveDiscoveryTicker } from './engine/active-discovery';
@@ -83,7 +83,7 @@ import { readQueueOnLaunch } from './engine/sync-retry';
 import { adoptListeningId } from './engine/session';
 import { clearResume, readResume, LOCAL_RESUME_MS } from './engine/resume';
 import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, readStoppedAt, writeStoppedAt } from './engine/session';
-import { beginFreshSession, clearQueueForSession, clearedKeys, readPlays, subtractCleared, unclearKey, writePlays } from './engine/session-state';
+import { beginFreshSession, readPlays, writePlays } from './engine/session-state';
 import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { lookupRecording } from './engine/recording-lookup';
@@ -249,7 +249,7 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [settings, paintSettings] = useState<Settings | null>(null);
-  const autoClear = settings?.queue_auto_clear !== false;
+  const autoClear = settings?.queue_auto_clear === true;
   const settingsReady = settings !== null;
   useLayoutEffect(() => {
     if (settingsReady) window.AirwaveNative?.setQueueAutoClear?.(autoClear);
@@ -502,7 +502,7 @@ export function App() {
     Promise.all([api.seeds(), initialSettings.current ??= recoverDials(api.settings, api.putSettings), api.feedbackState()])
       .then(([s, st, fb]) => {
         // Checking the clock can discard play counts. Wait for the persisted setting first.
-        const launchFresh = launchDecision.current ??= st?.queue_auto_clear !== false &&
+        const launchFresh = launchDecision.current ??= st?.queue_auto_clear === true &&
           (window.AirwaveNative?.sessionDue?.() ?? beginFreshSession(localStorage, Date.now()));
         refreshDue.current = !nativeClock && launchFresh;
         if (refreshDue.current) setPlays({});
@@ -513,14 +513,14 @@ export function App() {
         const f: Record<string, FeedbackFlags> = {};
         for (const [k, v] of Object.entries(fb.state)) f[k] = { like: v.like, dislike: v.dislike, hide: v.hide, save: v.save };
         setFlags(f);
-        setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
+        setHeardOnRecord(unionHeard(heardIn(fb.state), startedOnRecord()));
         if (fb.taste) setTaste(fb.taste);
         setLoaded(true);
         sessionReady.current = true;
         // A launch counts as a stop as of now until audio starts, so a process killed while idle
         // leaves this marker, not an older one, and a quick relaunch does not reset the session.
         if (!nativeClock) {
-          if (st?.queue_auto_clear === false) clearStoppedAt(localStorage);
+          if (st?.queue_auto_clear !== true) clearStoppedAt(localStorage);
           else writeStoppedAt(localStorage, Date.now());
         }
         // Where the listener was when the app last stopped (RESUME-001). Restored only in the
@@ -532,11 +532,6 @@ export function App() {
         (lastOnLaunch.current ??= readQueueOnLaunch(api.last)).then(
           (r) => {
             r.items.forEach((x) => shownRef.current.add(x.track.key));
-            // SESSION-RESET-001: a new session makes the queue's songs eligible for shuffle again.
-            if (launchFresh) {
-              clearQueueForSession(localStorage, r.items.map((x) => x.track.key));
-              setHeardOnRecord((h) => new Set(subtractCleared(h, clearedKeys(localStorage))));
-            }
             setResult((prev) => prev ?? r);
             setQueueRestoring(false);
           },
@@ -930,6 +925,7 @@ export function App() {
 
   const cancel = () => {
     pendingSimilar.current = null;
+    owedNextRef.current = null;
     stopGeneration.current++;
     logEvent('discovery', 'stop');
     const wasCustom = customActive.current;
@@ -1379,9 +1375,9 @@ export function App() {
       else playDiscoverTrack(t);
     };
     if (discoverShuffle && !startRows().length) {
-      if (playingKey) owedNextRef.current = playingKey;
+      owedNextRef.current = playingKey ?? '';
       askQueueTopUp(playingKey ?? '', true);
-      flash('Every song in this shuffle has played. Choose a song or find new music.');
+      flash('Every song in this shuffle has played. Waiting for new songs.');
       return;
     }
     if (!(linkedQueue && discoverShuffle) && (!dockerStart || !canStartQueue)) {
@@ -1589,7 +1585,7 @@ export function App() {
     // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): a
     // Next press with every song of the shuffled Discover queue already played does not start the queue over. It finds
     // more songs (mood, taste map, listening) and plays the first one when it arrives, as the Android engine does.
-    if (chosen?.wrapped && discoverShuffle && playingKey) {
+    if ((!chosen || chosen.wrapped) && discoverShuffle && playingKey) {
       owedNextRef.current = playingKey;
       askQueueTopUp(playingKey, true);
       return;
@@ -1610,7 +1606,10 @@ export function App() {
    */
   const askQueueTopUp = (current: string, dry = false) => {
     if (result?.sample || customActive.current || discoveryStarting.current || similarRef.current) return;
-    const played = [...new Set([...playedRef.current, ...heardOnRecord])];
+    // Don't submit a lifetime of unrelated keys or ask the engine to wait on hidden rows.
+    const heard = heardNow();
+    const played = (result?.items ?? []).map(x => x.track.key).filter(key =>
+      playedRef.current.has(key) || heard.has(key) || (dry && pickBlocked.has(key)));
     const generation = stopGeneration.current;
     void api.queueRecommend({ played, current_key: current, ...(dry ? { dry: true } : {}) })
       .then(({ job: id, mood }) => (id ? follow(id, generation).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
@@ -1619,13 +1618,35 @@ export function App() {
   useEffect(() => {
     if (playingKey && playingContext === null && inQueue) askQueueTopUp(playingKey);
   }, [playingKey]);
-  // AA-SHUFFLE-NO-REPEAT-001: the press that found nothing is answered by the first song found for it.
+  // At the last song there may be no further track change to trigger a retry.
+  // A failed or busy discovery must not strand the player or reopen the played set.
+  const dryShuffle = discoverShuffle && !queueRestoring && !radioStation &&
+    !!activeItems.length && !nextStep && (!nextPress || nextPress.wrapped);
+  const topUp = useRef(askQueueTopUp);
+  topUp.current = askQueueTopUp;
+  useEffect(() => {
+    if (!dryShuffle || settings?.discover_while_listening === false || (playing?.restored && owedNextRef.current === null)) return;
+    const generation = stopGeneration.current;
+    let delay = 5000;
+    let timer: number;
+    const retry = () => {
+      if (generation !== stopGeneration.current) return;
+      if ((playingKey || owedNextRef.current !== null) && !finding() && !checkingDiscovery.current) {
+        topUp.current(playingKey ?? '', true);
+      }
+      delay = Math.min(delay * 3, 300000);
+      timer = window.setTimeout(retry, delay);
+    };
+    timer = window.setTimeout(retry, delay);
+    return () => window.clearTimeout(timer);
+  }, [dryShuffle, playingKey, playing?.restored, settings?.discover_while_listening]);
+  // Answer a waiting Play or Next exactly once, including an idle queue with no current row.
   useEffect(() => {
     const owed = owedNextRef.current;
-    if (!owed) return;
-    if (owed !== playingKey) { owedNextRef.current = null; return; }
+    if (owed === null) return;
+    if (!discoverShuffle || radioStation || owed !== (playingKey ?? '')) { owedNextRef.current = null; return; }
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
-  }, [activeItems, playingKey, readySignature]);
+  }, [activeItems, playingKey, readySignature, discoverShuffle, radioStation, nativeRoundRevision, heardOnRecord]);
   const changeShuffle = (on: boolean, fromCar = false) => {
     if (linkedLibrary && playingContext === null && !result?.sample) {
       dealing.current = on;
@@ -1813,7 +1834,7 @@ export function App() {
   const prepareHead = !!window.AirwaveNative?.docker && canStartQueue;
   // Give startup hydration a chance to finish. Search only the idle head,
   // never every row or the changing playback order during a shuffle.
-  const catalogHead = prepareHead && loaded && autoPreload && !result?.sample ? queueOrder[0]?.track : undefined;
+  const catalogHead = prepareHead && loaded && autoPreload && !result?.sample ? startRows()[0]?.track : undefined;
   useEffect(() => {
     if (!catalogHead) return;
     const timer = window.setTimeout(() => {
@@ -1822,9 +1843,9 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [catalogHead]);
   const queueTracks = useMemo(() => preloadOrder((prepareHead ? queueOrder : queuePlayRows).map(row => row.track),
-    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:true }),
+    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:!discoverShuffle }),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
-  [queuePlayRows, queueOrder, prepareHead, playingKey, playingContext, heardOnRecord]);
+  [queuePlayRows, queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, nativeRoundRevision]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
   // Matching a grid to hundreds of catalog entries can be expensive. Changing
@@ -1872,13 +1893,13 @@ export function App() {
   const [plays, setPlays] = useState<Record<string, number>>(() => readPlays(localStorage));
   const sessionReady = useRef(false);
   useEffect(() => { writePlays(localStorage, plays); }, [plays]);
-  const countSong = (key: string) => { unclearKey(localStorage, key); setPlays((p) => countPlay(p, key)); };
+  const countSong = (key: string) => { setPlays((p) => countPlay(p, key)); };
   const resetListening = () => {
     startTokenRef.current++;
     clearResume();
     setPlaying(null);
     setPlays({});
-    clearQueueForSession(localStorage, queueKeysRef.current);
+    // Idle clearing resets the displayed count only. Shuffle still skips earlier starts.
     shownRef.current.clear();
     logEvent('queue', 'cleared');
   };
@@ -2298,7 +2319,13 @@ export function App() {
       playedRef.current.add(key);
     }
     // The current song can stay the same through a car handoff. Recompute Up Next even then.
-    if (round.size !== before) setNativeRoundRevision(n => n + 1);
+    if (round.size !== before) {
+      if (!playingListRef.current && !result?.sample) {
+        rememberQueueStarts(keys);
+        setHeardOnRecord(previous => unionHeard(new Set(keys), previous));
+      }
+      setNativeRoundRevision(n => n + 1);
+    }
   };
   const restoreRef = useRef<{ id: string; mediaId: string; played?: string[] } | null>(null);
   /** COLD-RESTORE-001: show the song the engine restored, paused, in the list it was playing from. Never plays it. */
@@ -2547,7 +2574,7 @@ export function App() {
         const f: Record<string, FeedbackFlags> = {};
         for (const [k, v] of Object.entries(fb.state)) f[k] = { like: v.like, dislike: v.dislike, hide: v.hide, save: v.save };
         setFlags(f);
-        setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
+        setHeardOnRecord(unionHeard(heardIn(fb.state), startedOnRecord()));
         if (fb.taste) setTaste(fb.taste);
       }, () => undefined);
     };
@@ -2625,7 +2652,7 @@ export function App() {
     // refresh. The queue above remains urgent so it can start immediately.
     startTransition(() => {
       setFlags(fb.state);
-      setHeardOnRecord(subtractCleared(unionHeard(heardIn(fb.state), startedOnRecord()), clearedKeys(localStorage)));
+      setHeardOnRecord(unionHeard(heardIn(fb.state), startedOnRecord()));
       setTaste(fb.taste ?? null);
       setLists(list.lists);
       setSaved(savedNow.items);
@@ -2649,7 +2676,7 @@ export function App() {
   }, queueIdentity);
   const {incoming}=useHandoff(linkedLibrary,{
     shuffle,repeat,order:activeItems.slice(0,500).map(x=>x.track.key),
-    heard:[...heardRef.current].slice(-500),...(playingContext?{list:playingContext}:{})
+    heard:[...heardNow()].slice(-500),...(playingContext?{list:playingContext}:{})
   },!!radioStation || !!result?.sample,songPlaying&&!playing?.restored?playing?.track.key:undefined);
   const appliedHandoff=useRef('');
   useEffect(()=>{
@@ -2676,6 +2703,10 @@ export function App() {
     adoptListeningId(point.session);
     enterPlayingContext(list);
     playingListRef.current=list;
+    if (!point.list) {
+      rememberQueueStarts(heard);
+      setHeardOnRecord(previous => unionHeard(heard, previous));
+    }
     heardRef.current=heard;
     heardCache.current=null;
     historyRef.current=[point.key];

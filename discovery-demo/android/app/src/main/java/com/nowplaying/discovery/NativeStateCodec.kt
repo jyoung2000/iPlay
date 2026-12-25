@@ -148,7 +148,8 @@ object NativeStateCodec {
       .put("staged", c.staged)
       .put("order", JSONArray(c.order))
       .put("nextRound", JSONArray(c.nextRound))
-      .put("heard", JSONArray(c.heard))
+      .put("heard", JSONArray(c.heard.takeLast(MAX_QUEUE)))
+      .put("peerHeard", JSONArray(c.peerHeard.takeLast(MAX_QUEUE)))
       .put("played", JSONArray(c.played.takeLast(MAX_QUEUE)))
       .put("trail", JSONArray(c.trail.takeLast(com.nowplaying.discovery.engine.PlayQueue.TRAIL_MAX)))
       .put("savedAt", q.savedAtMs)
@@ -199,6 +200,7 @@ object NativeStateCodec {
       keys("played"),
       keys("trail"),
       o.optBoolean("staged", false),
+      keys("peerHeard"),
     )
     return NativeQueue(entries, control, o.optLong("positionMs", 0).coerceAtLeast(0), o.optLong("savedAt", 0).coerceAtLeast(0), o.optBoolean("wasPlaying"))
   }

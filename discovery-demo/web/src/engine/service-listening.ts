@@ -11,6 +11,7 @@
  */
 import type { Track } from '../api';
 import { listenFromEvent, type EngineEvent } from './native-engine';
+import { rememberQueueStarts } from './shuffle-order';
 import { ActiveDiscoveryTicker } from './active-discovery';
 
 export interface ListeningDeps<S extends { id: string } = { id: string; [k: string]: unknown }> {
@@ -97,6 +98,8 @@ export class ServiceListening<S extends { id: string } = { id: string; [k: strin
     if (this.seen.size > 256) this.seen.delete(this.seen.values().next().value as string);
     const played = Array.isArray(o['played']) ? (o['played'] as unknown[]).filter((k): k is string => typeof k === 'string') : [];
     const current = typeof o['id'] === 'string' ? (o['id'] as string) : '';
+    // Even a zero-second skip without a feedback event must survive service recreation.
+    rememberQueueStarts([...played, ev.from.id, current]);
     this.chain = this.chain.then(() => this.handle(ev, played, current)).catch(() => undefined);
   }
 

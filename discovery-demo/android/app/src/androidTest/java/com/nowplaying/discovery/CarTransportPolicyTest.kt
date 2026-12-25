@@ -167,6 +167,59 @@ class CarTransportPolicyTest {
     }
   }
 
+  @Test fun aDryCarNextSurvivesOldDockerCopiesAndPlaysOnlyFreshArrivals() {
+    instr.runOnMainSync {
+      val prefix = "dry${System.nanoTime()}-"
+      val rows = MediaHub.songsOf(JSONArray(songs)).mapIndexed { i, song ->
+        song.copy(id = prefix + i, ready = true, source = "https://music.youtube.com/watch?v=fixture123$i")
+      }
+      val (old, now, fresh) = rows
+      var requests = 0
+      player.onQueueDry = { requests++ }
+      player.linkedQueue(listOf(old.copy(heard = true), now), shuffle = true)
+      assertEquals(now.id, player.currentMediaItem?.mediaId)
+      player.pagePlay(true)
+      player.pagePlay(false)
+      assertEquals(listOf(now.id), player.queueSnapshot().control.played)
+      assertTrue(player.hasNextMediaItem())
+      player.seekToNext()
+      player.seekToNext()
+      assertEquals("overlapping dry requests share one discovery job", 1, requests)
+      player.linkedQueue(listOf(old), shuffle = true)
+      assertEquals(now.id, player.currentMediaItem?.mediaId)
+      player.linkedQueue(listOf(old, fresh), shuffle = true)
+      assertEquals(fresh.id, player.currentMediaItem?.mediaId)
+      assertEquals(listOf(now.id, fresh.id), player.queueSnapshot().control.played)
+      assertFalse("skipping when paused must leave the car paused", player.playWhenReady)
+      player.linkedQueue(listOf(old, now, fresh), shuffle = true)
+      assertEquals("jplay:find-more", player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
+      player.seekToNext()
+      assertEquals(2, requests)
+      assertEquals(fresh.id, player.currentMediaItem?.mediaId)
+      player.clearMediaItems()
+      assertTrue("clearing the short projected timeline clears hidden songs too", player.queueSongs().isEmpty())
+    }
+  }
+
+  @Test fun genericPlayOnAnAllHeardPreviewWaitsForTheFirstFreshRow() {
+    instr.runOnMainSync {
+      var requests = 0
+      player.onQueueDry = { requests++ }
+      val old = MediaHub.songsOf(JSONArray(songs)).first().copy(heard = true)
+      player.linkedQueue(listOf(old), shuffle = true)
+      player.pagePlay(true)
+      assertTrue(player.queueSnapshot().control.staged)
+      assertTrue(player.queueSnapshot().control.played.isEmpty())
+      assertEquals(1, requests)
+      val new = old.copy(id = "fresh${System.nanoTime()}", heard = false, ready = true,
+        source = "https://music.youtube.com/watch?v=fixture1234")
+      player.linkedQueue(listOf(old.copy(heard = false), new), shuffle = true)
+      assertEquals(new.id, player.currentMediaItem?.mediaId)
+      assertEquals(listOf(new.id), player.queueSnapshot().control.played)
+      player.pagePlay(false)
+    }
+  }
+
   @Test fun clearingAPopulatedCarQueueDoesNotCrashTheSession() {
     EngineHub.attachPage(page)
     EngineHub.attachPlayer(player)

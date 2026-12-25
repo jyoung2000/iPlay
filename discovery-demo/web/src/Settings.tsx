@@ -343,7 +343,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
             unplayed songs left, jPlay also looks for more. Press Stop to pause automatic searches until you start another one.
           </p>
           <label className="chk discovery-settings__toggle">
-            <input type="checkbox" checked={settings?.queue_auto_clear ?? true}
+            <input type="checkbox" checked={settings?.queue_auto_clear ?? false}
               aria-describedby="queue-auto-clear-help"
               onChange={(e) => onSettings({ queue_auto_clear: e.target.checked })} />
             <span className="box" aria-hidden="true" />
@@ -351,7 +351,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
           </label>
           <p className="note" id="queue-auto-clear-help">
             After an hour without playback or activity on this device, clear the queue and find new songs.
-            Turn this off to keep your place.
+            Off by default so your queue stays in place. Shuffle still skips songs you've heard.
           </p>
           {/* UNOFFICIAL-SONGS-001 (owner): off by default. On adds publicly available YouTube uploads of
               unreleased songs, remixes and mashups related to the songs the listener likes; each is kept as

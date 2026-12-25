@@ -1,16 +1,11 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { heardIn, unionHeard, QUEUE_STARTED_KEY } from './shuffle-order';
+import { heardIn, unionHeard, QUEUE_STARTED_KEY, rememberQueueStarts, startedOnRecord } from './shuffle-order';
 import { SESSION_STOPPED_KEY, writeStoppedAt } from './session';
 import {
-  SESSION_CLEARED_KEY,
   SESSION_PLAYS_KEY,
   beginFreshSession,
-  clearQueueForSession,
-  clearedKeys,
-  forgetStarted,
   readPlays,
-  subtractCleared,
-  unclearKey,
   writePlays,
 } from './session-state';
 
@@ -72,49 +67,26 @@ describe('play counts storage', () => {
 });
 
 describe('queue shuffle eligibility', () => {
-  it('forgetStarted drops only the given keys and keeps the order', () => {
-    const s = store();
-    s.setItem(QUEUE_STARTED_KEY, JSON.stringify(['a', 'b', 'c']));
-    forgetStarted(s, ['b']);
-    expect(JSON.parse(s.getItem(QUEUE_STARTED_KEY) as string)).toEqual(['a', 'c']);
+  it('retains starts through an idle reset, including older zero-second skips', () => {
+    localStorage.clear();
+    const keys = Array.from({length:3100}, (_,i) => 't'+i);
+    rememberQueueStarts(keys);
+    writeStoppedAt(localStorage, 0);
+    writePlays(localStorage, { t0: 1 });
+    expect(beginFreshSession(localStorage, 60 * MIN)).toBe(true);
+    expect(readPlays(localStorage)).toEqual({});
+    expect([...startedOnRecord()]).toEqual(keys);
+    localStorage.clear();
   });
 
-  it('clearQueueForSession forgets the started record and marks the keys as cleared', () => {
-    const s = store();
-    s.setItem(QUEUE_STARTED_KEY, JSON.stringify(['a', 'b']));
-    clearQueueForSession(s, ['a']);
-    expect(JSON.parse(s.getItem(QUEUE_STARTED_KEY) as string)).toEqual(['b']);
-    expect(clearedKeys(s).has('a')).toBe(true);
-  });
-
-  it('an empty queue changes nothing', () => {
-    const s = store();
-    clearQueueForSession(s, []);
-    expect(clearedKeys(s).size).toBe(0);
-  });
-
-  it('queued songs stay eligible after the server feedback re-marks them heard', () => {
-    const s = store();
-    clearQueueForSession(s, ['a']);
-    const serverHeard = heardIn({ a: { complete: true }, z: { skip: true } });
-    const heard = subtractCleared(unionHeard(serverHeard, new Set<string>()), clearedKeys(s));
-    expect(heard.has('a')).toBe(false);
-    expect(heard.has('z')).toBe(true);
-  });
-
-  it('a queued song becomes heard again once it plays', () => {
-    const s = store();
-    clearQueueForSession(s, ['a']);
-    unclearKey(s, 'a');
-    const heard = subtractCleared(unionHeard(heardIn({ a: { complete: true } }), new Set(['a'])), clearedKeys(s));
-    expect(heard.has('a')).toBe(true);
-  });
-
-  it('unclearKey leaves other cleared keys alone', () => {
-    const s = store();
-    clearQueueForSession(s, ['a', 'b']);
-    unclearKey(s, 'a');
-    expect([...clearedKeys(s)]).toEqual(['b']);
-    expect(JSON.parse(s.getItem(SESSION_CLEARED_KEY) as string)).toEqual(['b']);
+  it('unions out-of-order car snapshots with the phone and server history', () => {
+    localStorage.clear();
+    localStorage.setItem(QUEUE_STARTED_KEY, JSON.stringify(['phone']));
+    rememberQueueStarts(['a','b','c']);
+    rememberQueueStarts(['a','b']);
+    expect([...startedOnRecord()]).toEqual(['phone','a','b','c']);
+    const heard = unionHeard(heardIn({ x:{partial:true}, z:{skip:true}, y:{complete:true} }), startedOnRecord());
+    expect(heard).toEqual(new Set(['phone','a','b','c','x','z','y']));
+    localStorage.clear();
   });
 });

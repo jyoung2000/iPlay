@@ -224,6 +224,7 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     let requests = 0;
     const api = new LocalApi({ store, port: { request: async () => { requests++; throw Error('unexpected'); }, metered: async () => true } as unknown as HttpPort, encoder: null });
     await store.put('last_result', { items: [item(30)] });
+    await store.put('settings', {queue_auto_clear: true});
     const idle = await api.handle('POST', '/api/queue/clear', { idle: true, refill: true });
     expect(idle.status).toBe(409);
     expect(queueLength(store)).toBe(1);

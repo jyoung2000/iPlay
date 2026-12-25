@@ -325,7 +325,7 @@ class EnginePlayer(
       // late answer naming a song never played was dropped, and the car's Next then waited minutes for discovery while
       // the phone page held unplayed songs). An answer that has not played is the owed answer.
       val owedHere = owedNextFrom != null && owedNextFrom == current?.song?.id && song.id != current?.song?.id &&
-        !queue.alreadyPlayed(song.id)
+        !alreadyHeard(song)
       if (!owedHere) {
         Log.i(TAG, "ignoring a late page answer ${song.id.take(60)} to press $press")
         emit(null)
@@ -336,7 +336,7 @@ class EnginePlayer(
     }
     // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): a page a few songs behind answered a car's Next in time with a song
     // the queue had already played. Under shuffle a Next never replays one; the queue picks the next song itself.
-    if (press != null && pageTransport.isForward(press) && queue.alreadyPlayed(song.id)) {
+    if (press != null && pageTransport.isForward(press) && alreadyHeard(song)) {
       Log.i(TAG, "refusing a page answer that already played: ${song.id.take(60)} (press $press)")
       pageTransport.refuse(press)
       emit(null)
@@ -385,7 +385,7 @@ class EnginePlayer(
     if (radioLive) return
     val now = queue.current?.song?.id
     // AA-SHUFFLE-NO-REPEAT-001: a page that is behind may cue a song the engine already played; shuffle never replays it.
-    val wanted = song?.takeIf { canFetch(Entry(it)) && it.id != now && !queue.alreadyPlayed(it.id) }
+    val wanted = song?.takeIf { canFetch(Entry(it)) && it.id != now && !alreadyHeard(it) }
     if (wanted?.id == cue?.id && wanted?.source == cue?.source && cueFor == now) return
     cue = wanted
     cueFor = now
@@ -437,15 +437,16 @@ class EnginePlayer(
       val entries = list.map { s -> Entry(s, mediaIds[s.id] ?: s.id) }
       val at = if (current == null) -1 else entries.indexOfFirst { it.song.id == current.song.id }
       val removed = at < 0 && current != null && !queue.staged && discoverSession() && HubLink.automatic(context)
+      if (current == null || queue.staged) queue.shuffle = shuffle
       when {
         // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
-        current == null || queue.staged -> if (shuffle && once && queue.shuffle) queue.stageLinked(entries) else queue.stage(entries)
+        current == null || queue.staged -> if (shuffle) queue.stageLinked(entries) else queue.stage(entries)
         at >= 0 -> queue.set(entries, at)
-        removed && !playingSelection() -> stageReplacement(entries)
+        removed && !playingSelection() && !waitingForFresh() -> stageReplacement(entries)
         removed -> queue.set(listOf(current) + entries, 0)
         else -> queue.set(entries + current, entries.size)
       }
-      detachedKey = current?.song?.id?.takeIf { removed && playingSelection() }
+      detachedKey = current?.song?.id?.takeIf { removed && (playingSelection() || waitingForFresh()) }
       queue.shuffle = shuffle
       queue.playsOnce = once
       // Use the phone's actual deal, including any explicit play-next requests.
@@ -470,6 +471,8 @@ class EnginePlayer(
       // AA-TOPUP-FETCH-001: a Next press (or a song's end) still owed an answer moves on once a found song can play.
       if (answerOwed()) return
     }
+    // A fresh Docker heard mark can invalidate audio already queued for a blend.
+    if (preparedNextKey?.let(queue::alreadyPlayed) == true) prepareNext()
     val waiting = waitingFor ?: return
     val fresh = lookup(waiting) ?: return
     if (fresh.source == null) return
@@ -675,7 +678,7 @@ class EnginePlayer(
     if (current == null || queue.staged) queue.stageLinked(rows)
     else {
       val index = rows.indexOfFirst { it.song.id == current.song.id }
-      if (index < 0 && !playingSelection()) stageReplacement(rows)
+      if (index < 0 && !playingSelection() && !waitingForFresh()) stageReplacement(rows)
       else {
         if (index < 0) detachedKey = current.song.id
         val matching = if (index < 0) listOf(current) + rows else rows
@@ -748,7 +751,7 @@ class EnginePlayer(
    *
    * CAR-SKIP-003: with the round played through, a press is still answerable — the mood top-up finds
    * more songs and plays the first one — so one window stays published rather than letting the car
-   * decide for itself that this app is finished. [answerable] is that promise, and nothing else.
+   * decide for itself that this app is finished. [canOfferRefill] controls this extra window.
    */
   private fun shownOrder(): List<Int> =
     if (queue.shuffle && !radioLive) {
@@ -759,7 +762,7 @@ class EnginePlayer(
       // in the round's own order, so everything the controller can reach is unplayed this round. The
       // played songs stay in the queue itself (SHUFFLE-STAY-001) — they are simply not offered to a
       // controller that will shuffle them.
-      val round = queue.roundTimeline(::canFetch, keepNext = answerable(), cued = (requestedSong() ?: currentCue())?.id)
+      val round = queue.roundTimeline(::canFetch, cued = (requestedSong() ?: currentCue())?.id)
       val at = round.indexOf(queue.index)
       if (at <= 0) round else round.drop(at)
     }
@@ -775,12 +778,13 @@ class EnginePlayer(
    * window it has no song for yet. With a live page the promise is kept by the fallback in [skip]:
    * a press the page does not answer is answered by the queue, top-up included.
    */
-  private fun answerable(): Boolean = !radioLive && onQueueDry != null && queue.items.size > 1
+  private fun canOfferRefill(shown: List<Int>): Boolean =
+    !radioLive && queue.shuffle && onQueueDry != null && shown.size == 1 && shown.first() == queue.index
 
   override fun getState(): State {
     val snap = engine.snapshot
     val shown = shownOrder()
-    val playlist = shown.map { i ->
+    val playlist = shown.mapTo(mutableListOf()) { i ->
       val e = queue.items[i]
       // The uid stays the song's place in the queue, not its place in this order, so a reshuffle
       // of what is published does not read as a different song to the controller.
@@ -790,6 +794,14 @@ class EnginePlayer(
         .setDurationUs(durationUs(e.song, snap))
         .setIsSeekable(true)
         .build()
+    }
+    // Media3 drops Next without a subsequent window, even when the service
+    // can find more music. Never advertise a played song as that window.
+    if (canOfferRefill(shown)) {
+      val meta = MediaMetadata.Builder().setTitle("Find more songs").build()
+      playlist += MediaItemData.Builder(REFILL_ID)
+        .setMediaItem(MediaItem.Builder().setMediaId(REFILL_ID).setMediaMetadata(meta).build())
+        .setMediaMetadata(meta).build()
     }
     val positionMs = positionMs(snap)
     val state = playbackState(snap)
@@ -891,6 +903,7 @@ class EnginePlayer(
   override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
     val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
     val chosen = mediaItems.getOrNull(start)?.mediaId
+    if (chosen == REFILL_ID) { skip(forward = true); return Futures.immediateVoidFuture() }
     // CAR-CONTROLS-001: a pick in the car's playlist picker hands back the queue as it is. The song
     // stays loaded where it is (Media3 then only resumes it); the page would restart it and drop a
     // repeat count, so it is not asked.
@@ -939,7 +952,7 @@ class EnginePlayer(
     val keep = queue.current?.mediaId
     val next = queue.items.toMutableList().apply { addAll(index.coerceIn(0, size), add) }
     queue.set(next, next.indexOfFirst { it.mediaId == keep }.coerceAtLeast(0))
-    if (keep == null) loadCurrent(0, chosen = true) else prepareNext()
+    if (keep == null) loadCurrent(0, chosen = true) else if (!answerOwed()) prepareNext()
     return Futures.immediateVoidFuture()
   }
 
@@ -958,7 +971,9 @@ class EnginePlayer(
     if (add.isEmpty()) return 0
     // A refill after an idle clear is still unplayed. Keep the first song eligible
     // as later batches arrive, just as the phone's first library push does.
-    if (queue.items.isEmpty() || queue.staged) queue.stage(queue.items + add)
+    if (queue.items.isEmpty() || queue.staged) {
+      if (queue.shuffle) queue.stageLinked(queue.items + add) else queue.stage(queue.items + add)
+    }
     else queue.insertSpaced(add)
     nativeChange()
     // AA-NEXT-DRY-001: a Next press (or a song's end) that found nothing is answered by the first new song.
@@ -1001,8 +1016,21 @@ class EnginePlayer(
    * CHANGE_MEDIA_ITEMS without this handler crashed the entire media service on a non-empty clear. */
   override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
     val current = queue.current
-    val next = queue.items.filterIndexed { index, _ -> index !in fromIndex until toIndex }
+    // Controller indices refer to the published timeline, which hides played
+    // rows and can have a final refill action. Clearing still clears the lot.
+    val shown = shownOrder()
+    val clear = fromIndex == 0 && toIndex >= shown.size + (if (canOfferRefill(shown)) 1 else 0)
+    val removed = shown.filterIndexed { i, _ -> i in fromIndex until toIndex }.toSet()
+    if (!clear && removed.isEmpty()) return Futures.immediateVoidFuture()
+    val next = if (clear) emptyList() else queue.items.filterIndexed { i, _ -> i !in removed }
     val keptAt = next.indexOfFirst { it.mediaId == current?.mediaId }
+    if (keptAt < 0 && next.isNotEmpty() && queue.shuffle) {
+      val resume = playWhenReady
+      stageReplacement(next)
+      nativeChange()
+      if (resume) changePlayWhenReady(true) else { invalidateState(); emit(null) }
+      return Futures.immediateVoidFuture()
+    }
     queue.set(next, if (keptAt >= 0) keptAt else fromIndex.coerceAtMost((next.size - 1).coerceAtLeast(0)))
     cue = null
     cueFor = null
@@ -1123,7 +1151,12 @@ class EnginePlayer(
       Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
         // CAR-SKIP-002: the controller names a row of the order this session published, which under
         // shuffle is the round's play order, so it is mapped back to the song's place in the queue.
-        val at = shownOrder().getOrNull(mediaItemIndex) ?: mediaItemIndex
+        val shown = shownOrder()
+        if (mediaItemIndex == shown.size && canOfferRefill(shown)) {
+          skip(forward = true)
+          return Futures.immediateVoidFuture()
+        }
+        val at = shown.getOrNull(mediaItemIndex) ?: return Futures.immediateVoidFuture()
         val entry = queue.items.getOrNull(at)
         if (entry != null && pageLive) page?.command(JSONObject().put("type", "playId").put("id", entry.mediaId))
         else if (queue.select(at)) { nativeChange(); loadCurrent(positionMs.coerceAtLeast(0), chosen = true) }
@@ -1216,6 +1249,13 @@ class EnginePlayer(
       val unopened = !radioLive && queue.current != null && loadedKey == null &&
         openingGeneration != loadGeneration && waitingFor == null
       when {
+        !radioLive && queue.shuffle && !queue.repeatsSong &&
+          (ended || (queue.staged && queue.current?.let { queue.alreadyPlayed(it.song.id) } == true)) -> {
+          // A generic Play resumes an exhausted shuffle by waiting for new
+          // music. A direct song choice still goes through select/pageLoad.
+          requestFresh()
+          if (!answerOwed()) { invalidateState(); emit(null); return }
+        }
         restored -> loadCurrent(pendingStartMs, chosen = true)
         ended -> { ended = false; if (queue.current != null) loadCurrent(0, chosen = true) }
         unopened -> loadCurrent(pendingStartMs, chosen = true)
@@ -1261,7 +1301,7 @@ class EnginePlayer(
         queue.stallSummary())
       // AA-NEXT-DRY-001: nothing unheard is left at all. Find more for the listening mood; the first found song is
       // this press's answer (appendFound moves on to it), so Next is never silently dead.
-      if (forward && onQueueDry != null) { owedNextFrom = from; onQueueDry?.invoke() }
+      if (forward) requestFresh()
       if (!forward) pageSeek(0)
       return
     }
@@ -1279,8 +1319,12 @@ class EnginePlayer(
    */
   private fun answerOwed(): Boolean {
     val owed = owedNextFrom ?: return false
-    if (queue.current?.song?.id != owed || radioLive) return false
-    if (queue.advance(pressed = true) == null && queue.advanceFetchable(::canFetch) == null) return false
+    val current = queue.current ?: return false
+    if (radioLive || (!queue.staged && current.song.id != owed)) return false
+    // stageLinked already put the first new song under the cursor.
+    val stagedFresh = queue.staged && current.song.id != owed && !queue.alreadyPlayed(current.song.id) && canFetch(current)
+    if (stagedFresh) queue.select(queue.index)
+    else if (queue.advance(pressed = true) == null && queue.advanceFetchable(::canFetch) == null) return false
     Log.i(TAG, "next (owed): ${owed.take(60)} -> ${queue.current?.song?.id?.take(60)} at ${queue.index}")
     owedNextFrom = null
     nativeChange()
@@ -1298,6 +1342,16 @@ class EnginePlayer(
    * still the song current, the queue moves on to them. Cleared by any other change of song.
    */
   private var owedNextFrom: String? = null
+  private var retryFreshAt = 0L
+  private fun waitingForFresh() = owedNextFrom != null && owedNextFrom == queue.current?.song?.id
+  private fun requestFresh() {
+    val from = queue.current?.song?.id ?: return
+    val now = SystemClock.elapsedRealtime()
+    if (owedNextFrom == from && now < retryFreshAt) return
+    owedNextFrom = from
+    retryFreshAt = now + 60_000L
+    onQueueDry?.invoke()
+  }
   /** AA-NEXT-DRY-001: the queue has nothing unheard left; the service starts a mood top-up. Main thread. */
   var onQueueDry: (() -> Unit)? = null
 
@@ -1317,6 +1371,7 @@ class EnginePlayer(
       Log.i(TAG, "leave ${id.take(60)}: nothing to follow in $size (heard ${queue.items.count { it.song.heard }}, ready ${queue.items.count { it.song.ready }}, playsOnce=${queue.playsOnce}, shuffle=${queue.shuffle}) " +
         queue.items.joinToString { "${it.song.id.take(24)}[avoid=${avoid(it.song)},ready=${it.song.ready},src=${it.song.source != null},pageHeard=${it.song.heard}]" })
       changePlayWhenReady(false)
+      if (queue.shuffle) requestFresh()
       return false
     }
     Log.i(TAG, "leave ${id.take(60)}: now ${queue.current?.song?.id?.take(60)} (ready=${queue.current?.song?.ready})")
@@ -1571,7 +1626,11 @@ class EnginePlayer(
       }
   }
 
-  private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !queue.alreadyPlayed(it.id) }
+  // A stale cue can name a song absent from the latest queue snapshot.
+  private fun alreadyHeard(song: MediaHub.Song) = queue.shuffle &&
+    (song.heard || playedWindow.blocked(song.id) || queue.alreadyPlayed(song.id))
+
+  private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !alreadyHeard(it) }
 
   /** What comes after the current song: the page's cue when it gave one, else the queue's choice. */
   private fun upcoming(): MediaHub.Song? {
@@ -1637,7 +1696,7 @@ class EnginePlayer(
       invalidateState()
       log("end", heard, advanced = false)
       // AA-NEXT-DRY-001: a shuffled queue with nothing unheard left finds more for the mood and carries on with them.
-      if (!pageLive && queue.shuffle && !queue.repeatsSong && onQueueDry != null) { owedNextFrom = key; onQueueDry?.invoke() }
+      if (!pageLive && queue.shuffle && !queue.repeatsSong) requestFresh()
       return
     }
     nativeChange()
@@ -1909,6 +1968,9 @@ class EnginePlayer(
   private val ticker = object : Runnable {
     override fun run() {
       refresh()
+      if (playWhenReady && !radioLive && !pageLive && waitingForFresh() && SystemClock.elapsedRealtime() >= retryFreshAt) {
+        if (!answerOwed()) requestFresh()
+      }
       // Nothing moves once the song has ended: the end itself was reported when it happened.
       if (playWhenReady && !ended) emit(null, tick = true)
       main.postDelayed(this, TICK_MS)
@@ -2000,6 +2062,7 @@ class EnginePlayer(
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
     /** SHUFFLE-WINDOW-001: where the shuffle ledger is kept, so it outlives the process. */
+    private const val REFILL_ID = "jplay:find-more"
     private const val PREFS = "played-window"
     private const val KEY_PLAYED_WINDOW = "shuffle"
     private val COMMANDS = Player.Commands.Builder()

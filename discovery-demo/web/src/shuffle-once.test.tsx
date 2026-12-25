@@ -5,6 +5,7 @@ import type { Track, RecItem, RecResult } from './api';
 import { api } from './api';
 import { App } from './App';
 import { resetShuffleNextForTests } from './util';
+import { QUEUE_STARTED_KEY } from './engine/shuffle-order';
 import { installMediaCommands } from './engine/media-native';
 
 const tracks = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase(), artists: ['Test'], provider: 'deezer', platform_id: key, preview: `/fixture/${key}`, tags: [] } as unknown as Track));
@@ -25,6 +26,7 @@ vi.mock('./api', async orig => {
     seeds: vi.fn().mockResolvedValue({ seeds: [] }), settings: vi.fn().mockResolvedValue(null),
     feedbackState: vi.fn().mockResolvedValue({ state: {}, events: 0, taste: null }), last: vi.fn(),
     playlists: vi.fn(), saved: vi.fn(), impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
+    job: vi.fn(), openFill: vi.fn().mockResolvedValue({job:null}),
     queueRecommend: vi.fn().mockResolvedValue({ job: null, reason: 'The list does not need more songs yet.' }),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
@@ -94,6 +96,39 @@ describe('SHUFFLE-ONCE-001: the queue shuffle plays a song once', () => {
     click('Fixture Next');
     expect(current()).not.toBe('b');
   });
+  it('recovers from a dry Docker timeout with only the newly appended song and retains it after restart', async () => {
+    vi.stubGlobal('AirwaveNative', { docker:true, linked:true });
+    try {
+      localStorage.setItem(QUEUE_STARTED_KEY, JSON.stringify(['a','b','c']));
+      vi.mocked(api.feedbackState).mockResolvedValue({ state: {}, events: 0, taste: null } as never);
+      const page=render(<App />);
+      await screen.findByRole('button',{name:'Queue d'});
+      vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response('{}', {status:503})));
+      click('Queue d');
+      await act(async()=>{await Promise.resolve()});
+      const other = {...rows[0]!,track:{...tracks[0]!,key:'fresh',title:'Fresh',platform_id:'fresh'}};
+      vi.mocked(api.queueRecommend).mockRejectedValueOnce(Error('timeout')).mockResolvedValueOnce({job:'retry'});
+      vi.mocked(api.job).mockResolvedValueOnce({job:'retry', done:true, result:{phase:'final',items:[...rows,other],count:5}} as never);
+      click('Fixture Next');
+      expect(current()).toBe('d');
+      await waitFor(()=>expect(api.job).toHaveBeenCalledWith('retry'),{timeout:9000});
+      const dry = {current_key:'d',played:['a','b','c','d'],dry:true};
+      expect(api.queueRecommend).toHaveBeenNthCalledWith(2,dry);
+      expect(api.queueRecommend).toHaveBeenNthCalledWith(3,dry);
+      expect(api.queueRecommend).toHaveBeenNthCalledWith(4,{current_key:'fresh',played:[...dry.played,'fresh']});
+      expect(screen.queryByText('Queue fresh')).toBeTruthy();
+      expect(current()).toBe('fresh');
+      expect(screen.getByTestId('upnext').textContent).toBe('');
+      page.unmount();
+      vi.mocked(api.last).mockResolvedValueOnce({items:[...rows,other],count:5,phase:'final'} as never);
+      render(<App />);
+      await screen.findByRole('button',{name:'Queue fresh'});
+      click('Queue d');
+      click('Fixture Next');
+      expect(current()).toBe('d');
+      expect(JSON.parse(localStorage.getItem(QUEUE_STARTED_KEY)!)).toEqual(['a','b','c','d','fresh']);
+    } finally { vi.unstubAllGlobals(); }
+  }, 15000);
   it('a saved playlist keeps its own rounds: songs heard before still play there', async () => {
     vi.mocked(api.feedbackState).mockResolvedValue({ state: { b: { complete: true }, c: { complete: true }, d: { complete: true } }, events: 3, taste: null } as never);
     render(<App />);

@@ -46,7 +46,7 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
       saved > 0 && snapshot?.optBoolean("wasPlaying") == true -> maxOf(last, saved)
       else -> saved
     }
-  }, now(), prefs.getBoolean(AUTO_CLEAR, true))
+  }, now(), queueAutoClear(context))
   @Volatile private var busy = false
   private var closed = false
   private var written = -1L
@@ -96,14 +96,16 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
     }
   }
   companion object {
-    private const val AUTO_CLEAR = "queue-auto-clear"
+    // Older WebViews also wrote true for an unset preference. Opt in only after
+    // a current page or the car catalogue has supplied the persisted setting.
+    private const val AUTO_CLEAR = "queue-auto-clear-v2"
     private fun preferences(context: Context) = context.getSharedPreferences("listening-session", Context.MODE_PRIVATE)
-    fun queueAutoClear(context: Context) = preferences(context).getBoolean(AUTO_CLEAR, true)
+    fun queueAutoClear(context: Context) = preferences(context).getBoolean(AUTO_CLEAR, false)
     @Volatile private var current: ListeningIdle? = null
     /** Both WebViews dispatch here on the service's main thread, even before service startup. */
     fun setQueueAutoClear(context: Context, enabled: Boolean) {
       val prefs = preferences(context)
-      if (prefs.getBoolean(AUTO_CLEAR, true) == enabled) return
+      if (prefs.getBoolean(AUTO_CLEAR, false) == enabled) return
       val now = System.currentTimeMillis()
       val since = if (enabled) now else 0L
       prefs.edit().putBoolean(AUTO_CLEAR, enabled).putLong("since", since).apply()

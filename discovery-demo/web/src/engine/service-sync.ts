@@ -3,7 +3,6 @@ import { receiveSources, requestSources, type SourceUpdate } from './hub-sources
 import { listeningId } from './session';
 import { editOrder, readOrder } from './linked-order';
 import { SyncRetry } from './sync-retry';
-import { clearedKeys, subtractCleared } from './session-state';
 import { startedOnRecord, unionHeard } from './shuffle-order';
 import type { Track } from '../api';
 import type { NativeSong } from './media-native';
@@ -12,8 +11,16 @@ export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=
     feedback:ReadonlySet<string>, cleared:boolean) {
   const order=readOrder(library);
   const shuffle=order.keys.length>0;
-  const heard=subtractCleared(unionHeard(feedback,startedOnRecord()),clearedKeys(localStorage));
-  const linkedQueue=tracks.slice(0,500).map(t=>{
+  const heard=unionHeard(feedback,startedOnRecord());
+  // A full bridge window must leave space for fresh rows appended behind old plays.
+  // Drop only as much history as necessary, retaining the order of the remaining rows.
+  let excess = shuffle ? tracks.length - 500 : 0;
+  const window = excess > 0 ? tracks.filter(t => {
+    if (excess <= 0 || !heard.has(t.key)) return true;
+    excess--;
+    return false;
+  }) : tracks;
+  const linkedQueue=window.slice(0,500).map(t=>{
     const row=song(t);
     return shuffle && heard.has(t.key) ? {...row,heard:true} : row;
   });

@@ -41,7 +41,7 @@ function setup(t){
     if(p.action==='start'){jobs.push({owner,p});return {id:String(jobs.length)}}
     const job=jobs[Number(p.id)-1];
     assert.equal(job.owner,owner);
-    if(p.action==='status')return {done:!!job.items,result:{items:job.items}};
+    if(p.action==='status')return {done:!!job.items,result:{items:job.items},queue_flow:job.flow};
     job.ended=p.action;return {ok:true};
   }};
   const opts={now:Date.now(),automatic:true,songs:100};
@@ -388,6 +388,50 @@ test('playhead order, skips, taste, artists and mood drive append-only discovery
   engine.control(null,hash(link.secret),{...enabled,automatic:false});
   await engine.tick();
   assert.equal(jobs.length,2);
+});
+
+test('dry shuffle keeps looking past a short car handoff, old plays and a scheduler restart',async t=>{
+  const {state,open,jobs,opts,dl}=setup(t);
+  const link=state.pair(state.code(),'android','test',token());
+  const listen=(id,kind,track=song(id).track)=>({event_id:'e'+id,key:track.key,kind,track,ts:opts.now/1000});
+  const old={...song(5).track,title:'Previously heard',artist:'Björk'};
+  // Neither the 500-key playhead nor the latest 2500 taste events can tell
+  // the worker about these listens. They still count after a queue edit.
+  write(state,{},[listen(1,'partial'),listen(5,'complete',old),listen(7,'skip'),
+    ...Array.from({length:2501},(_,i)=>listen(10+i,'like'))]);
+  const queue=from([song(1),song(2),song(3)]);
+  write(state,{queue});
+  const claim=(client,key,heard)=>playhead(state,link.secret,{action:'claim',client,library:state.library,point:{
+    key,session:'shuffled',playing:true,shuffle:true,repeat:'off',positionMs:12,durationMs:1000,order:[],heard}},opts.now);
+  claim('phone-1234','test-2',['test-2']);
+  claim('automobile','test-3',[]);
+  opts.songs=1;
+  const first=open();
+  await first.tick();
+  assert.deepEqual(dl.starts,[media(3)]);
+  assert.equal(jobs.length,1,'the current song alone never prevents a top-up');
+  assert.deepEqual(new Set(jobs[0].p.avoid),new Set(['test-1','test-2','test-3']));
+  assert.equal(jobs[0].p.feedback.length,2500);
+  jobs[0].items=[song(7),{track:{...song(4).track,title:'Previously Heard!',artists:['Bjork']}}];
+  jobs[0].flow={cursor:2,dry:0};
+  await first.tick();
+  assert.deepEqual(readQueue(state),queue,'a dry result never loops into earlier listens or a renamed provider key');
+  first.stop();
+  const next=open();
+  opts.now+=61000;
+  await next.tick();
+  assert.equal(jobs.length,2);
+  assert.deepEqual(jobs[1].p.fields.queue_flow,{cursor:2,dry:1});
+  write(state,{},[listen(8,'partial')]);
+  jobs[1].items=[song(8),song(6),song(6),song(5)];
+  await next.tick();
+  assert.deepEqual(readQueue(state).result.items,[...queue.result.items,song(6)]);
+  playhead(state,link.secret,{action:'update',client:'automobile',library:state.library,point:{
+    key:'test-3',session:'shuffled',playing:false,positionMs:1000,durationMs:1000,heard:[]}},opts.now);
+  assert.deepEqual(queuePlan(state.db,opts.now).ahead.map(t=>t.key),['test-6']);
+  await next.tick();
+  assert.deepEqual(dl.starts,[media(3),media(6)],'the next available slot goes to the unheard song');
+  assert.deepEqual(queuePlan(state.db,opts.now+3600001).ahead.map(t=>t.key),['test-6'],'expiry cannot reopen the queue');
 });
 
 test('a linked edit and shuffle survive concurrent background additions without restoring removed rows',async t=>{

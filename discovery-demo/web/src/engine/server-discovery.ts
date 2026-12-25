@@ -7,6 +7,7 @@ import { phoneTimer } from './native-http';
 import { activeAlgorithm, validateAlgorithmList } from './algorithms';
 import { normaliseFavs } from './fav-artists';
 import { readMoodManual } from './mood-manual';
+import { FLOW_KEY, flowState } from './queue-data-flow';
 
 type Row={track:Dict};
 export function mergeServerBatch(current:Row[], incoming:Row[], seen:Set<string>, refused:(t:Dict)=>boolean) {
@@ -96,6 +97,7 @@ export function searchInput(store:Store,body:Dict,avoid:Set<string>,phone=false)
   const seeds=store.seeds().filter(clean);
   const fields:Dict=Object.fromEntries(['mood_manual','mood_log','favourite_artists','queue_playlist','seed_cursor']
     .filter(k=>store.peek(k)!=null).map(k=>[k,store.get(k)]));
+  if(store.peek(FLOW_KEY))fields[FLOW_KEY]=flowState(store.get(FLOW_KEY));
   if(phone){
     // The listening mood can contain imported songs too. Never forward their paths,
     // signed preview URLs, inactive artist lists or local playlist metadata.
@@ -152,7 +154,8 @@ export async function serverDiscovery(store:Store,job:Job,body:Dict,avoid:Set<st
         // rows (including manual picks, artwork or playback metadata) with it.
         if(phone)for(const item of current)if(!seen.has(item.track.key))original.add(item.track.key);
         const incoming=phone?status.result.items.filter((r:Row)=>r.track?.key&&!original.has(r.track.key)):status.result.items;
-        const items=mergeServerBatch(current,incoming,seen,refused());
+        const blocked=refused();
+        const items=mergeServerBatch(current,incoming,seen,t=>avoid.has(t.key)||blocked(t));
         const result={...status.result,items,count:items.length};
         if(!await commit(result)||signal.aborted)return true;
         job.result=result;
@@ -160,6 +163,8 @@ export async function serverDiscovery(store:Store,job:Job,body:Dict,avoid:Set<st
       version=status.version;
       if(status.done){
         if(!job.result && (status.error||phone))return false;
+        // Worker stores are disposable. Carry the artist cursor and dry-run count into the next top-up.
+        if(!status.error && status[FLOW_KEY])await store.put(FLOW_KEY,flowState(status[FLOW_KEY]));
         job.error=status.error??null;
         return true;
       }

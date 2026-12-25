@@ -129,6 +129,7 @@ async function startService(n: FullBridge): Promise<void> {
     // handing it any tracks, including a smaller count or cache chosen on the phone.
     const limits = await api.settings().catch(() => null);
     if (limits) {
+      window.AirwaveNative?.setQueueAutoClear?.(limits.queue_auto_clear === true);
       await queue.limits({ parallel: limits.dl_parallel || 2, preload: {
         target: limits.preload_target ?? 'count', count: limits.preload_count ?? START_QUEUE_TARGET,
       } }).catch(() => undefined);
@@ -196,6 +197,7 @@ async function startService(n: FullBridge): Promise<void> {
       }
     };
     const linked = new ServiceSync(() => api.hubSync(),async (cleared,keys,linkedLibrary) => {
+      window.AirwaveNative?.setQueueAutoClear?.(local.settings().queue_auto_clear === true);
       const tracks = local.linkedQueueTracks(keys);
       local.onQueueCommit?.(tracks);
       n.media?.(JSON.stringify(carQueueSnapshot(linkedLibrary,tracks,carSong,local.heardQueueKeys(),cleared)));

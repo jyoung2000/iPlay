@@ -181,12 +181,25 @@ export function startedOnRecord(): Set<string> {
   } catch { return new Set(); }
 }
 
-export function rememberStarted(key: string): void {
+/** Persist a native or remote round in one write. A stale snapshot can only add starts. */
+export function rememberQueueStarts(incoming: Iterable<string>): void {
   try {
-    const keys = [...startedOnRecord()].filter((k) => k !== key);
-    keys.push(key);
-    localStorage.setItem(QUEUE_STARTED_KEY, JSON.stringify(keys.slice(-QUEUE_STARTED_MAX)));
-  } catch { /* storage full or blocked: this session's round still holds it */ }
+    const keys = startedOnRecord();
+    const before = keys.size;
+    for (const k of incoming) if (typeof k === 'string' && k) keys.add(k);
+    if (keys.size === before) return;
+    const all = [...keys];
+    try {
+      localStorage.setItem(QUEUE_STARTED_KEY, JSON.stringify(all));
+    } catch {
+      // Only trim on quota pressure. Older completed/partial/skipped songs also have feedback records.
+      if (all.length > QUEUE_STARTED_MAX) localStorage.setItem(QUEUE_STARTED_KEY, JSON.stringify(all.slice(-QUEUE_STARTED_MAX)));
+    }
+  } catch { /* blocked storage: keep the in-memory round */ }
+}
+
+export function rememberStarted(key: string): void {
+  rememberQueueStarts([key]);
 }
 
 /**

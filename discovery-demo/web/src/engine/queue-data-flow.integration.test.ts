@@ -7,7 +7,8 @@
  * top-up did not ask, a song already heard must never come back as new, and a top-up must stay small.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { LocalApi } from './local-api';
+import { LocalApi, START_QUEUE_TARGET } from './local-api';
+import { QUEUE_STARTED_KEY } from './shuffle-order';
 import { RESERVE_KEY } from './budget';
 import { MemoryBackend, Store } from './store';
 
@@ -110,6 +111,34 @@ async function round(api: LocalApi, store: Store, heard: Set<string>) {
 const total = (transfer: unknown) => Object.values((transfer ?? {}) as Record<string, number>).reduce((a, b) => a + b, 0);
 
 describe('on mobile data with the allowance spent, the queue keeps finding new songs', () => {
+  it('a cold queue of 100 including a zero-second start still asks for unheard songs', async () => {
+    const {api,store}=await open({metered:false});
+    const items=Array.from({length:START_QUEUE_TARGET},(_,i)=>({
+      track:{...SEED,key:'row'+i,title:'Track '+i},playback:{preview:'/test'}
+    }));
+    await store.put('last_result',{items});
+    const fill=async()=> (await api.handle('POST','/api/recommend',{trigger:'open'})).body as Dict;
+    expect((await fill()).skip).toBe('queue-full');
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key===QUEUE_STARTED_KEY?'["row1"]':null});
+    try {
+      expect(api.heardQueueKeys()).toContain('row1');
+      const result=await fill();
+      expect(result.job).toBeTruthy();
+      await api.handle('DELETE','/api/jobs/'+result.job);
+    } finally {vi.unstubAllGlobals();}
+  });
+  it('a fresh Docker worker excludes starts from a previous queue and still finds new tracks',{timeout:120_000},async()=>{
+    const initial=await open();
+    const first=await round(initial.api,initial.store,new Set());
+    expect(first.added.length).toBeGreaterThan(1);
+    const old=first.added[0]!;
+    const {api,store}=await open();
+    api.excludeClearedTracks([old.key]);
+    const more=await round(api,store,new Set());
+    expect(more.error).toBeNull();
+    expect(more.added.length).toBeGreaterThan(0);
+    expect(more.added.map(t=>t.key)).not.toContain(old.key);
+  });
   it('keeps a Docker edit between discovery ranking and the final phone write', async () => {
     const {api,store}=await open();
     const old={...SEED,key:'old',title:'Removed on Docker'};

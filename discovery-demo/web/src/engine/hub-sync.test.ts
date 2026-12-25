@@ -137,7 +137,7 @@ describe('jPlay music server',()=>{
     const port = { request: async () => { throw Error('No network in sync tests'); } } as HttpPort;
     const api = new LocalApi({store, port, encoder:null});
     expect((await api.handle('PUT','/api/settings',{daily_mb:20})).status).toBe(200);
-    expect(api.settings().queue_auto_clear).toBe(true);
+    expect(api.settings().queue_auto_clear).toBe(false);
     await exchange(store,'server',async delta=>{
       expect(delta.changes).toEqual({});
       return {...reply,records:{preferences:{queue_auto_clear:false,mix:12}}};

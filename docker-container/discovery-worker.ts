@@ -2,6 +2,7 @@
  * can poll it. Never open the owner's database from a guest worker. */
 import {parentPort, workerData} from 'node:worker_threads';
 import {Store, MemoryBackend} from '../discovery-demo/web/src/engine/store';
+import {FLOW_KEY,flowState} from '../discovery-demo/web/src/engine/queue-data-flow';
 import {LocalApi,type PublicYouTubeVideo} from '../discovery-demo/web/src/engine/local-api';
 import {SpotifySearch} from '../discovery-demo/web/src/engine/spotify-anon';
 const bridge = require('./bridge.cjs');
@@ -32,6 +33,9 @@ async function run(){
   const {seeds,feedback,fields,body,avoid}=workerData;
   const store=await Store.open(new MemoryBackend(),{cacheBudget:24_000_000});
   await store.setSeeds(seeds);
+  // Each search has a disposable store. Resume the caller's artist walk
+  // instead of asking the first two artists again after every dry batch.
+  if(fields[FLOW_KEY])await store.put(FLOW_KEY,flowState(fields[FLOW_KEY]));
   for(const [key,value] of Object.entries(fields)){
     if(['last_result','settings','mood_manual','mood_log','favourite_artists','queue_playlist','seed_cursor'].includes(key))
       await store.put(key,value);
@@ -81,7 +85,8 @@ async function run(){
     const serialized=JSON.stringify(status.result);
     const changed=previous!==serialized;
     previous=serialized;
-    parentPort!.postMessage({...status,result:changed?status.result:undefined});
+    const walk=status.done&&store.get(FLOW_KEY);
+    parentPort!.postMessage({...status,result:changed?status.result:undefined,...(walk?{[FLOW_KEY]:flowState(walk)}:{})});
     if(status.done)return;
     await new Promise(resolve=>setTimeout(resolve,1200));
   }

@@ -37,7 +37,8 @@ internal data class HubPoint(
     val trail = local?.trail.orEmpty().takeWhile { it != key } + key
     return previous.copy(index = index, repeat = repeat, shuffle = shuffle,
       order = order.filter { it in valid }.ifEmpty { previous.order }, nextRound = emptyList(),
-      heard = round, played = (local?.played.orEmpty() + round).distinct(), trail = trail, staged = false)
+      heard = round, played = (local?.played.orEmpty() + round).distinct(), trail = trail, staged = false,
+      peerHeard = local?.peerHeard.orEmpty())
   }
 
   companion object {

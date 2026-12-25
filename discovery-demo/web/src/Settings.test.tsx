@@ -112,15 +112,16 @@ describe('Settings discovery controls', () => {
     expect(screen.getByText(`Up to ${value} new songs per discovery`)).toBeTruthy();
   });
 
-  it('lets listeners disable and re-enable automatic queue clearing independently', () => {
+  it('keeps the queue by default and lets listeners enable and disable automatic clearing', () => {
     const onSettings = vi.fn();
     const { rerender } = render(<SettingsView {...props(saved, onSettings)} />);
     const toggle = () => screen.getByRole('checkbox', { name: /Auto-clear the queue after 60 minutes/ });
-    fireEvent.click(toggle());
-    expect(onSettings).toHaveBeenLastCalledWith({ queue_auto_clear: false });
-    rerender(<SettingsView {...props({ ...saved, queue_auto_clear: false }, onSettings)} />);
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     fireEvent.click(toggle());
     expect(onSettings).toHaveBeenLastCalledWith({ queue_auto_clear: true });
+    rerender(<SettingsView {...props({ ...saved, queue_auto_clear: true }, onSettings)} />);
+    fireEvent.click(toggle());
+    expect(onSettings).toHaveBeenLastCalledWith({ queue_auto_clear: false });
   });
 
   it('saves explicit opt-out and opt-in and explains the listening trigger', () => {

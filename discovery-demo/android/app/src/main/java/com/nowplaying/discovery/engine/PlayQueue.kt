@@ -91,7 +91,6 @@ class PlayQueue<T>(
    */
   private fun played(i: Int, at: Int = -1) {
     staged = false
-    deferredPick = null
     // One song is one play, however many paths (set, select, advance) make it current.
     val key = identityOf(items[i])
     // SHUFFLE-WINDOW-001: the ledger is written here, the one place every path (page, car, Next, auto-advance)
@@ -151,37 +150,33 @@ class PlayQueue<T>(
    */
   private var firstRound = true
   /** SHUFFLE-STAY-001: this song has had its turn in this round, so another song goes first. It stays in [items]. */
-  private fun playedThisRound(i: Int): Boolean = i == index || identityOf(items[i]) in heard || (firstRound && heardBefore(items[i]))
+  private fun playedThisRound(i: Int): Boolean = i == index || blocked(items[i])
+
+  // Keep the peer's history separately from local plays: stale phone snapshots and new
+  // copies from the downloader can omit a Docker heard flag, including across restarts.
+  private val peerHeard = linkedSetOf<String>()
+  private fun rememberPeers(entries: List<T>) {
+    for (item in entries) if (heardBefore(item)) peerHeard += identityOf(item)
+  }
+
+  private fun blocked(item: T): Boolean {
+    val id = identityOf(item)
+    return id in heard || (firstRound && (id in sessionPlayed || id in peerHeard || heardBefore(item) || windowBlocked(item)))
+  }
 
   /**
    * SHUFFLE-WINDOW-001: a song that played under shuffle inside the window waits, however fresh its round looks —
    * a new round resets the heard set, which is exactly how a short queue started repeating within minutes.
    */
-  private fun windowBlocked(i: Int): Boolean {
+  private fun windowBlocked(item: T): Boolean {
     if (!shuffle || shuffleWindowMs <= 0L) return false
-    if (i < 0) return false // not in the queue at all: the ledger has nothing to say about it
-    val whenPlayed = shuffledAt(items[i]) ?: return false
+    val whenPlayed = shuffledAt(item) ?: return false
     return clock() - whenPlayed < shuffleWindowMs
   }
 
   /** The item carrying [identity], for callers that hold only a key. */
   private fun indexOf(identity: String): Int = items.indexOfFirst { identityOf(it) == identity }
 
-  private var deferredPick: String? = null
-
-  /**
-   * SHUFFLE-WINDOW-001: [candidates] with the songs still inside the window left out. When that leaves nothing, the
-   * ones still in it come back oldest first — a Next press must find a song, never a dead end, and the least recent
-   * is the fair choice.
-   */
-  private fun outsideWindow(candidates: List<Int>): List<Int> {
-    if (!shuffle || shuffleWindowMs <= 0L) return candidates
-    val fresh = candidates.filterNot { windowBlocked(it) }
-    if (fresh.isNotEmpty()) return fresh
-    // When every candidate is on cooldown, oldest-first would undo the user's reshuffle.
-    // Defer only the previous pick until one song plays, keeping every candidate eligible.
-    return candidates.sortedWith(compareBy({ identityOf(items[it]) == deferredPick }, { shuffledAt(items[it]) ?: 0L }))
-  }
   /** ONE is the old id for infinite song repeat; ALL survives only for legacy saved states. */
   enum class Repeat { OFF, ONE, ALL, ONCE, TWICE }
 
@@ -205,7 +200,6 @@ class PlayQueue<T>(
     set(value) {
       if (field == value) return
       field = value
-      deferredPick = null
       // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02): "shuffle should re shuffle the queue in a unique order
       // everytime its turnt on and off". A toggle re-deals a fresh order: for the page's now playing queue the queue
       // draws its own from here on (WP7-ORDER-001 left the page's list order standing, so the toggle had nothing to
@@ -226,7 +220,6 @@ class PlayQueue<T>(
   fun reshuffle() {
     if (!shuffle) { shuffle = true; return }
     val previous = peekNextPressed()
-    deferredPick = previous?.let { identityOf(items[it]) }
     if (trailAt >= 0) trail.subList(trailAt + 1, trail.size).clear()
     ownOrder = true
     rebuildOrder()
@@ -258,6 +251,7 @@ class PlayQueue<T>(
     val trail: List<String> = emptyList(),
     /** A preview needs a Media3 index, but it has no listening position to publish. */
     val staged: Boolean = false,
+    val peerHeard: List<String> = emptyList(),
   )
 
   /**
@@ -279,7 +273,6 @@ class PlayQueue<T>(
     if (staged) return
     sessionPlayed.clear()
     // An idle timeout resets session preferences, but does not start a new shuffle round.
-    if (!shuffle) heard.clear()
     current?.let { sessionPlayed += identityOf(it); heard += identityOf(it) }
     version++
   }
@@ -292,6 +285,7 @@ class PlayQueue<T>(
     sessionPlayed.toList(),
     trail.toList(),
     staged,
+    peerHeard.toList(),
   )
 
   /**
@@ -300,7 +294,9 @@ class PlayQueue<T>(
    * order lacks is appended, drawn at random only under shuffle. Nothing here starts a new round.
    */
   fun restore(items: List<T>, c: Control) {
-    deferredPick = null
+    peerHeard.clear()
+    peerHeard += c.peerHeard
+    rememberPeers(items)
     staged = c.staged && items.isNotEmpty()
     this.items = items
     index = if (items.isEmpty()) -1 else c.index.coerceIn(0, items.size - 1)
@@ -328,10 +324,14 @@ class PlayQueue<T>(
     sessionPlayed += heard
     // CAR-PREV-HISTORY-001: an older save has no trail; its session list is the closest record of the play order.
     trail.clear()
-    c.trail.ifEmpty { c.played }.takeLast(TRAIL_MAX).forEach { if (trail.lastOrNull() != it) trail += it }
+    val currentId = identityOf(items[index])
+    // Legacy played sets are not an explicit Previous action. Never infer
+    // forward navigation from the ordering of a remote or older heard set.
+    c.trail.ifEmpty { c.played.takeWhile { it != currentId } + currentId }
+      .takeLast(TRAIL_MAX).forEach { if (trail.lastOrNull() != it) trail += it }
     // FORWARD-HISTORY-001: where the song playing sits in the restored trail; a song it does not hold (an older save)
     // leaves Previous walking the trail's end, as before.
-    trailAt = trail.indexOfLast { it == identityOf(items[index]) }
+    trailAt = if (staged) -1 else trail.indexOfLast { it == currentId }
   }
 
   /**
@@ -403,6 +403,13 @@ class PlayQueue<T>(
     check(items.isEmpty() || staged)
     staged = entries.isNotEmpty()
     items = entries
+    if (entries.isEmpty()) {
+      sessionPlayed.clear()
+      peerHeard.clear()
+      trail.clear()
+      trailAt = -1
+    }
+    rememberPeers(entries)
     index = if (staged) 0 else -1
     startRound()
   }
@@ -413,7 +420,8 @@ class PlayQueue<T>(
     if (entries.isEmpty()) { set(emptyList(), -1); return }
     if (!shuffle) { set(emptyList(), -1); stage(entries); return }
     val saved = control()
-    val open = entries.indices.filter { identityOf(entries[it]) !in heard && !(firstRound && heardBefore(entries[it])) }
+    rememberPeers(entries)
+    val open = entries.indices.filterNot { blocked(entries[it]) }
     val first = open.firstOrNull { isPlayable(entries[it]) } ?: open.firstOrNull { canStream(entries[it]) } ?: open.firstOrNull() ?: 0
     restore(entries, saved.copy(index = first, staged = true, order = entries.map(identityOf), nextRound = emptyList()))
   }
@@ -429,16 +437,18 @@ class PlayQueue<T>(
     // AA-SHUFFLE-NO-REPEAT-001: a push that keeps the song playing (the page waking with its own copy of the queue) is
     // the same listening, however much the list differs: what has played stays played. Only a list chosen with another
     // song (a different playlist) starts its own history and round.
-    val carriesOn = oldKey != null && items.isNotEmpty() && identityOf(items[index]) == oldKey
-    val continuing = !staged && (carriesOn || (old.isNotEmpty() && items.isNotEmpty() && sameList(old, items)))
+    val carriesOn = !staged && oldKey != null && items.isNotEmpty() && identityOf(items[index]) == oldKey
+    val continuing = carriesOn || (old.isNotEmpty() && items.isNotEmpty() && sameList(old, items))
     staged = false
     if (!continuing) {
+      peerHeard.clear()
       sessionPlayed.clear()
       trail.clear()
       trailAt = -1
       playedArtists.clear()
       lastPlayedKey = null
     }
+    rememberPeers(items)
     if (oldKey != null && current?.let(identityOf) != oldKey && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     if (items.isEmpty()) {
       heard.clear()
@@ -470,7 +480,7 @@ class PlayQueue<T>(
     order = remap(oldOrder)
     nextRound = remap(oldNext)
     // set() also serves page loads and controller choices, not only library pushes.
-    if (current?.let(identityOf) != oldKey) {
+    if (!carriesOn) {
       val chosen = index
       index = byKey[oldKey] ?: -1
       select(chosen)
@@ -480,6 +490,7 @@ class PlayQueue<T>(
   /** Swap in fresh copies of the same songs (same keys, same positions) without disturbing the order or the round. */
   fun refresh(items: List<T>): Boolean {
     if (items.size != this.items.size || items.indices.any { keyOf(items[it]) != keyOf(this.items[it]) }) return false
+    rememberPeers(items)
     this.items = items
     version++
     return true
@@ -514,7 +525,7 @@ class PlayQueue<T>(
    */
   fun roundAhead(): List<String> {
     if (!shuffle) return emptyList()
-    return order.filter { identityOf(items[it]) !in heard && it != index }.map { keyOf(items[it]) }
+    return order.filterNot(::playedThisRound).map { keyOf(items[it]) }
   }
 
   fun arrangeRound(keys: List<String>): Boolean {
@@ -543,9 +554,9 @@ class PlayQueue<T>(
    */
   fun alreadyPlayed(identity: String): Boolean {
     if (!shuffle) return false
-    if (identity in heard || identity in sessionPlayed) return true
+    if (identity in heard || identity in sessionPlayed || (firstRound && identity in peerHeard)) return true
     val i = indexOf(identity)
-    return i >= 0 && ((firstRound && heardBefore(items[i])) || windowBlocked(i))
+    return i >= 0 && blocked(items[i])
   }
 
   fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else trailForward()?.first ?: findNext(repeat == Repeat.ALL)?.first
@@ -582,6 +593,7 @@ class PlayQueue<T>(
    * the round still holds one, exactly as [findNext] prefers.
    */
   private fun trailForward(): Pair<Int, Int>? {
+    if (staged) return null
     val cur = current?.let(identityOf)
     if (trail.getOrNull(trailAt) != cur) return null
     val run = if (once) runArtist() else ""
@@ -644,7 +656,7 @@ class PlayQueue<T>(
     val ahead = if (shuffle) order.filter { it != index && !playedThisRound(it) }
       else order.indexOf(index).let { pos -> (pos + 1 until order.size).map { order[it] } }
     val open = ahead.filter { it in items.indices && canFetch(items[it]) }
-      .let { if (shuffle) outsideWindow(preferFresh(it)) else it }
+      .let { if (shuffle) preferFresh(it) else it }
     val run = if (once) runArtist() else ""
     val i = open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull() ?: return null
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
@@ -666,11 +678,6 @@ class PlayQueue<T>(
     if (at < 0 || keyOf(items[at]) != key) return null
     fun open(i: Int) = i != at && !avoid(items[i]) && !(once && playedThisRound(i))
     fun usable(i: Int) = open(i) && isPlayable(items[i])
-    // CAR-X-001 vs AA-SHUFFLE-ONCE-001: X takes the song playing out of the queue, so there must always be a
-    // way off it. When a shuffled round has used up its songs, a song already played this round is a better
-    // answer than staying on a song the listener just turned down. A page "heard before" mark still holds:
-    // those songs the owner asked never to come back in the first round.
-    fun again(i: Int) = i != at && !avoid(items[i]) && !(firstRound && heardBefore(items[i]))
     val after = (1 until items.size).map { (at + it) % items.size }.let { list ->
       if (shuffle) list.sortedBy { if (fresh(it)) 0 else 1 } else list
     }
@@ -678,8 +685,6 @@ class PlayQueue<T>(
     val next = findNext(wrap = false)?.first?.takeIf(::usable)
       ?: after.firstOrNull(::usable)
       ?: after.firstOrNull { open(it) && canFetch(items[it]) }
-      ?: after.firstOrNull { again(it) && isPlayable(items[it]) }
-      ?: after.firstOrNull { again(it) && canFetch(items[it]) }
       ?: return null
     val nextKey = keyOf(items[next])
     val rest = items.filterIndexed { i, _ -> i != at }
@@ -747,7 +752,7 @@ class PlayQueue<T>(
       // while another artist's song is left to play.
       val run = if (once) runArtist() else ""
       // SHUFFLE-STAY-001: songs already played this round wait, they are not taken out of the queue.
-      val open = outsideWindow(preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) }))
+      val open = preferFresh(order.filter { isPlayable(items[it]) && !playedThisRound(it) })
       (open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull())?.let { return it to false }
       /**
        * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
@@ -755,7 +760,7 @@ class PlayQueue<T>(
        * turn instead of the round being called over, so the queue is only out of songs when it really is. The songs on
        * the phone are taken first (above), so this costs nothing while the downloads keep up — it replaces a stall.
        */
-      val later = outsideWindow(preferFresh(order.filter { !isPlayable(items[it]) && canStream(items[it]) && !playedThisRound(it) }))
+      val later = preferFresh(order.filter { !isPlayable(items[it]) && canStream(items[it]) && !playedThisRound(it) })
       (later.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: later.firstOrNull())?.let { return it to false }
       if (!wrap) return null
       // SHUFFLE-STAY-001: automatic advance waits at an exhausted round. AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04:

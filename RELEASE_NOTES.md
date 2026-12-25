@@ -4,7 +4,8 @@
 - Android Auto keeps the shared shuffle order and skips songs already heard when you switch between the car, phone and Docker. A refresh preserves the current song, playback position and pause state.
 - Play Queue starts with the first ready, unheard song in the shared shuffle. You can still select a specific song to play it again.
 - A delayed discovery result no longer overwrites newer queue edits. Android retries temporary sync failures and reloads the queue after a missed reply.
-- A linked device playing music keeps the Android idle timer from clearing the queue.
+- The queue now stays in place after an hour of inactivity by default. If you enabled automatic clearing, your setting is respected and shuffle still remembers which songs played.
+- When all playable songs have been heard, discovery retries with new picks. Fresh arrivals can reach Android Auto even when the first 500 rows have already played.
 
 Android version code 207. Choose ARM64 for a 64-bit ARM phone or the universal APK for ARM64 and x86_64. Windows remains on 0.20.146.
 

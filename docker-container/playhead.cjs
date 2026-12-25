@@ -35,7 +35,9 @@ function point(input,previous,now){
   let heard=keys(input.heard);
   if(!list&&!old.list&&old.key){
     const round=new Set(keys(old.heard));
-    if(old.playing&&old.key!==key&&validKey(old.key))round.add(old.key);
+    // Android can publish a final pause (even at position zero) before
+    // the car takes over. Keep the started song through that transition.
+    if(old.playing&&(!playing||old.key!==key)&&validKey(old.key))round.add(old.key);
     for(const id of heard)round.add(id);
     heard=[...round].slice(-500);
   }else if(list&&list===old.list&&input.heard==null)heard=keys(old.heard);

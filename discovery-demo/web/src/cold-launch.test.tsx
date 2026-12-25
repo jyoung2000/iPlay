@@ -28,7 +28,7 @@ async function coldLaunch(seed: Record<string, string>, lastRejects = false, aut
   for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, v);
   vi.resetModules();
   const { api } = await import('./api');
-  vi.mocked(api.settings).mockResolvedValue(autoClear ? null as never : { queue_auto_clear: false } as never);
+  vi.mocked(api.settings).mockResolvedValue({ queue_auto_clear: autoClear } as never);
   vi.mocked(api.feedbackState).mockResolvedValue({ state: {}, events: 0, taste: null } as never);
   if (lastRejects) vi.mocked(api.last).mockRejectedValue(new Error('offline'));
   else vi.mocked(api.last).mockResolvedValue({ items: [], count: 0, asked: 0, phase: 'final', sources: {}, transfer: {} } as never);

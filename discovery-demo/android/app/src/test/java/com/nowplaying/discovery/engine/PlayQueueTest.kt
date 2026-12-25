@@ -500,19 +500,16 @@ class PlayQueueTest {
     assertEquals("c", q.leave("a", avoid = { it.key == "b" })?.let { q.items[it].key })
   }
 
-  /**
-   * CAR-X-001 vs AA-SHUFFLE-ONCE-001: X removes the song playing, so it must always be possible to leave it.
-   * A round that has used up its songs may not trap the car on a song the listener just turned down - that is
-   * what a page "heard before" mark is for, and this is not one.
-   */
-  @Test fun theXAlwaysLeavesADislikedSongEvenWhenTheRoundIsUsedUp() {
+  @Test fun theXWaitsForNewMusicInsteadOfReplayingAPreviousSong() {
     for (start in 0..3) {
       val q = plain("a", "b", "c", "d", shuffle = true, at = start)
-      while (q.advance(pressed = false) != null) Unit // play the round out (automatic advance: a Next press would open a new round)
+      while (q.advance(pressed = false) != null) Unit
       val gone = q.current!!.key
+      assertNull(q.leave(gone))
+      q.insertSpaced(listOf(H("fresh")))
       val i = q.leave(gone) ?: throw AssertionError("start $start: X could not leave $gone")
       assertTrue("start $start: the disliked song must go", q.items.none { it.key == gone })
-      assertTrue("start $start: something else must play", q.items[i].key != gone)
+      assertEquals("fresh", q.items[i].key)
     }
   }
 

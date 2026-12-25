@@ -11,7 +11,6 @@ import { LocalApi } from './local-api';
 import { carQueueSnapshot } from './service-sync';
 import { songFromTrack } from './media-native';
 import { rememberStarted } from './shuffle-order';
-import { clearQueueForSession } from './session-state';
 import type { HttpPort } from './net';
 import * as downloads from './downloads';
 
@@ -52,12 +51,22 @@ it('reconciles a 326-song Docker shuffle after a lost reply, then restores it fo
   await store.addFeedback('a','track-4','skip','artist',null,0);
   await store.addFeedback('b','track-5','complete','artist',null,60);
   rememberStarted('track-6');
-  clearQueueForSession(localStorage,['track-5']);
+  localStorage.setItem('airwave.session-cleared', JSON.stringify(['track-5'])); // stale pre-upgrade reset
   const tracks=local.linkedQueueTracks(readOrder(server.library).keys);
   const snapshot=carQueueSnapshot(server.library,tracks,t=>songFromTrack(t,false),local.heardQueueKeys(),false);
   expect(snapshot.linkedShuffle).toBe(true);
   expect(snapshot.linkedQueue.map(t=>t.id)).toEqual([...shuffled,'tap']);
-  expect(snapshot.linkedQueue.filter(t=>t.heard).map(t=>t.id)).toEqual(['track-6','track-4']);
+  expect(snapshot.linkedQueue.filter(t=>t.heard).map(t=>t.id)).toEqual(['track-6','track-5','track-4']);
+});
+
+it('keeps fresh rows reachable beyond 500 played rows on Android Auto',()=>{
+  const keys=Array.from({length:520},(_,i)=>'k'+i);
+  localStorage.setItem('jplay.queue-order.one',JSON.stringify({version:2,keys:keys.slice(0,500)}));
+  const tracks=result(...keys).items.map(r=>r.track);
+  const snapshot=carQueueSnapshot('one',tracks as never,t=>songFromTrack(t,false),new Set(keys.slice(0,500)),false);
+  expect(snapshot.linkedQueue).toHaveLength(500);
+  expect(snapshot.linkedQueue.map(s=>s.id)).toEqual(keys.slice(20));
+  expect(snapshot.linkedQueue.filter(s=>!s.heard).map(s=>s.id)).toEqual(keys.slice(500));
 });
 
 it('stages a seed-only shared playlist and distinguishes an unset order from shuffle off',async()=>{

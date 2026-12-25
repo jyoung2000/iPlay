@@ -89,6 +89,7 @@ import { listeningEraBand, releaseYear, type EraBand } from './era';
 import { coldReason, coldStarters, type ColdStarter } from './cold-start';
 import { artistLoad, selectNeverDry, withRecentListens } from './artist-variety';
 import { FLOW_KEY, discoveryHeardTest, dryReason, flowPick, flowState } from './queue-data-flow';
+import { startedOnRecord } from './shuffle-order';
 import { SOURCE_LABELS, cleanTrack, playbackFor, round, type Dict } from './shape';
 import { saveYouTubeBatch } from './youtube-music-data';
 import type { YouTubeBatch } from './youtube-import';
@@ -208,7 +209,7 @@ const TOPUP_QUEUE_AT = 'topup_queue_at';
 /** ACTIVE-DISCOVERY-001: the last five-minute, actively-playing discovery request. */
 const ACTIVE_DISCOVERY_AT = 'active_discovery_at';
 const ACTIVE_DISCOVERY_EVERY_S = 300;
-const DEFAULT_SETTINGS = { ...DEFAULT_DIALS, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, windows_preload: false, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, queue_auto_clear: true, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
+const DEFAULT_SETTINGS = { ...DEFAULT_DIALS, audio: true, daily_mb: TRANSFER.daily / 1e6, request_mb: TRANSFER.perRequest / 1e6, sample_mode: false, queue_size: DEFAULT_ENGINE.queueSize, similar_percent: SIMILAR_DEFAULT, cache_gb: 2, dl_parallel: 0, windows_preload: false, preload_target: 'count' as 'all' | 'count', preload_count: 100, discover_while_listening: true, queue_auto_clear: false, mood_queue: true, prefer_explicit: false, include_unofficial: false, mood_lead: true, genre_run_limit: 8, rank_v2: true, eq: EQ_DEFAULTS, mix: 0, local_mix: true, play_through: PLAY_THROUGH_DEFAULT };
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 100;
@@ -500,11 +501,15 @@ export class LocalApi {
    * name by someone else stays welcome. The ranked run already drops these (engine `choose`) and so does Find similar
    * (SIMILAR-REMOVED-001); the public-catalog fill and Customize discovery use this.
    */
-  private refusedTest(): (t: Dict) => boolean {
-    const fb = E.buildFeedback2(this.store.feedback() as never, unixNow());
+  private refusedTest(automatic = false): (t: Dict) => boolean {
+    const rows = this.store.feedback();
+    const fb = E.buildFeedback2(rows as never, unixNow());
+    // A phone or car can start another song while a provider batch is in flight.
+    const heard = automatic && discoveryHeardTest('listening', rows as never, unixNow());
+    const started = automatic && this.queueStarts();
     return (t) => {
       const k = String(t['key'] ?? '');
-      return Boolean(k) && (fb.excluded.has(k) || fb.hidden.has(k));
+      return Boolean(k) && (fb.excluded.has(k) || fb.hidden.has(k) || (started && started.has(k)) || (heard && heard(t)));
     };
   }
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
@@ -2173,18 +2178,39 @@ export class LocalApi {
    * Starts one discovery batch. Searching is one way in; finishing a song from a list that has
    * nearly run out is the other, and both add at most `queue_size` songs the list does not hold.
    */
-  /** Seed the disposable Docker worker with the current refill exclusions. */
-  excludeClearedTracks(keys:string[]):void { this.lastCleared=new Set(keys); this.clearedForRefill=new Set(keys); }
+  /** The disposable Docker worker has no access to the phone's starts or prior queue. */
+  private workerAvoid = new Set<string>();
+  excludeClearedTracks(keys:string[]):void { this.workerAvoid = new Set(keys); }
+
+  private queueStarts(): Set<string> {
+    const keys = startedOnRecord();
+    for (const key of this.workerAvoid) keys.add(key);
+    return keys;
+  }
 
   private async dispatchDiscovery(job:Job,body:Dict,local:()=>Promise<unknown>) {
     const shell = typeof window !== 'undefined' ? window.AirwaveNative : undefined;
-    if(shell?.docker || (!shell?.desktopHub && shell?.hubAvailable?.())){
-      const handled=await serverDiscovery(this.store,job,body,this.refillAvoid.get(job.id)??new Set(),
-        result=>this.putFor(job,'last_result',result),()=>this.refusedTest()).catch(()=>false);
-      if(job.token.cancelled||this.currentJob!==job.id)return;
-      if(handled){this.endDiscovery(job);return}
+    const automatic = ['queue','listening','open','refill'].includes(body.trigger) || (!body.trigger && !!body.current_key);
+    const avoid = new Set(this.refillAvoid.get(job.id));
+    if (automatic) {
+      for (const key of this.queueStarts()) avoid.add(key);
+      for (const list of [body.played, body.exclude]) {
+        if (Array.isArray(list)) for (const key of list) if (typeof key === 'string') avoid.add(key);
+      }
+      if (body.current_key) avoid.add(body.current_key);
+      this.refillAvoid.set(job.id, avoid);
     }
-    await local();
+    try {
+      if(shell?.docker || (!shell?.desktopHub && shell?.hubAvailable?.())){
+        const handled=await serverDiscovery(this.store,job,body,avoid,
+          result=>this.putFor(job,'last_result',result),()=>this.refusedTest(automatic)).catch(()=>false);
+        if(job.token.cancelled||this.currentJob!==job.id)return;
+        if(handled){this.endDiscovery(job);return}
+      }
+      await local();
+    } finally {
+      this.refillAvoid.delete(job.id);
+    }
   }
 
   private recommend(body: Dict = {}, handoff = true): LocalResponse {
@@ -2241,8 +2267,7 @@ export class LocalApi {
       if (this.clearedForRefill.size) this.refillAvoid.set(job.id, this.clearedForRefill);
       // No setup required: when there are no plays, stars or starting songs yet, draw the first queue from
       // the public catalog. As soon as the listener plays something, subsequent opens use their own history.
-      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings))
-        .finally(() => this.refillAvoid.delete(job.id));
+      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, openSeeds, settings));
       return ok({ job: job.id });
     }
     // QUEUE-CLEAR-REFILL-001 (owner, 2026-12-08): "when the user presses the clear queue button it should
@@ -2265,8 +2290,7 @@ export class LocalApi {
       this.clearedForRefill = this.lastCleared;
       this.refillAvoid.set(job.id, this.lastCleared);
       this.lastCleared = new Set();
-      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)))
-        .finally(() => this.refillAvoid.delete(job.id));
+      void this.dispatchDiscovery(job,body,()=>bootstrap ? this.runBootstrapOpen(job, settings) : this.runOpenFill(job, refillSeeds, settings, 'interactive', Boolean(mood)));
       return ok({ job: job.id, ...(mood ? { mood: mood.leading } : {}) });
     }
     // AA-TOPUP-60-002: 'queue' is the share-of-the-queue top-up; it runs as a listening top-up.
@@ -2306,8 +2330,7 @@ export class LocalApi {
       for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
       const want = Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)));
       const kind: 'press' | 'listening' = listening ? 'listening' : 'press';
-      void this.dispatchDiscovery(job, body, () => this.runPopularFallback(job, settings, want, kind))
-        .finally(() => this.refillAvoid.delete(job.id));
+      void this.dispatchDiscovery(job, body, () => this.runPopularFallback(job, settings, want, kind));
       return ok({ job: job.id });
     }
     if (!seeds.length && listening && !this.favArtists().length) return fail(400, 'Add at least one starting song first.');
@@ -3106,7 +3129,7 @@ export class LocalApi {
         job.token.check();
         const previous = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
         const fresh = this.notCleared(job.id);
-        const refused = this.refusedTest();
+        const refused = this.refusedTest(true);
         const ready = tracks.filter((raw) => {
           if (!fresh(raw as unknown as Dict) || this.unavailableForPreload?.(raw.key)) return false;
           // X-REMOVED-001: a chart pick the listener X'd or removed never comes back.
@@ -3181,7 +3204,7 @@ export class LocalApi {
         job.token.check();
         const current = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
         const fresh = this.notCleared(job.id);
-        const refused = this.refusedTest();
+        const refused = this.refusedTest(trigger === 'listening');
         const ready = tracks.filter((raw) => {
           if (!fresh(raw as unknown as Dict) || this.unavailableForPreload?.(raw.key)) return false;
           if (refused(raw as unknown as Dict)) return false;
@@ -3397,11 +3420,12 @@ export class LocalApi {
     const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict; playback?: ReturnType<typeof playbackFor> }[];
     const rows = this.store.feedback();
     const heard = discoveryHeardTest('listening', rows as never, unixNow());
+    const started = this.queueStarts();
     const feedback = E.buildFeedback2(rows as never, unixNow());
     const seen = new Set<string>();
     for (const x of items) {
       const key = String(x?.track?.['key'] ?? '');
-      if (!key || seen.has(key) || this.unavailableForPreload?.(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
+      if (!key || seen.has(key) || started.has(key) || this.unavailableForPreload?.(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
       const playback = x.playback ?? playbackFor(x.track);
       if (!playback.preview && !playback.embed?.url) continue;
       seen.add(key);
@@ -3418,9 +3442,9 @@ export class LocalApi {
     const held = [...(this.store.seeds() as Dict[]), ...previous.map((x) => x.track)];
     // ARTIST-VARIETY-001: the songs by each artist already waiting in the queue, and in the last few listens, count
     // against the per-artist cap, so batch after batch cannot pile one artist up.
-    const listens = this.store.feedback().filter((r) => r.kind === 'complete' || r.kind === 'skip');
+    const listens = this.store.feedback().filter((r) => r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial');
     // WP4 (A5): the load is the songs waiting PLUS the artists of the last RECENT_LISTENS listens (newest last).
-    const heardKeys = new Set(listens.map((r) => r.key));
+    const heardKeys = new Set([...this.queueStarts(), ...listens.map((r) => r.key)]);
     const recent = [...listens].sort((a, b) => a.ts - b.ts);
     // QUEUE-FILL-KEEP-001: the rows this run has already shown stay in the queue (merge, below), so each later phase
     // chooses against them as waiting songs too, or the cap could be met once by the first wave and again by the final.
@@ -3450,8 +3474,9 @@ export class LocalApi {
       // QUEUE-FILL-KEEP-001: the rows this run has already shown (its last answer) stay, in their places, refreshed
       // by this phase; the phase's own new rows follow them. The listener's queue never loses a row to a later phase.
       const shown = ((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[];
-      const refused = this.refusedTest();
-      const items = appendFillPhase(now, shown, (batch['items'] ?? []) as { track: Dict }[], limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
+      const refused = this.refusedTest(trigger !== 'search');
+      const incoming = ((batch['items'] ?? []) as { track: Dict }[]).filter(x => !refused(x.track));
+      const items = appendFillPhase(now, shown, incoming, limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
       if (job.pressTiming) job.pressTiming.visibleThisPass = Math.max(0, items.length - now.length);
       if (trigger === 'listening' && job.found) job.found.added = Math.max(0, items.length - now.length);
@@ -4681,7 +4706,11 @@ export class LocalApi {
 
   private heardKeys(): Set<string> {
     // WP3: a partial listen (Next pressed mid-song) is heard too.
-    return new Set(this.store.feedback().filter((r) => r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial').map((r) => r.key));
+    const heard = this.queueStarts();
+    for (const r of this.store.feedback()) {
+      if (r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial') heard.add(r.key);
+    }
+    return heard;
   }
 
   private playedKeys(): Set<string> {

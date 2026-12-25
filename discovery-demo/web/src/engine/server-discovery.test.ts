@@ -5,6 +5,8 @@ import {LocalApi} from './local-api';
 import {serverDiscovery} from './server-discovery';
 import {Store,MemoryBackend} from './store';
 import {nativeHttpPort} from './native-http';
+import {FLOW_KEY} from './queue-data-flow';
+import {QUEUE_STARTED_KEY,rememberStarted} from './shuffle-order';
 import type {Dict} from './shape';
 
 const {hubRequest}=vi.hoisted(()=>({hubRequest:vi.fn()}));
@@ -26,6 +28,7 @@ afterEach(()=>{
   vi.unstubAllGlobals();
   hubRequest.mockReset();
   localStorage.removeItem(key);
+  localStorage.removeItem(QUEUE_STARTED_KEY);
 });
 
 it('uses a short local fallback deadline when the native link reader stalls',async()=>{
@@ -116,6 +119,35 @@ it('scopes the request to catalog metadata and merges server picks into the late
   expect(job.result?.items[1].track.url).toBe('private-url');
   expect(hubRequest).toHaveBeenLastCalledWith('discovery',{library:'phone',request:{action:'finish',id:'fixture'}});
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('persists the next artist cursor and rejects old starts in a delayed server refill',async()=>{
+  const port={metered:async()=>false,request:vi.fn(async()=>{throw Error('Unexpected fallback')})};
+  const api=new LocalApi({store,port,encoder:null});
+  await store.put(FLOW_KEY,{cursor:4,dry:1,private:'extra'});
+  await store.put('last_result',{items:[row('playing')]});
+  rememberStarted('before');
+  hubRequest.mockImplementation(async(action,data)=>{
+    if(action==='info')return link;
+    if(data.request.action==='start')return {response:{id:'fixture'}};
+    if(data.request.action==='status'){
+      rememberStarted('during');
+      await store.addFeedback('listen','partial','partial','Artist',row('partial').track,45);
+      return {response:{...offer,queue_flow:{cursor:8,dry:0,unused:true},
+        result:{items:['playing','before','during','partial','car','new'].map(row)}}};
+    }
+    return {response:{ok:true}};
+  });
+  const {body}=await api.handle('POST','/api/recommend',{trigger:'queue',played:['car'],current_key:'playing',dry:true});
+  const job=(body as Dict).job;
+  expect(job).toBeTruthy();
+  await vi.waitFor(async()=>expect(((await api.handle('GET','/api/jobs/'+job)).body as Dict).done).toBe(true));
+  const payload=hubRequest.mock.calls[1]![1].request;
+  expect(payload.fields.queue_flow).toEqual({cursor:4,dry:1});
+  expect(payload.avoid).toEqual(expect.arrayContaining(['car','playing','before']));
+  expect(store.get(FLOW_KEY)).toEqual({cursor:8,dry:0});
+  expect(store.get<Dict>('last_result')?.items.map((r:Dict)=>r.track.key)).toEqual(['playing','new']);
+  expect(port.request).not.toHaveBeenCalled();
 });
 
 it('forwards Stop once even when a late status contains playable results',async()=>{

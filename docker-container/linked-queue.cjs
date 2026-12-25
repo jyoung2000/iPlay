@@ -13,7 +13,29 @@ const record=(db,id)=>JSON.parse(db.prepare('SELECT body FROM records WHERE id=?
 const clean=t=>typeof t?.key==='string'&&t.key.length>0&&t.key.length<=512&&t.provider!=='imported'&&
   !t.key.startsWith('imported:')&&t.kind!=='radio-programme';
 const source=track=>directSources(track)[0]??null;
-function queuePlan(db,now){
+// The handoff window and the worker's taste sample are both bounded. Neither
+// is a complete play history. Cache only song identities for this library
+// and invalidate on sync (including deleted events), not every preload tick.
+function recording(t){
+  const fold=s=>typeof s==='string'?s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
+    .replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim():'';
+  const artist=fold(array(t?.artists)[0])||fold(t?.artist),title=fold(t?.title);
+  return artist&&title?artist+'\0'+title:'';
+}
+function listeningHistory(db,scope){
+  const revision=read(db,'revision'),library=read(db,'library');
+  if(scope.history&&scope.history.revision===revision&&scope.history.library===library)return scope.history;
+  const keys=new Map(),names=new Set();
+  for(const row of db.prepare("SELECT rev,body FROM events WHERE body!='null'").iterate()){
+    const event=JSON.parse(row.body);
+    if(!['skip','complete','partial','replay'].includes(event.kind))continue;
+    keys.set(event.key,Math.max(row.rev,keys.get(event.key)||0));
+    const name=recording(event.track);
+    if(name)names.add(name);
+  }
+  return scope.history={revision,library,keys,names};
+}
+function queuePlan(db,now,scope={}){
   const row=db.prepare("SELECT rev,body FROM records WHERE id='queue'").get();
   const queue=JSON.parse(row?.body||'null')||{};
   const items=array(queue.result?.items).filter(r=>clean(r?.track));
@@ -21,24 +43,29 @@ function queuePlan(db,now){
   for(const [key,track] of tracks)if(!clean(track))tracks.delete(key);
   const head=JSON.parse(read(db,'listening_handoff_v1')||'null');
   const recent=head&&now-head.updatedAt<3600000&&tracks.has(head.key);
-  const current=recent?head.key:null;
-  const heard=new Set(recent?array(head.heard):[]);
+  const shuffle=head?.shuffle&&!head.list&&!queue.playlist;
+  const ended=shuffle&&head.repeat==='off'&&!head.playing&&head.durationMs>0&&head.positionMs>=head.durationMs;
+  const current=recent&&!ended?head.key:null;
+  const heard=new Set(recent||shuffle?array(head.heard):[]);
+  if(shuffle&&head.key&&(head.playing||head.positionMs>0))heard.add(head.key);
   const shared=JSON.parse(read(db,'queue_order_v1')||'null');
   const ordered=shared ? array(shared.keys).filter(k=>tracks.has(k)) : [];
   const preferred=items[0]?.pickedFirst ? items[0].track.key : ordered[0];
   const first=recent&&head.playing&&now-head.updatedAt<=25000?current:preferred??tracks.keys().next().value;
-  // A queue replacement starts a new listening order. Old feedback still
-  // informs discovery but must not prevent an intentional replay.
+  // Manual non-shuffle orders may deliberately begin again. Discovery
+  // shuffle keeps the listening history even across edits and appends.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
   const continuous=row&&row.rev===last?.rev;
   const baseline=continuous?last.baseline:row?.rev;
   const appends=continuous?array(last.appends):[];
-  if(row)for(const event of db.prepare("SELECT body FROM events WHERE rev>? AND body!='null' ORDER BY rev DESC LIMIT 1000").all(baseline)){
-    const e=JSON.parse(event.body);
-    if(e.kind==='skip'||e.kind==='complete')heard.add(e.key);
+  if(row){
+    const history=listeningHistory(db,scope);
+    for(const [key,t] of tracks){
+      if(shuffle ? history.keys.has(key)||history.names.has(recording(t)) : history.keys.get(key)>baseline)heard.add(key);
+    }
   }
   const order=new Set([first,current,...(shared?ordered:recent?array(head.order):[]),...tracks.keys()]);
-  const ahead=[...order].filter(k=>tracks.has(k)&&(k===first||k===current||!heard.has(k))).map(k=>tracks.get(k));
+  const ahead=[...order].filter(k=>tracks.has(k)&&(!heard.has(k)||k===current||(!shuffle&&k===first))).map(k=>tracks.get(k));
   return {queue,items,tracks,ahead,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
@@ -196,6 +223,9 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   }
   function find(r,s,plan){
     const {queue,items,ahead,current,settings,rev}=plan;
+    // A resumed song can stay cached but never counts toward the supply of
+    // new music. Otherwise even a one-song cache can stall at exhaustion.
+    const remaining=ahead.reduce((n,t)=>n+Number(t.key!==current&&!plan.heard.has(t.key)),0);
     const enabled=r.discover&&items.length&&items.length<10000&&!queue.playlist&&settings.discover_while_listening!==false&&
       !occupied(r.id);
     if(search){
@@ -206,10 +236,18 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       searches.handle(search.owner,{action:'finish',id:search.id});
       search=null;
       const original=queue.result.items,seen=new Set(plan.tracks.keys());
+      const history=listeningHistory(s.db,r),names=new Set();
+      for(const t of plan.tracks.values()){
+        const name=recording(t);
+        if(name)names.add(name);
+      }
       const fresh=[];
       for(const row of array(result.result?.items)){
         if(!clean(row?.track)||seen.has(row.track.key))continue;
+        const name=recording(row.track);
+        if(plan.heard.has(row.track.key)||history.keys.has(row.track.key)||history.names.has(name)||names.has(name))continue;
         if(fresh.length>=100||original.length+fresh.length>=10000)break;
+        if(name)names.add(name);
         seen.add(row.track.key);fresh.push(row);
       }
       // Preserve every existing row (including manual edits) and only append.
@@ -222,17 +260,22 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         save(s.db,'queueFillRevision',JSON.stringify({rev:result.rev,baseline:plan.baseline,appends}));
         schedule();
       }
-      save(s.db,'nextSearch',now()+(fresh.length?60000:300000));
+      const flow=result.queue_flow;
+      if(Number.isSafeInteger(flow?.cursor)&&flow.cursor>=0&&Number.isSafeInteger(flow.dry)&&flow.dry>=0){
+        save(s.db,'queue_flow',JSON.stringify({cursor:flow.cursor,dry:fresh.length?0:Math.max(1,flow.dry)}));
+      }
+      save(s.db,'nextSearch',now()+(fresh.length||!remaining?60000:300000));
       return;
     }
-    if(!enabled||!searches||ahead.length>=Math.min(limits().songs,100)||
+    if(!enabled||!searches||remaining>=Math.min(limits().songs,100)||
         now()<Number(read(s.db,'nextSearch')||0))return;
     const feedback=s.db.prepare("SELECT body FROM events WHERE body!='null' ORDER BY rev DESC LIMIT 2500")
       .all().reverse().map(x=>JSON.parse(x.body)).filter(e=>!e.track||clean(e.track));
     const owner=hash('server-owned-search:'+s.library);
-    const {id}=searches.handle(owner,{action:'start',body:current?{current_key:current}:{trigger:'open',refresh:true},
-      seeds:array(queue.seeds).filter(clean).slice(0,500),avoid:[],feedback,
-      fields:{last_result:{items,count:items.length},settings,
+    const active=current&&items.some(row=>row.track.key===current);
+    const {id}=searches.handle(owner,{action:'start',body:active?{current_key:current}:{trigger:'open',refresh:true},
+      seeds:array(queue.seeds).filter(clean).slice(0,500),avoid:[...plan.heard],feedback,
+      fields:{last_result:{items,count:items.length},settings,queue_flow:JSON.parse(read(s.db,'queue_flow')||'null'),
         favourite_artists:record(s.db,'favourite_artists')||[],mood_manual:record(s.db,'mood_manual'),
         mood_log:record(s.db,'mood_log')||[]}});
     if(id)search={id,rev,scope:r,owner};
@@ -259,7 +302,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     const localOnly=new Set();
     const settings=r.library(s=>{
-      const plan=queuePlan(s.db,now());
+      const plan=queuePlan(s.db,now(),r);
       if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
         finishFill.run(r.id);
         return null;

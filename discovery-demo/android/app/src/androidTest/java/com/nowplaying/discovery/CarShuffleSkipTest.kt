@@ -70,10 +70,14 @@ class CarShuffleSkipTest {
   }
 
   private val links = (1..4).map { "https://music.youtube.com/watch?v=carskip2q$it" }
+  // Each run is a separate set of songs. The service's persisted no-replay
+  // history intentionally outlives the controller and the instrumentation run.
+  private val prefix = "skip${System.nanoTime()}-"
+  private fun id(i: Int) = "${prefix}q$i"
 
   private fun seed() {
     val songs = (1..4).joinToString(",") { i ->
-      """{"id":"q$i","title":"Song $i","artist":"A$i","durationMs":${180000 + i},"ready":true,"source":"${links[i - 1]}"}"""
+      """{"id":"${id(i)}","title":"Song $i","artist":"A$i","durationMs":${180000 + i},"ready":true,"source":"${links[i - 1]}"}"""
     }
     MediaHub.apply(JSONObject("""{"library":{"songs":[$songs],"playlists":[]}}"""))
   }
@@ -169,13 +173,13 @@ class CarShuffleSkipTest {
   }
 
   @Test fun repeatedCarShuffleChangesThePublishedNextAndKeepsPlaying() {
-    carTaps("q4")
-    assertEquals("q4", settled())
+    carTaps(id(4))
+    assertEquals(id(4), settled())
     fun press(action: String) {
       val command = androidx.media3.session.SessionCommand("com.nowplaying.discovery.$action", android.os.Bundle.EMPTY)
       val result = await { controller!!.sendCustomCommand(command, android.os.Bundle.EMPTY) }
       assertEquals(0, result.resultCode)
-      assertEquals("q4", settled())
+      assertEquals(id(4), settled())
     }
     press("SHUFFLE")
     assertTrue(on { it.shuffleModeEnabled })
@@ -185,17 +189,17 @@ class CarShuffleSkipTest {
     val next = on { it.getMediaItemAt(1).mediaId }
     assertTrue("the car should show a different next song", first != next)
     carPressesNext()
-    assertEquals(next, settled(changedFrom = "q4"))
+    assertEquals(next, settled(changedFrom = id(4)))
   }
 
   @Test fun nextWorksWhenTheShuffledRoundLandsOnTheLastRowOfTheQueue() {
-    carTaps("q4")
+    carTaps(id(4))
     instr.runOnMainSync { controller!!.pause(); controller!!.shuffleModeEnabled = true }
     assertEquals("the tap should leave the whole queue to skip through", 4, on { it.mediaItemCount })
-    assertEquals("q4", settled())
+    assertEquals(id(4), settled())
     // The published order is the round's play order, so q4 need not sit at list index 3 here; what
     // matters to Android Auto is that the published row for the playing song is q4 itself.
-    assertEquals("the published row for the playing song is q4", "q4", on {
+    assertEquals("the published row for the playing song is q4", id(4), on {
       it.getMediaItemAt(it.currentMediaItemIndex).mediaId.substringBefore('#')
     })
     assertTrue(
@@ -203,9 +207,9 @@ class CarShuffleSkipTest {
       on { it.hasNextMediaItem() },
     )
     carPressesNext()
-    val landed = settled(changedFrom = "q4")
-    assertTrue("Next did nothing from the last row of a shuffled queue (landed on $landed)", landed != "q4")
-    assertTrue("Next must land on an unplayed song, not $landed", landed in setOf("q1", "q2", "q3"))
+    val landed = settled(changedFrom = id(4))
+    assertTrue("Next did nothing from the last row of a shuffled queue (landed on $landed)", landed != id(4))
+    assertTrue("Next must land on an unplayed song, not $landed", landed in (1..3).map(::id))
   }
 
   /**
@@ -213,7 +217,7 @@ class CarShuffleSkipTest {
    * round puts the song. Every song must be reachable by pressing Next, none twice.
    */
   @Test fun everySongOfAShuffledQueueIsReachableByPressingNext() {
-    carTaps("q4")
+    carTaps(id(4))
     instr.runOnMainSync { controller!!.pause(); controller!!.shuffleModeEnabled = true }
     val seen = mutableListOf(settled())
     repeat(3) {
@@ -224,6 +228,10 @@ class CarShuffleSkipTest {
       assertTrue("shuffle replayed $now; already played: $seen", now !in seen)
       seen += now
     }
-    assertEquals("each song once per round", setOf("q1", "q2", "q3", "q4"), seen.toSet())
+    assertEquals("each song once per round", (1..4).map(::id).toSet(), seen.toSet())
+    assertTrue("the car can request more music when exhausted", on { it.hasNextMediaItem() })
+    assertEquals("the next window must not offer any played song", "jplay:find-more", on {
+      it.getMediaItemAt(it.nextMediaItemIndex).mediaId
+    })
   }
 }

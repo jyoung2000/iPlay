@@ -58,6 +58,17 @@ test('handoffs keep the shared Discover round across partial phone and car heart
   assert.deepEqual(ask({action:'update',point:{...point,session:'new',heard:[]}}).point.heard,[]);
 });
 
+test('pausing before a car claim cannot reopen a started song or mark an idle preview as heard',t=>{
+  const {ask}=setup(t);
+  const paused={...point,playing:false,positionMs:0,heard:[]};
+  ask({action:'claim',point:{...paused,key:'preview'}});
+  const start=ask({action:'update',point:{...paused,playing:true}});
+  assert.deepEqual(start.point.heard,[]);
+  ask({action:'update',point:paused});
+  const car=ask({action:'claim',client:'car-00001',point:{...paused,key:'next',playing:true}});
+  assert.deepEqual(car.point.heard,[point.key]);
+});
+
 test('a large shuffle round keeps the most recent 500 distinct heard keys',t=>{
   const {ask}=setup(t);
   const heard=Array.from({length:500},(_,i)=>String(i));

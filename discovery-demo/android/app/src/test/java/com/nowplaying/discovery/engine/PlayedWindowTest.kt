@@ -84,8 +84,7 @@ class PlayedWindowTest {
 }
 
 /**
- * The rule as the queue applies it: shuffle skips what played in the window, order mode keeps its own order, and a
- * Next press still finds a song when every song is inside the window (a dead Next is the reported AA-NEXT-DRY-001).
+ * Shuffle waits for fresh songs when every available song is inside the window.
  */
 class PlayQueueShuffleWindowTest {
   private data class S(val key: String)
@@ -124,15 +123,19 @@ class PlayQueueShuffleWindowTest {
     assertTrue("the song the queue made current is in the ledger", w.blocked(q.items[first].key))
   }
 
-  @Test fun nextStillFindsASongWhenEverySongIsInsideTheWindow() {
+  @Test fun nextWaitsForAnUnheardSongWhenEverySongIsInsideTheWindow() {
     val w = ledger()
     now = 10_000_000L; w.mark("a") // ten minutes ago
     now += 5 * 60 * 1000L; w.mark("b")
     now += 1 * 60 * 1000L; w.mark("c")
     val q = queue(w, "a", "b", "c")
-    val next = q.advance(pressed = true)
-    assertNotNull("a Next press never goes dead on the window", next)
-    assertEquals("the least recent of the barred songs plays", "b", q.items[next!!].key)
+    assertNull(q.advance(pressed = true))
+    assertNull(q.advance(pressed = false))
+    assertNull(q.advanceFetchable { true })
+    assertEquals("a", q.current!!.key)
+    q.insertSpaced(listOf(S("new")))
+    assertEquals("new", q.items[q.advance(pressed = true)!!].key)
+    assertNull(q.advance(pressed = true))
   }
 
   @Test fun orderModeKeepsItsOwnOrderWhateverPlayed() {
