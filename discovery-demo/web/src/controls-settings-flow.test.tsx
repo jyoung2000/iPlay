@@ -152,8 +152,8 @@ describe('settings and discovery actions use one current state',()=>{
   expect(values()).toEqual([0.4, 0.17, 0.92]);
   fireEvent.click(screen.getByRole('button', { name: 'Reset discovery sliders' }));
   await waitFor(() => expect(api.putSettings).toHaveBeenCalledTimes(1));
-  expect(api.putSettings).toHaveBeenCalledWith({ adventurous: 1, popularity: 0.5, newness: 0.5 });
-  expect(values()).toEqual([1, 0.5, 0.5]);
+  expect(api.putSettings).toHaveBeenCalledWith({ adventurous: 0.5, popularity: 0.5, newness: 0.5 });
+  expect(values()).toEqual([0.5, 0.5, 0.5]);
   expect(api.recommend).not.toHaveBeenCalled();
  });
 

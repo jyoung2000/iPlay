@@ -17,7 +17,7 @@ describe('the Radio refresh is an arrow on the heading\u2019s line', () => {
     expect(src).not.toMatch(/>Refresh stations<\/button>/);
   });
   it('turns only while the stations are being read again', () => {
-    expect(h1).toMatch(/<RadioRefreshGlyph size=\{16\} className=\{busy \|\| refreshing \? 'radio-refresh__icon' : 'radio-refresh__still'\} \/>/);
+    expect(h1).toMatch(/<RadioRefreshGlyph size=\{24\} className=\{busy \|\| refreshing \? 'radio-refresh__icon' : 'radio-refresh__still'\} \/>/);
     const css = read('radio.css');
     expect(css).toMatch(/\.radio-refresh__icon \{ animation: radio-spin/);
     expect(css).not.toMatch(/\.radio-refresh__still[^{]*\{[^}]*animation/);

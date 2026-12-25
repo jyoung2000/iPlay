@@ -2,7 +2,7 @@ import { api, type Settings, type Track } from '../api';
 import { dl } from './downloads';
 import { recentPlays } from './listening-history';
 import { decodeCarAlbumId, decodePlaylistMediaId, songFromTrack } from './media-native';
-import { DEFAULT_DIALS } from './dial-recovery';
+import { RESET_DIALS } from './dial-recovery';
 import { listeningId } from './session';
 import { writePlays } from './session-state';
 import { clearResume } from './resume';
@@ -33,7 +33,7 @@ export async function carPanel(action: string, actions: PanelActions = {}, pick?
   const save = actions.save ?? api.putSettings;
   const mood = actions.mood ?? api.setMoodManual;
   if (dial) await save({ [dial[1]!]: Number(dial[2]) / 100 });
-  else if (action === 'reset') await save(DEFAULT_DIALS);
+  else if (action === 'reset') await save(RESET_DIALS);
   else if (action === 'lock' || action === 'unlock') await mood({ locked: action === 'lock' });
   else if (action === 'clear-mood') await mood({ genres: [], blank: true, locked: false });
   else if (action === 'clear-queue' || action === 'idle-refresh') {

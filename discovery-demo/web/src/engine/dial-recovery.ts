@@ -4,6 +4,8 @@ const key = 'jplay.pending-discovery-dials';
 const names = ['adventurous', 'newness', 'popularity'] as const;
 type Dials = Partial<Pick<Settings, typeof names[number]>>;
 export const DEFAULT_DIALS = { adventurous: 1, popularity: 0.5, newness: 0.5 } as const;
+/** The Reset control puts all three discovery sliders back to their midpoint. */
+export const RESET_DIALS = { adventurous: 0.5, popularity: 0.5, newness: 0.5 } as const;
 
 // Only outstanding writes belong here. Once acknowledged, the shared settings store
 // is authoritative, including changes made from the car or an imported profile.

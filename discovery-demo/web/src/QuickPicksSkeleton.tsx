@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { REFRESH_ARROW_PATH, REFRESH_ARROW_STROKE } from './icons';
 import './quick-picks.css';
 
 export const QUICK_TITLE = 'Quick picks';
@@ -11,11 +12,11 @@ function PickRefresh({title,busy,refresh}:{title:string; busy:boolean; refresh?:
   return <button className="iconbtn pick-grid__refresh" type="button" aria-label={'Refresh ' + title}
     title={'Refresh ' + title} disabled={busy} onClick={() => {setTurning(true); refresh?.();}}>
     <svg className="pick-grid__arrow" viewBox="0 0 24 24" width="24" height="24" fill="none"
-      stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"
+      stroke="currentColor" strokeWidth={REFRESH_ARROW_STROKE} strokeLinecap="round" strokeLinejoin="round"
       aria-hidden="true" focusable="false" data-turning={busy || turning || undefined}
       onAnimationIteration={() => {if (!busy) setTurning(false);}}>
       {/* The ring is centred at (12,12). The arrowhead stays within its 4–20 bounds. */}
-      <path d="M20 12A8 8 0 1 1 18.928 8M18.928 4V8h-4"/>
+      <path d={REFRESH_ARROW_PATH}/>
     </svg>
   </button>;
 }

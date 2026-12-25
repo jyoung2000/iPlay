@@ -6,7 +6,8 @@ import type { RadioStation } from './engine/radio';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RADIO_REFRESH_ORIGIN, RADIO_REFRESH_PATHS, RADIO_REFRESH_RING } from './RadioGlyphs';
+import { RADIO_REFRESH_ORIGIN, RADIO_REFRESH_PATHS } from './RadioGlyphs';
+import { REFRESH_ARROW_PATH, REFRESH_ARROW_STROKE } from './icons';
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'styles.css'), 'utf8').replace(/\r\n/g, '\n');
 const f = vi.hoisted(() => ({ search: vi.fn(), countries: vi.fn(), favourites: vi.fn(), save: vi.fn(), probe: vi.fn(), setStations: vi.fn(), tune: vi.fn(), match: vi.fn(), openArtist: vi.fn(), playSong: vi.fn() }));
 vi.mock('./engine/radio-client', () => ({
@@ -273,57 +274,26 @@ describe('loading skeletons and the refresh glyph (RADIO-UI-010)', () => {
     expect(host.querySelector('.skel-list')).toBeNull();
     expect(host.querySelectorAll('.radio-station > .skel-develop')).toHaveLength(2);
   });
-  it('renders the RADIO-UI-011 refresh arrow while metadata is checked: one arc and one head, line-icon weight', async () => {
+  it('renders the shared Quick picks refresh arrow while metadata is checked', async () => {
     f.probe.mockImplementation(() => new Promise(() => {}));
     await mount();
     const icon = host.querySelector('.radio-search .search__icon .radio-refresh__icon')!;
     expect(icon).not.toBeNull();
     expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
-    expect(icon.getAttribute('stroke-width')).toBe('2'); // the icons.tsx line-icon weight, not 2.2
+    expect(icon.getAttribute('stroke-width')).toBe(String(REFRESH_ARROW_STROKE));
     expect(icon.getAttribute('stroke-linecap')).toBe('round');
     expect(icon.getAttribute('stroke-linejoin')).toBe('round');
-    expect([...icon.querySelectorAll('path')].map(p => p.getAttribute('d'))).toEqual([...RADIO_REFRESH_PATHS]);
+    expect([...icon.querySelectorAll('path')].map(p => p.getAttribute('d'))).toEqual([REFRESH_ARROW_PATH]);
     expect(icon.querySelector('polyline')).toBeNull();
-    expect(icon.innerHTML).not.toContain('M3 12a8 8 0 0 1 16 0'); // the half-circle is gone
     expect((icon as SVGElement).style.transformOrigin).toBe(RADIO_REFRESH_ORIGIN);
   });
 });
 
-/** Parses 'Mx yA r r 0 large sweep x y' and the head 'Mx yLx yLx y' into numbers. */
-const nums = (d: string) => (d.match(/-?\d*\.?\d+/g) ?? []).map(Number);
-describe('refresh arrow geometry (RADIO-UI-011)', () => {
-  const [arc, head] = RADIO_REFRESH_PATHS;
-  const [sx, sy, rx, ry, , large, sweep, ex, ey] = nums(arc);
-  const { cx, cy, r } = RADIO_REFRESH_RING;
-  const ang = (x: number, y: number) => Math.atan2(y - cy, x - cx);
-  it('is one open clockwise arc of 270-300 degrees on the declared ring', () => {
-    expect(arc).toMatch(/^M[\d.]+ [\d.]+A[\d.]+ [\d.]+ 0 1 1 [\d.]+ [\d.]+$/); // a single arc segment
-    expect([rx, ry, large, sweep]).toEqual([r, r, 1, 1]);
-    expect(Math.hypot(sx! - cx, sy! - cy)).toBeCloseTo(r, 1);
-    expect(Math.hypot(ex! - cx, ey! - cy)).toBeCloseTo(r, 1);
-    // Clockwise on screen (y down) means increasing angle from start to end.
-    let deg = ((ang(ex!, ey!) - ang(sx!, sy!)) * 180) / Math.PI; if (deg <= 0) deg += 360;
-    expect(deg).toBeGreaterThanOrEqual(270); expect(deg).toBeLessThanOrEqual(300);
-    expect(deg).toBeCloseTo(RADIO_REFRESH_RING.sweep, 0);
-  });
-  it('has one arrowhead whose tip is the arc end, arms symmetric about the arc tangent', () => {
-    expect(head).toMatch(/^M[\d.]+ [\d.]+L[\d.]+ [\d.]+L[\d.]+ [\d.]+$/);
-    const [ax, ay, tx, ty, bx, by] = nums(head);
-    expect([tx, ty]).toEqual([ex, ey]); // joins the arc in one round-joined corner: no gap, no overlap
-    const a = Math.hypot(ax! - tx!, ay! - ty!), b = Math.hypot(bx! - tx!, by! - ty!);
-    expect(a).toBeCloseTo(b, 1); expect(a).toBeGreaterThan(3.5); expect(a).toBeLessThan(5);
-    // Direction of travel at the end of a clockwise arc, and the arms' mean direction: exactly backwards.
-    const t = ang(ex!, ey!), fwd = [-Math.sin(t), Math.cos(t)];
-    const mid = [(ax! + bx!) / 2 - tx!, (ay! + by!) / 2 - ty!], len = Math.hypot(mid[0]!, mid[1]!);
-    expect((mid[0]! * fwd[0]! + mid[1]! * fwd[1]!) / len).toBeCloseTo(-1, 2);
-    const spread = (Math.acos(((ax! - tx!) * (bx! - tx!) + (ay! - ty!) * (by! - ty!)) / (a * b)) * 180) / Math.PI;
-    expect(spread).toBeGreaterThan(80); expect(spread).toBeLessThan(100);
-  });
-  it('stays inside the 24-unit grid with the stroke, and spins around the ring centre', () => {
-    const pts = [...nums(head)]; for (let i = 0; i < 360; i++) { const q = (i * Math.PI) / 180; pts.push(cx + r * Math.cos(q), cy + r * Math.sin(q)); }
-    for (const v of pts) { expect(v - 1).toBeGreaterThanOrEqual(0); expect(v + 1).toBeLessThanOrEqual(24); }
-    const [ox, oy] = RADIO_REFRESH_ORIGIN.split(' ').map(parseFloat);
-    expect((ox! / 100) * 24).toBeCloseTo(cx, 2); expect((oy! / 100) * 24).toBeCloseTo(cy, 2);
+describe('refresh arrow matches Quick picks and New from favorite artists', () => {
+  it('uses the exact same path, stroke weight and centred spin as the pick-grid refresh', () => {
+    expect(RADIO_REFRESH_PATHS).toEqual([REFRESH_ARROW_PATH]);
+    expect(REFRESH_ARROW_STROKE).toBe(2.1);
+    expect(RADIO_REFRESH_ORIGIN).toBe('50% 50%');
   });
 });
 

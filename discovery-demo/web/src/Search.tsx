@@ -1183,7 +1183,7 @@ function RefreshSources({ onRefresh, refreshing }: { onRefresh: () => void; refr
       aria-label="Refresh sources"
       title="Ask every source again"
     >
-      <RefreshGlyph size={16} />
+      <RefreshGlyph size={24} />
     </button>
   );
 }

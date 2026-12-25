@@ -15,7 +15,7 @@ import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, 
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
 import { cachedStart, requestedRun, withRequestedNext } from './engine/queue-context';
-import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
+import { DEFAULT_DIALS, RESET_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CardCacheContext } from './card-cache-context';
@@ -3032,7 +3032,7 @@ export function App() {
                 <div className="go__line">
                   <p className="go__hint go__level" aria-live="polite">{[adventureLabel(adventurous), popularityLabel(popularity), newnessLabel(newness)].filter(Boolean).join(' · ')}</p>
                   <button className="push push--small" type="button" disabled={!settings} aria-label="Reset discovery sliders"
-                    onClick={() => void patchSettings(DEFAULT_DIALS).catch(() => {})}>Reset</button>
+                    onClick={() => void patchSettings(RESET_DIALS).catch(() => {})}>Reset</button>
                 </div>
               </div>
               <Suspense fallback={viewLoading}><MoodPanel

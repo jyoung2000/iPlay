@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { REFRESH_PATHS, SHUFFLE_PATHS } from './icons';
+import { REFRESH_ARROW_PATH, REFRESH_PATHS, REFRESH_ARROW_STROKE, SHUFFLE_PATHS } from './icons';
 
 /** ICON-SPACING-001: the shuffle's two arrowheads sit well apart, and refresh has a single head. */
 const src = (f: string) => readFileSync(join(process.cwd(), 'src', f), 'utf8');
@@ -12,9 +12,10 @@ it('puts the shuffle arrowheads 12 units apart on the 24-unit grid', () => {
   expect(heads[1]! - heads[0]!).toBeGreaterThanOrEqual(10);
 });
 
-it('draws refresh as one arc with one arrowhead', () => {
-  expect(REFRESH_PATHS).toHaveLength(2);
-  expect(REFRESH_PATHS.filter((d) => /a8 8/.test(d))).toHaveLength(1);
+it('draws the same single refresh arrow as Quick picks and New from favorite artists', () => {
+  expect(REFRESH_PATHS).toEqual([REFRESH_ARROW_PATH]);
+  expect(REFRESH_ARROW_PATH).toBe('M20 12A8 8 0 1 1 18.928 8M18.928 4V8h-4');
+  expect(REFRESH_ARROW_STROKE).toBe(2.1);
 });
 
 it('uses these icons, not the shared kit\u2019s cramped ones, in the player, search and Settings', () => {

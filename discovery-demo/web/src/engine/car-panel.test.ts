@@ -117,7 +117,7 @@ it('applies individual slider changes, mood locks and clears through the setting
     expect(save).toHaveBeenLastCalledWith({ [dial]: 0.3 });
   }
   await ask('reset');
-  expect(save).toHaveBeenLastCalledWith({ adventurous: 1, newness: 0.5, popularity: 0.5 });
+  expect(save).toHaveBeenLastCalledWith({ adventurous: 0.5, newness: 0.5, popularity: 0.5 });
   await expect(ask('popularity/150')).rejects.toThrow();
   await ask('lock'); await ask('unlock'); await ask('clear-mood');
   expect(mood.mock.calls).toEqual([[{ locked: true }], [{ locked: false }], [{ genres: [], blank: true, locked: false }]]);

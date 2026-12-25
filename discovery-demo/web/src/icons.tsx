@@ -49,15 +49,15 @@ export function ShuffleGlyph({ size = 16 }: Props) {
   );
 }
 
-/** One arc, open at the top right, ending in its head's corner with a 4-unit opening to its tail. */
-export const REFRESH_PATHS = ['M20 12a8 8 0 1 1-2.34-5.66L20 8', 'M20 3v5h-5'] as const;
+/** The one refresh arrow used by Quick picks, New from favorite artists, Search and Radio. */
+export const REFRESH_ARROW_PATH = 'M20 12A8 8 0 1 1 18.928 8M18.928 4V8h-4';
+export const REFRESH_ARROW_STROKE = 2.1;
+export const REFRESH_PATHS = [REFRESH_ARROW_PATH] as const;
 
 export function RefreshGlyph({ size = 14 }: Props) {
   return (
-    <svg className="glyph glyph--stroke" {...svg(size)}>
-      {REFRESH_PATHS.map((d) => (
-        <path key={d} d={d} />
-      ))}
+    <svg className="glyph glyph--stroke" {...svg(size)} strokeWidth={REFRESH_ARROW_STROKE}>
+      <path d={REFRESH_ARROW_PATH} />
     </svg>
   );
 }
