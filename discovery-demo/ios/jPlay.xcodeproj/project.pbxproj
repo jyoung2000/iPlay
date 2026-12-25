@@ -1,0 +1,89 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		AAAAAAAAAAAAAAAAAAAAAAAA = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA14 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAA; };
+		AAAAAAAAAAAAAAAAAAAAAAAB = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hub.swift; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA15 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAB; };
+		AAAAAAAAAAAAAAAAAAAAAAAC = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueuePlayer.swift; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA16 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAC; };
+		AAAAAAAAAAAAAAAAAAAAAAAD = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayScene.swift; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA17 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAD; };
+		AAAAAAAAAAAAAAAAAAAAAA1E = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		AAAAAAAAAAAAAAAAAAAAAA28 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA1E; };
+		AAAAAAAAAAAAAAAAAAAAAA1F = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CarPlay.framework; path = System/Library/Frameworks/CarPlay.framework; sourceTree = SDKROOT; };
+		AAAAAAAAAAAAAAAAAAAAAA29 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA1F; };
+		AAAAAAAAAAAAAAAAAAAAAA20 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MediaPlayer.framework; path = System/Library/Frameworks/MediaPlayer.framework; sourceTree = SDKROOT; };
+		AAAAAAAAAAAAAAAAAAAAAA2A = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA20; };
+		AAAAAAAAAAAAAAAAAAAAAA21 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		AAAAAAAAAAAAAAAAAAAAAA2B = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA21; };
+		AAAAAAAAAAAAAAAAAAAAAA22 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		AAAAAAAAAAAAAAAAAAAAAA2C = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA22; };
+		AAAAAAAAAAAAAAAAAAAAAAAE = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAAAF = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = jPlay.entitlements; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA10 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = jPlay.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AAAAAAAAAAAAAAAAAAAAAAA1 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAA2, AAAAAAAAAAAAAAAAAAAAAAA3, AAAAAAAAAAAAAAAAAAAAAAA4); sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA60 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA61 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA60; };
+		AAAAAAAAAAAAAAAAAAAAAAA2 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAAA, AAAAAAAAAAAAAAAAAAAAAAAB, AAAAAAAAAAAAAAAAAAAAAAAC, AAAAAAAAAAAAAAAAAAAAAAAD, AAAAAAAAAAAAAAAAAAAAAAAE, AAAAAAAAAAAAAAAAAAAAAAAF, AAAAAAAAAAAAAAAAAAAAAA60); path = jPlay; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAAA3 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAA1E, AAAAAAAAAAAAAAAAAAAAAA1F, AAAAAAAAAAAAAAAAAAAAAA20, AAAAAAAAAAAAAAAAAAAAAA21, AAAAAAAAAAAAAAAAAAAAAA22); name = Frameworks; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAAA4 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAA10); name = Products; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA32 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAA14, AAAAAAAAAAAAAAAAAAAAAA15, AAAAAAAAAAAAAAAAAAAAAA16, AAAAAAAAAAAAAAAAAAAAAA17); runOnlyForDeploymentPostprocessing = 0; };
+		AAAAAAAAAAAAAAAAAAAAAA33 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAA28, AAAAAAAAAAAAAAAAAAAAAA29, AAAAAAAAAAAAAAAAAAAAAA2A, AAAAAAAAAAAAAAAAAAAAAA2B, AAAAAAAAAAAAAAAAAAAAAA2C); runOnlyForDeploymentPostprocessing = 0; };
+		AAAAAAAAAAAAAAAAAAAAAA34 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAA61); runOnlyForDeploymentPostprocessing = 0; };
+		AAAAAAAAAAAAAAAAAAAAAAA5 = {isa = PBXNativeTarget; buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA3D; buildPhases = (AAAAAAAAAAAAAAAAAAAAAA32, AAAAAAAAAAAAAAAAAAAAAA33, AAAAAAAAAAAAAAAAAAAAAA34); buildRules = (); dependencies = (); name = jPlay; productName = jPlay; productReference = AAAAAAAAAAAAAAAAAAAAAA10; productType = "com.apple.product-type.application"; };
+		AAAAAAAAAAAAAAAAAAAAAAA6 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; }; buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA3C; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = AAAAAAAAAAAAAAAAAAAAAAA1; productRefGroup = AAAAAAAAAAAAAAAAAAAAAAA4; projectDirPath = ""; projectRoot = ""; targets = (AAAAAAAAAAAAAAAAAAAAAAA5); };
+		AAAAAAAAAAAAAAAAAAAAAA3C = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA46, AAAAAAAAAAAAAAAAAAAAAA47); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AAAAAAAAAAAAAAAAAAAAAA3D = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA48, AAAAAAAAAAAAAAAAAAAAAA49); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AAAAAAAAAAAAAAAAAAAAAA46 = {isa = XCBuildConfiguration; buildSettings = {
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			SDKROOT = iphoneos;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			DEBUG_INFORMATION_FORMAT = "dwarf";
+		}; name = Debug; };
+		AAAAAAAAAAAAAAAAAAAAAA48 = {isa = XCBuildConfiguration; buildSettings = {
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+			CODE_SIGN_ENTITLEMENTS = jPlay/jPlay.entitlements;
+			CODE_SIGN_STYLE = Automatic;
+			CURRENT_PROJECT_VERSION = 1;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = jPlay/Info.plist;
+			MARKETING_VERSION = 1.0;
+			PRODUCT_BUNDLE_IDENTIFIER = com.nowplaying.discovery.jplay;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			SUPPORTS_MACCATALYST = NO;
+			SWIFT_VERSION = 5.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Debug; };
+		AAAAAAAAAAAAAAAAAAAAAA47 = {isa = XCBuildConfiguration; buildSettings = {
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+			SDKROOT = iphoneos;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+		}; name = Release; };
+		AAAAAAAAAAAAAAAAAAAAAA49 = {isa = XCBuildConfiguration; buildSettings = {
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+			CODE_SIGN_ENTITLEMENTS = jPlay/jPlay.entitlements;
+			CODE_SIGN_STYLE = Automatic;
+			CURRENT_PROJECT_VERSION = 1;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = jPlay/Info.plist;
+			MARKETING_VERSION = 1.0;
+			PRODUCT_BUNDLE_IDENTIFIER = com.nowplaying.discovery.jplay;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			SUPPORTS_MACCATALYST = NO;
+			SWIFT_VERSION = 5.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Release; };
+	};
+	rootObject = AAAAAAAAAAAAAAAAAAAAAAA6;
+}

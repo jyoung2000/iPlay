@@ -66,8 +66,20 @@ export function openQueue(rows:Entry[], changed:()=>void, failed:()=>void, ticke
     function check(grace:boolean){
       deadline=undefined;
       if(abort.signal.aborted||paused||a.ended||a.getAttribute('src')!==src)return;
+      // A hidden page can miss every timeupdate at the transition. Reconcile
+      // the section before choosing which held file should resume.
+      if(!a.seeking&&run.durations.length&&section(run.durations,a.currentTime).index!==run.index){
+        changed();
+        if(abort.signal.aborted||paused||a.getAttribute('src')!==src)return;
+      }
       const delta=a.currentTime-baseline;
-      if(!a.paused&&!a.error&&!a.seeking&&delta>=0.25&&a.currentTime>=1)return;
+      if(!a.paused&&!a.error&&!a.seeking&&delta>=0.25&&a.currentTime>=1){
+        // Safari need not emit waiting or another play at a segment
+        // boundary. Keep checking the same element after the first song.
+        baseline=a.currentTime;
+        deadline=window.setTimeout(()=>check(true),8000);
+        return;
+      }
       // A slow first segment may have just begun. Check once more before
       // replacing the stream, even when a seek landed exactly at the limit.
       if(grace&&(delta>0||a.seeking)){

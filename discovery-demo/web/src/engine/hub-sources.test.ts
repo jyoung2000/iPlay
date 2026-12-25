@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cachedSources, hubSource, receiveSources, requestSources, sourceSnapshot } from './hub-sources';
+import { cachedSources, refreshLinkedSources, hubSource, receiveSources, requestSources, sourceSnapshot } from './hub-sources';
 import { applyPhoneUpdate } from './hub-sync';
 import * as downloads from './downloads';
 import { queueAudio } from './queue-audio';
@@ -35,6 +35,29 @@ describe('Docker cache matches', () => {
     requestSources('@guest');
     receiveSources('@guest',reply);
     expect(accept).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes a linked file list on wake and never offers a missing hint or a late response after logout', () => {
+    const shell={docker:true,linked:true,hubMode:'account',changingSession:false};
+    vi.stubGlobal('window',{AirwaveNative:shell});
+    const accept=vi.spyOn(localLibrary,'acceptServerFiles').mockImplementation(()=>{});
+    const here=vi.spyOn(localLibrary,'verified').mockReturnValue(true);
+    requestSources('active');
+    const reply={cachedSources:[[track.key,url]] as [string,string][],sourceVersion:'v1'};
+    receiveSources('active',reply);
+    expect(hubSource(track.key)).toBe(url);
+    expect(requestSources('active')).toEqual({wantSources:'v1'});
+    here.mockReturnValue(false);
+    expect(hubSource(track.key)).toBeNull();
+    refreshLinkedSources();
+    expect(requestSources('active')).toEqual({wantSources:true});
+    receiveSources('active',reply);
+    expect(accept).toHaveBeenCalledTimes(2);
+    shell.changingSession=true;
+    here.mockReturnValue(true);
+    receiveSources('active',{...reply,sourceVersion:'v2'});
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(hubSource(track.key)).toBeNull();
   });
 
   it('rehydrates a fresh Android foreground page from the service without confusing cache hints with local bytes', async()=>{

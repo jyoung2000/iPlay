@@ -44,6 +44,45 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it('drops an evicted linked source, repairs it once and never loops on quota eviction',async()=>{
+  const rows=tracks(1), files=new Set(['old']), started:string[]=[];
+  let change!:()=>void;
+  const forget=vi.fn();
+  const loader=new QueuePreloader({linkedSession:true,forget,
+    known:()=> 'old', resolve:async()=> 'new', configure:async()=>{},
+    library:{
+      status:u=>files.has(u)?'ready':'missing',error:()=>null,
+      subscribe:fn=>{change=fn;return ()=>{};},
+      ensure:async u=>{started.push(u);files.add(u);},
+    }});
+  loader.update(rows);await tick();
+  expect(loader.snapshot().ready).toBe(1);
+  files.clear();change();await tick();
+  expect(forget).toHaveBeenCalledWith(rows[0],'old');
+  expect(started).toEqual(['new']);
+  expect(loader.readyUrl(rows[0]!)).toBe('new');
+  files.clear();change();await vi.advanceTimersByTimeAsync(60_000);
+  expect(started).toEqual(['new']);
+  expect(loader.snapshot().ready).toBe(0);
+  loader.dispose();
+});
+
+it('supersedes an old lookup when the same queue key gets fresh Android metadata',async()=>{
+  let respond!:(value:string)=>void;
+  const rows=tracks(1), started:string[]=[];
+  const loader=new QueuePreloader({linkedSession:true,
+    resolve:t=>t.platform_id?Promise.resolve('new'):new Promise(resolve=>{respond=resolve}),
+    configure:async()=>{},
+    library:{status:u=>started.includes(u)?'ready':'unknown', error:()=>null,
+      subscribe:()=>()=>{},ensure:async u=>{started.push(u);}}});
+  loader.update(rows);await tick();
+  loader.update([{...rows[0]!,platform_id:'updated'}]);await tick();
+  respond('old');await tick();
+  expect(started).toEqual(['new']);
+  expect(loader.readyUrl(rows[0]!)).toBe('new');
+  loader.dispose();
+});
+
 it('repairs a rejected Docker source immediately and only counts the replacement after confirmation', async () => {
   const r=rig(true), rows=tracks(1);
   r.loader.update(rows);

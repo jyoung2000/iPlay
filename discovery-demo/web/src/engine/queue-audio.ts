@@ -95,12 +95,19 @@ export async function resolveQueueSource(track: Track, retry = false, exclude: r
 function localQueue(): QueuePreloader {
   // READY-FIRST-001: the same memory the rows read, so a link learned here colours the row next launch.
   const sources = readySources;
-  const unavailable = DiscoveryExpiryMap.forQueue(docker() && window.AirwaveNative?.hubMode === 'guest');
+  const linkedSession = docker() && !!window.AirwaveNative?.linked;
+  const unavailable = DiscoveryExpiryMap.forQueue(docker());
   return new QueuePreloader({
     library: localLibrary,
+    linkedSession,
+    forget: (track,url) => { if (linkedSession) sources.forget(track.key,url); },
     ...(docker() ? {repairOnRejection:true, heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
-    known: track => rememberedSource(sources.get(track.key), sourceUrlFor(ownVideoId(track)), (u) => localLibrary.status(u) === 'ready'),
+    known: track => {
+      const saved = sources.get(track.key);
+      if (linkedSession && saved && !localLibrary.verified(saved)) return null;
+      return rememberedSource(saved, sourceUrlFor(ownVideoId(track)), u => localLibrary.status(u) === 'ready');
+    },
     linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),
     streamable: key => !!hubStream(key),
     onLinkedChange: onHubSources,

@@ -8,11 +8,30 @@
   if(linked){
     // Never persist another device's queue, resume point or recommendations into guest storage.
     const memory=new Map(),preferences=window.localStorage;
-    const scoped=k=>k==='airwave.resume'?'jplay.resume.'+mode:k;
-    const device=k=>k==='airwave.resume'||k==='jplay.web-audio'||k==='jplay.device-settings'||/^jplay\.auto-sync\.[\w-]{1,100}$/.test(k);
+    // With sync enabled, only the current library handoff can restore a
+    // selection. Do not race it with yesterday's track or a retired library.
+    const library=document.currentScript.dataset.library;
+    const resumeKey='jplay.resume.'+mode+'.'+library;
+    const autoKey='jplay.auto-sync.'+library;
+    const localResume=()=>library && preferences.getItem(autoKey)==='off';
+    const scoped=k=>k==='airwave.resume'?resumeKey:k;
+    const device=k=>k==='airwave.resume'?localResume():
+      k==='jplay.web-audio'||k==='jplay.device-settings'||/^jplay\.auto-sync\.[\w-]{1,100}$/.test(k);
+    try{
+      preferences.removeItem('jplay.resume.'+mode);
+      if(!localResume())preferences.removeItem(resumeKey);
+    }catch{}
     Object.defineProperty(window,'localStorage',{value:{
       get length(){return memory.size},getItem:k=>device(k)?preferences.getItem(scoped(k)):memory.get(String(k))??null,
-      setItem:(k,v)=>device(k)?preferences.setItem(scoped(k),v):memory.set(String(k),String(v)),removeItem:k=>device(k)?preferences.removeItem(scoped(k)):memory.delete(String(k)),
+      setItem(k,v){
+        if(k===autoKey){
+          memory.delete('airwave.resume');
+          if(v!=='off')preferences.removeItem(resumeKey);
+        }
+        if(device(k))preferences.setItem(scoped(k),v);
+        else memory.set(String(k),String(v));
+      },
+      removeItem:k=>device(k)?preferences.removeItem(scoped(k)):memory.delete(String(k)),
       key:i=>Array.from(memory.keys())[i]??null,clear:()=>memory.clear()
     }});
   }
@@ -151,7 +170,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.151',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.152',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

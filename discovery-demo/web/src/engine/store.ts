@@ -142,6 +142,8 @@ const day = () => {
 };
 
 export interface StoreOptions {
+  /** A linked browser can only use in-date answers from its current session. */
+  freshOnly?: boolean;
   /** Bytes of recomputable data (cache + vectors) kept; the server's STORAGE.database default is 1 GB. */
   cacheBudget?: number;
   /** Refuses writes when the device reports less free space than this (bytes). */
@@ -514,7 +516,8 @@ export class Store {
       return null;
     }
     const now = this.now();
-    if (typeof row.expires !== 'number') {
+    if (!Number.isFinite(row.expires) || (this.opts.freshOnly &&
+      (!Number.isFinite(row.created) || row.created > now + 1 || row.expires <= now))) {
       // A malformed row is a miss, never a crash.
       this.cache.delete(k);
       this.write(() => this.be.del('cache', k));

@@ -28,6 +28,19 @@ test('download failures identify the operation without a URL or request body',t=
   assert.equal(log.latest({}).events[0].event,'downloads failed 400 cache-config');
 });
 
+test('failed web reads are distinct from Android range probes and optional whole-file cache misses',t=>{
+  const {log}=setup(t);
+  for(const kind of ['android-range','android-file',null]){
+    const res=new EventEmitter();
+    res.statusCode=404;
+    log.observe('Shared','/local-audio',res,false,kind);
+    res.emit('finish');
+  }
+  assert.deepEqual(log.latest({}).events.map(e=>e.event),[
+    'audio-cache failed 404','audio-cache miss 404 android-file','audio-cache miss 404 android-range'
+  ]);
+});
+
 test('Apple measurements have server time, bounded counts and a 24 hour lifetime',t=>{
   const {log,advance}=setup(t);
   const sample={stage:'passed',hiddenMs:25000,advancedMs:24000,transitions:2,mediaError:0};

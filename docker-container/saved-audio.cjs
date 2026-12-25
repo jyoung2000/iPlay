@@ -23,13 +23,13 @@ function savedAudio(db,root,limits){
     if(typeof value!=='boolean')throw Object.assign(Error('Invalid saved music setting'),{code:400});
     saveConfig.run(value?'on':'off');
   };
-  const get=db.prepare('SELECT ext FROM saved_audio WHERE scope=? AND url=?');
+  const get=db.prepare('SELECT ext,bytes FROM saved_audio WHERE scope=? AND url=?');
   const add=db.prepare('INSERT OR REPLACE INTO saved_audio VALUES(?,?,?,?)');
   const register=db.prepare('INSERT OR REPLACE INTO saved_tracks VALUES(?,?,?)');
   const keys=db.prepare('SELECT track,url FROM saved_tracks WHERE scope=? LIMIT 5000');
   const usage=db.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes,count(*) AS files FROM saved_audio WHERE scope=?');
   const total=db.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes FROM saved_audio');
-  const shared=db.prepare('SELECT ext FROM media WHERE id=?');
+  const shared=db.prepare('SELECT ext,size AS bytes FROM media WHERE id=?');
   const publish=db.prepare('INSERT OR REPLACE INTO media VALUES(?,?,?,NULL)');
   const scopeOf=dir=>hash(path.relative(root,dir));
   function status(){
@@ -54,7 +54,8 @@ function savedAudio(db,root,limits){
       const row=main?shared.get(hash(url)):get.get(scope,url);
       if(!row)return null;
       const file=path.join(folder,hash(url)+'.'+row.ext);
-      return fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()?file:null;
+      const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+      return stat?.isFile()&&stat.size>0&&stat.size===row.bytes?file:null;
     };
     worker.savedFile=savedFile;
     worker.localFile=url=>savedFile(url)||original(url);
@@ -63,7 +64,14 @@ function savedAudio(db,root,limits){
       if(urls)yield* urls();
       for(const {url} of keys.all(scope))yield url;
     };
-    worker.savedSources=()=>keys.all(scope).map(({track,url})=>[track,url]);
+    worker.savedSources=(verify=false)=>{
+      const checked=new Map(),sources=[];
+      for(const {track,url} of keys.all(scope)){
+        if(verify&&!checked.has(url))checked.set(url,!!savedFile(url));
+        if(!verify||checked.get(url))sources.push([track,url]);
+      }
+      return sources;
+    };
     worker.retainSaved=(pairs,guest,sourceFor=original)=>{
       if(!Array.isArray(pairs)||pairs.length>100||pairs.some(entry=>!Array.isArray(entry)||entry.length!==2||
         !savedPair(entry[0],entry[1])))

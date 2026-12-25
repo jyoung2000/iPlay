@@ -6,8 +6,8 @@
 
 import { mediaAction } from './mobile-browser';
 
-type Action = 'play' | 'pause' | 'previoustrack' | 'nexttrack' | 'seekto';
-const ACTIONS: readonly Action[] = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto'];
+type Action = 'play' | 'pause' | 'stop' | 'previoustrack' | 'nexttrack' | 'seekto';
+const ACTIONS: readonly Action[] = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto'];
 
 type SessionLike = {
   metadata: unknown;
@@ -120,6 +120,8 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
   const on: Record<Action, (details?: { seekTime?: number }) => void> = {
     play: () => handlers.play?.(),
     pause: () => handlers.pause?.(),
+    // A head unit can send Stop on disconnect. Preserve the current playhead.
+    stop: () => handlers.pause?.(),
     // BROWSER-MEDIA-PREV-001: as the Android engine does (EnginePlayer RESTART_THRESHOLD_MS), more than 3 s into a
     // song the OS Previous key restarts it; earlier it goes back a song.
     previoustrack: () => {

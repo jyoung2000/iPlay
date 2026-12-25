@@ -4,7 +4,7 @@ const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
 const {retrySource}=require('./preload-log.cjs');
-const {queueSources,queueTracks,queueKeys,directSources,libraryAlternates}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,queueKeys,directSources,libraryAlternates,heldWatchAlias}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
 const array=value=>Array.isArray(value)?value:[];
@@ -362,13 +362,18 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         const key=track.key;
         // Different watch hosts name the same recording. Match already held
         // files only, even if the file disappears before dispatch.
-        const local=recordingUrls(track).find(r.held);
+        const aliases=recordingUrls(track),local=aliases.find(r.held);
         if(local){localOnly.add(local);return local}
         const links=[...new Set([r.resolved.get(key),hints.get(key),saved.get(key),...directSources(track)])]
           .filter(u=>publicSource(u)&&allowed(u));
         // A failed catalogue lookup only delays the next lookup. A newly
         // synced direct link or a file already on disk can be used now.
         const ready=links.find(r.held);
+        if(!ready)for(const link of links){
+          if(aliases.includes(link))continue;
+          const alias=heldWatchAlias(link,r.held);
+          if(alias){localOnly.add(alias);return alias}
+        }
         if(!ready)alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
         const choice=ready||alternate(track)||links.find(u=>{
           // Another tab, phone, or pre-restart job can already have proved
@@ -408,7 +413,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         const upcoming=JSON.parse(read(s.db,'upcoming')||'[]');
         // Do not resurrect a removed or played song from an old URL-only hint.
         if(!plan.rev||Number(read(s.db,'upcomingRev'))===plan.rev)
-          for(const url of upcoming)if(allowed(url)&&!played.has(url)&&!candidates.has(url))candidates.set(url,null);
+          for(const url of upcoming)if(allowed(url)&&!played.has(url)&&!candidates.has(url)&&!heldWatchAlias(url,r.held))candidates.set(url,null);
       }
       return plan.settings;
     });

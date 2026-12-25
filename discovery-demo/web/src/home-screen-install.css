@@ -1,0 +1,28 @@
+.home-install__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.home-install__row img {
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+}
+.home-install__copy {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.home-install__copy .note { margin-top: 4px; }
+.home-install__steps {
+  margin: 0;
+  padding: 12px 16px 12px 34px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  line-height: 1.5;
+}
+.home-install__steps li + li { margin-top: 6px; }
+.home-install__steps li::marker { font-weight: 700; }
+.home-install__steps svg { color: var(--accent); vertical-align: text-bottom; }
+@media (max-width: 480px) {
+  .home-install__row .push { width: 100%; }
+}

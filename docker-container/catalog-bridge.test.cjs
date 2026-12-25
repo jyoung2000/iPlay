@@ -6,6 +6,28 @@ const script=fs.readFileSync(path.join(__dirname,'hub.js'),'utf8');
 const item={url:'https://example.invalid/song',method:'GET',headers:{accept:'application/json'}};
 const answer={status:200,body:'e30=',wire:2,headers:{}};
 
+test('linked browser only restores local playback for the same library with sync switched off',()=>{
+  const saved=new Map([['jplay.resume.web','retired'],['jplay.device-settings','preferences']]);
+  const open=library=>{
+    const window={localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)}};
+    vm.runInNewContext(script,{window,document:{currentScript:{dataset:{mode:'web',library}},documentElement:{classList:{add(){}}}}});
+    return window.localStorage;
+  };
+  const first=open('one');
+  assert.equal(first.getItem('airwave.resume'),null);
+  first.setItem('airwave.resume','active');
+  assert.equal(first.getItem('airwave.resume'),'active');
+  assert.equal(open('one').getItem('airwave.resume'),null);
+  first.setItem('jplay.auto-sync.one','off');
+  first.setItem('airwave.resume','paused');
+  assert.equal(open('one').getItem('airwave.resume'),'paused');
+  assert.equal(open('two').getItem('airwave.resume'),null);
+  first.setItem('jplay.auto-sync.one','on');
+  assert.equal(saved.has('jplay.resume.web.one'),false);
+  assert.equal(first.getItem('airwave.resume'),null);
+  assert.equal(open('one').getItem('jplay.device-settings'),'preferences');
+});
+
 function fixture(session, BroadcastChannel, schedule=setTimeout){
   let time=2000, next=0;
   const window={BroadcastChannel}, calls=[], callbacks=new Map();

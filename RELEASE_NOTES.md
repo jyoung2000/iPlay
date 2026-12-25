@@ -1,3 +1,13 @@
+# jPlay Docker 0.20.152
+
+- Add jPlay to the Home Screen on iPhone and iPad. Open the HTTPS site in Safari and see **Settings → Add to Home Screen**.
+- Linked browsers recheck Docker files on wake and reconnect. Expired lookups, rejected matches and previous playheads can no longer override the linked session during startup.
+- Docker checks alternate URLs for the same recording and updates linked devices when a file arrives. The server log distinguishes Android cache probes from browser playback failures.
+- Apple playback checks for stalls after each track change. A confirmed missing file gets a fresh lookup.
+- The [native iOS source project](https://github.com/jyoung2000/iPlay/tree/docker-v0.20.152/discovery-demo/ios) adds ordered playback and a CarPlay scene for signed-in libraries. Building for CarPlay requires Xcode, a signed iPhone app and [approval from Apple](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development). No iOS binary is included.
+
+This Docker update works with the Android 0.20.151 APK. The installer retains the previous container and data directory.
+
 # jPlay 0.20.151 for Android and Docker
 
 - Play requests take priority over background searches. A slow provider leaves time for alternatives, and a transient lookup failure gets one automatic retry.

@@ -12,6 +12,8 @@ import { searchSpotify } from './spotify-search';
 import { SpotifySearch } from './spotify-anon';
 import type { Http } from './net';
 import { MemoryBackend, Store } from './store';
+import { localLibrary } from './local-audio';
+import { rejectedLink } from './queue-preload';
 import { bootMark } from './boot-marks';
 
 let started: Promise<LocalApi> | null = null;
@@ -62,6 +64,7 @@ export async function openLocalStore(): Promise<Store> {
     const idb = window.AirwaveNative?.linked ? new MemoryBackend() : await openIdbBackend();
     bootMark('idb');
     return await Store.open(idb, {
+      freshOnly: !!window.AirwaveNative?.linked,
       deferCache: true,
       cacheBudget: 150_000_000,
       // Linked browsers use a memory-only store. Querying browser disk quota
@@ -110,7 +113,12 @@ export function startLocal(): Promise<LocalApi> {
     }), 30_000);
     try { void navigator.storage?.persist?.().catch(()=>{}); } catch { /* Storage permission is optional. */ }
     // START-FAST-003: first paint, search and saved music don't need the model.
-    const api = new LocalApi({ store, port: defaultHttpPort(), encoder: null, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor });
+    const api = new LocalApi({
+      store, port: defaultHttpPort(), encoder: null, loadEncoder: makeEncoder, spotifySearch: spotifySearchFor,
+      rejectedSource: window.AirwaveNative?.linked && window.AirwaveNative.docker
+        ? url => rejectedLink(localLibrary.error(url)) && !localLibrary.verified(url)
+        : undefined,
+    });
     api.onAutomaticQueuePause = paused => {
       void import('./queue-audio').then(({ localQueueAudio }) => localQueueAudio()?.stopDiscovery(paused));
     };

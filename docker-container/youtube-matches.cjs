@@ -21,9 +21,10 @@ function video(row){
 function createMatching(load,now=Date.now){
   const libraries=new Map();
   let active=0;
-  function find(id,state,worker){
+  function find(id,state,worker,allowLookup=true){
     let memo=libraries.get(id);
     if(!memo){
+      if(!allowLookup)return [];
       if(libraries.size>=12)libraries.delete(libraries.keys().next().value);
       memo={videos:new Map(),next:0};libraries.set(id,memo);
     }
@@ -40,7 +41,7 @@ function createMatching(load,now=Date.now){
     for(const [key,url] of urls){
       const entry=memo.videos.get(key);
       if(!entry){
-        if(batch.length<50&&memo.next<=now()&&active<2&&worker.hasLocal(url))batch.push(key);
+        if(allowLookup&&batch.length<50&&memo.next<=now()&&active<2&&worker.hasLocal(url))batch.push(key);
         continue;
       }
       if(!entry.info)continue;

@@ -431,6 +431,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   const scEmbed = playing?.playback.embed?.provider === 'soundcloud' ? playing.playback.embed : null;
   // A selection token, not merely a key: A → B → A must invalidate the first A's lookup.
   const selectedRequest = useRef({ key, generation: 0 });
+  const repairedRange = useRef<{selection:object; url:string; position:number} | null>(null);
   // Catalogue picks can start without a source. The lookup and the first native
   // waiting report can arrive in either order, even after the file wait expires.
   const missingLink = useRef<typeof selectedRequest.current | null>(null);
@@ -468,7 +469,10 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   // PREVIEW-FALLBACK-001: the public preview clip returned by a recovery pass that found no full song.
   const [recoveryPreview, setRecoveryPreview] = useState<{ key: string; url: string; provider: string } | null>(null);
   const [recoveryResolved, setRecoveryResolved] = useState<{ key: string; url: string | null } | null>(null);
-  const [found, setFound] = useState<{ key: string; id: string | null; url?: string; preview?: { url: string; provider: string }; failure?: 'timeout' | 'request' } | null>(null);
+  const [answer, setFound] = useState<{ selection: object; key: string; id: string | null; url?: string; preview?: { url: string; provider: string }; failure?: 'timeout' | 'request' } | null>(null);
+  // A → held B → A can leave A's previous failure in state. A fresh
+  // selection must wait for its own lookup before arming the skip timer.
+  const found = answer?.selection === selectedRequest.current ? answer : null;
   // STREAM-DL-001: this song's stream from its source while its download runs (engine/stream-pick.ts).
   const [streamOf, setStreamOf] = useState<{ key: string; url: string | null; started: boolean; failed: boolean; hls?: boolean } | null>(null);
   const [badVideo, setBadVideo] = useState<string | null>(null);
@@ -587,11 +591,15 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
     if (!canLocal || !localSrc || !localSource || !playing) return;
     // On Docker this is another full transfer over the network, not a disk read.
     // Keep mobile on the playback request alone and defer desktop analysis.
-    if (window.AirwaveNative?.docker && (directAudio() || paused || loading || holdRestored())) return;
+    if (window.AirwaveNative?.docker && (directAudio() || paused || loading || holdRestored() || !localLibrary.verified(localSource))) return;
     const k = playing.track.key;
     if (!k || embeddedRef.current.has(k)) return;
     embeddedRef.current.add(k);
-    void api.embedLocal(playing.track, localSource).catch(() => embeddedRef.current.delete(k));
+    void api.embedLocal(playing.track, localSource).catch(error => {
+      // This optional analysis reads the full file again. A rejected copy
+      // should not trigger another transfer on every pause/buffering cycle.
+      if (!window.AirwaveNative?.docker || error?.status !== 404) embeddedRef.current.delete(k);
+    });
   }, [canLocal, localSrc, localSource, playing, paused, loading]);
 
   // QUEUE-SKIP-WARM-001: the first Next may already be ready, but a second or third quick press used to pay for
@@ -792,7 +800,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           retryTimer = window.setTimeout(lookup, 700);
           return;
         }
-        setFound({ key: playing.track.key, id: r.id, url: r.url, preview: r.preview, failure: r.timedOut ? 'timeout' : undefined });
+        setFound({ selection, key: playing.track.key, id: r.id, url: r.url, preview: r.preview, failure: r.timedOut ? 'timeout' : undefined });
       }, error => {
         if (!wanted()) return;
         const timeout = error?.status === 408 || error?.status === 504 || error?.name === 'TimeoutError';
@@ -800,7 +808,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           retryTimer = window.setTimeout(lookup, 700);
           return;
         }
-        setFound({ key: playing.track.key, id: null, failure: timeout ? 'timeout' : 'request' });
+        setFound({ selection, key: playing.track.key, id: null, failure: timeout ? 'timeout' : 'request' });
       });
     };
     lookup();
@@ -1023,10 +1031,25 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
         },()=>{if(continuous.current===q)resetQueue.current(true);},tap?.ticket);
         continuous.current=q;
       }
+      const selection = selectedRequest.current;
       const recovery = !continuous.current && src === localSrc && src.startsWith('/local-audio?')
         ? rangePlayback(a, {
           loading() { setLoading(true); setErr(null); },
           progressed() { if (live) resumed(a); },
+          checkMissing(stillWaiting) {
+            if (!window.AirwaveNative?.docker || !localSource || !playing || importedSource ||
+                (repairedRange.current?.selection === selection && repairedRange.current.url === localSource)) return;
+            void localLibrary.confirmMissing(localSource).then(missing => {
+              if (!missing || !live || selection !== selectedRequest.current || a !== audio.current || !stillWaiting()) return;
+              repairedRange.current = {selection, url:localSource, position:deckReport.current ? seconds(a) : 0};
+              rangePlayer.current?.cancel();
+              localLibrary.invalidate(localSource);
+              // Read-only recording aliases go back through the normal lookup.
+              // A queue source may keep the same URL even after being repaired.
+              if (localSource !== recording) void localLibrary.retry(localSource, playing.track.title + ' — ' + playing.track.artist);
+              reviseDeck(n=>n+1);
+            });
+          },
           stopped(message) { setLoading(false); setPaused(true); setErr(message); },
         }) : null;
       rangePlayer.current = recovery;
@@ -1040,7 +1063,9 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
         // Reopened on a song that was part-way through: pick it up where it stopped (RESUME-001).
         // Seeking before play() works even before metadata arrives on a local file, and a failed
         // seek must not stop the song from starting.
-        const at = resumeAtRef.current;
+        const repair = repairedRange.current?.selection === selection ? repairedRange.current : null;
+        const at = resumeAtRef.current ?? repair?.position;
+        if (repair) repair.position = 0;
         if (at && at > 0) {
           resumeAtRef.current = null;
           savedAt.current = at;
@@ -2004,7 +2029,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           onPause={e => { if (id === deck) {
             if ((rangePlayer.current || continuous.current) && !e.currentTarget.paused) return;
             reportDeck(e.currentTarget,'paused');
-            if(!e.currentTarget.error)continuous.current?.pause();
+            if(!e.currentTarget.error && !e.currentTarget.ended)continuous.current?.pause();
             rangePlayer.current?.pause();
             setPaused(true);
             publishProgress(e.currentTarget);
@@ -2061,7 +2086,16 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
           onEnded={(e) => {
             if (id !== deck) return;
             reportDeck(e.currentTarget,'ended');
+            const queue = continuous.current;
             reconcile.current();
+            // An HLS prefix can end at the exact start of the next measured
+            // section. Reconciliation already selected it. Calling Next again
+            // would skip it, so reopen that section's file on this deck.
+            if (queue && queue === continuous.current && !queue.adopting && e.currentTarget.currentTime > 0 &&
+                seconds(e.currentTarget) + 1 < (queue.durations[queue.index] ?? 0)) {
+              resetQueue.current(true);
+              return;
+            }
             continuous.current?.pause();
             rangePlayer.current?.cancel();
             ended.current = true;

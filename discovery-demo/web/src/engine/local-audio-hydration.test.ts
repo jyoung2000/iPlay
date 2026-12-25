@@ -76,6 +76,108 @@ it('a suspended Docker guest recovers through batches and keeps confirmed audio 
   off();
 });
 
+it('hydrates the current Docker queue before the first poll without replaying old browser downloads', async () => {
+  const memo = new ReadyMemo();
+  for (let i = 0; i < 2000; i++) memo.remember('old:' + i);
+  const urls = Array.from({ length: 210 }, (_, i) => 'song:' + i);
+  const localBatch = vi.fn(async (links: string[]) => answer(links));
+  const local = vi.fn(absent);
+  const library = new LocalLibrary({ local, localBatch, start: vi.fn() }, memo, true);
+  const off = library.subscribe(() => {});
+  library.observe([...urls, 'imported:android-only']);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(localBatch.mock.calls.map(([links]) => links.length)).toEqual([100, 100, 10]);
+  expect(localBatch.mock.calls.flatMap(([links]) => links)).toEqual(urls);
+  expect(urls.every(url => library.verified(url))).toBe(true);
+  expect(memo.has('song:0')).toBe(false);
+  library.protect(['song:208', 'song:209']);
+  await vi.advanceTimersByTimeAsync(POLL_MS * 6);
+  const polls = localBatch.mock.calls.slice(3).map(([links]) => links);
+  expect(polls).toHaveLength(6);
+  for (const links of polls) {
+    expect(links.length).toBeLessThanOrEqual(40);
+    expect(links).toEqual(expect.arrayContaining(['song:208', 'song:209']));
+  }
+  expect(new Set(polls.flat())).toEqual(new Set(urls));
+  expect(local).not.toHaveBeenCalled();
+  off();
+});
+
+it('does not let a slower positive hydration overwrite a newer confirmed miss', async () => {
+  let reply!: (value: ReturnType<typeof answer>) => void;
+  const batch = vi.fn(async (links: string[]) => answer(links))
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }))
+    .mockResolvedValueOnce({items:{'song:0':{cached:false,kept:false}}});
+  const library = new LocalLibrary({ local: absent, localBatch: batch, start: vi.fn() }, new ReadyMemo(), true);
+  library.invalidate('song:0');
+  const older = library.checkHeld(['song:0']);
+  await library.checkHeld(['song:0']);
+  reply(answer(['song:0']));
+  await older;
+  expect(library.status('song:0')).toBe('missing');
+});
+
+it('requires a confirmed media miss and a current player selection before invalidation', async () => {
+  const local = vi.fn(absent)
+    .mockRejectedValueOnce(new Error('Network unavailable'))
+    .mockResolvedValueOnce({file:null,running:true});
+  const library = new LocalLibrary({ local, localBatch: async links => answer(links), start: vi.fn() }, new ReadyMemo(), true);
+  const changed = vi.fn();
+  const off = library.subscribe(changed);
+  library.acceptServerFiles(['song:0']);
+  expect(await library.confirmMissing('song:0')).toBe(false);
+  expect(await library.confirmMissing('song:0')).toBe(false);
+  const stale = library.confirmMissing('song:0');
+  library.acceptServerFiles(['song:0']);
+  expect(await stale).toBe(false);
+  expect(await library.confirmMissing('song:0')).toBe(true);
+  expect(library.verified('song:0')).toBe(true);
+  const older = library.checkHeld(['song:0']);
+  library.invalidate('song:0');
+  await older;
+  expect(library.status('song:0')).toBe('missing');
+  expect(library.src('song:0')).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(2);
+  await library.checkHeld(['song:0']);
+  expect(library.verified('song:0')).toBe(true);
+  off();
+});
+
+it('invalidates an old single lookup without detaching its successor', async () => {
+  const held = {file:{name:'fixture',bytes:16},running:false};
+  let reply!: (value: typeof held) => void;
+  const local = vi.fn(async () => held).mockResolvedValueOnce(held)
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const library = new LocalLibrary({ local, start: vi.fn() }, new ReadyMemo(), true);
+  library.acceptServerFiles(['song:0']);
+  const older = library.refresh('song:0');
+  library.invalidate('song:0');
+  const next = library.refresh('song:0');
+  await older;
+  expect(library.status('song:0')).toBe('missing');
+  expect(library.refresh('song:0')).toBe(next);
+  reply(held);
+  await next;
+  expect(library.verified('song:0')).toBe(true);
+});
+
+it('retains foreground Docker checks when the same rows mount before the reply', async () => {
+  const local = vi.fn(async () => ({file:{name:'fixture',bytes:16},running:false}));
+  const localBatch = vi.fn(async (urls: string[]) => answer(urls));
+  const library = new LocalLibrary({ local, localBatch, start: vi.fn() }, new ReadyMemo(), true);
+  const off = library.subscribe(() => {});
+  const single = library.refresh('song:0');
+  const batch = library.checkHeld(['song:1']);
+  library.observe(['song:0','song:1']);
+  await Promise.all([single, batch]);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(library.verified('song:0')).toBe(true);
+  expect(library.verified('song:1')).toBe(true);
+  expect(localBatch).toHaveBeenCalledTimes(1);
+  expect(local).toHaveBeenCalledTimes(1);
+  off();
+});
+
 it('tries an unsupported batch once, then retains bounded rotating legacy polling', async () => {
   const localBatch = vi.fn(async () => { throw new Error('Unknown op: local-batch'); });
   const local = vi.fn(absent);

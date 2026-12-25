@@ -1,6 +1,14 @@
-# jPlay 0.20.151 for Docker
+# jPlay 0.20.152 for Docker
 
 On iPad, shared guest queues play directly from the cached files. After a native playlist failure, the player keeps using direct files until the page reloads. Keep Safari open for automatic transitions because iPadOS can suspend background tabs.
+
+## Install on iPhone or iPad
+
+Open your jPlay HTTPS address in Safari. In **Settings**, tap **Add to Home Screen** for instructions. In Safari's Share menu, choose **Add to Home Screen**, enable **Open as Web App** if shown, then tap **Add**. Launch jPlay from the new icon. If it opens as a guest, sign in or link your library inside the new window.
+
+The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/docker-v0.20.152/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
+
+A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads stored only on the phone. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
 
 ## Playback order and availability
 
@@ -80,21 +88,21 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.151\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.152\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-151, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.150 with the existing data directory. It keeps the previous container stopped as jplay-before-151 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-152, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.151 with the existing data directory. It keeps the previous container stopped as jplay-before-152 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.151.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-151 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.152.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-152 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-151 &&
+cd /mnt/user/appdata/jplay-install-152 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.151.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.152.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
@@ -214,11 +222,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-151 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-152 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
 
 ```powershell
-docker run -d --rm --name jplay-check-151 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.151
+docker run -d --rm --name jplay-check-152 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.152
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-151
+docker stop jplay-check-152
 ```

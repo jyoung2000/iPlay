@@ -127,6 +127,8 @@ export interface LocalDeps {
   now?: () => number;
   /** Spotify search, only where a shell can run spotDL (Windows). Absent on Android, where Spotify search is unavailable. */
   /** Builds the Spotify search on this api's own Http client. Absent only in tests. */
+  /** Only active-library evidence may invalidate a still-fresh provider answer. */
+  rejectedSource?: (url: string) => boolean;
   spotifySearch?: (http: Http, store?: Store) => (q: string, limit: number) => Promise<Dict[]>;
 }
 
@@ -521,7 +523,10 @@ export class LocalApi {
   private audioCheck: Dict = { state: 'not_tested' };
   private readonly started = performance.now();
 
+  private readonly rejectedSource?: LocalDeps["rejectedSource"];
+
   constructor(deps: LocalDeps) {
+    this.rejectedSource = deps.rejectedSource;
     this.store = deps.store;
     this.encoder = deps.encoder;
     this.loadEncoder = deps.loadEncoder;
@@ -5097,7 +5102,17 @@ export class LocalApi {
     const preferExplicit = this.settings()['prefer_explicit'] === true;
     const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}${preferExplicit ? '|explicit' : ''}`;
     const hit = this.store.cacheGet(key);
-    const ctx = { meter: this.playbackMeter(), refresh: body['retry'] === true };
+    const cached = hit?.value as Dict | undefined;
+    // A fresh match can outlive its source. A new press has no dead-link list
+    // yet, so carry the linked library's confirmed refusal into this search.
+    const prior = typeof cached?.['url'] === 'string' ? cached['url'] :
+      cached?.['id'] ? `https://music.youtube.com/watch?v=${cached['id']}` : null;
+    const refused = !!prior && !!this.rejectedSource?.(prior);
+    if (prior && refused && !rejected(prior) && exclude.length < 8) {
+      failed.add(sourceIdentity(prior));
+      exclude.push(prior);
+    }
+    const ctx = { meter: this.playbackMeter(), refresh: refused || body['retry'] === true };
     ctx.meter.foreground = body['foreground'] === true;
     const startedAt = Date.now();
     let directTimeout = false;
@@ -5138,7 +5153,6 @@ export class LocalApi {
     // spending seconds opening the same gate on each YouTube mirror. This miss is deliberately not
     // cached: a later normal search can still try every provider.
     const avoidYouTube = body['avoid_youtube'] === true;
-    const cached = hit?.value as Dict | undefined;
     // Older builds cached uncertain `close` matches for seven days. Never resurrect them as full
     // songs even when their link once downloaded; refresh the source chain instead.
     // SC-NOLINK-001: a site match is fetched by its link; one cached without a link cannot play.

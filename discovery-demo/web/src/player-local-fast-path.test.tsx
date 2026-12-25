@@ -178,6 +178,62 @@ it.each([false,true])('retries a timed-out Docker pick in place and respects a y
   expect(onNext).not.toHaveBeenCalled();
 });
 
+it('waits for the new A lookup after a miss, a held B, and a fresh A selection',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'phone'});
+  const onNext=vi.fn();
+  const view=render(createElement(Player,{...props,playing:song('lookup-A'),onNext,canAdvance:false}));
+  await settle();
+  const source='https://soundcloud.com/fixture/held-b';
+  held.add(source);readyUrls.set('held-B',source);localLibrary.markReady(source);
+  view.rerender(createElement(Player,{...props,playing:song('held-B'),onNext}));
+  await settle();
+  answers.set('lookup-A','hang');
+  view.rerender(createElement(Player,{...props,playing:song('lookup-A'),onNext}));
+  await settle();
+  act(()=>vi.advanceTimersByTime(2000));
+  expect(lookedUp).toEqual(['lookup-A','lookup-A']);
+  expect(onNext).not.toHaveBeenCalled();
+});
+
+it.each(['repair','pause','replace','still held'])('rechecks a failed linked Docker range before retrying (%s)',async action=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'phone'});
+  vi.stubGlobal('navigator',{userAgent:'Windows',maxTouchPoints:0});
+  const source='https://soundcloud.com/fixture/'+encodeURIComponent(action),replacement='https://soundcloud.com/fixture/other';
+  for(const [key,url] of [['broken',source],['replacement',replacement]] as const){
+    held.add(url);readyUrls.set(key,url);localLibrary.markReady(url);
+  }
+  let confirm!:(missing:boolean)=>void;
+  const check=vi.spyOn(localLibrary,'confirmMissing').mockImplementation(()=>new Promise(resolve=>{confirm=resolve;}));
+  const invalidate=vi.spyOn(localLibrary,'invalidate').mockImplementation(url=>{readyUrls.delete('broken');held.delete(url);});
+  const repair=vi.spyOn(localLibrary,'retry').mockImplementation(async url=>{
+    held.add(url);readyUrls.set('broken',url);localLibrary.markReady(url);
+  });
+  const view=render(createElement(Player,{...props,playing:song('broken')}));
+  await settle();
+  const a=document.querySelector('audio')!;
+  const play=vi.spyOn(a,'play');
+  act(()=>{a.currentTime=4;a.dispatchEvent(new Event('playing'));a.dispatchEvent(new Event('error'));});
+  expect(check).toHaveBeenCalledWith(source);
+  if(action==='replace')view.rerender(createElement(Player,{...props,playing:song('replacement')}));
+  if(action==='pause')act(()=>{window.dispatchEvent(new Event('jplay-yield-playback'));});
+  await act(async()=>{confirm(action!=='still held');});
+  await settle();
+  if(action==='repair'){
+    expect(invalidate).toHaveBeenCalledWith(source);
+    expect(repair).toHaveBeenCalledOnce();
+    expect(play).toHaveBeenCalledOnce();
+    expect(a.currentTime).toBe(4);
+    expect(a.paused).toBe(false);
+  }else{
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(repair).not.toHaveBeenCalled();
+    if(action==='pause')expect(a.paused).toBe(true);
+    if(action==='replace')expect(a.src).toContain(encodeURIComponent(replacement));
+  }
+});
+
 it('checks the exact authorized recording before using a stale hint or asking the catalog', async () => {
   vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
   const selection=song('known-id');
@@ -356,6 +412,47 @@ function ipadQueue() {
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({durations:[12,13,14]})})));
   return {list,upNext,register};
 }
+
+it.each(['silent','premature end','paused'])('protects the second iPad section after a healthy first song (%s)',async action=>{
+  vi.useFakeTimers();
+  const {list,upNext}=ipadQueue();
+  const next=vi.fn(), picked=vi.fn();
+  function Queue(){
+    const [index,setIndex]=useState(0);
+    return createElement(Player,{...props,playing:list[index]!,upNext:upNext.slice(index),onNext:next,
+      onPickUpNext:(key:string)=>{picked(key);setIndex(list.findIndex(row=>row.track.key===key));}});
+  }
+  render(createElement(Queue));
+  await settle();
+  const a=document.querySelector('audio')!,original=a.src,play=vi.spyOn(a,'play');
+  act(()=>{a.currentTime=8;vi.advanceTimersByTime(8000);});
+  act(()=>{
+    a.currentTime=12;
+    if(action==='premature end'){
+      Object.assign(a,{ended:true,paused:true});
+      a.dispatchEvent(new Event('pause'));
+      a.dispatchEvent(new Event('ended'));
+    }else if(action==='paused'){
+      a.dispatchEvent(new Event('timeupdate'));
+      a.pause();
+      a.dispatchEvent(new Event('pause'));
+    }
+  });
+  // A suspended page can lose both the section transition and waiting.
+  if(action!=='premature end')act(()=>vi.advanceTimersByTime(17000));
+  await settle();
+  expect(picked.mock.calls).toEqual([['a2']]);
+  expect(next).not.toHaveBeenCalled();
+  if(action==='paused'){
+    expect(a.paused).toBe(true);
+    expect(a.src).toBe(original);
+    expect(play).not.toHaveBeenCalled();
+  }else{
+    expect(a.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(readyUrls.get('a2')!)+'&apple=1');
+    expect(a.paused).toBe(false);
+    expect(play).toHaveBeenCalledOnce();
+  }
+});
 
 it('opens a single ready file on the original iPad tap even with an empty prior projection',async()=>{
   const list=appleGuest();

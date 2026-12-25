@@ -25,6 +25,17 @@ describe('Store (port of test_store_net.py)', () => {
     expect(s.feedback()).toHaveLength(1);
   });
 
+  it('never revives expired provider data in a signed-in browser, even on network failure', async () => {
+    const s = await Store.open(new MemoryBackend(), { freshOnly:true, now:tick });
+    await s.cachePut('q','search',[{title:'Expired'}],1);
+    expect(s.cacheGet('q')).not.toBeNull();
+    clock += 2;
+    await expect(cached(s,'q','search',60,async () => { throw Error('Offline'); })).rejects.toThrow('Offline');
+    expect(s.cacheGet('q',true)).toBeNull();
+    await s.cachePut('q','search',[{title:'Fresh'}],60);
+    expect(s.cacheGet('q')?.value).toEqual([{title:'Fresh'}]);
+  });
+
   it('returns stale cache only when asked', async () => {
     const s = await mk();
     await s.cachePut('q', 'search', [1, 2], -1);

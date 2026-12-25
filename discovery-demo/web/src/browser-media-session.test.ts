@@ -17,7 +17,7 @@ type Session = {
   setPositionState: ReturnType<typeof vi.fn>;
 };
 
-const WHITELIST = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto'];
+const WHITELIST = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto'];
 let session: Session;
 let actions: Record<string, (d?: Details) => void>;
 
@@ -169,7 +169,7 @@ describe('browser media session (Windows and other browsers)', () => {
   it('registers only the whitelisted actions, never the car-only ones', () => {
     setBrowserMediaHandlers({ play: vi.fn(), next: vi.fn() });
     const names = session.setActionHandler.mock.calls.map((c) => c[0]);
-    expect(names.every((n) => WHITELIST.includes(n))).toBe(true);
+    expect(names.slice().sort()).toEqual(WHITELIST.slice().sort());
     expect(names).not.toContain('catalogSearch');
   });
 

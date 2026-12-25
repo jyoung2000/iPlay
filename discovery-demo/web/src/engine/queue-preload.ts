@@ -37,6 +37,9 @@ interface Backend {
   /** A terminal refusal of this upload means the rest of signed-out YouTube is not a fallback. */
   avoidYouTube?(track: Track, url: string, error: string | null): boolean;
   repairOnRejection?: boolean;
+  /** Linked Docker views share the server's file set. */
+  linkedSession?: boolean;
+  forget?(track: Track, url: string): void;
   known?(track: Track): string | null;
   /** Read-only alternatives. Never pass a candidate to resolve, ensure or cache-config. */
   aliases?(track: Track): readonly string[];
@@ -61,6 +64,8 @@ interface Entry {
   attempts: number; skippedQuickRetry?: boolean; after: number; space?: number; probedSpace?: boolean;
   /** Links that failed for this song, so the resolver can be asked for a different source. */
   dead?: string[];
+  /** Only one automatic recovery after eviction per listing. */
+  repairedEviction?: boolean;
   /** Set only by an explicit age refusal for a YouTube URL, and retained for this selection's recovery. */
   avoidYouTube?: boolean;
   /** When this song was first attempted, so the give-up clock survives list updates. */
@@ -176,7 +181,8 @@ export class QueuePreloader {
       for (const [key,e] of this.entries) {
         const linked = backend.linked?.(e.track);
         if (linked === before.get(key) || (!linked && !before.has(key))) continue;
-        if (e.url && backend.library.status(e.url) === 'ready') continue;
+        const replacement = backend.linkedSession && linked && backend.library.status(linked) === 'ready';
+        if (!replacement && e.url && backend.library.status(e.url) === 'ready') continue;
         if (before.get(key) === this.resolvedUrls.get(key)) this.resolvedUrls.delete(key);
         if (linked && this.manualKeys.get(key)==='play' && backend.streamable?.(key)) this.manualKeys.delete(key);
         // A verified replacement wins even if the old job never reports completion.
@@ -394,7 +400,23 @@ export class QueuePreloader {
     const tracks = this.manualOnly ? [] : this.background.length ? [...this.background, ...this.lastList] : this.lastList;
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
-    for (const track of tracks) if (!next.has(track.key)) next.set(track.key, this.entries.get(track.key) ?? { track, url: this.sourceHint(track) ?? undefined, phase: this.expired.has(track.key) && !this.backend.linked?.(track) ? 'expired' : 'waiting', attempts: 0, after: 0 });
+    for (const track of tracks) {
+      if (next.has(track.key)) continue;
+      let entry = this.entries.get(track.key);
+      if (entry && entry.track !== track && this.backend.linkedSession) {
+        // Android can supply better source data without changing a row key.
+        // Never let an in-flight search for the old metadata win the race.
+        const prior = entry.track;
+        if (!this.isReady(track) && entry.phase !== 'downloading' &&
+            JSON.stringify([prior.provider,prior.platform_id,prior.url,prior.isrc,prior.title,prior.artist,prior.artists,prior.duration]) !==
+            JSON.stringify([track.provider,track.platform_id,track.url,track.isrc,track.title,track.artist,track.artists,track.duration])) {
+          this.resolvedUrls.delete(track.key);
+          this.setExpired(track.key, false);
+          entry = {track, url:this.backend.linked?.(track) ?? undefined, phase:'waiting', attempts:0, after:0};
+        } else entry.track = track;
+      }
+      next.set(track.key, entry ?? { track, url: this.sourceHint(track) ?? undefined, phase: this.expired.has(track.key) && !this.backend.linked?.(track) ? 'expired' : 'waiting', attempts: 0, after: 0 });
+    }
     for (const key of this.manualKeys.keys()) {
       const e = this.entries.get(key);
       if (e && !next.has(key)) next.set(key, e);
@@ -596,6 +618,7 @@ export class QueuePreloader {
       const terminalAge = e.url ? youtubeAgeRefusal(e.url, error) : false;
       if (e.url && (rejectedLink(error) || e.attempts >= SWAP_SOURCE_AFTER)) {
         if (!e.dead?.includes(e.url)) (e.dead ??= []).push(e.url);
+        this.backend.forget?.(e.track,e.url);
         this.resolvedUrls.delete(e.track.key);
         e.url = undefined;
       }
@@ -676,8 +699,19 @@ export class QueuePreloader {
       // DL-KEEP-RUNNING-001: the shell has no record of a transfer we believed running (a reset library, a
       // forgotten job): the song is asked for again rather than waited on forever. ensure() is idempotent.
       else if (e.phase === 'downloading' && state === 'unknown') { e.phase = 'waiting'; e.after = 0; }
-      // Eviction is not a fresh download request: avoid an endless fill/evict loop.
-      else if (e.phase === 'ready') { e.phase = 'waiting'; e.attempts = 0; e.after = Infinity; }
+      else if (e.phase === 'ready') {
+        // A linked file can disappear independently of the browser. Drop
+        // that hint and look up the row again once. A second eviction parks
+        // the entry until explicit demand or new evidence from the server.
+        const repair = this.backend.linkedSession && !e.repairedEviction && state === 'missing';
+        if (this.backend.linkedSession) {
+          this.backend.forget?.(e.track,e.url);
+          this.resolvedUrls.delete(e.track.key);
+          e.url = this.backend.linked?.(e.track) ?? undefined;
+        }
+        if (repair) e.repairedEviction = true;
+        e.phase = 'waiting'; e.attempts = 0; e.after = repair ? 0 : Infinity;
+      }
     }
     // DL-KEEP-RUNNING-001: a song kept only for its transfer leaves once the transfer has ended, either way.
     let finished = false;

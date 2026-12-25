@@ -6,8 +6,8 @@ const {randomUUID,createHash}=require('node:crypto');
 const {State,hash}=require('./state.cjs');
 const queueWatch=require('./queue-watch.cjs');
 const {canSaveLibrary}=require('./library-saving.cjs');
-const {savedPair}=require('./saved-audio.cjs');
-const {queueSources}=require('./queue-sources.cjs');
+const {savedPair,publicSource}=require('./saved-audio.cjs');
+const {queueSources,heldWatchAlias,carplayQueue}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
@@ -59,6 +59,10 @@ function downloader(dir,scope='Shared',onEvent){
     cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
       preloadLog.event(action,options.cacheScope,details);
+      // Direct browser jobs are not part of the linked scheduler's job
+      // list. Wake that library's source watchers on actual disk changes.
+      if(['cached','missing','evicted','cleared'].includes(action))
+        queueWatch.refresh(scope==='Shared'?state.library:options.cacheLibrary);
       onEvent?.(action,details);
     },
     network,streams:true,downloading:url=>stream().downloading(url),onJobEvent:()=>background.schedule(),
@@ -67,6 +71,7 @@ function downloader(dir,scope='Shared',onEvent){
   const worker=createDownloads(options);
   worker.cacheRetryAt=options.cacheRetryAt;
   worker.setCacheScope=next=>{options.cacheScope=next};
+  worker.watchSources=library=>{options.cacheLibrary=library};
   return savedAudio.attach(worker,dir);
 }
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
@@ -163,13 +168,18 @@ function prune(){
   }
 }
 const mime={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',json:'application/json',
+  webmanifest:'application/manifest+json; charset=utf-8',
   png:'image/png',svg:'image/svg+xml',jpg:'image/jpeg',ico:'image/x-icon',webp:'image/webp',wasm:'application/wasm',mp3:'audio/mpeg',m4a:'audio/mp4',ogg:'audio/ogg',opus:'audio/ogg',webm:'audio/webm',flac:'audio/flac',wav:'audio/wav',aac:'audio/aac'};
 const ext=file=>path.extname(file).slice(1).toLowerCase();
 const allowed=u=>typeof u==='string'&&urlAllowedFor('yt-dlp',u)&&!new URL(u).port;
 function held(u){
   if(!allowed(u))return null;
-  const id=hash(u),row=db.prepare('SELECT ext FROM media WHERE id=?').get(id);
-  if(row&&fs.existsSync(join('Inbox',id+'.'+row.ext)))return join('Inbox',id+'.'+row.ext);
+  const id=hash(u),row=db.prepare('SELECT ext,size FROM media WHERE id=?').get(id);
+  if(row){
+    const file=join('Inbox',id+'.'+row.ext);
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    if(stat?.isFile()&&stat.size>0&&stat.size===row.size)return file;
+  }
   return dl.localFile(u);
 }
 function json(res,data,code=200){
@@ -282,6 +292,19 @@ const ops=new Set(['health','local','local-batch','cache-config','cache-clear','
 async function downloads(p,worker=dl,user=null,starter=null){
   if(!ops.has(p.op))fail();
   const guest=worker!==dl;
+  // The URL used for playback can differ from the exact public watch host
+  // in the queue snapshot. Return the held copy without starting another
+  // job, including when the download pool is at capacity.
+  const preload=p.op==='start'&&p.tool==='yt-dlp'&&(guest||p.cache===true);
+  if((p.op==='local'||preload)&&publicSource(p.url)){
+    const source=worker.hasLocal(p.url)?p.url:heldWatchAlias(p.url,worker.hasLocal);
+    if(source&&(preload||source!==p.url)){
+      const file=worker.savedFile(source);
+      if(file)return {ok:true,kept:true,cached:false,running:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null};
+      const local=await worker.handle({op:'local',url:source});
+      if(local.file)return {...local,job:null};
+    }
+  }
   if(guest){
     if(['save-list','open-list','open-saved','keep'].includes(p.op))fail(403);
     if(p.op==='listening-history')return {plays:[]};
@@ -329,9 +352,20 @@ async function downloads(p,worker=dl,user=null,starter=null){
     throw error;
   }
   if(p.op==='health'){answer.runs_spotdl=false;answer.tools=answer.tools.filter(t=>t.id!=='spotdl');answer.ready=answer.tools.every(t=>t.present)}
-  if(p.op==='local-batch')for(const [url,row] of Object.entries(answer.items)){
-    if(!row.kept&&worker.savedFile(url))row.kept=true;
-    if(!row.kept&&!row.cached&&starter?.(url))row.cached=true;
+  if(p.op==='local-batch'){
+    const aliases=[];
+    for(const [url,row] of Object.entries(answer.items)){
+      if(!row.kept&&worker.savedFile(url))row.kept=true;
+      if(!row.kept&&!row.cached&&starter?.(url))row.cached=true;
+      if(row.kept||row.cached)continue;
+      const alias=heldWatchAlias(url,worker.hasLocal);
+      if(alias&&worker.savedFile(alias))row.kept=true;
+      else if(alias)aliases.push([row,alias]);
+    }
+    if(aliases.length){
+      const {items}=await worker.handle({op:'local-batch',urls:aliases.map(([,url])=>url)});
+      for(const [row,alias] of aliases)if(items[alias])Object.assign(row,items[alias]);
+    }
   }
   return answer;
 }
@@ -387,6 +421,11 @@ const server=http.createServer(async(req,res)=>{
     }
     if(read&&['/','/index.html','/page-revision','/page-guard.js','/hub.js'].includes(route))freshPage(res);
     if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
+    // Home Screen installation may request the manifest and icons without a
+    // session cookie. Only these public brand files bypass session checks.
+    if(read&&['/manifest.webmanifest','/brand/apple-touch-icon.png','/brand/icon-192.png','/brand/icon-512.png','/brand/favicon-64.png'].includes(route)){
+      return send(req,res,path.join(web,route.slice(1)));
+    }
     if(read&&['/apple-check','/apple-check.js','/apple-check.css'].includes(route)){
       freshPage(res);
       res.setHeader('Referrer-Policy','same-origin');
@@ -405,7 +444,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.151',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.152',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -495,8 +534,10 @@ const server=http.createServer(async(req,res)=>{
       const revision=build+(bypass?'-'+retry:'');
       const stamp=pageSession(pageSecret,device||'guest',mode||'guest');
       const guestAttr=!device||device==='guest'?' data-guest-audio="'+guestMedia.issue(hash(pageSecret))+'"':'';
+      const resumeLibrary=user?accounts.library(user,s=>s.library):device==='web'?state.library:'';
+      const libraryAttr=/^[\w-]{1,100}$/.test(resumeLibrary)?' data-library="'+resumeLibrary+'"':'';
       const bridge='<script src="/page-guard.js?v='+revision+'" data-build="'+build+'" data-session="'+stamp+'"></script>'+
-        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'" data-session="'+stamp+'"'+guestAttr+'></script>';
+        '<script src="/hub.js?v='+revision+'" data-mode="'+(mode||'guest')+'" data-parallel="'+parallel+'" data-songs="'+songs+'" data-session="'+stamp+'"'+guestAttr+libraryAttr+'></script>';
       // Retry with a new module base so even relative imports miss a damaged cache.
       const html=bypass?page.replaceAll('"/assets/','"/fresh-'+retry+'/assets/'):page;
       return res.end(html.replace('<head>','<head>'+bridge));
@@ -555,13 +596,32 @@ const server=http.createServer(async(req,res)=>{
     }
     const scope=user?accountScope(user.id):device==='guest'?guestScope(hash(secret)):'Shared';
     if(!read)diagnosticClients.observe(hash(secret),req,device);
-    if(req.method!=='HEAD')userLog.observe(scope,route,res,route==='/local-audio'&&url.searchParams.get('apple')==='1');
-    const locate=u=>personal?libraryWorker().localFile(u):held(u);
+    if(req.method!=='HEAD')userLog.observe(scope,route,res,route==='/local-audio'&&url.searchParams.get('apple')==='1',
+      native?(req.headers.range?'android-range':'android-file'):null);
+    const exactFile=u=>personal?libraryWorker().localFile(u):held(u);
+    const locate=u=>{
+      const file=exactFile(u);
+      if(file)return file;
+      const alias=heldWatchAlias(u,libraryWorker().hasLocal);
+      return alias?exactFile(alias):null;
+    };
     const appleLocate=u=>{
       if(!allowed(u)||state.device(secret)!==device)return null;
       return (device==='guest'&&guestStart.lookup(hash(secret))(u)?.file)||locate(u);
     };
     if(read){
+      if(route==='/hub/carplay'){
+        if(req.method!=='GET')fail(405);
+        if(!['account','viewer','web'].includes(device)||req.headers.authorization||
+            req.headers['sec-fetch-site']==='cross-site'||origin&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host))fail(403);
+        throttle('carplay:'+hash(secret),60);
+        const worker=libraryWorker();
+        // Only the authenticated library's existing files. Media remains
+        // behind the same session checks on every subsequent range request.
+        const list=s=>carplayQueue(s,worker.hasLocal,[...worker.savedSources(),
+          ...youtube.matches(user?.id||'shared',s,libraryWorker,false)]);
+        return json(res,user?accounts.library(user,list):list(state));
+      }
       const stream=route.match(/^\/hub\/apple-queue\/([a-f0-9]{32})\/([^/]+)$/);
       if(stream&&!native)return await appleSessions.serve(hash(secret),stream[1],stream[2],appleLocate,req,res);
       const ticket=route.match(/^\/hub\/queue-zip\/([\w-]{43})$/)?.[1];
@@ -824,7 +884,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/saved-cache'){
       const enabled=canSave();
-      if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources():[]});
+      if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources(true):[]});
       if(!enabled)fail(403);
       if(p.action==='match'){
         if(device!=='phone')fail(403);
@@ -950,7 +1010,7 @@ const server=http.createServer(async(req,res)=>{
         let count=0;
         for(const url of urls){
           if(count>=limit||network.gate[0])break;
-          if(worker.hasLocal(url))continue;
+          if(worker.hasLocal(url)||heldWatchAlias(url,worker.hasLocal))continue;
           if((await worker.handle({op:'local',url})).running)continue;
           const result=await downloads({op:'start',url,tool:'yt-dlp',background:true},worker,user);
           if(result.job)count++;
@@ -1031,6 +1091,7 @@ const server=http.createServer(async(req,res)=>{
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
       queueActivity(snapshot);
+      if(p.wantSources&&!snapshot.conflicts.includes('queue'))libraryWorker().watchSources(s.library);
       if(device==='phone' && typeof p.profileIcon==='string'){
         const avatar=user.avatar||null;
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
@@ -1038,7 +1099,7 @@ const server=http.createServer(async(req,res)=>{
       }
       const matched=p.wantSources&&!snapshot.conflicts.includes('queue')?[
         ...(libraryWorker().savedSources?.()||[]),
-        ...(native?youtube.matches(user.id,s,libraryWorker):[])
+        ...youtube.matches(user.id,s,libraryWorker,native)
       ]:[];
       return queueSources(s,p,snapshot,url=>libraryWorker().hasLocal(url),matched);
     }));
@@ -1056,7 +1117,7 @@ const server=http.createServer(async(req,res)=>{
       queueActivity(snapshot);
       const matched=p.wantSources&&!snapshot.conflicts.includes('queue')?[
         ...(dl.savedSources?.()||[]),
-        ...(native?youtube.matches('shared',state,()=>dl):[])
+        ...youtube.matches('shared',state,()=>dl,native)
       ]:[];
       return json(res,queueSources(state,p,snapshot,dl.hasLocal,matched));
     }

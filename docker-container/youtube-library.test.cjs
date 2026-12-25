@@ -195,6 +195,9 @@ test('YouTube matching is nonblocking, library-scoped, exact, and checks disk ag
     if(id==='private')throw Error('Offline');
     return [{id:ids[0],snippet:{title:'Quiet',channelTitle:'Studio - Topic'},contentDetails:{duration:'PT2M'}}];
   },()=>now);
+  assert.deepEqual(match.find('public',state,worker,false),[]);
+  await tick();
+  assert.equal(calls,0,'web sync must not start a provider lookup');
   assert.deepEqual(match.find('public',state,worker),[]);
   assert.deepEqual(match.find('public',state,worker),[]);
   await tick();
@@ -207,6 +210,9 @@ test('YouTube matching is nonblocking, library-scoped, exact, and checks disk ag
   stored=false;
   assert.deepEqual(match.find('public',state,worker),[]);
   stored=true;now=3500;
+  assert.deepEqual(match.find('public',state,worker,false),[['example',url]]);
+  await tick();
+  assert.equal(calls,2,'a browser cannot request another metadata batch');
   match.find('public',state,worker);await tick();
   assert.deepEqual(match.find('public',state,worker),[],'ambiguous duplicate matches never win');
 });
@@ -330,7 +336,10 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   assert.deepEqual(reply.cachedSources,[['example',url]]);
   assert.equal(reply.rev,first.rev);
   assert.ok(!JSON.stringify(reply).includes('test-access'));
+  const browserSync=()=>post(owner,'sync',{library,since:reply.rev,changes:{},events:[],wantSources:true});
+  assert.deepEqual((await browserSync()).cachedSources,reply.cachedSources);
   assert.deepEqual(await post(owner,'youtube',{action:'disconnect'}),{enabled:true,connected:false});
+  assert.deepEqual((await browserSync()).cachedSources,[]);
   assert.deepEqual((await sync(reply.rev)).cachedSources,[]);
   assert.deepEqual((await sync(reply.rev)).cachedSources,[['public',url]]);
   await post(owner,'admin',{action:'youtube',apiKey:''});

@@ -58,6 +58,12 @@ export class ReadySourceMap {
   get(trackKey: string): string | null { return this.read().get(trackKey) ?? null; }
   /** Whether a link is known for this song, without guessing one. */
   has(trackKey: string): boolean { return this.read().has(trackKey); }
+  forget(trackKey: string, url: string): void {
+    const urls = this.read();
+    if (urls.get(trackKey) !== url) return;
+    urls.delete(trackKey);
+    this.persist();
+  }
   remember(trackKey: string, url: string): void {
     if (this.put(trackKey, url)) this.persist();
   }

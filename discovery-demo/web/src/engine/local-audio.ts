@@ -66,6 +66,9 @@ export class LocalLibrary {
   private readonly entries = new Map<string, { status: LocalStatus; error: string | null; kept?: boolean }>();
   private readonly listeners = new Set<() => void>();
   private readonly inFlight = new Map<string, Promise<void>>();
+  // Newer foreground checks outrank an older hydration or poll, even if the
+  // newer answer happens to confirm the same status the row already had.
+  private readonly checking = new Map<string, symbol>();
   // A deferral belongs to the URL, not a particular recommendation key.
   // Other rows can still find alternate copies or observe a completed file.
   private readonly deferred = new Map<string, number>();
@@ -93,17 +96,17 @@ export class LocalLibrary {
    * shell's own answer, so a file that has since gone takes the colour away again rather than lying.
    */
   private seed(): void {
-    if (this.seeded) return;
+    // Docker's old download list can contain thousands of URLs belonging to
+    // other sessions. Only hydrate links the current queue / active lists ask for.
+    if (this.dockerWatch || this.seeded) return;
     // An empty memory is not a seeded one: the page's stored links may not have been read yet (the module that
     // first asks can be built before storage is up), and seeding then would freeze an empty picture for the session.
     if (!this.memo.size()) return;
     this.seeded = true;
-    // A cookie or linked library can change independently of browser storage.
-    // Docker checks the current session's files before lighting a play button.
     for (const url of this.memo.keys()) {
       // Anything this session already has an answer for keeps it: the shell's word beats the memory.
       if (this.entries.has(url)) continue;
-      this.entries.set(url, { status: this.dockerWatch ? 'unknown' : 'ready', error: null });
+      this.entries.set(url, { status: 'ready', error: null });
       this.unverified.add(url);
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
     }
@@ -145,16 +148,18 @@ export class LocalLibrary {
   }
 
   private async checkBatch(batch: string[]): Promise<void> {
+    const request = Symbol();
+    for (const url of batch) this.checking.set(url, request);
     const before = new Map(batch.map(url => [url, this.entries.get(url)]));
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     try {
       const { items } = await this.api.localBatch!(batch);
-      if (typeof window !== 'undefined' && window.AirwaveNative?.hubMode !== mode) return;
+      if (this.sessionChanged(mode)) return;
       if (!items || typeof items !== 'object') throw new Error('Invalid local-batch response');
       let changed = false;
       for (const url of batch) {
         // An explicit refresh/download wins over this older badge-only answer.
-        if (this.entries.get(url) !== before.get(url) || this.inFlight.has(url)) continue;
+        if (this.checking.get(url) !== request || this.entries.get(url) !== before.get(url) || this.inFlight.has(url)) continue;
         const answer = items[url];
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
         const here = answer.cached || answer.kept;
@@ -166,11 +171,17 @@ export class LocalLibrary {
         const kept = this.dockerWatch && answer.kept;
         if (previous?.status === status && !!previous.kept === kept) continue;
         this.entries.set(url, { status, error: null, kept });
-        if (here) { this.deferred.delete(url); this.memo.remember(url); } else this.memo.forget(url);
+        if (here) this.deferred.delete(url);
+        if (!this.dockerWatch) {
+          if (here) this.memo.remember(url); else this.memo.forget(url);
+        }
         changed = true;
       }
       // One publication per batch, not 100 full-queue recalculations.
-      if (changed) { this.memo.save(); for (const listener of [...this.listeners]) listener(); }
+      if (changed) {
+        if (!this.dockerWatch) this.memo.save();
+        for (const listener of [...this.listeners]) listener();
+      }
     } catch {
       // Docker always supports local-batch. A suspended tablet or a busy
       // proxy mustn't permanently fan out into 40 separate calls per poll.
@@ -179,7 +190,14 @@ export class LocalLibrary {
       // Legacy shells may have no batch operation at all.
       this.batchDisabled = true;
       this.unhydrated.clear();
+    } finally {
+      for (const url of batch) if (this.checking.get(url) === request) this.checking.delete(url);
     }
+  }
+
+  private sessionChanged(mode: string | undefined): boolean {
+    return typeof window !== 'undefined' && (window.AirwaveNative?.hubMode !== mode ||
+      (this.dockerWatch && !!window.AirwaveNative?.changingSession));
   }
 
   private schedule(): void {
@@ -196,11 +214,19 @@ export class LocalLibrary {
 
   private async poll(): Promise<void> {
     const running = [...this.entries].filter(([, e]) => e.status === 'running').map(([url]) => url);
-    const candidates = this.listeners.size ? [...this.entries].filter(([, e]) => e.status === 'ready' || e.status === 'unknown' || (this.dockerWatch && e.status === 'missing')).map(([url]) => url) : [];
-    const batchSize = this.dockerWatch ? 40 : 12;
+    // Keep the current and next song in the bounded sweep, including when a
+    // long queue has accumulated hundreds of other recording aliases.
     const batch: string[] = [];
-    for (let i = 0; i < Math.min(batchSize, candidates.length); i++) batch.push(candidates[(this.revalidateCursor + i) % candidates.length]!);
-    this.revalidateCursor = candidates.length ? (this.revalidateCursor + batch.length) % candidates.length : 0;
+    const candidates: string[] = [];
+    if (this.listeners.size) for (const [url, entry] of this.entries) {
+      if (entry.status === 'running' || (!this.dockerWatch && entry.status === 'missing')) continue;
+      if (this.unhydrated.has(url) || this.checking.has(url) || this.inFlight.has(url)) continue;
+      if (this.dockerWatch && this.protectedUrls.has(url) && batch.length < 2) batch.push(url);
+      else candidates.push(url);
+    }
+    const take = Math.min((this.dockerWatch ? 40 : 12) - batch.length, candidates.length);
+    for (let i = 0; i < take; i++) batch.push(candidates[(this.revalidateCursor + i) % candidates.length]!);
+    this.revalidateCursor = candidates.length ? (this.revalidateCursor + take) % candidates.length : 0;
     // A local-batch answer only covers presence. Running and imported songs still
     // need the individual operation (job error or external folder lookup).
     const urls = [...running];
@@ -217,10 +243,11 @@ export class LocalLibrary {
     }));
   }
 
-  /** Discover held files without downloads; periodic revalidation stays at 12 URLs per sweep. */
+  /** Discover held files without downloads; later sweeps stay bounded. */
   observe(urls: readonly string[]): void {
     this.seed();
     for (const url of urls) if (!this.entries.has(url)) {
+      if (!url || (this.dockerWatch && url.startsWith('imported:'))) continue;
       this.entries.set(url, { status: 'unknown', error: null });
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
     }
@@ -238,6 +265,41 @@ export class LocalLibrary {
     return this.status(url) === 'ready' && !this.unverified.has(url);
   }
 
+  /** A media-element error alone does not prove eviction. Recheck the
+   * current session, leaving the player to validate its selection before
+   * committing the result. Never turn a network error into a missing file. */
+  async confirmMissing(url: string): Promise<boolean> {
+    if (!this.dockerWatch || !url) return false;
+    const before = this.entries.get(url);
+    const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
+    try {
+      const answer = await this.api.local(url);
+      return !this.sessionChanged(mode) && before === this.entries.get(url) &&
+        answer.file === null && answer.running === false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A confirmed 404 supersedes cached badges and status probes already in flight. */
+  invalidate(url: string): void {
+    if (!this.dockerWatch || !url) return;
+    this.unhydrated.delete(url);
+    this.checking.delete(url);
+    this.inFlight.delete(url);
+    const previous = this.entries.get(url);
+    this.entries.set(url, { status: 'missing', error: null });
+    const blob = this.blobs.get(url);
+    if (blob) {
+      this.blobs.delete(url);
+      URL.revokeObjectURL(blob);
+    }
+    if (previous?.status !== 'missing' || previous.error) {
+      for (const listener of [...this.listeners]) listener();
+      this.schedule();
+    }
+  }
+
   /** Docker reports both permanent and evictable copies in the same file lookup. */
   isKept(url: string): boolean {
     return this.verified(url) && !!this.entries.get(url)?.kept;
@@ -247,8 +309,16 @@ export class LocalLibrary {
   async checkHeld(urls: readonly string[]): Promise<void> {
     if (!this.api.localBatch || !urls.length || urls.length > 100) return;
     this.seed();
-    for (const url of urls) this.unhydrated.delete(url);
-    await this.checkBatch([...urls]);
+    const batch = [...new Set(urls)].filter(url => url && !(this.dockerWatch && url.startsWith('imported:')));
+    if (!batch.length) return;
+    for (const url of batch) {
+      this.unhydrated.delete(url);
+      // Reserve the entry before awaiting the bridge. Rendering the same
+      // row during this request must not supersede it with an unknown badge.
+      if (this.dockerWatch && !this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
+    }
+    await this.checkBatch(batch);
+    if (this.dockerWatch) this.schedule();
   }
 
   error(url: string): string | null {
@@ -263,8 +333,10 @@ export class LocalLibrary {
     if (!url) return;
     this.seed();
     this.unverified.delete(url);
-    this.memo.remember(url);
-    this.memo.save();
+    if (!this.dockerWatch) {
+      this.memo.remember(url);
+      this.memo.save();
+    }
     this.set(url, 'ready');
   }
 
@@ -273,7 +345,7 @@ export class LocalLibrary {
     this.seed();
     let changed = false;
     for (const url of urls) {
-      if (!url) continue;
+      if (!url || (this.dockerWatch && url.startsWith('imported:'))) continue;
       this.deferred.delete(url);
       this.unhydrated.delete(url);
       if (this.unverified.delete(url) || this.entries.get(url)?.status !== 'ready') changed = true;
@@ -388,22 +460,28 @@ export class LocalLibrary {
   refresh(url: string): Promise<void> {
     const pending = this.inFlight.get(url);
     if (pending) return pending;
+    if (this.dockerWatch && !this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
     const before = this.entries.get(url);
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
-    const stale = () => this.dockerWatch && (before !== this.entries.get(url) ||
-      (typeof window !== 'undefined' && window.AirwaveNative?.hubMode !== mode));
+    this.checking.delete(url);
+    const stale = () => this.dockerWatch && (before !== this.entries.get(url) || this.sessionChanged(mode));
     const p = this.api
       .local(url)
       .then((r) => {
         // A guest snapshot or job completion may have landed while the
         // older status request was in flight. Keep the newer file ready.
         if (stale()) return;
+        if (this.dockerWatch && (r.file === null ? typeof r.running !== 'boolean' : !Number.isFinite(r.file?.bytes))) {
+          throw new Error('Invalid local file response');
+        }
         const here = r.file && (!this.dockerWatch || r.file.bytes > 0);
         const status: LocalStatus = here ? 'ready' : r.running ? 'running' : 'missing';
         this.unverified.delete(url);
         // The shell's own answer about a link is what the memory is for; an error is not one (see catch).
-        if (status === 'ready') this.memo.remember(url); else if (status === 'missing') this.memo.forget(url);
-        this.memo.save();
+        if (!this.dockerWatch) {
+          if (status === 'ready') this.memo.remember(url); else if (status === 'missing') this.memo.forget(url);
+          this.memo.save();
+        }
         this.set(url, status, r.error || null, r.kept);
       })
       .catch((e: unknown) => {
@@ -413,7 +491,7 @@ export class LocalLibrary {
         if (stale() || (this.dockerWatch && this.verified(url))) return;
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       })
-      .finally(() => this.inFlight.delete(url));
+      .finally(() => { if (this.inFlight.get(url) === p) this.inFlight.delete(url); });
     this.inFlight.set(url, p);
     return p;
   }
@@ -426,8 +504,10 @@ export class LocalLibrary {
       if (!background && this.backgroundJobs.has(url)) return this.ensure(url, label, retry, false);
       return;
     }
+    const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     const work = (async () => {
       await this.refresh(url);
+      if (this.dockerWatch && this.sessionChanged(mode)) return;
       if (!background && this.backgroundJobs.delete(url) && this.status(url) === 'running') {
         // A selected song can promote an already-queued background request. Native dedupes by URL.
         await this.api.start(url, label, false).catch(() => undefined);
@@ -439,12 +519,14 @@ export class LocalLibrary {
         return;
       }
       this.deferred.delete(url);
+      const before = this.entries.get(url);
+      const superseded = () => this.dockerWatch && (this.sessionChanged(mode) || this.entries.get(url) !== before);
       try {
         if (background) this.backgroundJobs.add(url);
         const reply = offline ? await this.api.start(url,label,background,true)
           : await this.api.start(url,label,background);
         if (this.dockerWatch) {
-          if (this.verified(url)) return;
+          if (superseded()) return;
           // Docker can find an existing guest or saved file between local
           // and start. In that case there is no job to poll for completion.
           const result = reply as {job?: unknown; cached?: boolean; kept?: boolean; file?: DlFile} | null;
@@ -456,7 +538,7 @@ export class LocalLibrary {
         }
         this.set(url, 'running');
       } catch (e) {
-        if (this.dockerWatch && this.verified(url)) return;
+        if (superseded()) return;
         const retryAt=(e as {retryAt?:number} | null)?.retryAt;
         if (this.dockerWatch && typeof retryAt==='number' && Number.isSafeInteger(retryAt) && retryAt>Date.now()) {
           this.deferred.set(url,Math.min(retryAt,Date.now()+6*3600_000));

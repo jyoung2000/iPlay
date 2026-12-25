@@ -13,7 +13,7 @@ import { RefreshGlyph } from './icons';
 import { AccountEditor, PasswordForm, type AccountDetails, type Change } from './AccountEditor';
 import { ProfileIcon } from './ProfileIcon';
 import { phoneProfile, forgetPhoneProfile, receiveProfile, type PhoneProfile } from './engine/phone-profile';
-import { hubSource, requestSources, shareable } from './engine/hub-sources';
+import { hubSource, refreshLinkedSources, requestSources, shareable } from './engine/hub-sources';
 import { readySources } from './engine/ready-source';
 import { savedCopy } from './engine/saved-copy';
 import { createPortal } from 'react-dom';
@@ -302,7 +302,8 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     };
     window.addEventListener('jplay-queue-edited',queueEdited);
     window.addEventListener('jplay-queue-revision',remoteEdit);
-    window.addEventListener('online',queueEdited);
+    const reconnect=()=>{refreshLinkedSources();queueEdited()};
+    window.addEventListener('online',reconnect);
     window.addEventListener('jplay-hub-refresh',refreshView);
     const timer=window.setInterval(()=>{if(automatic())void sync()},60000);
     const wake=()=>{
@@ -310,6 +311,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       // The car or another tab can commit a replacement while this WebView
       // is suspended. Its durable cursor may already be up to date on wake.
       recheckView=true;
+      refreshLinkedSources();
       void sync();
     };
     const storage=(event:StorageEvent)=>{
@@ -325,6 +327,8 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       if(!info.library||event.key!==syncKey(info.library))return;
       syncOverrides.delete(info.library);notify();if(automatic())void sync();
     };
+    const restored=(e:PageTransitionEvent)=>{if(e.persisted)wake()};
+    window.addEventListener('pageshow',restored);
     window.addEventListener('storage',storage);
     document.addEventListener('visibilitychange',wake);
     return ()=>{
@@ -335,7 +339,8 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       retry.reset();
       window.removeEventListener('jplay-queue-edited',queueEdited);
       window.removeEventListener('jplay-queue-revision',remoteEdit);
-      window.removeEventListener('online',queueEdited);
+      window.removeEventListener('pageshow',restored);
+      window.removeEventListener('online',reconnect);
       window.removeEventListener('jplay-hub-refresh',refreshView);
       window.removeEventListener('jplay-settings-saved',settingsSaved);
       window.removeEventListener('storage',storage);

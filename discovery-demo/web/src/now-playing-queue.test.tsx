@@ -20,6 +20,7 @@ vi.mock('./api', async (importOriginal) => {
     playlists: vi.fn().mockResolvedValue({ lists: [] }),
     impressions: vi.fn().mockResolvedValue({ recorded: 0 }),
     clearQueue: vi.fn().mockResolvedValue({ ok: true }),
+    openFill: vi.fn().mockResolvedValue({ job: null }),
     refill: vi.fn().mockResolvedValue({ job: null }), job: vi.fn(),
     health: vi.fn(() => new Promise(() => {})), status: vi.fn(() => new Promise(() => {})),
   } };
@@ -143,10 +144,13 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
       finish = () => resolve({ ok: true });
     }));
     render(<App />);
-    const clear = await screen.findByRole('button', { name: 'Clear now playing queue' });
-    await waitFor(() => expect((clear as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(clear);
-    fireEvent.click(clear);
+    // Boot can replace the skeleton header between async queries. Tap the
+    // live control twice while the first clear is still pending.
+    await screen.findByText(track.title, {selector: '.queue *'});
+    const button = () => screen.getByRole('button', { name: 'Clear now playing queue' }) as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+    fireEvent.click(button());
+    fireEvent.click(button());
     expect(api.clearQueue).toHaveBeenCalledTimes(1);
     expect(api.clearQueue).toHaveBeenCalledWith(false, 'linked');
     expect(api.refill).not.toHaveBeenCalled();

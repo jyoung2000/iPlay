@@ -217,6 +217,31 @@ it('does not reuse a cached site match that carries no downloadable link', async
   expect(asked.length).toBeGreaterThan(0);
 });
 
+it('checks a still-fresh match against a linked refusal before replay and accepts a recovered file', async () => {
+  const store = await Store.open(new MemoryBackend());
+  const url = 'https://music.youtube.com/watch?v=fixture0001';
+  let refused = true;
+  let queries = 0;
+  const api = new LocalApi({ store, encoder: null, spotifySearch: () => async () => [],
+    rejectedSource: candidate => refused && candidate === url,
+    port: { request: async () => {
+      queries++;
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(ytmusicSearch) };
+    } },
+  });
+  const track = { key: 'linked', provider: 'deezer', platform_id: '1', title: 'Test', artists: ['Artist'], duration: 101 };
+  const put = () => store.cachePut('fullsong:Test|Artist|101', 'meta', { id: 'fixture0001', source: 'match' }, 86400);
+  await put();
+  const retry = await api.handle('POST', '/api/full-song', { track, foreground: true });
+  expect(retry.body).not.toMatchObject({ id: 'fixture0001' });
+  expect(queries).toBeGreaterThan(0);
+  const count = queries;
+  refused = false;
+  await put();
+  expect((await api.handle('POST', '/api/full-song', { track })).body).toMatchObject({ id: 'fixture0001' });
+  expect(queries).toBe(count);
+});
+
 it('passive retry bypasses BOTH cached source misses and cached provider searches, but keeps good matches', async () => {
   const store = await Store.open(new MemoryBackend());
   const asked: string[] = [];

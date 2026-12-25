@@ -283,9 +283,11 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     verify();
     return answer;
   }
-  function matches(id,state,worker){
+  // A browser can use already verified, local matches from its own linked
+  // phone. It cannot initiate metadata reads using the phone's credentials.
+  function matches(id,state,worker,allowLookup=true){
     if(!settings.apiKey&&(!settings.clientId||!read.get(id)))return [];
-    try{return matching.find(id,state,worker())}catch{return []}
+    try{return matching.find(id,state,worker(),allowLookup)}catch{return []}
   }
   return {configure,account,catalogAccount,launch,callback,music,matches,publicEnabled,search};
 }

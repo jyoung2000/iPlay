@@ -41,6 +41,7 @@ async function heldBlob(src:string, signal:AbortSignal) {
 export function rangePlayback(audio: HTMLAudioElement, ui: {
   loading(): void;
   progressed(): void;
+  checkMissing?(stillWaiting: () => boolean): void;
   stopped(message: string): void;
 }) {
   let timer: number | undefined;
@@ -117,6 +118,10 @@ export function rangePlayback(audio: HTMLAudioElement, ui: {
     pendingRetry = true;
     logEvent('playback', 'resuming', retries + 1, audio.error?.code ?? 0);
     ui.loading();
+    // The element doesn't expose the HTTP status. Let Docker recheck the
+    // exact file during backoff without holding up an ordinary range retry.
+    const attempt = generation;
+    ui.checkMissing?.(() => active && generation === attempt && pendingRetry && !audio.ended && !advanced(position));
     timer = window.setTimeout(() => {
       if (audio.ended) return cancel();
       // A slow range can recover while the retry is waiting. Reopening it

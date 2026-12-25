@@ -117,7 +117,11 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
         const next = nextRings(before, jobs, Date.now());
         // A download just stopped: ask the shell whether it holds the file now. That answer, not the loader's list
         // (which was never asked about a song the player fetched itself), is what turns the button blue.
-        for (const [u, r] of Object.entries(next)) if (r.over && !before[u]?.over) void localLibrary.refresh(u).catch(() => undefined);
+        for (const [url, ring] of Object.entries(next)) if (ring.over && !before[url]?.over) {
+          // A Docker status request started while the job was running can
+          // finish after it disappears. Follow it with a fresh file lookup.
+          void (docker ? localLibrary.jobEnded(url) : localLibrary.refresh(url)).catch(() => undefined);
+        }
         if (!sameRings(before, next)) {
           held.current = next;
           const changed = new Set([...Object.keys(before), ...Object.keys(next)].filter(url =>
@@ -137,7 +141,7 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
     kick.current = () => void poll();
     void poll();
     return () => { live = false; kick.current = () => undefined; if (timer) clearTimeout(timer); };
-  }, [available]);
+  }, [available, docker]);
   useEffect(() => {
     if (!available) return localLibrary.subscribe(() => undefined);
     const update = () => { publishCards(); kick.current(); };

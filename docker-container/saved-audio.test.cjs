@@ -37,6 +37,10 @@ test('saved storage uses existing local bytes only, survives queue eviction, and
   settings.savedBytes=0.25*1024**3;
   assert.ok(worker.hasLocal(url));
   assert.equal(storage.fits(1),false);
+  fs.truncateSync(worker.localFile(url),2);
+  assert.equal(worker.hasLocal(url),false);
+  assert.equal(worker.localFile(url),null);
+  assert.deepEqual(worker.savedSources(true),[]);
   storage.forgetGuest(dir);
   assert.equal(storage.status().savedBytes,settings.savedBytes);
 });
@@ -246,6 +250,9 @@ test('private Android copies honor one library grant and survive a restart witho
   assert.equal(matched.size,1003);
   assert.equal(matched.get('saved-key'),url);
   assert.equal(matched.has('missing'),false);
+  const status=new Map((await post(phone,'saved-cache',{action:'status'})).sources);
+  assert.equal(status.has('missing'),false);
+  assert.equal(status.get('saved-key'),url);
   // Changing access during a transfer must stop even a duplicate upload
   // before it can register a fresh alias for an already-present file.
   const pending=require('node:http').request(base+'/hub/audio?'+new URLSearchParams({...params,key:'late'}),{

@@ -7,6 +7,7 @@ import './settings-buttons.css';
 import './settings-rhythm.css';
 import { UpdateSettings } from './UpdateSettings';
 import { AndroidAppDownload } from './AndroidAppDownload';
+import { HomeScreenInstall } from './HomeScreenInstall';
 import { HubSettings, useAndroidLinked } from './HubSettings';
 import { AdminUnlock } from './DockerAdmin';
 import { SettingsNav } from './SettingsNav';
@@ -281,6 +282,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
         <HubSettings preloadLabel={preloadLabel} />
+        <HomeScreenInstall />
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}

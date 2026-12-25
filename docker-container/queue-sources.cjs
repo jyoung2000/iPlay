@@ -50,6 +50,13 @@ function directSources(track){
   return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
     track?.links?.soundcloud?.url,track?.url].filter(shareable);
 }
+// A public watch page may be indexed under another host by a linked app.
+// Probe this library only. Never generate a new download or broaden a signed
+// URL, private link, or guest media grant.
+function heldWatchAlias(url,held){
+  if(!shareable(url)||!url.includes('youtube.com/watch?'))return;
+  return recordingUrls({url}).find(other=>other!==url&&held(other));
+}
 // Match an existing copy from this library when a provider gives a recording
 // a different key. A title alone is never sufficient to identify a song.
 const fold=v=>typeof v==='string'?v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '):'';
@@ -132,7 +139,7 @@ function sourcePlan(state,cache,matches){
   return plan;
 }
 
-function queueSources(state,request,reply,held,matched=[]) {
+function queueSources(state,request,reply,held,matched=[],visibleOnly=false) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
   const db=state.db;
   const previous=db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get()?.value||'[]';
@@ -152,9 +159,11 @@ function queueSources(state,request,reply,held,matched=[]) {
     for(const entry of request.cachedSources.slice(0,MAX_HINTS)){
       if(!Array.isArray(entry))continue;
       const [key,url]=entry;
-      if(!validKey(key)||cache.get(key)===url||!available(url))continue;
+      if(!validKey(key)||cache.get(key)===url)continue;
+      const source=available(url)?url:heldWatchAlias(url,available);
+      if(!source||cache.get(key)===source)continue;
       cache.delete(key);
-      cache.set(key,url);
+      cache.set(key,source);
     }
     while(cache.size>MAX_STORED)cache.delete(cache.keys().next().value);
     const next=JSON.stringify([...cache]);
@@ -177,19 +186,34 @@ function queueSources(state,request,reply,held,matched=[]) {
       Array.isArray(head?.order)?head.order:[];
     const sequential=head?.playing&&!head.shuffle&&Date.now()-head.updatedAt<=25000;
     const ahead=queueKeys(tracks,order,heard,{current:head?.key,sequential});
-    const keys=new Set([head?.key,...ahead,...tracks.keys(),...cache.keys(),...matches.keys()]);
+    // A CarPlay list displays the committed order. Unlike sync it must not
+    // move the playhead to the top or append unrelated saved-file hints.
+    const keys=visibleOnly?new Set([...order,...tracks.keys()]):
+      new Set([head?.key,...ahead,...tracks.keys(),...cache.keys(),...matches.keys()]);
     for(const key of keys){
       if(ready.size===MAX_HINTS)break;
       const t=tracks.get(key);
       if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
+      if(visibleOnly&&(!t||t.radio_station||/[\x00-\x1f]|^(?:file:|https?:|content:|[/\\]|[a-z]:[/\\])/i.test(key)))continue;
       // Alias checks are session-local. Never publish a URL merely because
       // a matching video ID exists in the catalogue.
       let candidate=[...recordingUrls(t),cache.get(key),...directSources(t),matches.get(key)].find(available);
+      candidate??=heldWatchAlias(cache.get(key),available)||heldWatchAlias(matches.get(key),available);
       if(!candidate&&t){
         plan.alternate??=libraryAlternates(db,tracks,cache,matches);
         candidate=plan.alternate(t,available);
       }
       if(candidate)ready.set(key,candidate);
+    }
+    if(visibleOnly){
+      const text=value=>typeof value==='string'?value.trim().slice(0,250):'';
+      const items=Array.from(ready,([key,source])=>{
+        const track=tracks.get(key);
+        const artists=Array.isArray(track.artists)?track.artists.slice(0,12).map(text).filter(Boolean):[];
+        return {key,title:text(track.title)||'Untitled',artist:text(track.artist)||text(artists.join(', ')),
+          url:'/local-audio?u='+encodeURIComponent(source)+'&apple=1'};
+      });
+      return {items,...(ready.has(head?.key)?{currentKey:head.key}:{})};
     }
     const version=hash(JSON.stringify([...ready]));
     if(request.wantSources!==version){
@@ -199,4 +223,7 @@ function queueSources(state,request,reply,held,matched=[]) {
   }
   return reply;
 }
-module.exports={queueSources,queueTracks,queueKeys,directSources,libraryAlternates};
+function carplayQueue(state,held,matched){
+  return queueSources(state,{wantSources:true},{conflicts:[]},held,matched,true);
+}
+module.exports={queueSources,queueTracks,queueKeys,directSources,libraryAlternates,heldWatchAlias,carplayQueue};

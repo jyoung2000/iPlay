@@ -17,6 +17,16 @@ beforeEach(() => {
 });
 afterEach(() => { resetBrowserMediaForTests(); });
 
+it('routes a head unit stop to the current pause callback without changing tracks', () => {
+  const old = vi.fn(), pause = vi.fn(), next = vi.fn();
+  setBrowserMediaHandlers({pause:old, next});
+  setBrowserMediaHandlers({pause});
+  session.handlers.stop?.();
+  expect(pause).toHaveBeenCalledOnce();
+  expect(old).not.toHaveBeenCalled();
+  expect(next).not.toHaveBeenCalled();
+});
+
 describe('OS Previous key (BROWSER-MEDIA-PREV-001)', () => {
   const wire = () => {
     const prev = vi.fn(); const seek = vi.fn();

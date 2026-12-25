@@ -123,7 +123,7 @@ function createUserLog(db,accountScope,clock=Date.now){
     res.once('finish',()=>record(res.statusCode));
     if(first)res.once('close',()=>{if(!res.writableFinished)record(0)});
   }
-  function observe(scope,route,res,appleFile=false){
+  function observe(scope,route,res,appleFile=false,nativeRead=null){
     if(route.startsWith('/hub/apple-queue/'))return observeApple(scope,route,res);
     const area=requests.get(route)||failures.get(route);
     if(!area)return;
@@ -132,6 +132,10 @@ function createUserLog(db,accountScope,clock=Date.now){
       const code=res.statusCode;
       if(code<400&&!requests.has(route))return;
       let event=area+(code>=400?' failed ':' response ')+code;
+      // Android probes the optional linked cache with a direct GET before
+      // falling back locally. Keep real web playback failures distinct.
+      if(route==='/local-audio'&&code===404&&['android-range','android-file'].includes(nativeRead))
+        event='audio-cache miss 404 '+nativeRead;
       if(route==='/hub/downloads' && res.jplayOperation)event+=' '+res.jplayOperation;
       if(appleFile&&route==='/local-audio'&&code<400){
         // A successful two-byte Safari probe alone does not mean that

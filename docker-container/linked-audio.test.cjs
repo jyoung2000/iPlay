@@ -8,7 +8,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 
 // Use the server's directory selection but never start a download or open an
 // external connection. A second worker in the same directory can read the file.
-function createDownloads({cacheDir}){
+function createDownloads({cacheDir,onCacheEvent}){
   fs.mkdirSync(cacheDir,{recursive:true});
   const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+(url.endsWith('ziptest0001')?'.mp3':'.bin'));
   const localFile=url=>fs.existsSync(file(url))?file(url):null;
@@ -26,6 +26,7 @@ function createDownloads({cacheDir}){
         if(background&&url.endsWith('cooldown001'))throw Object.assign(new Error('private'),{retryAt:Date.now()+90000});
         sources.add(url);
         fs.writeFileSync(file(url),'fixture:0123456789');
+        onCacheEvent?.('cached',{url,bytes:18});
         return {ok:true,job:{id:'fixture-job'}};
       }
       if(op==='local-batch')return {items:Object.fromEntries(urls.map(u=>[u,{cached:!!localFile(u),kept:false}]))};
@@ -204,6 +205,38 @@ if(require.main===module)test('guest queue audio survives a restart until the gu
   assert.equal(fs.existsSync(dir),false);
 });
 
+if(require.main===module)test('a direct browser cache fill wakes a linked phone without waiting for a queue edit',async t=>{
+  const base=await fixture(t),web=await browser(base);
+  const post=async(headers,route,input)=>{
+    const response=await fetch(base+'/hub/'+route,{method:'POST',headers,body:JSON.stringify(input),signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status,200,route);
+    const result=await response.json();
+    if(response.headers.has('set-cookie')){
+      headers.cookie=cookie(response);
+      headers['X-jPlay']=result.mode||'web';
+    }
+    return result;
+  };
+  const syncKey=key();
+  const {library,secret}=await post({'X-jPlay':'1'},'pair',{code:'new-private-library',syncKey});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
+  await post(web,'pair',{code:syncKey});
+  const queue={result:{items:[{track:{key:'song',url}}]}};
+  const sync={library,since:0,events:[],changes:{queue},wantSources:true};
+  const initial=await post(phone,'sync',sync);
+  assert.deepEqual(initial.cachedSources,[]);
+  const poll={library,action:'poll',client:'phone-test',compact:true,watchQueue:{rev:0,order:0,playback:0,sync:0}};
+  const before=await post(phone,'playhead',poll);
+  const watch=post(phone,'playhead',{...poll,watchQueue:{rev:before.queueRev,order:before.queueOrderVersion,
+    playback:before.revision,sync:before.syncVersion}});
+  await post(web,'downloads',{op:'start',url,tool:'yt-dlp',cache:true});
+  const after=await watch;
+  assert.ok(after.syncVersion>before.syncVersion);
+  assert.equal(after.queueRev,before.queueRev);
+  const ready=await post(phone,'sync',{...sync,since:initial.rev,changes:{},wantSources:initial.sourceVersion});
+  assert.deepEqual(ready.cachedSources,[['song',url]]);
+});
+
 if(require.main===module)for(const registered of [true,false]){
   test((registered?'registered':'upgraded guest')+' browser shares a private queue and cache only with linked sessions',{timeout:20000},async t=>{
     const lifecycle={};
@@ -292,6 +325,7 @@ if(require.main===module)for(const registered of [true,false]){
       }
     }
     await range(phone,404);
+    assert.equal((await fetch(base+'/local-audio?u='+encodeURIComponent(url),{headers:phone})).status,404);
     await range(phone,206,beforeLink);
     await range(other,404,beforeLink);
     base=await lifecycle.restart(db=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run('server_limits',JSON.stringify({limitGb:4})));
@@ -309,6 +343,8 @@ if(require.main===module)for(const registered of [true,false]){
       const hits=telemetry.prepare("SELECT track,bytes FROM preload_events WHERE action='android-range'").all();
       assert.equal(hits.length,3,'Only successful native GET ranges appear in the log');
       assert.ok(hits.every(e=>e.bytes===4&&/^[a-f0-9]{8}$/.test(e.track)));
+      const misses=telemetry.prepare("SELECT event FROM user_events WHERE source='server' AND event LIKE 'audio-cache miss%' ORDER BY id").all();
+      assert.deepEqual(misses.map(row=>row.event),['audio-cache miss 404 android-range','audio-cache miss 404 android-file']);
     }finally{telemetry.close()}
     // Source matches move independently of queue edits and are omitted on repeat polls.
     const cursor={library,since:(await sync(phone)).rev,changes:{},events:[]};
@@ -321,6 +357,24 @@ if(require.main===module)for(const registered of [true,false]){
     assert.ok(hints.sourceVersion);
     assert.deepEqual(hints.records,{});
     assert.equal((await post(phone,'sync',{...cursor,wantSources:hints.sourceVersion})).cachedSources,undefined);
+    // A client with a saved public www watch link sees the same bytes,
+    // including after a server restart. A different library still misses.
+    const alias=url.replace('music.','www.'),signed=alias+'&token=private';
+    await range(phone,206,alias);
+    await range(owner,206,alias);
+    await range(other,404,alias);
+    await range(owner,404,signed);
+    const details=await post(owner,'downloads',{op:'local',url:alias});
+    assert.equal(details.file.bytes,18);
+    assert.equal(details.cached,true);
+    assert.equal((await post(other,'downloads',{op:'local',url:alias})).file,null);
+    const facts=await post(owner,'downloads',{op:'local-batch',urls:[alias,signed]});
+    assert.equal(facts.items[alias].cached,true);
+    assert.equal(facts.items[signed].cached,false);
+    assert.equal((await post(phone,'preload',{urls:[alias]})).count,0);
+    const reused=await post(owner,'downloads',{op:'start',url:alias,cache:true,tool:'yt-dlp'});
+    assert.equal(reused.job,null);
+    assert.equal(reused.file.bytes,18);
     const next='https://music.youtube.com/watch?v=fixture0002';
     assert.deepEqual(await post(phone,'work'),{personal:true,enabled:true,savedCopy:true,allowSaved:false});
     const deferred=Array.from({length:11},(_,i)=>'https://soundcloud.com/test/'+i+'cooldown001');
