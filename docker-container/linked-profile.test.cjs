@@ -39,17 +39,20 @@ test('a linked browser and phone can edit display details without owner access',
   const {post,owner,viewer,phone,password,email,syncKey,browser}=await linked(t,true);
   const info=await post(viewer,'info');
   assert.equal(info.viewer,true);
-  assert.equal(info.canSetPassword,false);
-  for(const field of ['email','signInName','hasPassword','verifier','salt'])assert.ok(!(field in info));
+  assert.equal(info.canSetPassword,true);
+  assert.equal(info.hasPassword,true);
+  for(const field of ['email','signInName','verifier','salt'])assert.ok(!(field in info));
   await post(await browser(),'profile',{action:'read'},403);
   await post(viewer,'email',{email:'not-owner@example.test'},403);
-  await post(viewer,'password',{password:key()},403);
+  let changedPassword=key();
+  await post(viewer,'password',{password:changedPassword});
   await post(viewer,'profile',{action:'claim',password:key(),code:syncKey},403);
   await post(viewer,'profile',{action:'signin',password:key()},403);
   await post(phone,'profile',{action:'signin',password},403);
   for(const device of [viewer,phone]){
     await post(device,'profile',{action:'email',email:'not-owner@example.test'},403);
-    await post(device,'profile',{action:'password',password:key()},403);
+    changedPassword=key();
+    await post(device,'password',{password:changedPassword});
     await post(device,'profile',{action:'avatar',avatar:'https://invalid.local/photo'},400);
     await post(device,'profile',{action:'name',name:' '},400);
   }
@@ -63,7 +66,7 @@ test('a linked browser and phone can edit display details without owner access',
   assert.equal((await post(owner,'info')).avatar,changed.avatar);
   assert.equal((await post(viewer,'info')).viewer,true);
   const prior={...viewer};
-  assert.deepEqual(await post(viewer,'profile',{action:'signin',password}),{ok:true});
+  assert.deepEqual(await post(viewer,'profile',{action:'signin',password:changedPassword}),{ok:true});
   await post(prior,'info',{},401);
   const signed=await post(viewer,'info');
   assert.equal(signed.email,email);
@@ -77,19 +80,18 @@ test('a new phone library needs the current code for a one-time claim and keeps 
   const {post,viewer,syncKey,browser}=await linked(t,false);
   const initial=await post(viewer,'info');
   assert.equal(initial.canSetPassword,true);
+  assert.equal(initial.hasPassword,false);
   const password=key();
-  await post(viewer,'password',{password},403);
-  await post(viewer,'profile',{action:'signin',password},403);
-  await post(viewer,'profile',{action:'claim',password,code:key()},403);
-  await post(viewer,'profile',{action:'claim',password,code:syncKey});
+  await post(viewer,'password',{password});
+  await post(viewer,'profile',{action:'signin',password});
   const signed=await post(viewer,'info');
   assert.equal(signed.viewer,false);
   assert.equal(signed.hasPassword,true);
   assert.equal(signed.library,initial.library);
   const other=await browser();
   await post(other,'pair',{code:syncKey});
-  await post(other,'profile',{action:'claim',password:key(),code:syncKey},403);
   assert.equal((await post(other,'info')).viewer,true);
+  await post(other,'profile',{action:'signin',password:key()},403);
   await post(other,'profile',{action:'signin',password});
   assert.equal((await post(other,'info')).viewer,false);
 });

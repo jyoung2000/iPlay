@@ -22,7 +22,7 @@ import './hub.css';
 type Work = {personal?:boolean;enabled:boolean;savedCopy?:boolean;allowSaved?:boolean};
 type Status = AccountDetails & {
   plan?:{parallel:number; songs:number}; connected:boolean; web?:boolean; url?:string; library?:string;
-  viewer?:boolean; canSetPassword?:boolean;
+  viewer?:boolean; canSetPassword?:boolean; canClaim?:boolean;
   phones?:number; preload?:boolean; folders?:boolean; work?:Work;
 };
 type Session = {id:string; kind:'android'|'web'|'guest'; label:string; seen:number};
@@ -40,6 +40,15 @@ async function saveProfile(action:Change,value:string|null) {
   notify();
 }
 async function linkedProfile(action:Change|'read',value?:string|null) {
+  if (action==='password') {
+    await hubRequest('password',{password:value});
+    try { const current=await hubRequest<Status>('info'); if(current.connected) info=current; } catch { /* keep the saved flag */ }
+    info={...info,hasPassword:true};
+    profileRevision++;
+    window.dispatchEvent(new Event('jplay-profile-saved'));
+    notify();
+    return;
+  }
   if (action!=='read' && action!=='name' && action!=='avatar') throw Error('Sign in to manage your account.');
   const {library} = info;
   const result = await hubRequest<PhoneProfile>('profile',action==='read'?{action}:{action,[action]:value});
@@ -451,7 +460,7 @@ function ProfileDialog({profile,settings,close,preloadLabel}:{profile:Status; se
   const [readError,setReadError]=useState(false);
   const editable=mobile ? !!phone : !!profile.account;
   const limited=mobile || !!profile.viewer;
-  const details=phone ? {account:phone.name,avatar:phone.avatar} : profile;
+  const details=phone ? {account:phone.name,avatar:phone.avatar,hasPassword:profile.hasPassword,signInName:profile.signInName,email:profile.email} : profile;
   useEffect(()=>{dialog.current?.showModal()},[]);
   useEffect(()=>{
     if (mobile && profile.connected && !phone && profile.work?.personal!==false) {
@@ -844,7 +853,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
         target?.scrollIntoView?.({block:'start'});
       }}/>,document.body)}
       {owner && !compact && <AccountEditor profile={info} save={saveProfile}/>}
-      {account && info.viewer && <OwnerAccess claim={!!info.canSetPassword}/>}
+      {account && info.viewer && <OwnerAccess claim={!!(info.canClaim ?? info.canSetPassword)}/>}
       {!info.connected ? <>
         {!desktop && <div className="acct-block profile-pairing">
           <AudioSyncNotice/>

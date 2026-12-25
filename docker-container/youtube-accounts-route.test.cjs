@@ -73,3 +73,85 @@ test('profile YouTube accounts route persists unlimited accounts, revisions, sel
   const guest = await fetch(base + '/hub/youtube-accounts', { method: 'POST', headers: { 'X-JPlay': 'guest', Origin: base, 'Content-Type': 'application/json' }, body: '{"action":"list"}' });
   assert.ok([401, 403].includes(guest.status), 'guests do not edit shared account metadata');
 });
+
+
+test('admin YouTube accounts can connect several Google logins and automatically switch after an account quota error', async (t) => {
+  const lifecycle = {
+    admin: randomBytes(18).toString('base64url'),
+    youtube: async (address, options) => {
+      const url = new URL(address);
+      if (url.hostname === 'oauth2.googleapis.com') {
+        if (options.body.get('grant_type') === 'authorization_code') {
+          const n = String(options.body.get('code')).includes('two') ? 2 : 1;
+          return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'access-' + n, refresh_token: 'refresh-' + n, expires_in: 3600 });
+        }
+        const token = String(options.body.get('refresh_token') || '');
+        const n = token.endsWith('-2') ? 2 : 1;
+        return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'access-' + n, expires_in: 3600 });
+      }
+      if (options.headers.Authorization === 'Bearer access-1') {
+        if (url.pathname.endsWith('/search')) return Response.json({ error: { errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 });
+        return Response.json({ items: [] });
+      }
+      if (options.headers.Authorization === 'Bearer access-2') {
+        if (url.pathname.endsWith('/search')) return Response.json({ items: [{ id: { videoId: 'fixture0001' } }] });
+        return Response.json({ items: [{ id: 'fixture0001', status: { privacyStatus: 'public', uploadStatus: 'processed' }, snippet: { title: 'Fixture', channelTitle: 'Studio', channelId: 'UC' + '1'.repeat(22) }, contentDetails: { duration: 'PT2M' } }] });
+      }
+      throw Error('Unexpected YouTube request');
+    },
+  };
+  const base = await fixture(t, null, lifecycle);
+  const guest = await fetch(base);
+  const guestCookie = cookieOf(guest);
+  const headers = { 'X-JPlay': 'guest', Origin: base, 'Content-Type': 'application/json', Cookie: guestCookie };
+  const adminPost = async (body) => {
+    const response = await fetch(base + '/hub/admin', { method: 'POST', headers, body: JSON.stringify(body) });
+    assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+    return { reply: await response.json(), cookie: cookieOf(response) };
+  };
+  await adminPost({ action: 'unlock', password: lifecycle.admin });
+  await adminPost({ action: 'youtube', clientId: 'catalog.apps.googleusercontent.com', clientSecret: randomBytes(18).toString('base64url') });
+  let snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
+  assert.equal(snap.accounts.length, 0);
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'add', rev: snap.rev, label: 'First Google' })).reply;
+  const first = snap.added.id;
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'add', rev: snap.rev, label: 'Second Google' })).reply;
+  const second = snap.added.id;
+  assert.equal(snap.accounts.length, 2);
+  assert.equal(snap.activeId, first);
+  assert.equal(snap.autoSwitch, true);
+
+  const connect = async (accountId, code) => {
+    const connected = await adminPost({ action: 'youtube-signin', operation: 'connect', accountId });
+    const state = new URL(connected.reply.url).searchParams.get('state');
+    const callback = await fetch(base + '/hub/youtube/return?code=' + code + '&state=' + state, { headers: { Cookie: connected.cookie } });
+    assert.equal(callback.status, 200);
+  };
+  await connect(first, 'code-one');
+  await connect(second, 'code-two');
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
+  assert.deepEqual(snap.accounts.map((a) => a.connected), [true, true]);
+
+  const search = async (query) => {
+    const response = await fetch(base + '/hub/youtube-public', { method: 'POST', headers, body: JSON.stringify({ query, limit: 10 }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.deepEqual((await search('first query')).items.map((x) => x.id), ['fixture0001']);
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
+  assert.equal(snap.activeId, second, 'active account moves to the next signed-in account');
+  assert.equal(snap.lastAutoSwitch.from, first);
+  assert.equal(snap.lastAutoSwitch.to, second);
+  assert.equal(snap.accounts.find((a) => a.id === first).health.docker.state, 'temporarily_unavailable');
+
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'select', rev: snap.rev, accountId: first })).reply;
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'auto-switch', rev: snap.rev, enabled: false })).reply;
+  assert.equal(snap.autoSwitch, false);
+  assert.deepEqual((await search('second query')).items, []);
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
+  assert.equal(snap.activeId, first, 'automatic switching off keeps the active account');
+
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'remove', rev: snap.rev, accountId: second })).reply;
+  assert.equal(snap.accounts.length, 1);
+  assert.equal(snap.activeId, first);
+});

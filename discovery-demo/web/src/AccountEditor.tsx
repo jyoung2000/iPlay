@@ -142,9 +142,9 @@ export function AccountEditor({profile,save,displayOnly=false}:{profile:AccountD
         </form>}
       </div>
     </section>
-    {!displayOnly && <div className="acct-block profile-password">
+    <div className="acct-block profile-password">
       <PasswordForm viewer={false} initial={profile.hasPassword===false} busy={!!busy} save={value=>update('password',value)}/>
       {status('password')}
-    </div>}
+    </div>
   </>;
 }

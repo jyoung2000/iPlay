@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hubRequest } from './engine/downloads';
+import { YouTubeCatalogAccounts } from './YouTubeCatalogAccounts';
 
 type Credentials = {apiKey?: string; clientId?: string; clientSecret?: string; publicCatalog?: boolean};
 type Configuration = {key: boolean; oauth: boolean; publicCatalog: boolean; catalogConnected?: boolean};
@@ -48,9 +49,10 @@ function CredentialForm() {
       setBusy(false);
     }
   }
-  const updateConnection = useCallback((connected: boolean) => {
-    setConfig(value => value && {...value,catalogConnected:connected,publicCatalog:connected});
-    setShare(connected);
+  const updateConnection = useCallback((connected: boolean, shared?: boolean) => {
+    const publicCatalog = typeof shared === 'boolean' ? shared : connected;
+    setConfig(value => value && {...value,catalogConnected:connected,publicCatalog});
+    setShare(publicCatalog);
     window.dispatchEvent(new Event(changed));
   }, []);
   async function importClient(file: File) {
@@ -71,7 +73,7 @@ function CredentialForm() {
     } finally { setBusy(false) }
   }
   return <>
-    {config?.oauth && <DockerYouTubeAccount serverConnected={!!config.catalogConnected} onConnection={updateConnection}/>}
+    {config?.oauth && <YouTubeCatalogAccounts onConnection={updateConnection}/>}
     <details open={!config?.oauth}>
       <summary>{config?.oauth ? 'Google sign-in setup' : 'Set up Google sign-in once'}</summary>
       <ol>

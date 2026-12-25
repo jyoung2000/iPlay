@@ -43,6 +43,11 @@ function validGoogleSession(session,id,serverConsent){
   return !!id&&googleGrant(grant?.kind,session,grant?.id)===id;
 }
 function validYoutubeSession(session,id,serverConsent){
+  if(typeof id==='string'&&id.startsWith('ytcat:')){
+    const accountId=id.slice(6);
+    if(!admin.hasDevice(session))return false;
+    return !!accounts.youtubeAccounts.snapshot('catalog').accounts.find(a=>a.id===accountId);
+  }
   if(validGoogleSession(session,id,serverConsent))return true;
   const grant=googleSession.get(session);
   const m=/^yt(?:phone)?:([\w-]{43}):([\w-]{8,64})$/.exec(id||'');
@@ -532,7 +537,8 @@ const server=http.createServer(async(req,res)=>{
     const personal=device==='guest'||privateDevice;
     let selectedWorker;
     const libraryWorker=()=>selectedWorker??=(personal?personalWorker(secret,user).dl:dl);
-    const canSetPassword=device==='account'||accounts.canClaim(user);
+    const canSetPassword=privateDevice;
+    const canClaim=!!user&&device==='viewer'&&accounts.canClaim(user);
     const browser=!!req.headers.origin;
     const native=device==='phone'||device==='android';
     const origin=req.headers.origin;
@@ -780,9 +786,25 @@ const server=http.createServer(async(req,res)=>{
         if(input.action==='youtube')return json(res,youtube.configure(input));
         if(input.action==='youtube-signin'){
           if(input.operation==='connect')throttle('google:'+address,8);
-          const {binding,...result}=youtube.catalogAccount(input.operation,new URL(origin).origin,hash(secret));
+          const {binding,...result}=youtube.catalogAccount(input.operation,new URL(origin).origin,hash(secret),input.accountId);
           if(binding)googleCookie(res,binding,secure);
           return json(res,result);
+        }
+        if(input.action==='youtube-accounts'){
+          if(input.operation==='list')return json(res,accounts.youtubeCatalogView?accounts.youtubeCatalogView():youtube.catalogAccountsView());
+          const operation=input.operation;
+          if(!['add','rename','select','auto-switch','switch','health','remove'].includes(operation))fail();
+          try{
+            const result=accounts.youtubeAccounts.mutate('catalog',input.rev,operation,input);
+            if(operation==='remove'){
+              youtube.catalogAccount('disconnect',new URL(origin).origin,hash(secret),String(input.accountId||''));
+            }
+            return json(res,{...youtube.catalogAccountsView(),...(result.added?{added:result.added}:{})});
+          }catch(e){
+            if(e.code==='conflict')return json(res,{error:e.message,snapshot:youtube.catalogAccountsView()},409);
+            if(e.code==='invalid')return json(res,{error:e.message},400);
+            throw e;
+          }
         }
         if(input.action==='preload-log'){
           const workers=[dl,...Array.from(guests.values(),item=>item.dl),discoveryStorage.active()].filter(Boolean);
@@ -951,8 +973,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
-         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
-         !(device==='account'&&route==='/hub/password')&&
+         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/password','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
@@ -1150,7 +1171,7 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/password'&&user){
       if(!canSetPassword)fail(403);
       throttle('password:'+user.id,8);
-      if(!await accounts.password(user.id,p.password,device!=='account'))return json(res,{error:'Use a password between 10 and 256 characters.'},400);
+      if(!await accounts.password(user.id,p.password,false))return json(res,{error:'Use a password between 10 and 256 characters.'},400);
       return json(res,{ok:true});
     }
     if(route==='/hub/export'&&user){
@@ -1209,8 +1230,8 @@ const server=http.createServer(async(req,res)=>{
          p.wantSources===true||p.queueWork?.preload===true)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
-      viewer:device!=='account',canSetPassword,
-      ...(device==='account'?{hasPassword:!!user.password_set,signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
+      viewer:device!=='account',canSetPassword,canClaim,hasPassword:!!user.password_set,
+      ...(device==='account'?{signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
       queueActivity(snapshot);

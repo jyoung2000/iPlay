@@ -7,12 +7,16 @@ const {randomBytes,createCipheriv,createDecipheriv,createHash}=require('node:cry
 const {createMatching}=require('./youtube-matches.cjs');
 const {googleRequest}=require('./google-http.cjs');
 const {readMusicPage}=require('./youtube-music.cjs');
+const {youtubeAccounts:createYoutubeAccounts}=require('./youtube-accounts.cjs');
 // Cold searches can require an OAuth refresh followed by two separate Google requests.
 const tokenMs=10000,pageMs=8000,catalogWaitMs=tokenMs+2*pageMs+1000;
 const scope='https://www.googleapis.com/auth/youtube.readonly';
 // Separate from the credentials for any listener or linked library. Only an
 // explicit admin connection can enable this public metadata provider.
 const catalogId='oauth:public-catalog';
+const CATALOG_SCOPE='catalog';
+const catalogGrantId=id=>'ytcat:'+id;
+const isCatalogGrant=id=>id===catalogId||(typeof id==='string'&&id.startsWith('ytcat:'));
 class RevokedGrant extends Error{}
 const nonce=()=>randomBytes(32).toString('base64url');
 const reject=()=>{throw Error('Could not connect YouTube')};
@@ -28,9 +32,17 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       status=response.status;
       // A rejected refresh grant requires a fresh account choice. Network
       // errors, quotas, and an expired access token alone do not.
-      if(stage==='refresh'&&status===400&&(await response.json())?.error==='invalid_grant')
-        throw new RevokedGrant('YouTube connection expired');
-      if(!response.ok)reject();
+      if(stage==='refresh'&&status===400&&(await response.json())?.error==='invalid_grant'){
+        const error=new RevokedGrant('YouTube connection expired');error.accountScoped=true;throw error;
+      }
+      if(!response.ok){
+        let detail=null;try{detail=await response.json()}catch{}
+        const error=Error('Could not connect YouTube');
+        error.status=status;
+        error.reason=String(detail?.error?.errors?.[0]?.reason||detail?.error?.status||'');
+        error.accountScoped=status===429||status===401||(status===403&&/quota|rate|limit|daily/i.test(error.reason));
+        throw error;
+      }
       const data=await response.json();
       return data;
     }catch(error){
@@ -68,12 +80,21 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const encrypted=Buffer.concat([c.update(JSON.stringify(data)),c.final()]);
     db.prepare('INSERT OR REPLACE INTO youtube_credentials VALUES(?,?)').run(id,Buffer.concat([iv,c.getAuthTag(),encrypted]));
   }
+  const catalogAccounts=createYoutubeAccounts(db);
   const attempts=new Map(),access=new Map(),refreshing=new Map();
   let settings;
   // A damaged or missing secrets file must never prevent the music server starting.
   try{settings=get('server')||{}}catch{settings={}}
   const matching=createMatching(load);
-  const catalogConnected=()=>!!settings.clientId&&!!read.get(catalogId);
+  function catalogGrantList(){
+    const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
+    const connected=snap.accounts.filter(a=>read.get(catalogGrantId(a.id)));
+    const ordered=snap.activeId&&connected.some(a=>a.id===snap.activeId)
+      ?[snap.activeId,...connected.filter(a=>a.id!==snap.activeId).map(a=>a.id)]
+      :connected.map(a=>a.id);
+    return {snap,ordered:ordered.map(catalogGrantId),legacy:!!read.get(catalogId)&&!ordered.length};
+  }
+  const catalogConnected=()=>!!settings.clientId&&(!!read.get(catalogId)||catalogGrantList().ordered.length>0);
   const publicEnabled=()=>settings.publicCatalog===true&&(!!settings.apiKey||catalogConnected());
   const catalog=new Map(),pending=new Map();
   const pacific=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',dateStyle:'short'});
@@ -87,35 +108,65 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const time=now(),day=pacific.format(time);
     expire.run(day,time-60000);
     if(!reserve.run(time,day,time-60000,day).changes)return [];
-    const headers=catalogConnected()?{Authorization:'Bearer '+await accessToken(catalogId)}:{'X-Goog-Api-Key':config.apiKey};
+    const catalog=catalogConnected();
+    const grants=catalog?catalogGrantList():null;
+    const candidates=grants?(grants.ordered.length?grants.ordered:[catalogId]):[];
+    if(!catalog&&!config.apiKey)return [];
     if(config!==settings)return [];
-    async function page(resource,params){
+    async function page(resource,params,headers){
       const {items}=await google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),{headers},pageMs);
       if(config!==settings)return [];
       return Array.isArray(items)?items.slice(0,10):[];
     }
-    const results=await page('search',{part:'snippet',type:'video',videoCategoryId:'10',q,
-      maxResults:'10',fields:'items(id/videoId)'});
-    const ids=new Set(results.map(row=>row?.id?.videoId).filter(id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)));
-    if(!ids.size||config!==settings)return [];
-    const videos=await page('videos',{part:'snippet,contentDetails,status',id:[...ids].join(','),
-      fields:'items(id,snippet(title,channelId,channelTitle,publishedAt,liveBroadcastContent),contentDetails(duration),status(privacyStatus,uploadStatus))'});
-    const rows=new Map();
-    for(const video of videos){
-      const {id,snippet:s,status,contentDetails}=video||{};
-      if(!ids.has(id)||status?.privacyStatus!=='public'||status.uploadStatus!=='processed'||
-        (s?.liveBroadcastContent&&s.liveBroadcastContent!=='none')||
-        typeof s?.title!=='string'||!s.title.trim()||typeof s.channelTitle!=='string'||!s.channelTitle.trim()||
-        typeof s.channelId!=='string'||!/^UC[\w-]{22}$/.test(s.channelId))continue;
-      const parts=/^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?(?:(\d{1,2})S)?$/.exec(contentDetails?.duration);
-      if(!parts)continue;
-      const duration=(Number(parts[1])||0)*3600+(Number(parts[2])||0)*60+(Number(parts[3])||0);
-      if(!duration)continue;
-      const publishedAt=typeof s.publishedAt==='string'&&Number.isFinite(Date.parse(s.publishedAt))?new Date(s.publishedAt).toISOString():'';
-      rows.set(id,{id,title:s.title.trim().slice(0,240),channelId:s.channelId,channelTitle:s.channelTitle.trim().slice(0,120),
-        publishedAt,duration,thumbnail:'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'});
+    async function fetchWith(headers){
+      const results=await page('search',{part:'snippet',type:'video',videoCategoryId:'10',q,
+        maxResults:'10',fields:'items(id/videoId)'},headers);
+      const ids=new Set(results.map(row=>row?.id?.videoId).filter(id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)));
+      if(!ids.size||config!==settings)return [];
+      const videos=await page('videos',{part:'snippet,contentDetails,status',id:[...ids].join(','),
+        fields:'items(id,snippet(title,channelId,channelTitle,publishedAt,liveBroadcastContent),contentDetails(duration),status(privacyStatus,uploadStatus))'},headers);
+      const rows=new Map();
+      for(const video of videos){
+        const {id,snippet:s,status,contentDetails}=video||{};
+        if(!ids.has(id)||status?.privacyStatus!=='public'||status.uploadStatus!=='processed'||
+          (s?.liveBroadcastContent&&s.liveBroadcastContent!=='none')||
+          typeof s?.title!=='string'||!s.title.trim()||typeof s.channelTitle!=='string'||!s.channelTitle.trim()||
+          typeof s?.channelId!=='string'||!/^UC[\w-]{22}$/.test(s.channelId))continue;
+        const parts=/^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?(?:(\d{1,2})S)?$/.exec(contentDetails?.duration);
+        if(!parts)continue;
+        const duration=(Number(parts[1])||0)*3600+(Number(parts[2])||0)*60+(Number(parts[3])||0);
+        if(!duration)continue;
+        const publishedAt=typeof s.publishedAt==='string'&&Number.isFinite(Date.parse(s.publishedAt))?new Date(s.publishedAt).toISOString():'';
+        rows.set(id,{id,title:s.title.trim().slice(0,240),channelId:s.channelId,channelTitle:s.channelTitle.trim().slice(0,120),
+          publishedAt,duration,thumbnail:'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'});
+      }
+      return [...ids].filter(id=>rows.has(id)).map(id=>rows.get(id));
     }
-    return [...ids].filter(id=>rows.has(id)).map(id=>rows.get(id));
+    if(!catalog)return fetchWith({'X-Goog-Api-Key':config.apiKey});
+    let lastError;
+    for(let i=0;i<candidates.length;i++){
+      const id=candidates[i];
+      try{
+        const token=await accessToken(id);
+        return await fetchWith({Authorization:'Bearer '+token});
+      }catch(error){
+        lastError=error;
+        if(!error?.accountScoped)throw error;
+        if(i>=candidates.length-1)throw error;
+        const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
+        if(id!==catalogId){
+          try{catalogAccounts.mutate(CATALOG_SCOPE,snap.rev,'health',{accountId:id.slice(6),platform:'docker',
+            state:error instanceof RevokedGrant?'needs_sign_in':'temporarily_unavailable',scope:'account'});}catch{}
+        }
+        const latest=catalogAccounts.snapshot(CATALOG_SCOPE);
+        if(!latest.autoSwitch)throw error;
+        if(id!==catalogId&&candidates[i+1].startsWith('ytcat:')){
+          try{catalogAccounts.mutate(CATALOG_SCOPE,latest.rev,'switch',{fromAccountId:id.slice(6),
+            toAccountId:candidates[i+1].slice(6),reason:error.reason||'rate-limited',platform:'docker'});}catch{}
+        }
+      }
+    }
+    throw lastError;
   }
   async function search(query,limit=10){
     if(!publicEnabled()||typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return [];
@@ -168,13 +219,38 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     return {key:!!settings.apiKey,oauth:!!settings.clientId,publicCatalog:publicEnabled(),
       ...(catalogConnected()&&{catalogConnected:true})};
   }
-  function catalogAccount(action,origin,session){
-    if(action==='disconnect'){
-      // Never silently switch back to a previous key when access is withdrawn.
-      configure({publicCatalog:false});
-      forget(catalogId);
+  function catalogAccount(action,origin,session,accountId){
+    if(!accountId){
+      if(action==='disconnect'){
+        // Never silently switch back to a previous key when access is withdrawn.
+        for(const account of catalogAccounts.snapshot(CATALOG_SCOPE).accounts)forget(catalogGrantId(account.id));
+        configure({publicCatalog:false});
+        forget(catalogId);
+      }
+      return account(action==='disconnect'?'status':action,catalogId,origin,session);
     }
-    return account(action==='disconnect'?'status':action,catalogId,origin,session);
+    const id=catalogGrantId(accountId);
+    if(action==='disconnect'){forget(id);return {enabled:!!settings.clientId,connected:false}}
+    const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
+    if(!snap.accounts.some(a=>a.id===accountId))reject();
+    return account(action,id,origin,session);
+  }
+  function catalogAccountsView(){
+    migrateLegacyCatalog();
+    const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
+    return {...snap,oauth:!!settings.clientId,publicCatalog:publicEnabled(),accounts:snap.accounts.map(a=>{
+      const status=account('status',catalogGrantId(a.id),'','');
+      return {...a,connected:status.connected,oauthEnabled:status.enabled};
+    })};
+  }
+  function migrateLegacyCatalog(){
+    const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
+    if(snap.accounts.length)return;
+    let legacy;try{legacy=get(catalogId)}catch{return}
+    if(!legacy)return;
+    const result=catalogAccounts.mutate(CATALOG_SCOPE,snap.rev,'add',{label:'Google account'});
+    put(catalogGrantId(result.added.id),legacy);
+    put(catalogId,null);
   }
   // A new grant gets a fresh randomized envelope, even for the same Google
   // account. Only a non-authorizing change marker reaches the client.
@@ -226,12 +302,12 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const state=params.get('state'),attempt=attempts.get(state);
     if(!attempt||attempt.launch||attempt.binding!==binding||new URL(attempt.redirect).host!==host||attempt.until<now())reject();
     const {session,id,verifier,redirect}=attempt;
-    const authorized=()=>valid(session,id,id===catalogId);
+    const authorized=()=>valid(session,id,isCatalogGrant(id));
     if(!authorized()||!params.get('code'))reject();
     const answer=await exchange({grant_type:'authorization_code',code:params.get('code'),code_verifier:verifier,redirect_uri:redirect});
     if(!answer.refresh_token||attempts.get(state)!==attempt||attempt.until<now()||!authorized())reject();
     attempts.delete(state);
-    if(id===catalogId){
+    if(isCatalogGrant(id)){
       const next={...settings,publicCatalog:true};
       db.exec('BEGIN IMMEDIATE');
       try{
@@ -259,7 +335,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }).catch(error=>{
       // Never clear a newer grant or a pending choice. The server's
       // independent catalog connection is managed only by the admin.
-      if(error instanceof RevokedGrant&&id!==catalogId&&refreshing.get(id)===job&&get(id)===refresh){
+      if(error instanceof RevokedGrant&&!isCatalogGrant(id)&&refreshing.get(id)===job&&get(id)===refresh){
         put(id,null);access.delete(id);matching.clear(id);
       }
       throw error;
@@ -301,6 +377,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     if(!settings.apiKey&&(!settings.clientId||!read.get(id)))return [];
     try{return matching.find(id,state,worker(),allowLookup)}catch{return []}
   }
-  return {configure,account,catalogAccount,launch,callback,music,matches,publicEnabled,search};
+  try{migrateLegacyCatalog()}catch{}
+  return {configure,account,catalogAccount,catalogAccountsView,launch,callback,music,matches,publicEnabled,search};
 }
 module.exports={youtubeLibrary,catalogWaitMs};

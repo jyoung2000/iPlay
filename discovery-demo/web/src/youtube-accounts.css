@@ -25,3 +25,16 @@
 .yta-health__cool span { position:absolute; inset:0; background:var(--accent); opacity:.3; }
 .yta-health__cool small { position:relative; display:block; padding:2px 6px; font-size:11px; color:var(--ink-2); }
 @media (pointer:coarse) { .yta__actions button, .yta__card header button { min-height:44px; } }
+.yta--catalog { margin:12px 0 18px; padding:16px; border:1px solid var(--hair); border-radius:14px; background:var(--panel); }
+.yta--catalog .yta__head h4 { margin:0 0 4px; font-size:16px; }
+.yta__state { flex:none; align-self:flex-start; padding:4px 10px; border-radius:999px; background:var(--hair); color:var(--ink-2); font-size:12px; font-weight:600; white-space:nowrap; }
+.yta__state[data-on=true] { background:var(--accent-soft); color:var(--accent); }
+.yta__badge { font-size:12px; color:var(--ink-2); }
+.yta__badge[data-on=true] { color:var(--success,#278355); font-weight:600; }
+.yta--catalog .yta__auto { display:flex; align-items:flex-start; gap:10px; max-width:none; margin:0; padding:12px; border:1px solid var(--hair); border-radius:12px; background:var(--card,var(--panel)); cursor:pointer; }
+.yta--catalog .yta__auto input { margin-top:3px; flex:none; }
+.yta--catalog .yta__auto span { display:grid; gap:2px; }
+.yta--catalog .yta__auto strong { font-size:13px; font-weight:600; }
+.yta--catalog .yta__auto small { color:var(--ink-2); font-size:12px; line-height:1.4; }
+.yta--catalog .yta__card { background:var(--card,var(--panel)); }
+.yta--catalog .yta__actions { align-items:center; }

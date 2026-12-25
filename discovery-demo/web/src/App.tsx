@@ -957,7 +957,25 @@ export function App() {
    * listening mood". Only once the old queue is really gone, a new one is asked for and followed like any run.
    */
   const clearList = (idle = false, car = false) => {
-    if (blockReplacement()) return Promise.resolve(false);
+    if (clearingQueue.current) return Promise.resolve(false);
+    // Clear replaces what is on screen even while a discovery run is active:
+    // cancel the old run first, clear the list, then start a fresh refill.
+    if (finding()) {
+      pendingSimilar.current = null;
+      owedNextRef.current = null;
+      stopGeneration.current++;
+      logEvent('discovery', 'stop');
+      const ids = new Set([jobRef.current, customJob.current, extraJob.current].filter(Boolean));
+      for (const id of ids) void api.cancelJob(String(id)).catch(() => undefined);
+      jobRef.current = customJob.current = extraJob.current = null;
+      discoveryStarting.current = customActive.current = similarRef.current = moodDiscoverRef.current = false;
+      setStartingDiscovery(false);
+      setSimilarBusy(false);
+      showSimilarNote(null);
+      setSimilarStatusState('');
+      setCustomStatus({ running: false, text: '' });
+      setJob(null);
+    }
     const generation = stopGeneration.current;
     const hold=!!linkedLibrary && !idle && !car;
     // Publish the clear first. Only the initiating Docker tab starts an
@@ -982,11 +1000,6 @@ export function App() {
         setFocusKey(null);
         setHidden(new Set());
         if (hold || (docker && !idle)) clearLinkedPlayer();
-        if (hold && !docker) {
-          clearingQueue.current = false;
-          flash('Queue cleared. Choose a song or find new music to start again.');
-          return true;
-        }
         flash('Now playing queue cleared. Finding 100 new songs from your sliders, your listening and your mood\u2026');
         void (async () => {
           try {

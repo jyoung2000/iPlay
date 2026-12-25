@@ -168,7 +168,7 @@ ipcMain.handle('aw:http', async (event, json, id) => {
 async function desktopHub({action,payload={}}) {
   const origin='https://jplay.jymedia.cc';
   const file=path.join(app.getPath('userData'),'jplay-linked.bin');
-  if(!['info','pair','unlink','sync','preload','work','profile','youtube-accounts'].includes(action))throw Error('Unsupported sync action.');
+  if(!['info','pair','unlink','sync','preload','work','profile','password','youtube-accounts'].includes(action))throw Error('Unsupported sync action.');
   const linked=fs.existsSync(file);
   if(!linked&&action==='info')return {connected:false,web:true};
   if(!safeStorage.isEncryptionAvailable())throw Error('Windows protected storage is unavailable.');

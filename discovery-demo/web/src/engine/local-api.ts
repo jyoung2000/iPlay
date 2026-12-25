@@ -5317,7 +5317,13 @@ export class LocalApi {
 
   /** Empty the song list: starting songs and the remembered queue. Taste, history and settings stay. */
   private async clearQueue(hold=false,linked?:string): Promise<LocalResponse> {
-    if (this.finding) return fail(409, 'Press Stop before replacing the queue.');
+    // Clearing is an explicit replacement: stop the current discovery immediately.
+    // The following refill starts a fresh job; a pending job can never write its
+    // results into the cleared queue because cancelJob marks its token cancelled.
+    if (this.finding) {
+      const running=this.currentJob;
+      if(running)this.cancelJob(running);
+    }
     // QUEUE-CLEAR-REFILL-001: what was on the list, so the refill that follows finds new songs rather than these.
     const was = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track?: Dict }[];
     this.lastCleared = new Set([...was.map((x) => String(x?.track?.['key'] ?? '')), ...(this.store.seeds() as Dict[]).map((t) => String(t['key'] ?? ''))].filter(Boolean));

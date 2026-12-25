@@ -346,7 +346,7 @@ internal object HubLink {
         return reply
       }
       "discovery" -> return discover(data,{p.all})
-      "preload","revoke","sessions","work","presence","profile","youtube-accounts" -> return post(open(p,"/hub/$action"),data)
+      "preload","revoke","sessions","work","presence","profile","password","youtube-accounts" -> return post(open(p,"/hub/$action"),data)
       else -> error("Unknown music server action")
     }
     return info(p)

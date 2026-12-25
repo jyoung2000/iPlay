@@ -158,14 +158,36 @@ describe('Clear fills the now playing queue again (QUEUE-CLEAR-REFILL-001)', () 
     await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
   });
 
-  it('still holds the queue empty after a linked phone clear', async () => {
+  it('a linked phone clear also starts a fresh finding run and clears the shared queue first', async () => {
     account.library = 'linked';
     render(<App />);
     const clear = await screen.findByRole('button', { name: 'Clear now playing queue' });
     await waitFor(() => expect((clear as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(clear);
-    expect(await screen.findByText(/Queue cleared. Choose a song/)).toBeTruthy();
-    expect(api.refill).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.clearQueue).toHaveBeenCalledWith(false, 'linked'));
+    await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/^Now playing queue cleared\. Finding 100 new songs/)).toBeTruthy();
+  });
+
+  it('stops an active discovery, clears the queue and starts a fresh refill when Clear is pressed', async () => {
+    const recommend = vi.spyOn(api, 'recommend').mockResolvedValue({ job: 'job-find' } as never);
+    const cancel = vi.spyOn(api, 'cancelJob').mockResolvedValue({ ok: true } as never);
+    vi.mocked(api.job).mockResolvedValue({ job: 'job-find', phase: 'finding', progress: '', done: false, error: null, result: null, elapsed_ms: 1, sources: {} } as never);
+    try {
+      render(<App />);
+      const find = await screen.findByRole('button', { name: 'Find new music' });
+      await waitFor(() => expect((find as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(find);
+      await screen.findByRole('button', { name: 'Stop' });
+      fireEvent.click(screen.getByRole('button', { name: 'Clear now playing queue' }));
+      await waitFor(() => expect(api.clearQueue).toHaveBeenCalledTimes(1));
+      expect(cancel).toHaveBeenCalledWith('job-find');
+      expect(api.clearQueue).toHaveBeenCalledWith(false);
+      await waitFor(() => expect(api.refill).toHaveBeenCalledTimes(1));
+    } finally {
+      recommend.mockRestore();
+      cancel.mockRestore();
+    }
   });
 
   it('asks for a new queue only after the old one is cleared', async () => {

@@ -178,24 +178,23 @@ describe('clearing the queue fills it again with 100 songs (QUEUE-CLEAR-REFILL-0
     expect(runs[0]!.mood).toBe(false);
   });
 
-  it('requires explicit Stop before a clear, replacement or competing search, then accepts a fresh refill', async () => {
+  it('clear stops the active discovery, empties the queue and starts a fresh refill', async () => {
     const { api, store } = await listener();
     await store.put('last_result', { items: [item(0)] });
     // An opening fill that never finishes on its own.
     Object.assign(api, { runJob: () => new Promise(() => {}) });
     const open = (await api.handle('POST', '/api/recommend', { trigger: 'open' })).body as { job: string | null };
     expect(open.job).toBeTruthy();
-    expect((await api.handle('POST', '/api/queue/clear', { refill: true })).status).toBe(409);
-    expect((await api.handle('POST', '/api/reset', {})).status).toBe(409);
-    expect((await api.handle('POST', '/api/discover/custom', {})).status).toBe(409);
-    for (const trigger of ['refill', 'open', 'listening', 'queue', 'manual']) {
-      expect((await api.handle('POST', '/api/recommend', { trigger })).body).toMatchObject({ job: null });
-    }
-    const path = '/api/jobs/' + open.job;
-    expect((await api.handle('GET', path)).body).toMatchObject({ done: false });
-    await api.handle('DELETE', path);
-    expect((await api.handle('GET', path)).body).toMatchObject({ done: true, error: 'cancelled', result: null });
+    const cleared = await api.handle('POST', '/api/queue/clear', { refill: true });
+    expect(cleared.status).toBe(200);
+    expect(queueLength(store)).toBe(0);
+    expect((await api.handle('GET', '/api/jobs/' + open.job)).body).toMatchObject({ done: true, error: 'cancelled', result: null });
+    const fresh = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null };
+    expect(fresh.job).toBeTruthy();
+    expect(fresh.job).not.toBe(open.job);
     expect((await api.handle('POST', '/api/recommend', { trigger: 'open' })).body).toMatchObject({ job: null });
+    expect((await api.handle('POST', '/api/reset', {})).status).toBe(409);
+    await api.handle('DELETE', '/api/jobs/' + fresh.job);
     expect((await api.handle('POST', '/api/queue/clear', {})).status).toBe(200);
     const runs = recordBatches(api, store);
     const r = (await api.handle('POST', '/api/recommend', { trigger: 'refill' })).body as { job: string | null; reason?: string };

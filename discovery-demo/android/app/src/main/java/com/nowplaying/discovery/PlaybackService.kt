@@ -1391,7 +1391,7 @@ class PlaybackService : MediaLibraryService() {
           LibraryResult.ofItemList(ImmutableList.copyOf(rows), params)
         }, panelExecutor)
         return Futures.catching(result, Exception::class.java, {
-          val text = if (action == "clear-queue") "Stop discovery before clearing the queue" else "Try again when jPlay is ready"
+          val text = if (action == "clear-queue") "Could not clear the queue. Try again." else "Try again when jPlay is ready"
           LibraryResult.ofItemList(ImmutableList.of(note("Could not complete request", text)), params)
         }, panelExecutor)
       }

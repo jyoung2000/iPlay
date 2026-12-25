@@ -380,7 +380,7 @@ it('keeps account password controls out of a linked viewer session', async () =>
 
 function linkedViewer(claim=false) {
   vi.stubGlobal('AirwaveNative',{docker:true,linked:true,account:true,downloads:()=>undefined});
-  const profile={connected:true,web:true,library:'paired-browser',account:'Android library',viewer:true,canSetPassword:claim,phones:1};
+  const profile={connected:true,web:true,library:'paired-browser',account:'Android library',viewer:true,canSetPassword:claim,canClaim:claim,hasPassword:!claim,phones:1};
   vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
   hubRequest.mockImplementation(async (route:string,body)=>{
     if(route==='info')return {...profile};
@@ -441,6 +441,27 @@ it('opens the linked profile from Settings, hides the Android download and requi
   expect((versions as HTMLInputElement).checked).toBe(false);
   fireEvent.click(versions);
   expect(onSettings).toHaveBeenCalledWith({include_unofficial:true});
+});
+
+it('lets a linked sync-code viewer set or change a password from the profile modal',async()=>{
+  const profile=linkedViewer();
+  profile.hasPassword=false;
+  hubRequest.mockImplementation(async (route:string,body)=>{
+    if(route==='info')return {...profile};
+    if(route==='password'){profile.hasPassword=true;return {ok:true};}
+    if(route==='profile')return {name:profile.account,avatar:null};
+    return {};
+  });
+  render(<SyncedSettings/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Open profile for Android library'}));
+  const modal=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  expect(modal.getByText('Set password')).toBeTruthy();
+  fireEvent.click(modal.getByText('Set password'));
+  fireEvent.change(modal.getByLabelText('New password'),{target:{value:'new-owner-pass'}});
+  fireEvent.change(modal.getByLabelText('Confirm password'),{target:{value:'new-owner-pass'}});
+  fireEvent.click(modal.getByRole('button',{name:'Save password'}));
+  await modal.findByText('Password saved.');
+  expect(hubRequest).toHaveBeenCalledWith('password',{password:'new-owner-pass'});
 });
 
 it('requires the active phone code and matching passwords to claim an Android library in Settings',async()=>{
