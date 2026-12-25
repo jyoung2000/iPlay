@@ -72,8 +72,15 @@ async function fixture(t,webDir,lifecycle={}){
   const listen="server.listen(4546,'0.0.0.0');";
   assert.ok(original.includes(root)&&original.includes(listen),'Check the disposable server paths and binding before starting');
   const catalog=lifecycle.catalog?.toString()||"async()=>{throw Error('Offline fixture')}";
-  const offline=`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;
-    require('./bridge.cjs').request=(${catalog});`;
+  // Queue upload tests exercise the real private cache and ffprobe on
+  // synthetic WAVs. No provider worker or external transport may run.
+  const downloads=lifecycle.realCache?`
+    const makeDownloads=require('./downloads.cjs').createDownloads;
+    require('./downloads.cjs').createDownloads=options=>makeDownloads({...options,spawnImpl(){throw Error('Offline fixture')}});
+    const makeScheduler=require('./background.cjs').background;
+    require('./background.cjs').background=options=>{const bg=makeScheduler(options);bg.close();return bg};
+  `:`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;`;
+  const offline=downloads+'\n'+`require('./bridge.cjs').request=(${catalog});`;
   const mock=lifecycle.youtube?"require('./google-http.cjs').googleRequest=("+lifecycle.youtube.toString()+");":'';
   fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)
@@ -85,7 +92,8 @@ async function fixture(t,webDir,lifecycle={}){
       const db=new (require('node:sqlite').DatabaseSync)(path.join(lifecycle.data,'jplay.db'));
       try{edit(db)}finally{db.close()}
     }
-    child=fork(entry,[],{cwd:dir,execArgv:[],env:{NODE_ENV:'test',JPLAY_ADMIN_PASSWORD:lifecycle.admin||''},stdio:['ignore','ignore','inherit','ipc']});
+    child=fork(entry,[],{cwd:dir,execArgv:[],env:{NODE_ENV:'test',JPLAY_ADMIN_PASSWORD:lifecycle.admin||'',
+      ...(lifecycle.realCache?{PATH:process.env.PATH}:{})},stdio:['ignore','ignore','inherit','ipc']});
     const port=await new Promise((resolve,reject)=>{
       child.once('message',resolve);
       child.once('error',reject);

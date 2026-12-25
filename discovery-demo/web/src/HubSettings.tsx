@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { relayDiagnostics } from './engine/hub-diagnostics';
@@ -480,7 +480,7 @@ function ProfileDialog({profile,settings,close,preloadLabel}:{profile:Status; se
         <div className="acct-block"><p>{!profile.connected ? 'Link this phone to your jPlay library to set your name and icon.' :
           readError || profile.work?.personal===false || !mobile ? 'This server has no editable profile. Check your link in Settings.' : 'Loading profile…'}</p></div>}
       <footer className="acct-block profile-footer">
-        <button type="button" onClick={()=>{if(canClose())settings()}}>{profile.connected?'Sync and devices':'Link to Docker'}</button>
+        <button type="button" onClick={()=>{if(canClose())settings()}}>{profile.connected?'Sync and devices':'Link to jPlay'}</button>
         <button type="button" className="btn--primary" onClick={dismiss}>Done</button>
       </footer>
     </div>
@@ -594,16 +594,37 @@ function CopySavedMusic({library}:{library:string}){
     });
   }
   return <>
-    <p>Uses copies already on Docker first. Sending files from your phone can use mobile data.</p>
+    <p>jPlay reuses songs it already has. Uploading the rest can use mobile data.</p>
     <button type="button" disabled={!!copy?.running} onClick={start}>
-      {copy?.running?'Copying…':copy?.error||copy?.missing?'Retry copy':'Copy saved music to Docker'}
+      {copy?.running?'Copying…':copy?.error||copy?.missing?'Retry copy':'Copy saved music to jPlay'}
     </button>
     {copy && <p role={copy.error?'alert':'status'}>
-      {copy.total>0 ? `${copy.saved} of ${copy.total} saved on Docker. ` : copy.running?'Checking saved songs… ':''}
+      {copy.total>0 ? `${copy.saved} of ${copy.total} saved on jPlay. ` : copy.running?'Checking saved songs… ':''}
       {copy.missing>0 && `${copy.missing} unavailable on both devices. `}
       {copy.error}
     </p>}
   </>;
+}
+
+function ProfileGroup({title,id,compact,show,children}:{
+  title:string; id:string; compact:boolean; show?:boolean; children:ReactNode;
+}) {
+  if (compact) return <details className="acct-block profile-group" open={show || undefined}>
+    <summary id={id}>{title}</summary>
+    <div className="profile-group__body">{children}</div>
+  </details>;
+  return <section className="acct-block" aria-labelledby={id}>
+    <h4 id={id}>{title}</h4>
+    {children}
+  </section>;
+}
+
+function AudioSyncNotice({personal}:{personal?:boolean}) {
+  return <p className="profile-transfer">
+    With automatic sync and preloading on, Android downloads missing queue songs from jPlay.{' '}
+    {personal !== false && <>Private libraries also upload songs jPlay lacks. </>}
+    Only ready, supported cache files sync. Imports and saved files are excluded. This can use mobile data.
+  </p>;
 }
 
 export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
@@ -620,6 +641,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
   const desktop = !!window.AirwaveNative?.desktopHub;
   const docker = !!window.AirwaveNative?.docker;
   const web = docker || desktop;
+  const compact = !web || mobileWeb();
   const owner = docker && !!info.account && !info.viewer;
   const needsSignIn = owner && (info.hasPassword === false || (info.signInName === null && !info.email));
   const progress = folderSaves.state('list','All saved',total);
@@ -737,18 +759,22 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
   const phone=!web && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
   const displayName = phone?.name || info.account || (info.connected ? 'Linked library' : 'Guest');
+  const secondary = owner && info.email ? info.email : info.connected ? 'Linked library' : docker ? 'This browser' : 'This phone';
   const identity = <>
     <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} size={42}/>
-    <span>
-      {owner ? 'Signed in as ' : info.connected ? 'Linked as ' : ''}<strong>{displayName}</strong>
+    <span className="profile-person">
+      {!compact && (owner ? 'Signed in as ' : info.connected ? 'Linked as ' : '')}<strong>{displayName}</strong>
       {preloadLabel && <span className="profile-preload" aria-live="polite">{preloadLabel}</span>}
+      {compact && !preloadLabel && secondary !== displayName && <small>{secondary}</small>}
     </span>
+    {compact && <span className="profile-action" aria-hidden="true">
+      {!info.connected ? docker ? 'Sign in' : 'Link' : info.work?.personal === false ? 'View' : 'Edit'}
+    </span>}
   </>;
-  const issueTicket = <section className="acct-block" aria-labelledby="acct-link-h">
+  const issueTicket = <ProfileGroup id="acct-link-h" compact={compact}
+    title={owner ? 'Link to Android' : 'Link this browser’s library to Android'} show={!!key || notice?.action==='ticket'}>
     <div className="acct-row">
       <div>
-        <h4 id="acct-link-h"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></svg>
-          {owner ? 'Link to Android' : 'Link this browser’s library to Android'}</h4>
         <p>{owner && !!info.phones && info.phones + ' connected. '}Share your queue, playlists and listening mood with your phone.</p>
       </div>
       {!key && <button type="button" className="btn--primary" disabled={working || !secure} onClick={() => void run('ticket')}>Generate Android code</button>}
@@ -758,20 +784,47 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
       if (confirm('Disconnect all Android links for this account?')) void run('disconnect');
     }}>Disconnect Android links</button>}
     {feedback('ticket','disconnect')}
-  </section>;
+  </ProfileGroup>;
+
+  const accountActions = <div className={web ? "acct-block profile-actions" : "profile-actions"}>
+    {owner && !compact && <p>Export your profile, playlists, queue and listening history as a JSON file.</p>}
+    <div className="acct-row">
+      {owner && <button disabled={working} onClick={() => void run('export')}>Export account data</button>}
+      <button className="acct-danger" disabled={working} onClick={() => {
+        if (web || confirm('Disconnect this phone and all linked browsers? Server files stay saved.')) void run('unlink');
+      }}>{account ? 'Sign out' : docker ? 'Return to guest mode' : 'Disconnect server'}</button>
+      {!web && notice?.error && <button disabled={working} onClick={() => {
+        if (confirm('Forget the server on this phone? Linked browsers will retain access.')) void run('forget');
+      }}>Forget offline server</button>}
+    </div>
+    {feedback('unlink','forget','export')}
+  </div>;
+
+  const syncDetails = <>
+    {!web && info.url && <p>Server · {info.url}</p>}
+    <p>{automatic()?'Keeps your queue, playlists, taste and shared listening settings up to date while the app is open.':
+      docker?'Use Sync now before closing this tab. Reopening jPlay loads the last saved library.':'Use Sync now to send and receive changes on this device.'}</p>
+    <p>Server admins can see account data use, last IP and approximate location. Automatic sync also shares current playback and taste.</p>
+    <p>Admins can view and export diagnostic events for 24 hours. {docker ? 'This includes browser events even with automatic sync off.' : 'This device sends events with automatic sync.'} Event logs exclude song titles, searches and account details.</p>
+  </>;
 
   return <>
-    <section id="music-server" className="hub-panel acct" tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
+    <section id="music-server" className="hub-panel acct" data-compact={compact || undefined} tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
       <header className="acct-block acct-head">
         <div>
-          <h3 id="acct-title">Profile</h3>
+          <h3 id="acct-title" className={compact ? 'sr' : undefined}>Profile</h3>
           {desktop ? <div className="profile-identity">{identity}</div> :
-            <button type="button" className="profile-open" data-profile-open="" aria-haspopup="dialog"
-              aria-label={'Open profile for '+displayName} onClick={()=>docker && !info.connected ? setSignIn(true) : setEditProfile(true)}>
+            <button type="button" className="profile-open" data-profile-open="" aria-haspopup={web || info.connected ? 'dialog' : undefined}
+              aria-label={compact && !info.connected ? docker ? 'Sign in or create account' : 'Link this phone' : 'Open profile for '+displayName}
+              onClick={()=>{
+                if (!web && !info.connected) document.querySelector<HTMLInputElement>('#acct-link-form input')?.focus();
+                else if (docker && !info.connected) setSignIn(true);
+                else setEditProfile(true);
+              }}>
               {identity}
             </button>}
           {desktop && info.connected && <p>Synced with Android</p>}
-          {account ? <>
+          {compact && info.connected ? needsSignIn && <p>Add a password in your profile to sign in without your phone.</p> : account ? <>
             {info.viewer && <p>Open your profile to edit the shared name and icon. Only the owner can manage account details.</p>}
             {owner && info.email && <p>Email · {info.email}</p>}
           </> : info.connected ? <p>{info.url || 'Your library syncs with this device.'}</p> :
@@ -779,7 +832,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
               docker ? 'You’re listening as a guest. Your music stays in this browser until you sign in or link a device.' :
               'On your jPlay server, open Settings → Generate Android code. Enter it below to sync your queue and play preloaded songs.'}</p>}
         </div>
-        {docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
+        {!compact && docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
         {signIn && <AccountDialog close={() => setSignIn(false)}/>}
       </header>
       {editProfile && createPortal(<ProfileDialog profile={info} preloadLabel={preloadLabel} close={()=>setEditProfile(false)} settings={()=>{
@@ -788,10 +841,13 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
         target?.focus();
         target?.scrollIntoView?.({block:'start'});
       }}/>,document.body)}
-      {owner && <AccountEditor profile={info} save={saveProfile}/>}
+      {owner && !compact && <AccountEditor profile={info} save={saveProfile}/>}
       {account && info.viewer && <OwnerAccess claim={!!info.canSetPassword}/>}
       {!info.connected ? <>
-        {docker && <p>Server admins can view and export the last 24 hours of guest diagnostics. Events exclude searches, song titles and account details.</p>}
+        {!desktop && <div className="acct-block profile-pairing">
+          <AudioSyncNotice/>
+          {docker && <p>Server admins can view and export the last 24 hours of guest diagnostics. Events exclude searches, song titles and account details.</p>}
+        </div>}
         {docker && issueTicket}
         <form className="acct-block" id="acct-link-form" tabIndex={-1} onSubmit={e => {
           e.preventDefault();
@@ -800,37 +856,43 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
           {docker && <h4>Already have an Android library?</h4>}
           {!web && <h4>Accept sync code</h4>}
           {!secure && <p>Open jPlay over HTTPS to link an Android library.</p>}
-          <div className="acct-row">
+          <div className="acct-row profile-code-row">
             <label>{web ? 'Android sync code' : 'Sync code'}<input required disabled={!secure} autoComplete="off" type="password" maxLength={80} value={code}
               placeholder={web ? 'Code from your phone' : 'Code from your server'} onChange={e => setCode(e.target.value)}/></label>
-            {!web && <label>Server address<input required type="url" value={url} autoCapitalize="none" spellCheck={false} onChange={e => setUrl(e.target.value)}/></label>}
-            <button className={docker ? '' : 'btn--primary'} disabled={working || !code.trim() || !secure}>{web ? 'Link to Android' : 'Accept sync code'}</button>
+            {!web && <label className="profile-server">Server address<input required type="url" value={url} autoCapitalize="none" spellCheck={false} onChange={e => setUrl(e.target.value)}/></label>}
+            <button className={docker ? '' : 'btn--primary'} disabled={working || !code.trim() || !secure}
+              aria-label={web ? 'Link to Android' : 'Accept sync code'}>{compact ? 'Link' : 'Link to Android'}</button>
           </div>
           {feedback('pair','connect')}
         </form>
         {!web && <div className="acct-block">
           <h4>Start a private library</h4>
-          <p>Create a library on the server above and get a code to enter in jPlay on Docker or Windows.</p>
+          <p>Create a library and get a code for jPlay on the web or Windows.</p>
           <button disabled={working || !url.trim()} onClick={async () => {
             if (await run('connect', {url:url.trim(), code:'new-private-library'}) && info.connected) await run('show');
           }}>Generate sync code</button>
         </div>}
       </> : <>
         <div className="acct-block" id="acct-sync" tabIndex={-1}>
-          <div className="acct-row">
+          <div className="acct-row profile-sync-row">
             <div>
               <h4><RefreshGlyph size={16}/>Library sync</h4>
-              <p>{message || 'Syncing your queue, playlists and listening mood…'}</p>
+              <p aria-live="polite">{message || (compact ? 'Syncing…' : 'Syncing your queue, playlists and listening mood…')}</p>
             </div>
             <button disabled={working} onClick={() => void run('sync')}>Sync now</button>
           </div>
-          {!!info.library && <div className="auto-library">
-            <label><input type="checkbox" checked={automatic()} onChange={e=>setAutomatic(e.target.checked)}/>Automatically sync every minute</label>
-            <p>{automatic()?'Keeps your queue, playlists, taste and shared listening settings up to date while the app is open.':
-              docker?'Use Sync now before closing this tab. Reopening jPlay loads the last saved library.':'Use Sync now to send and receive changes on this device.'}</p>
-            <p>Server admins can see account data use, last IP and approximate location. Automatic sync also shares current playback and taste.</p>
-            <p>Admins can view and export diagnostic events for 24 hours. {docker ? 'This includes browser events even with automatic sync off.' : 'This device sends events with automatic sync.'} Event logs exclude song titles, searches and account details.</p>
-          </div>}
+          <div className="auto-library">
+            {!!info.library && <label><input type="checkbox" checked={automatic()} onChange={e=>setAutomatic(e.target.checked)}/>Automatically sync every minute</label>}
+            {!web && <label><input type="checkbox" checked={!!info.preload} disabled={working}
+              onChange={e => void run('config',{preload:e.target.checked})}/>Preload upcoming music and find new songs on jPlay</label>}
+            {!desktop && <AudioSyncNotice personal={info.work?.personal}/>}
+            {!!info.library && (compact ? <details className="profile-sync-details">
+              <summary>Sync details and privacy</summary>
+              {syncDetails}
+              {!web && <p>jPlay uses your queue and listening history to find music. Your phone takes over if the server is unavailable.</p>}
+            </details> : syncDetails)}
+            {feedback('config')}
+          </div>
           {conflicts.length > 0 && <div className="acct-conflict" role="alert">
             <p>Changes on both devices affect {Array.from(new Set(conflicts.map(k => k.split(':')[0]))).join(', ')}. Which copy should jPlay keep?</p>
             <div className="acct-row">
@@ -842,23 +904,20 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
         </div>
         {owner && issueTicket}
         {!web && <>
-          <section className="acct-block" aria-labelledby="acct-audio-h">
-            <h4 id="acct-audio-h">Music on Docker</h4>
-            <label><input type="checkbox" checked={!!info.preload} disabled={working} onChange={e => void run('config',{preload:e.target.checked})}/> Preload upcoming music and find new songs on Docker</label>
-            <p>Play from Docker’s cache first. With automatic sync on, Docker can also search using your queue and listening history. Your phone takes over when the server is unavailable.</p>
+          <ProfileGroup compact={compact} title="Saved music and folders" id="acct-audio-h">
             {info.work?.savedCopy && info.work.allowSaved && info.work.personal && info.library &&
               <CopySavedMusic library={info.library}/>}
             {(!info.work || info.work.allowSaved===false || (info.work.personal && !info.work.savedCopy)) && <>
-              <p>{!info.work ? 'Docker has yet to confirm saving permission. Check the connection and retry if this persists.' :
+              <p>{!info.work ? 'jPlay hasn’t confirmed saving permission yet. Check your connection and try again.' :
                 info.work.allowSaved===false ? 'Saving is off for this library. Ask the admin to enable it under Users → Details.' :
-                'Update jPlay on Docker to copy saved music to this library.'}</p>
+                'Update your jPlay server to copy saved music to this library.'}</p>
               <button type="button" disabled={working} onClick={()=>void refreshWork(info.library)}>Check saving permission</button>
             </>}
             {info.work && ((!info.work.personal && info.work.allowSaved!==false) ||
               (info.work.personal && info.work.savedCopy && info.work.allowSaved) || info.folders) && <>
-              <label><input type="checkbox" checked={!!info.folders} disabled={working} onChange={e => void run('config',{folders:e.target.checked})}/> Save playlist and album folders on Docker</label>
+              <label><input type="checkbox" checked={!!info.folders} disabled={working} onChange={e => void run('config',{folders:e.target.checked})}/> Save playlist and album folders on jPlay</label>
               {info.folders && !info.work.personal && info.work.allowSaved!==false && <>
-                <p>Use Save folder on a playlist or copy your saved songs now. Sending audio to Docker can use mobile data.</p>
+                <p>Use Save folder on a playlist or copy your saved songs now. Uploading to jPlay can use mobile data.</p>
                 <button disabled={working || progress.phase === 'running'} onClick={async () => {
                   try {
                     const saved = await api.saved();
@@ -867,15 +926,14 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
                     setTotal(saved.items.length);
                     setNotice(undefined);
                   } catch(e) { setNotice({action:'copy', error:true, text:(e as Error).message}) }
-                }}>Copy saved music to Docker</button>
-                {total > 0 && <p role="status">{progress.error || (progress.held + ' of ' + total + ' saved on Docker' + (progress.phase === 'running' ? ' · Copying…' : ''))}</p>}
+                }}>Copy saved music to jPlay</button>
+                {total > 0 && <p role="status">{progress.error || (progress.held + ' of ' + total + ' saved on jPlay' + (progress.phase === 'running' ? ' · Copying…' : ''))}</p>}
               </>}
             </>}
-            {feedback('config','copy')}
-          </section>
-          <section className="acct-block" aria-labelledby="acct-devices-h">
-            <h4 id="acct-devices-h">Manage linked devices</h4>
-            <p>Use your persistent code to open this library on Docker or Windows.</p>
+            {feedback('copy')}
+          </ProfileGroup>
+          <ProfileGroup compact={compact} title="Manage linked devices" id="acct-devices-h" show={!!key}>
+            <p>Use your code to open this library in jPlay on the web or Windows.</p>
             <div className="acct-row">
               {!key && <button disabled={working} onClick={() => void run('show')}>Show sync code</button>}
               <button disabled={working} onClick={() => sessions ? setSessions(null) : void run('sessions')}>{sessions ? 'Hide sessions' : 'View sessions'}</button>
@@ -888,23 +946,12 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
               {s.kind !== 'android' && s.kind !== 'guest' && <button disabled={working} onClick={() => void run('revoke',{id:s.id})}>Disconnect</button>}
             </div>)}
             {feedback('sessions','rotate','revoke','show')}
-          </section>
+            {accountActions}
+          </ProfileGroup>
         </>}
-        <div className="acct-block">
-          {owner && <p>Export your profile, playlists, queue and listening history as a JSON file.</p>}
-          <div className="acct-row">
-            {owner && <button disabled={working} onClick={() => void run('export')}>Export account data</button>}
-            <button className="acct-danger" disabled={working} onClick={() => {
-              if (web || confirm('Disconnect this phone and all linked browsers? Server files stay saved.')) void run('unlink');
-            }}>{account ? 'Sign out' : docker ? 'Return to guest mode' : 'Disconnect server'}</button>
-            {!web && notice?.error && <button disabled={working} onClick={() => {
-              if (confirm('Forget the server on this phone? Linked browsers will retain access.')) void run('forget');
-            }}>Forget offline server</button>}
-          </div>
-          {feedback('unlink','forget','export')}
-        </div>
+        {web && accountActions}
       </>}
-      {mobileWeb() && <div className="acct-block">
+      {mobileWeb() && <div className="acct-block profile-playback">
         <h4>Screen-off playback</h4>
         <label><input type="checkbox" checked={directAudio()} onChange={e => {
           if (!confirm('Reload jPlay to change the audio output? Playback will stop.')) return;

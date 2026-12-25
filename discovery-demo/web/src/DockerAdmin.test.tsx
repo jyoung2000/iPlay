@@ -316,7 +316,7 @@ it('stops user log polls on pause and discards an export when admin access is re
 
 it('prepares all songs within a 100 GB queue by default, separately from permanent storage', async () => {
   await openAdmin();
-  const queue=screen.getByLabelText('Docker queue cache') as HTMLSelectElement;
+  const queue=screen.getByLabelText('jPlay queue cache') as HTMLSelectElement;
   expect(queue.value).toBe('100');
   const songs=screen.getByLabelText('Upcoming songs to prepare') as HTMLSelectElement;
   expect(songs.selectedOptions[0]?.textContent).toBe('All songs');

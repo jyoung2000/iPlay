@@ -13,6 +13,7 @@ const scope='https://www.googleapis.com/auth/youtube.readonly';
 // Separate from the credentials for any listener or linked library. Only an
 // explicit admin connection can enable this public metadata provider.
 const catalogId='oauth:public-catalog';
+class RevokedGrant extends Error{}
 const nonce=()=>randomBytes(32).toString('base64url');
 const reject=()=>{throw Error('Could not connect YouTube')};
 
@@ -25,6 +26,10 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     try{
       const response=await request(address,{...options,redirect:'error',signal,timing});
       status=response.status;
+      // A rejected refresh grant requires a fresh account choice. Network
+      // errors, quotas, and an expired access token alone do not.
+      if(stage==='refresh'&&status===400&&(await response.json())?.error==='invalid_grant')
+        throw new RevokedGrant('YouTube connection expired');
       if(!response.ok)reject();
       const data=await response.json();
       return data;
@@ -251,6 +256,13 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       if(refreshing.get(id)!==job||get(id)!==refresh)reject();
       access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
       return answer.access_token;
+    }).catch(error=>{
+      // Never clear a newer grant or a pending choice. The server's
+      // independent catalog connection is managed only by the admin.
+      if(error instanceof RevokedGrant&&id!==catalogId&&refreshing.get(id)===job&&get(id)===refresh){
+        put(id,null);access.delete(id);matching.clear(id);
+      }
+      throw error;
     }).finally(()=>{if(refreshing.get(id)===job)refreshing.delete(id)});
     refreshing.set(id,job);
     return job;

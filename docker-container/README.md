@@ -1,4 +1,4 @@
-# jPlay 0.20.152 for Docker
+# jPlay 0.20.153 for Docker
 
 On iPad, shared guest queues play directly from the cached files. After a native playlist failure, the player keeps using direct files until the page reloads. Keep Safari open for automatic transitions because iPadOS can suspend background tabs.
 
@@ -6,9 +6,9 @@ On iPad, shared guest queues play directly from the cached files. After a native
 
 Open your jPlay HTTPS address in Safari. In **Settings**, tap **Add to Home Screen** for instructions. In Safari's Share menu, choose **Add to Home Screen**, enable **Open as Web App** if shown, then tap **Add**. Launch jPlay from the new icon. If it opens as a guest, sign in or link your library inside the new window.
 
-The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/docker-v0.20.152/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
+The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/v0.20.153/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
 
-A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads stored only on the phone. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
+A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads while transfers are pending or ineligible. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
 
 ## Playback order and availability
 
@@ -88,30 +88,32 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.152\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.153\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-152, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.151 with the existing data directory. It keeps the previous container stopped as jplay-before-152 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-153, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.152 with the existing data directory. It keeps the previous container stopped as jplay-before-153 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.152.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-152 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.153.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-153 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-152 &&
+cd /mnt/user/appdata/jplay-install-153 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.152.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.153.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
 
 ## Linked playback
 
-Sign in or link a private library, then turn on automatic sync on each device. Android's Docker preload option enables server discovery and preparation. Docker uses the linked library's listening preferences. It prioritizes the active track and upcoming songs, then fills the remaining queue. Private background preparation is bounded to eight recent libraries with phone activity in the last hour. Server and device can both recover when a source is unavailable.
+Sign in or link a private library, then turn on automatic sync on each device. Android’s **Preload upcoming music and find new music on jPlay** option enables server discovery and preparation. Docker uses the linked library's listening preferences. It prioritizes the active track and upcoming songs, then fills the remaining queue. Private background preparation is bounded to eight recent libraries with phone activity in the last hour. Server and device can both recover when a source is unavailable.
 
-Play on a linked phone, Android Auto or Docker to take over. The account stores one current position, order, repeat, shuffle and listening session. Opening another client restores the position paused. Changes in progress can take several seconds to arrive. A stale device's background updates cannot take back playback. Guests without a link and devices with automatic sync off only resume locally for two hours.
+With Android and server version 0.20.153 or later, an automatically synced phone gives the server a head start on preparing the queue. A tap or a manual save can still start immediately. If jPlay lacks a track the phone has already cached, the phone offers its identity during sync. Only a private linked library with automatic sync and preloading enabled can request the file. Uploads use an unmetered network, check up to 100 candidates per offer and send up to ten missing files in sequence. A transfer is limited to 96 MiB per file. Imported files and permanent saved copies are excluded. The server validates the current queue, recording, file format and available space before publishing a new cache entry. An offer alone never increases the ready count.
+
+Play on a linked phone, Android Auto or jPlay in a browser to take over. The account stores one current position, order, repeat, shuffle and listening session. Opening another client restores the position paused. Changes in progress can take several seconds to arrive. A stale device's background updates cannot take back playback. Guests without a link and devices with automatic sync off only resume locally for two hours.
 
 ## Queue folders
 
@@ -145,7 +147,7 @@ Open Admin → Network and storage to set the queue cache and saved playlist lim
 
 Under Admin → Users → Details, allow individual libraries to save music. Keep the global setting under Admin → Network and storage off to restrict storage to admins and those libraries. Turning that setting on allows all accounts and guests to save. Removing a grant leaves existing files intact. Discovery caches are separate by default. Set a guest allowance, a default account allowance and optional per-user limits. Shared discovery storage reuses eligible public queue files across participating libraries. Each listener retains their own queue, playback history, credentials and library. Existing private files stay in place when you switch.
 
-On Android 0.20.138 or later, open Settings → Profile → Music on Docker → Copy saved music to Docker. Grant saving access first. This manual action works even when automatic sync or queue preloading is off. Each batch checks the linked library for existing files before transferring missing copies from the phone. The maximum supported file size is 96 MiB. Imported files and unavailable tracks remain on the device. Retry after a network interruption to continue. A successful copy belongs to the linked library and survives removal from the queue cache.
+On Android 0.20.138 or later, open Settings → Profile → Saved music and folders → Copy saved music to jPlay. Grant saving access first. This manual action works even when automatic sync or queue preloading is off. Each batch checks the linked library for existing files before transferring missing copies from the phone. The maximum supported file size is 96 MiB. Imported files and unavailable tracks remain on the device. Retry after a network interruption to continue. A successful copy belongs to the linked library and survives removal from the queue cache.
 
 The default preparation plan covers the whole queue. Lower preparation counts limit background work. Songs start in queue order when their sources are ready. Slow matches and retries may finish later. New downloads wait at capacity instead of evicting unheard songs. Played and skipped files become eligible for removal under storage pressure. Removing a song explicitly releases its queue copy. A separate saved file and another user's share are preserved. Expired guest sessions are still cleaned up.
 
@@ -183,9 +185,9 @@ Open **Admin → YouTube sign-in** over HTTPS. Google sign-in works without an A
 
 ### Import from YouTube Music
 
-After an administrator sets up the Google web client, open **Settings → Import from YouTube Music** in a signed-in owner browser or on a paired Android phone. Choose **Continue with Google**. Android uses the system browser. After consent, return to jPlay. Each phone has its own read-only grant. Disconnecting Google leaves imported items in the jPlay library.
+After an administrator sets up the Google web client once, go to **Settings → Listening history → Import from YouTube Music** in a signed-in HTTPS browser, an Android-linked browser or a paired Android app. Choose **Continue with Google** and pick your own Google account. Android opens the system browser. The client credentials stay on the server. The administrator’s public catalog connection, each linked browser and each phone use separate read-only grants. Revoking the browser removes its grant. Disconnecting Google leaves imported items in the linked library.
 
-Select liked music to inform recommendations. Choose your own playlists or paste an accessible YouTube Music playlist link for a list from another channel. jPlay saves up to 500 songs per list. These are local copies, and a second import leaves existing copies intact.
+Select individual playlists, save liked music as a playlist, or use liked music for recommendations. **Select all available** combines these options. Review your selections before choosing **Import selected**. The picker lists your own playlists. Use **Add a playlist from another channel** for an accessible playlist link saved from elsewhere. Your library can hold 50 playlists with up to 500 songs each. The picker shows the limit for larger collections. Reimporting preserves existing copies.
 
 Google does not expose watch history through the YouTube Data API. In [Google Takeout](https://takeout.google.com/), select YouTube and YouTube Music, choose history and JSON format, and extract `watch-history.json`. Choose that file in the import dialog to add up to 2,000 recent music listens. The file is parsed on the device. Imported listens, likes and playlists participate in normal jPlay library sync.
 
@@ -222,11 +224,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-152 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-153 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
 
 ```powershell
-docker run -d --rm --name jplay-check-152 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.152
+docker run -d --rm --name jplay-check-153 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.153
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-152
+docker stop jplay-check-153
 ```

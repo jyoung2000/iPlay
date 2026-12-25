@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { YouTubeMusicImport } from './YouTubeMusicImport';
-import { playlistId, takeoutMusic } from './engine/youtube-library';
+import { playlistId, readYouTubeSelection, takeoutMusic } from './engine/youtube-library';
 
 const {hubRequest, save} = vi.hoisted(()=>({hubRequest:vi.fn(),save:vi.fn()}));
 vi.mock('./engine/downloads',()=>({hubRequest}));
@@ -94,11 +94,78 @@ it('opens Android consent via the paired server and resumes the modal when the u
 it('allows a local history import without a Google connection',async()=>{
   hubRequest.mockResolvedValue({connected:false});
   open();
-  await screen.findByText(/Sign in as the jPlay library owner/);
+  await screen.findByText(/Sign in to a personal jPlay library/);
   fireEvent.change(screen.getByLabelText('Choose history file'), {target:{files:[new File([JSON.stringify([sample])],'watch-history.json')]}});
   await screen.findByText(/1 recent listens selected/);
   fireEvent.click(screen.getByText('Import selected'));
   await screen.findByText('Import complete');
   expect(save).toHaveBeenCalledWith({history:[{...song,time:'2026-01-01T10:00:00.000Z'}],likes:[],playlists:[]});
   expect(hubRequest).toHaveBeenCalledTimes(1);
+});
+
+it('lets a linked browser choose a personal account using the configured Google client',async()=>{
+  grant='';
+  const replace=vi.fn();
+  vi.spyOn(window,'open').mockReturnValue({closed:false,document:{body:{}},location:{replace},close:vi.fn()} as unknown as Window);
+  hubRequest.mockResolvedValueOnce({connected:true,library:'mine',viewer:true});
+  open();
+  fireEvent.click(await screen.findByText('Continue with Google'));
+  await screen.findByText('Cancel sign-in');
+  expect(replace).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?prompt=select_account');
+  expect(document.querySelector('details.ytm-history[open]')).toBeNull();
+  expect(hubRequest.mock.calls.map(c=>c[0])).toEqual(['info','youtube','youtube']);
+  grant='Personal account';
+  await act(async()=>{window.dispatchEvent(new Event('focus'))});
+  await screen.findByText('Personal account');
+  expect(save).not.toHaveBeenCalled();
+});
+it('selects across library pages once, clears choices and confirms before writing',async()=>{
+  const original=hubRequest.getMockImplementation()!;
+  hubRequest.mockImplementation(async(route,q)=>{
+    if(q?.action!=='library') return original(route,q);
+    const list={name:'Morning',id:'PL1234567890',count:1};
+    return q.pageToken ? {playlists:[list,{...list,id:'PL1234567891',name:'Evening'}]} : {playlists:[list],nextPage:'cursor'};
+  });
+  open();
+  fireEvent.click(await screen.findByText('Select all available'));
+  await screen.findByText('3 selected including liked music');
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Clear selection'));
+  expect((screen.getByText('Import selected') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByText('Select all available'));
+  fireEvent.click(screen.getByText('Import selected'));
+  await screen.findByText('Import complete');
+  expect(save.mock.calls[0]![0].playlists.map((p:{name:string})=>p.name)).toEqual(['Morning','Evening','Liked Music']);
+  expect(save.mock.calls[0]![0].likes).toEqual([song]);
+});
+it('offers a validated new tab when a browser blocks popups',async()=>{
+  grant='';
+  const popup=vi.spyOn(window,'open').mockReturnValue(null);
+  open();
+  fireEvent.click(await screen.findByText('Continue with Google'));
+  fireEvent.click(await screen.findByText('Open Google in a new tab'));
+  expect(popup).toHaveBeenLastCalledWith('https://accounts.google.com/o/oauth2/v2/auth?prompt=select_account','_blank','noopener,noreferrer');
+  expect(save).not.toHaveBeenCalled();
+});
+it('rejects a changed grant before writing the selected music',async()=>{
+  open();
+  fireEvent.click(await screen.findByText('On the road'));
+  grant='another';
+  fireEvent.click(screen.getByText('Import selected'));
+  await screen.findByRole('alert');
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('can cancel an oversized request burst without submitting the next page',async()=>{
+  const active=new AbortController();
+  const lists=Array.from({length:12},(_,i)=>({id:'PL000000000'+i,name:'List '+i,count:500}));
+  hubRequest.mockImplementation(async(_,q)=>{
+    const n=Number(q.pageToken||0)+1;
+    return {songs:Array(50).fill(song),nextPage:n<10?String(n):undefined};
+  });
+  const result=readYouTubeSelection('mine','original',lists,false,[],message=>{
+    if (message.includes('waiting')) queueMicrotask(()=>active.abort());
+  },active.signal);
+  await expect(result).rejects.toThrow();
+  expect(hubRequest).toHaveBeenCalledTimes(100);
 });

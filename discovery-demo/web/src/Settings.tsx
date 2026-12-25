@@ -281,10 +281,11 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
+        {!desktopNetwork && <UpdateSettings />}
         <HubSettings preloadLabel={preloadLabel} />
         <HomeScreenInstall />
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
-        {!window.AirwaveNative?.docker && <UpdateSettings />}
+        {desktopNetwork && !window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
         <section className="discovery-settings" aria-labelledby="discovery-h">
@@ -475,7 +476,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
             />
             <span className="box" aria-hidden="true" />
             Compare how songs sound, using 30-second Deezer previews
-            {window.AirwaveNative?.docker && ' for local matching. Background discovery on Docker uses song metadata.'}
+            {window.AirwaveNative?.docker && ' for local matching. jPlay uses song metadata for background discovery.'}
           </label>
           {/* ALLOWANCE-ARCH-001 (owner, 2026-11-20): the allowance does not apply on Wi-Fi, and never to searching,
               playing or full-song downloads. It limits background work on mobile data only, and refills all day. */}

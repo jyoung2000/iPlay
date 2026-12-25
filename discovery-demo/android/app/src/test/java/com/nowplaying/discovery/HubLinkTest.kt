@@ -144,6 +144,13 @@ class HubLinkTest {
     }
   }
 
+  @Test fun restoredSourcesRequireRecentConfirmation() {
+    assertTrue(recentSourceSnapshot(1000L,1200L))
+    assertFalse(recentSourceSnapshot(0L,1200L))
+    assertFalse(recentSourceSnapshot(1201L,1200L))
+    assertFalse(recentSourceSnapshot(1000L,301000L))
+  }
+
   @Test fun persistedCarHintsCanOnlyRestorePublicPages() {
     val hints=HubSources()
     hints.restore("""[["fixture","https://music.youtube.com/watch?v=fixture0011"],["private","file:///folder"]]""")

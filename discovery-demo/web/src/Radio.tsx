@@ -50,6 +50,10 @@ const RADIO_LIVE_MAX_AGE = 15000;
 /** RADIO-AZ-ALL-001: directory pages a lone initial may walk through by itself before it asks the listener to go on. */
 const AUTO_PAGES = 24;
 export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioStation) => void; onOpenArtist?: (t: RadioArtistTarget) => void; onPlaySong?: (t: Track) => void }) {
+  const radioPaused = useSyncExternalStore(radioSession.subscribe, () => {
+    const {snapshot,error} = radioSession.get();
+    return !snapshot || error || snapshot.error ? undefined : snapshot.paused;
+  });
   const activeStation = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().station);
   // TAGS-SAME-001: the playing station's row uses the same live state as the radio player.
   const liveIdentified = useSyncExternalStore(radioSession.subscribe, () => radioSession.get().identified);
@@ -355,7 +359,16 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
     <div aria-busy={busy}>{busy && !shown.length ? <SkeletonList rows={6} label="Loading stations around the world…" art={ROW_COVER} /> : null}
       {!busy && !shown.length && !error && <p role="status">{saved ? stars.length ? 'No starred stations match these filters.' : 'Star a station to keep it here.' : hasMore ? 'No matches in this batch. More stations continues looking.' : 'No stations match these filters. Try another country, language or station name.'}</p>}
       {!saved && query && (activeNow || playing?.query === query) && <p className="radio-playing-note" role="status">{onAir.length ? `${onAir.length} station${onAir.length === 1 ? ' is' : 's are'} playing “${query}” right now` : playing?.done ? `No station is playing “${query}” right now` : `Checking which stations are playing “${query}” now…`}</p>}
-      <ul className="radio-stations" aria-label="Radio stations">{shown.map(s => { const active = activeStation?.id === s.id, said = foundSaid.get(s.id), b = active && liveBroadcast ? freshBroadcast(liveBroadcast) : said ? freshBroadcast(said) : info[s.id] ? freshBroadcast(info[s.id]!) : null; const tags = radioTagBubbles(s, active ? live : undefined), starred = stars.some(x => x.id === s.id), artist = b?.artist ? radioArtistTarget(b.artist, match[s.id], b) : null; const play = () => { radioSession.setStations(shown); onTune(s); }; return <li key={s.id} data-station-id={s.id} className={`radio-station${active ? ' is-on' : ''}${onAirIds.has(s.id) ? ' radio-station--playing' : ''}`} onClick={playOnRowClick(play)}><Develop>
+      <ul className="radio-stations" aria-label="Radio stations">{shown.map(s => { const active = activeStation?.id === s.id, said = foundSaid.get(s.id), b = active && liveBroadcast ? freshBroadcast(liveBroadcast) : said ? freshBroadcast(said) : info[s.id] ? freshBroadcast(info[s.id]!) : null; const tags = radioTagBubbles(s, active ? live : undefined), starred = stars.some(x => x.id === s.id), artist = b?.artist ? radioArtistTarget(b.artist, match[s.id], b) : null; const playingNow = active && radioPaused === false;
+        const play = () => {
+          if (active && radioPaused !== undefined) {
+            void radioSession.pause().catch(() => setError('Could not change playback. Try again.'));
+          } else {
+            radioSession.setStations(shown);
+            onTune(s);
+          }
+        };
+        return <li key={s.id} data-station-id={s.id} className={`radio-station${active ? ' is-on' : ''}${onAirIds.has(s.id) ? ' radio-station--playing' : ''}`} onClick={playOnRowClick(play)}><Develop>
         <div className="radio-station__art">{(() => { const art = rowArt(s); return art ? <img src={art} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBadArt(was => ({ ...was, [art]: true }))} /> : <span aria-hidden="true">◉</span>; })()}</div>
         <div className="radio-station__body">
           {/* ROW-UNIFY-001 (owner, 2026-11-19): the station row reads like every song row: the cover, then the
@@ -369,7 +382,7 @@ export function Radio({ onTune, onOpenArtist, onPlaySong }: { onTune: (s: RadioS
           </> : b ? 'Programme information unavailable' : 'Checking broadcaster…'}</Marquee></span></div>
           {tags.length > 0 && <TagStrip className="radio-station__tags" label="Station genres" title={tags.map(g => g.label).join(', ')}>{tags.map((g, i) => <GenreBubbleView key={i} bubble={g} />)}</TagStrip>}</div>
           <div className="radio-station__actions song-actions">
-            <PlayDisc className={`radio-station__play${active ? ' is-on' : ''}`} ready playing={active} label={`Play ${s.name}`} title={active ? 'This station is playing' : 'Play this station live'} onPlay={play} />
+            <PlayDisc className={`radio-station__play${active ? ' is-on' : ''}`} ready playing={playingNow} label={`${playingNow ? 'Pause' : 'Play'} ${s.name}`} title={playingNow ? 'Pause this station' : active && radioPaused ? 'Resume this station' : 'Play this station live'} onPlay={play} />
             <button type="button" className="iconbtn radio-station__star" aria-pressed={starred} aria-label={`Star station ${s.name}`} title={starred ? 'Starred station' : 'Star this station'} onClick={() => void toggle(s)}><Glyph name={starred ? 'heart-filled' : 'heart'} size={16} /></button>
           </div>
           <div className="radio-station__details">

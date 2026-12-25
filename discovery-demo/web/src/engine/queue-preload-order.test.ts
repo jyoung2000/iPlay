@@ -14,7 +14,7 @@ import type { Track } from '../api';
 
 const tracks = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `t${i}`, title: `Song ${i}`, artist: 'Test' }) as Track);
 
-function rig(repairOnRejection = false) {
+function rig(repairOnRejection = false, serverPriority?:()=> 'wait' | 'backup' | undefined) {
   const states = new Map<string, string>();
   const errors = new Map<string, string>();
   const started: string[] = [];
@@ -27,7 +27,7 @@ function rig(repairOnRejection = false) {
     ensure: async (u: string) => { if (states.get(u) !== 'ready') { started.push(u); states.set(u, 'running'); } },
   };
   const loader = new QueuePreloader({
-    repairOnRejection,
+    repairOnRejection, serverPriority,
     resolve: async (t: Track, _retry, exclude) => repairOnRejection && exclude?.length ? 'replacement' : `url:${t.key}`,
     remember: () => {},
     library,
@@ -43,6 +43,28 @@ function rig(repairOnRejection = false) {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
+
+it('gives a fresh server plan priority, permits taps, then allows one backup and releases on disconnect',async()=>{
+  let priority: 'wait'|'backup'|undefined='wait';
+  const {loader,started,finish}=rig(false,()=>priority);
+  const rows=tracks(5);
+  await loader.limits({parallel:3});
+  loader.update(rows);
+  await tick();
+  expect(started).toEqual([]);
+  loader.downloadAll([rows[2]!],true);
+  await tick();
+  expect(started).toEqual(['url:t2']);
+  finish('url:t2');
+  priority='backup';
+  await tick();
+  expect(started).toEqual(['url:t2','url:t0']);
+  priority=undefined;
+  finish('url:t0');
+  await tick();
+  expect(started).toEqual(['url:t2','url:t0','url:t1','url:t3','url:t4']);
+  loader.dispose();
+});
 
 it('drops an evicted linked source, repairs it once and never loops on quota eviction',async()=>{
   const rows=tracks(1), files=new Set(['old']), started:string[]=[];

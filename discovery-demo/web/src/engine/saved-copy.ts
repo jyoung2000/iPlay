@@ -84,7 +84,7 @@ export class SavedCopy {
       update(false,reason==='storage'?'Saved music storage is full. Ask the admin to increase the limit.'
         :reason==='blocked'?'Ask the admin to allow saved music for this library.'
         :reason==='link-expired'?'Check your library link before retrying.'
-        :/Update jPlay on Docker/i.test(msg)?'Update jPlay on Docker to copy saved music.'
+        :/Update (?:jPlay on Docker|(?:the |your )?jPlay server)/i.test(msg)?'Update your jPlay server to copy saved music.'
         :'Copy interrupted. Retry to continue from the songs already saved.');
     }
   }

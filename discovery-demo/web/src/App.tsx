@@ -44,6 +44,8 @@ import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
+import { QuickPicksSkeleton } from './QuickPicksSkeleton';
+import { QueueTransport, TransportContext } from './queue-transport';
 import { ListPlayButton, usePreloadedCount } from './RowPlay';
 import './discover-tidy.css';
 import './responsive-shell.css';
@@ -329,6 +331,7 @@ export function App() {
   const [runErr, setRunErr] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Playing | null>(null);
+  const [transport] = useState(() => new QueueTransport());
   const readyTap = useRef<((track: Track) => void) | null>(null);
   // Commit a touch selection while Safari still grants playback to the tap.
   // Passive restoration, handoff and native state updates stay asynchronous.
@@ -3111,10 +3114,11 @@ export function App() {
               />
             )}
 
-            {loaded && !sample && <Suspense fallback={null}><QuickPicks onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
+            {!sample && (loaded ? <Suspense fallback={<QuickPicksSkeleton />}><QuickPicks pending={running || similarBusy} onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
               discoveries={items} taste={taste}
-              follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense>}
+              follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense> : <QuickPicksSkeleton />)}
             </div>
+            <TransportContext.Provider value={transport}>
             <section className="queue" aria-labelledby="queue-h" aria-busy={running || similarBusy}>
               {/* QUEUE-TOP-001: Back to the top, once the queue's heading has scrolled away. */}
               <QueueTop headingId="queue-h" />
@@ -3159,7 +3163,7 @@ export function App() {
                       Now playing queue <span className="count">{queueRestoring && !visibleSeeds.length ? null : visibleSeeds.length}</span>
                     </h2>
                     <div className="queue__actions">
-                      <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
+                      <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" list={null} label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                         <Glyph name="play" size={14} />
                       </ListPlayButton>
                       <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
@@ -3189,7 +3193,7 @@ export function App() {
                     )}
                     {sample ? standaloneTools : (
                       <div className="queue__actions">
-                        <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
+                        <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" list={null} label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                           <Glyph name="play" size={14} />
                         </ListPlayButton>
                         <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
@@ -3283,6 +3287,7 @@ export function App() {
               )}
               </>}
             </section>
+            </TransportContext.Provider>
           </div>
         )}
 
@@ -3290,6 +3295,7 @@ export function App() {
 
         {tab === 'saved' && (
           <div className="tabpane" hidden={albumOpen}>
+          <TransportContext.Provider value={transport}>
           <Suspense fallback={viewLoading}><SavedView
             saved={saved}
             lists={lists}
@@ -3310,6 +3316,7 @@ export function App() {
             onSimilar={(t) => void findSimilar(t)}
             similarBusy={similarBusy}
           /></Suspense>
+          </TransportContext.Provider>
           </div>
         )}
 
@@ -3400,7 +3407,7 @@ export function App() {
           cacheGb={settings?.cache_gb ?? 1}
           preload={{ target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
-          readyTap={readyTap}
+          readyTap={readyTap} transport={transport} transportList={playingContext}
           onOpenArtist={openArtist}
           allowPreload={autoPreload}
           onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}

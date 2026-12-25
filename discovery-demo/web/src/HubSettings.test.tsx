@@ -23,6 +23,9 @@ it('Android Settings offers Accept sync code and submits the code with the serve
   const addr = screen.getByLabelText('Server address') as HTMLInputElement;
   expect(addr.value).toBe('https://jplay.jymedia.cc');
   const input = screen.getByLabelText('Sync code') as HTMLInputElement;
+  fireEvent.click(screen.getByRole('button', {name: 'Link this phone'}));
+  expect(document.activeElement).toBe(input);
+  expect(screen.getByText(/Private libraries also upload/).textContent).toContain('mobile data');
   fireEvent.change(input, { target: { value: 'abc123code' } });
   fireEvent.click(screen.getByRole('button', { name: 'Accept sync code' }));
   await waitFor(() => expect(hubRequest).toHaveBeenCalledWith('connect', { url: 'https://jplay.jymedia.cc', code: 'abc123code' }));
@@ -65,6 +68,13 @@ it('syncs the Android queue immediately on pairing and offers cache playback for
   expect(sync).toHaveBeenCalled();
   expect(hubRequest).toHaveBeenCalledWith('connect',{url:'https://jplay.jymedia.cc',code:'a-one-time-code'});
   expect((screen.getByRole('checkbox',{name:/Preload upcoming music/}) as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByText(/Android downloads missing queue songs/).textContent).toContain('Imports and saved files are excluded.');
+  const devices = screen.getByText('Manage linked devices').closest('details')!;
+  expect(devices.open).toBe(false);
+  fireEvent.click(within(devices).getByText('Manage linked devices'));
+  expect(devices.open).toBe(true);
+  expect(within(devices).getByRole('button',{name:'Show sync code'})).toBeTruthy();
+  expect(within(devices).getByRole('button',{name:'Disconnect server'})).toBeTruthy();
   expect(screen.queryByRole('checkbox',{name:/Save playlist and album folders/})).toBeNull();
 });
 
@@ -245,12 +255,13 @@ it('requires library permission, then copies to a private phone library with pre
     return <HubSettings/>;
   }
   render(<Phone/>);
+  fireEvent.click(await screen.findByText('Saved music and folders'));
   await screen.findByText(/Saving is off for this library/);
-  expect(screen.queryByRole('button',{name:'Copy saved music to Docker'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'Copy saved music to jPlay'})).toBeNull();
   allowSaved=true;
   fireEvent.click(screen.getByRole('button',{name:'Check saving permission'}));
-  fireEvent.click(await screen.findByRole('button',{name:'Copy saved music to Docker'}));
-  await screen.findByText('1 of 1 saved on Docker.');
+  fireEvent.click(await screen.findByRole('button',{name:'Copy saved music to jPlay'}));
+  await screen.findByText('1 of 1 saved on jPlay.');
   expect(hubRequest).toHaveBeenCalledWith('copy-saved',{library,pairs});
   expect(sync).not.toHaveBeenCalled();
   localStorage.removeItem('jplay.auto-sync.'+library);

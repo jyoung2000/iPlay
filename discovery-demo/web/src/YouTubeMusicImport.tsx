@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { openConsent } from './DockerYouTube';
+import { PLAYLISTS_MAX, PLAYLIST_TRACKS_MAX } from './engine/playlists';
 import { hubRequest } from './engine/downloads';
 import { importYouTubeMusic, type YouTubeCounts } from './engine/youtube-import';
 import { playlistId, readYouTubeSelection, takeoutMusic, youtubeRequest,
@@ -16,7 +17,7 @@ export function YouTubeMusicImport({onImported}:Props) {
   const shell = window.AirwaveNative;
   if (!shell?.docker && (!shell?.hubAvailable?.() || shell.desktopHub)) return null;
   return <section className="ytm-entry" aria-labelledby="ytm-entry-heading">
-    <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Add data from your listening history, liked music and saved playlists.</p></div>
+    <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Choose playlists and liked music from your Google account, or add listening history.</p></div>
     <button className="push" type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">Import from YouTube Music</button>
     {open && createPortal(<MusicDialog onImported={onImported} close={()=>setOpen(false)}/>,document.body)}
   </section>;
@@ -33,6 +34,8 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const [selected,setSelected]=useState<string[]>([]);
   const [saveLikes,setSaveLikes]=useState(false);
   const [likes,setLikes]=useState(false);
+  const [filter,setFilter]=useState('');
+  const [blocked,setBlocked]=useState('');
   const [url,setUrl]=useState('');
   const [pending,setPending]=useState(false);
   const [reading,setReading]=useState('Checking your library…');
@@ -45,6 +48,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const [attempt,setAttempt]=useState(0);
 
   function resetSelection() {
+    setFilter(''); setBlocked(''); setHistory(undefined);
     setSelected([]); setCatalog(undefined); setLikes(false); setSaveLikes(false); setUrl('');
   }
   function dismissPopup() {
@@ -63,8 +67,8 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
     void (async()=>{
       const info=await musicInfo();
       if (!live) return;
-      if (!info.connected || !info.library || (docker && info.viewer!==false)) {
-        setHint(docker ? 'Sign in as the jPlay library owner to connect Google.' :
+      if (!info.connected || !info.library || (docker && typeof info.viewer!=='boolean')) {
+        setHint(docker ? 'Sign in to a personal jPlay library to choose a Google account.' :
           'Link your Android app to your jPlay server to connect Google.');
         return;
       }
@@ -115,7 +119,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   },[pending,library,link]);
 
   async function connect() {
-    setIssue(''); setReading('Opening Google…');
+    setIssue(''); setBlocked(''); setReading('Opening Google…');
     if (docker) popup.current=openConsent();
     try {
       const response=await youtubeRequest<YouTubeLink>(library,'connect');
@@ -125,9 +129,8 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
         if (target.origin!=='https://accounts.google.com' || target.pathname!=='/o/oauth2/v2/auth' ||
             target.username || target.password) throw Error();
         if (!popup.current || popup.current.closed) {
-          setIssue('Allow pop-ups for jPlay and try again.'); return;
-        }
-        popup.current.location.replace(target.href);
+          setBlocked(target.href);
+        } else popup.current.location.replace(target.href);
       }
       setPending(true);
     } catch {dismissPopup();setIssue('Could not open Google sign-in. Check your connection and try again.')}
@@ -141,23 +144,44 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
     } catch {setIssue('Could not disconnect this account.')}
     finally {setReading('')}
   }
-  async function loadMore(id?:string) {
+  async function loadMore(id?:string, selectAll=false) {
     if (!catalog || !link?.connectionId) return;
+    const controller=new AbortController();
+    active.current=controller;
     setIssue('');setReading('Reading playlists…');
     try {
       const connectionId=link.connectionId;
       if (id) {
         const list=await youtubeRequest<YouTubeList>(library,'playlist',{connectionId,playlistId:id});
+        controller.signal.throwIfAborted();
         if (!catalog.playlists.some(x=>x.id===list.id)) setCatalog({...catalog,playlists:[list,...catalog.playlists]});
         setSelected(s=>s.includes(list.id)?s:[...s,list.id]);
         setUrl('');
-      } else if (catalog.nextPage) {
-        const page=await youtubeRequest<YouTubeLibrary>(library,'library',{connectionId,pageToken:catalog.nextPage});
-        const seen=new Set(catalog.playlists.map(list=>list.id));
-        setCatalog({...page,playlists:[...catalog.playlists,...page.playlists.filter(list=>!seen.has(list.id))]});
+        setFilter('');
+        return;
       }
-    } catch {setIssue(id?'Could not open that playlist. Check its link and sharing settings.':'Could not load more playlists.')}
-    finally {setReading('')}
+      const lists=new Map(catalog.playlists.map(list=>[list.id,list]));
+      const visited=new Set<string>();
+      let pageToken=catalog.nextPage;
+      // Stop when a full selection is possible. Larger libraries can still be
+      // browsed manually, without exhausting the user's Google API quota.
+      while (pageToken && (!selectAll || lists.size<PLAYLISTS_MAX)) {
+        if (visited.has(pageToken) || visited.size>=30) throw Error('Repeated playlist page');
+        visited.add(pageToken);
+        const page=await youtubeRequest<YouTubeLibrary>(library,'library',{connectionId,pageToken});
+        controller.signal.throwIfAborted();
+        for (const list of page.playlists) lists.set(list.id,list);
+        pageToken=page.nextPage;
+        if (!selectAll) break;
+      }
+      setCatalog({...catalog,playlists:[...lists.values()],nextPage:pageToken});
+      if (selectAll) {
+        setFilter(''); setLikes(true); setSaveLikes(true);
+        setSelected([...lists.keys()].slice(0,PLAYLISTS_MAX-1));
+      }
+    } catch {
+      if (!controller.signal.aborted) setIssue(id?'Could not open that playlist. Check its link and sharing settings.':'Could not load more playlists.');
+    } finally {active.current=null;setReading('')}
   }
   async function pick(file:File) {
     setIssue('');setHistory(undefined);
@@ -171,6 +195,9 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
     finally {setReading('')}
   }
   const choices=catalog?.playlists.filter(list=>selected.includes(list.id))??[];
+  const visible=catalog?.playlists.filter(list=>list.name.toLowerCase().includes(filter.trim().toLowerCase()))??[];
+  const listCount=choices.length+Number(saveLikes);
+  const cappedCatalog=!!catalog && catalog.playlists.length>=PLAYLISTS_MAX;
   const busy=!!reading || saving || pending;
   const canSave=!!(likes || saveLikes || choices.length || history?.songs.length);
   async function save() {
@@ -219,53 +246,74 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       {done ? <div role="status"><h3>{done.playlists || done.signals ? 'Import complete' : 'Nothing new to import'}</h3>
         <p>Added {done.playlists} playlists and {done.songs} songs to Saved. Applied {done.signals} new likes or listens to your taste profile.</p>
         {limit && <p>{limit}</p>}</div> : <>
-        <section>
+        <section className={catalog && !pending?'ytm-connected':undefined}>
           <h3>{catalog?.channel || 'Google account'}</h3>
-          {hint ? <p>{hint}</p> : link && !link.enabled ? <p>Set up a Google client in Admin → YouTube sign-in to connect an account.</p> :
-            link?.enabled && <p>Google grants read-only access. Your sign-in stays on the jPlay server.</p>}
-          {pending ? <div className="ytm-row"><span role="status">Finish choosing an account in your browser.</span>
+          {hint ? <p>{hint}</p> : link && !link.enabled ? <p>Ask your administrator to set up Google sign-in once in Admin → YouTube sign-in.</p> :
+            link?.enabled && <p>{link.connected ? 'Read-only access to Google. Imports sync to your jPlay library.' :
+              'Your administrator has set up Google sign-in. Choose your own account to give jPlay read-only access.'}</p>}
+          {pending ? <div className="ytm-row"><span role="status">{blocked ? 'Your browser blocked the sign-in window.' : 'Finish choosing an account in your browser.'}</span>
+            {blocked && <button type="button" className="push" onClick={()=>{
+              popup.current=window.open(blocked,'_blank','noopener,noreferrer');
+              setBlocked('');
+            }}>Open Google in a new tab</button>}
             <button type="button" className="push" onClick={()=>{dismissPopup();setPending(false)}}>Cancel sign-in</button></div> :
             link?.enabled && <div className="ytm-row">
-              <button type="button" className="push ytm-google" disabled={busy} onClick={connect}>
+              <button type="button" className={link.connected ? 'push ytm-google' : 'push push--default ytm-google'} disabled={busy} onClick={connect}>
                 {link.connected ? 'Switch Google account' : 'Continue with Google'}
               </button>
               {link.connected && <button className="ytm-text" type="button" disabled={busy} onClick={disconnect}>Disconnect</button>}
             </div>}
         </section>
         {catalog && !pending && <fieldset disabled={busy}>
-          <label><input type="checkbox" checked={saveLikes} disabled={!saveLikes && selected.length>=50}
+          <div className="ytm-row ytm-choice">
+            <h3>Choose what to import</h3>
+            <button className="ytm-text" type="button" onClick={()=>void loadMore(undefined,true)}>
+              {cappedCatalog ? 'Select up to '+PLAYLISTS_MAX : 'Select all available'}
+            </button>
+            {(listCount>0 || likes) && <button className="ytm-text" type="button" onClick={()=>{
+              setSelected([]);setLikes(false);setSaveLikes(false);
+            }}>Clear selection</button>}
+          </div>
+          <label><input type="checkbox" checked={saveLikes} disabled={!saveLikes && selected.length>=PLAYLISTS_MAX}
             onChange={e=>setSaveLikes(e.target.checked)}/>Save liked music as a playlist</label>
           <label><input type="checkbox" checked={likes} onChange={e=>setLikes(e.target.checked)}/>Use liked music for recommendations</label>
-          <h3>Save playlists <span>{selected.length+Number(saveLikes)} selected</span></h3>
+          <h3>Playlists <span aria-live="polite">{listCount} selected{saveLikes?' including liked music':''}</span></h3>
+          {cappedCatalog && <p>jPlay holds up to {PLAYLISTS_MAX} playlists. Bulk selection includes Liked Music and the first {PLAYLISTS_MAX-1} playlists. Uncheck any to swap them.</p>}
+          {catalog.playlists.length>5 && <input type="search" className="field ytm-filter" aria-label="Filter loaded playlists"
+            placeholder="Filter loaded playlists" value={filter} onChange={e=>setFilter(e.target.value)}/>}
           {!!catalog.playlists.length && <div className="ytm-lists">
-            {catalog.playlists.map(list=><label key={list.id}>
-              <input type="checkbox" checked={selected.includes(list.id)} disabled={selected.length+Number(saveLikes)>=50 && !selected.includes(list.id)}
+            {!visible.length && <p>No matching playlists.</p>}
+            {visible.map(list=><label key={list.id}>
+              <input type="checkbox" checked={selected.includes(list.id)} disabled={listCount>=PLAYLISTS_MAX && !selected.includes(list.id)}
                 onChange={e=>setSelected(e.target.checked?[...selected,list.id]:selected.filter(id=>id!==list.id))}/>
-              <span>{list.name}</span><small>{list.count} tracks</small>
+              <span>{list.name}</span><small>{list.count} {list.count===1?'track':'tracks'}</small>
             </label>)}
-            {catalog.nextPage && <button type="button" className="ytm-text" onClick={()=>void loadMore()}>Show more playlists</button>}
           </div>}
-          <p>Paste a link for a playlist saved from another channel. jPlay saves a copy of up to 500 songs. Importing again keeps your local edits.</p>
+          {catalog.nextPage && <button type="button" className="ytm-text" onClick={()=>void loadMore()}>Show more playlists</button>}
+          <p>jPlay copies up to {PLAYLIST_TRACKS_MAX} songs per playlist and keeps your local edits.</p>
+          <details><summary>Add a playlist from another channel</summary>
           <div className="ytm-row"><input className="field" type="url" value={url} onChange={e=>setUrl(e.target.value)}
             aria-label="YouTube playlist link" placeholder="YouTube Music playlist link"/>
-            <button type="button" className="push" disabled={!playlistId(url)||selected.length+Number(saveLikes)>=50} onClick={()=>void loadMore(playlistId(url))}>Add link</button></div>
+            <button type="button" className="push" disabled={!playlistId(url)||listCount>=PLAYLISTS_MAX} onClick={()=>void loadMore(playlistId(url))}>Add link</button></div>
+          </details>
         </fieldset>}
-        <section>
-          <h3>Listening history</h3>
-          <p>Google keeps history separate from sign-in. In <a href="https://takeout.google.com/" target={docker?'_blank':'_self'} rel="noreferrer">Google Takeout</a>, export YouTube and YouTube Music history as JSON. Extract and choose watch-history.json.</p>
+        <details className="ytm-history" open={!!hint || !!history || link?.enabled===false}>
+          <summary>Listening history from Google Takeout <small>Optional</small></summary>
+          <p>Google sign-in excludes watch history. In <a href="https://takeout.google.com/" target={docker?'_blank':'_self'} rel="noreferrer">Google Takeout</a>, export YouTube and YouTube Music history as JSON. Extract and choose watch-history.json.</p>
           {history ? <div className="ytm-row"><strong>{history.songs.length} recent listens selected{history.total>2000?' (latest 2,000)':''}</strong>
             <button type="button" className="ytm-text" disabled={busy} onClick={()=>setHistory(undefined)}>Remove</button></div> :
             <label className="ytm-file">Choose history file<input type="file" accept="application/json,.json" disabled={busy}
               onChange={e=>{const file=e.target.files?.[0]; if (file)void pick(file);e.target.value=''}}/></label>}
           <p>jPlay reads the file on this device. Only imported music activity and playlists can sync with your linked library.</p>
-        </section>
-        {issue && <p role="alert">{issue}</p>}
-        {(hint || issue) && !busy && <button type="button" className="ytm-text" onClick={()=>setAttempt(n=>n+1)}>Refresh account</button>}
+        </details>
+        {hint && !busy && <button type="button" className="ytm-text" onClick={()=>setAttempt(n=>n+1)}>Refresh account</button>}
       </>}
     </div>
-    <footer>{reading && <span role="status">{reading}</span>}
+    <footer>{issue && <p role="alert">{issue} {!busy && !hint && <button type="button" className="ytm-text" onClick={()=>setAttempt(n=>n+1)}>Refresh account</button>}</p>}
+      {!done && !busy && canSave && <span>{[listCount>0 && listCount+(listCount===1?' playlist':' playlists'),likes && 'likes',history && history.songs.length+' listens'].filter(Boolean).join(' · ')}</span>}
+      {reading && <span role="status">{reading}</span>}
       {!done && <button type="button" className="push" disabled={saving} onClick={close}>Cancel</button>}
-      <button type="button" className="push btn--primary" disabled={!done && (!canSave || busy)}
+      <button type="button" className="push push--default" disabled={!done && (!canSave || busy)}
         onClick={()=>done ? close() : void save()}>{done?'Done':'Import selected'}</button>
     </footer>
   </dialog>;

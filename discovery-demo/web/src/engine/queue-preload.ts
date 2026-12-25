@@ -48,6 +48,7 @@ interface Backend {
   /** A linked cache is playable, but never counts as a completed local download. */
   linked?(track: Track): string | null;
   streamable?(key: string): boolean;
+  serverPriority?(key:string, now:number): 'wait' | 'backup' | undefined;
   onLinkedChange?(fn: (before: ReadonlyMap<string,string>) => void): () => void;
   /** Previously expired discovery keys, scoped to recent failed searches, not owner-kept files. */
   expiredKeys?(): readonly string[];
@@ -739,12 +740,22 @@ export class QueuePreloader {
     for (const e of this.entries.values()) {
       if ((e.phase === 'preparing' || e.phase === 'downloading') && e.attempts > 1) retries++;
     }
+    // Give the server the bulk of an agreed queue. After a bounded grace
+    // period a single phone lane can fill gaps. A tap or Save bypasses it.
+    let backupBusy = false;
+    if (this.backend.serverPriority && active) for (const [key,e] of this.entries) {
+      if ((e.phase === 'preparing' || e.phase === 'downloading') && !this.manualKeys.has(key)
+          && this.backend.serverPriority(key,now)) { backupBusy = true; break; }
+    }
     if (!this.blocked) for (const e of pending) {
       if (active >= this.parallel) break;
+      const priority = this.manualKeys.has(e.track.key) ? undefined : this.backend.serverPriority?.(e.track.key,now);
+      if (priority === 'wait' || (priority === 'backup' && backupBusy)) continue;
       const retry = e.attempts > 0;
       if (retry && fresh && (this.parallel === 1 ? this.lastWasRetry : retries >= this.parallel - 1)) continue;
       if (retry) retries++;
       else fresh--;
+      if (priority) backupBusy = true;
       this.lastWasRetry = retry;
       e.phase = 'preparing'; e.attempts++; active++;
       e.firstTry ??= Date.now();

@@ -139,7 +139,7 @@ function sourcePlan(state,cache,matches){
   return plan;
 }
 
-function queueSources(state,request,reply,held,matched=[],visibleOnly=false) {
+function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,selection}={}) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
   const db=state.db;
   const previous=db.prepare("SELECT value FROM meta WHERE id='cachedSources'").get()?.value||'[]';
@@ -188,7 +188,8 @@ function queueSources(state,request,reply,held,matched=[],visibleOnly=false) {
     const ahead=queueKeys(tracks,order,heard,{current:head?.key,sequential});
     // A CarPlay list displays the committed order. Unlike sync it must not
     // move the playhead to the top or append unrelated saved-file hints.
-    const keys=visibleOnly?new Set([...order,...tracks.keys()]):
+    const keys=selection?new Set([...ahead,...tracks.keys()].filter(key=>selection.has(key))):
+      visibleOnly?new Set([...order,...tracks.keys()]):
       new Set([head?.key,...ahead,...tracks.keys(),...cache.keys(),...matches.keys()]);
     for(const key of keys){
       if(ready.size===MAX_HINTS)break;
@@ -205,6 +206,7 @@ function queueSources(state,request,reply,held,matched=[],visibleOnly=false) {
       }
       if(candidate)ready.set(key,candidate);
     }
+    if(selection)return {tracks,ready,cache,ahead:new Set([...ahead,...tracks.keys()])};
     if(visibleOnly){
       const text=value=>typeof value==='string'?value.trim().slice(0,250):'';
       const items=Array.from(ready,([key,source])=>{
@@ -224,6 +226,6 @@ function queueSources(state,request,reply,held,matched=[],visibleOnly=false) {
   return reply;
 }
 function carplayQueue(state,held,matched){
-  return queueSources(state,{wantSources:true},{conflicts:[]},held,matched,true);
+  return queueSources(state,{wantSources:true},{conflicts:[]},held,matched,{visibleOnly:true});
 }
 module.exports={queueSources,queueTracks,queueKeys,directSources,libraryAlternates,heldWatchAlias,carplayQueue};

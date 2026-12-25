@@ -2,6 +2,7 @@ import { api, type Track } from '../api';
 import { dl } from './downloads';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import { rescueSource } from './rescue';
+import { phoneQueueAudio } from './phone-queue-audio';
 import { QueuePreloader } from './queue-preload';
 import { RemoteQueue, type QueueAudioPort } from './queue-remote';
 import { DiscoveryExpiryMap, readySources } from './ready-source';
@@ -110,6 +111,7 @@ function localQueue(): QueuePreloader {
     },
     linked: track => String(track.provider) === 'imported' ? null : hubSource(track.key),
     streamable: key => !!hubStream(key),
+    serverPriority: (key,now) => phoneQueueAudio.priority(key,now),
     onLinkedChange: onHubSources,
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),

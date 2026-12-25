@@ -73,7 +73,7 @@ describe('the now playing queue has a Play button beside Download and Clear', ()
     const groups = app.match(/<div className="queue__actions">[\s\S]*?<\/div>/g) ?? [];
     expect(groups).toHaveLength(2);
     for (const g of groups) {
-      expect(g).toMatch(/^<div className="queue__actions">\s*<ListPlayButton tracks=\{queueTracks\} className="iconbtn queue__play" label="Play now playing queue"[^>]*onClick=\{playQueue\}>\s*<Glyph name="play"/);
+      expect(g).toMatch(/^<div className="queue__actions">\s*<ListPlayButton tracks=\{queueTracks\} className="iconbtn queue__play" list=\{null\} label="Play now playing queue"[^>]*onClick=\{playQueue\}>\s*<Glyph name="play"/);
       expect(g.indexOf('<ListPlayButton')).toBeLessThan(g.indexOf('<ListDownloadButton'));
       expect(g.indexOf('<ListDownloadButton')).toBeLessThan(g.indexOf('Clear now playing queue'));
     }

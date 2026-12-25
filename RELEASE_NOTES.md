@@ -1,3 +1,14 @@
+# jPlay 0.20.153 for Android and Docker
+
+- Linked Android phones can now send missing queue tracks to their own jPlay library over an unmetered connection. Enable automatic sync and preloading. The server handles the main workload.
+- Choose a personal Google account under **Settings → Listening history → Import from YouTube Music**. The administrator configures the Google client once. You can select playlists and likes individually or together. Listening history uses a separate Google Takeout export.
+- Now Playing, Radio and Saved show larger artwork and switch from Play to Pause as playback changes. Queue rows omit starting-song and listening-mood labels.
+- Quick picks and New from favorite artists reserve their space while loading and have centered refresh controls.
+- On Android, App updates comes before a more compact profile. Recent server availability hints expire on cold start.
+- Use the HTTPS site for Google sign-in and iPhone or iPad Home Screen installation. Native CarPlay requires an approved, signed iPhone app.
+
+Update both the server and the APK for two-way queue transfers. The installer keeps the previous server container and data directory.
+
 # jPlay Docker 0.20.152
 
 - Add jPlay to the Home Screen on iPhone and iPad. Open the HTTPS site in Safari and see **Settings → Add to Home Screen**.

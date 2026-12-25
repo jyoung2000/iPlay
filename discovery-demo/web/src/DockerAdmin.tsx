@@ -482,19 +482,19 @@ function AdminPanel(selection:GuestSelection){
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
       <label><input type="checkbox" checked={!!w.allowSaved} disabled={busy} aria-describedby="saved-access-help"
-        onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on Docker</label>
+        onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on jPlay</label>
       <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only admins and libraries you allow under Users → Details can store new playlist music.'}
         {' '}Existing files stay available. Private libraries can store up to 50 GB each. Guest storage lasts for the session and is limited to 1 GB.</p>
       <label><input type="checkbox" checked={w.adaptive} disabled={busy} aria-describedby="adaptive-network-help"
         onChange={e=>void run('work',{adaptive:e.target.checked})}/> Adaptive network speeds</label>
-      <p id="adaptive-network-help">{!w.adaptive?'Full speed. Docker uses all configured download slots even when other apps are using the network.':
-        !w.monitored?'No host traffic monitor is connected. Docker runs at full speed.':
+      <p id="adaptive-network-help">{!w.adaptive?'Full speed. jPlay uses all configured download slots even when other apps are using the network.':
+        !w.monitored?'No host traffic monitor is connected. jPlay runs at full speed.':
         'Pause background discovery and downloads for other traffic. Resume after five quiet seconds.'}</p>
       <p role="status">{w.waiting?'Waiting for a quiet network':w.searching?'Finding music':w.downloading?w.downloading+' downloads':'Ready'}{w.speed>0?' · '+w.speed+' Mbps link':''}</p>
       <label><input type="checkbox" checked={!!w.sharedDiscovery} disabled={busy} aria-describedby="discovery-storage-help"
         onChange={e=>void run('work',{sharedDiscovery:e.target.checked})}/> Share discovery storage between guests and non-admins</label>
       <p id="discovery-storage-help">{w.sharedDiscovery?
-        'One discovery cache uses the Docker queue limit. Each library can reuse public songs it requests. Saved music, queue order and profiles stay private.':
+        'One discovery cache uses the jPlay queue limit. Each library can reuse public songs it requests. Saved music, queue order and profiles stay private.':
         'Each guest and account has a separate cache. Set a different limit for an account under Users.'} Admin storage stays separate.</p>
       <div className="admin-limits">
         <label>Queue audio
@@ -505,17 +505,17 @@ function AdminPanel(selection:GuestSelection){
             <option value="compact">Compact · AAC 128 kbps</option>
           </select>
         </label>
-        {select('Docker queue cache','limitGb',queueLimits,' GB')}
+        {select('jPlay queue cache','limitGb',queueLimits,' GB')}
         {!w.sharedDiscovery&&<>
           {select('Guest queue limit','guestGb',queueLimits,' GB')}
           <label>Default account queue limit<select className="field" disabled={busy} value={w.personalGb??''}
             onChange={e=>void run('work',{personalGb:e.target.value?Number(e.target.value):null})}>
-            <option value="">Use Docker queue limit</option>
+            <option value="">Use jPlay queue limit</option>
             {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
           </select></label>
         </>}
         {select('Saved playlist music limit','savedGb',[0,0.25,0.5,1,2,4,5,8,10,20,25,50,100,250,500,1000,2000,5000,10000],' GB')}
-        {select('Docker download slots','parallel',[1,2,3,4,5,6,7,8,9,10])}
+        {select('jPlay download slots','parallel',[1,2,3,4,5,6,7,8,9,10])}
         {select('Upcoming songs to prepare','songs',[1,5,10,25,50,100,150,200,300,500,1000,10000])}
       </div>
       <p>All songs prepares up to 10,000 queue tracks, starting with the next songs to play. Each library stays within its storage limit.</p>

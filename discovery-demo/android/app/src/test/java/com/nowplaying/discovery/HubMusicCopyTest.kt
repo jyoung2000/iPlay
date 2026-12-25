@@ -20,6 +20,7 @@ class HubMusicCopyTest {
   private val empty = """{"saved":[],"full":false}"""
   private val data = "ID3-test-file".toByteArray()
   private val audio = HubMusicCopy.Audio(data.size.toLong(),"audio/mpeg",null) { data.inputStream() }
+  private val linked = link + mapOf("automatic" to true, "preload" to true)
   private fun pair(key: String, url: String) = JSONArray().put(key).put(url)
   private fun JSONArray.strings() = List(length()) { getString(it) }
   private fun copy(vararg pairs: JSONArray) = JSONObject().put("library","one").put("pairs",JSONArray(pairs.toList()))
@@ -38,6 +39,142 @@ class HubMusicCopyTest {
     override fun getResponseCode() = status
     override fun getInputStream() = body.byteInputStream()
     override fun getOutputStream() = sent
+  }
+
+  @Test fun queueOffersOnlyPublicCachedSongsAndSendsOnlyAnExactRequestedPair() {
+    val calls = mutableListOf<Reply>()
+    val manifest = copy(pair("ready",a),pair("fix +&?",b),pair("missing","https://soundcloud.com/a/missing"),
+      pair("imported:secret",b),pair("/local/file",a),pair("file","file:///private"),pair("grant",a+"&code=private"))
+    var streams = 0
+    val work = HubLink.queueCopy(manifest,{linked},{url ->
+      assertTrue(url in setOf(a,b,"https://soundcloud.com/a/missing"))
+      when (url) {
+        a -> HubMusicCopy.Audio(40,"audio/mp4","m4a") { error("Already on the server") }
+        b -> HubMusicCopy.Audio(data.size.toLong(),"audio/mpeg","mp3") { streams++; data.inputStream() }
+        else -> null
+      }
+    },{true}) { url ->
+      assertEquals("/hub/queue-audio",url.path)
+      val result = if (calls.isEmpty())
+        """{"missing":[["absent","$b"],["ready","$b"],["fix +&?","$b"],["fix +&?","$b"]]}"""
+      else """{"ok":true,"cached":true}"""
+      Reply(url,result).also(calls::add)
+    }
+    assertEquals(1,work!!())
+    assertEquals(2,streams) // one digest pass, one upload
+    assertEquals(listOf("POST","PUT"),calls.map { it.requestMethod })
+    val offered = JSONObject(calls.first().sent.toString())
+    assertEquals("one",offered.getString("library"))
+    assertEquals(JSONArray().put(pair("ready",a)).put(pair("fix +&?",b)).toString(),offered.getJSONArray("pairs").toString())
+    val upload = calls.last()
+    assertEquals("library=one&key=fix +&?&u=$b&ext=mp3",URLDecoder.decode(upload.url.query,"UTF-8"))
+    assertEquals("audio/mpeg",upload.getRequestProperty("Content-Type"))
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    assertEquals(digest,upload.getRequestProperty("X-jPlay-SHA256"))
+    assertArrayEquals(data,upload.sent.toByteArray())
+    for (call in calls) {
+      assertEquals("Bearer local-test-token",call.getRequestProperty("Authorization"))
+      assertEquals("1",call.getRequestProperty("X-jPlay"))
+      assertEquals("hub.invalid",call.url.host)
+      assertFalse(call.instanceFollowRedirects)
+      assertTrue(call.closed)
+    }
+  }
+
+  @Test fun automaticQueueCopyRequiresConsentPinnedAccountAndUnmeteredConnection() {
+    val manifest = copy(pair("one",a))
+    val changes = listOf(linked - "secret", linked - "automatic", linked + ("automatic" to false),
+      linked + ("preload" to false), linked + ("library" to "other"), linked + ("url" to "https://new.invalid"),
+      linked + ("secret" to "replacement"))
+    for (state in changes.take(5)) {
+      assertNull(HubLink.queueCopy(manifest,{state},{error("local")},{true}) { error("network") })
+    }
+    assertNull(HubLink.queueCopy(manifest,{linked},{error("local")},{false}) { error("network") })
+    assertNull(HubLink.queueCopy(copy(*Array(101) { pair("song$it",a) }),{linked},{null},{true}) { error("network") })
+    for (change in changes + listOf(linked)) {
+      var state = linked
+      var unmetered = true
+      val work = HubLink.queueCopy(manifest,{state},{audio},{unmetered}) {
+        assertNull(it.query)
+        state = change
+        if (change == linked) unmetered = false
+        Reply(it,"""{"missing":[["one","$a"]]}""")
+      }
+      assertThrows(IllegalStateException::class.java) { work!!() }
+    }
+  }
+
+  @Test fun alreadyHeldEvictedOrOversizedQueueFilesAreNeverUploaded() {
+    for (reason in listOf("held","evicted","large","oversized reply")) {
+      var offered = false
+      val work = HubLink.queueCopy(copy(pair("one",a)),{linked},{
+        when {
+          reason == "large" -> HubMusicCopy.Audio(96L*1024*1024+1,"audio/mpeg","mp3") { error("too large") }
+          offered && reason == "evicted" -> null
+          else -> audio
+        }
+      },{true}) {
+        assertNull(it.query)
+        offered = true
+        val rows = JSONArray()
+        repeat(when(reason) { "held" -> 0; "oversized reply" -> 11; else -> 1 }) { rows.put(pair("one",a)) }
+        Reply(it,JSONObject().put("missing",rows).toString())
+      }
+      assertEquals(0,work!!())
+      assertEquals(reason != "large",offered)
+    }
+  }
+
+  @Test fun existingServerJobDoesNotBlockTheNextApprovedQueueSong() {
+    val calls = mutableListOf<Reply>()
+    val work = HubLink.queueCopy(copy(pair("one",a),pair("two",b)),{linked},{audio},{true}) {
+      when (calls.size) {
+        0 -> Reply(it,"""{"missing":[["two","$b"],["one","$a"]]}""")
+        1 -> Reply(it,"{}",409)
+        else -> Reply(it,"""{"ok":true,"cached":true}""")
+      }.also(calls::add)
+    }
+    assertEquals(1,work!!())
+    assertTrue(calls[1].url.query.contains("key=two"))
+    assertTrue(calls[2].url.query.contains("key=one"))
+    assertTrue(calls.all { it.closed })
+  }
+
+  @Test fun readsOnlyTheIndexedPrivateCacheFileAndRechecksBeforeTheNextPass() {
+    val directory = java.nio.file.Files.createTempDirectory("jplay-cache-test").toFile()
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(a.toByteArray()).joinToString("") { "%02x".format(it) }
+    val file = java.io.File(directory, "$hash.opus")
+    try {
+      file.writeBytes(data)
+      var available = true
+      val cached = Downloads.queueCopy(a,directory) { if (available) file else null }!!
+      assertEquals("audio/ogg",cached.mime)
+      assertArrayEquals(data,cached.input()!!.use { it.readBytes() })
+      available = false
+      assertNull(cached.input())
+      assertNull(Downloads.queueCopy(a,directory.parentFile!!) { file })
+      assertNull(Downloads.queueCopy(b,directory) { file })
+      assertNull(Downloads.queueCopy("imported:fixture",directory) { error("Never read an import") })
+    } finally {
+      file.delete()
+      directory.delete()
+    }
+  }
+
+  @Test fun aBadRecordingCannotBlockLaterFilesOrRepeatOnEachPoll() {
+    val calls = mutableListOf<Reply>()
+    fun upload() = HubLink.queueCopy(copy(pair("bad_recording",a),pair("good_recording",b)),{linked},{audio},{true}) {
+      when (calls.size) {
+        0 -> Reply(it,"""{"missing":[["bad_recording","$a"],["good_recording","$b"]]}""")
+        1 -> Reply(it,"{}",415)
+        2 -> Reply(it,"""{"ok":true,"cached":true}""")
+        else -> Reply(it,"""{"missing":[]}""")
+      }.also(calls::add)
+    }!!.invoke()
+    assertEquals(1,upload())
+    assertEquals(0,upload())
+    assertEquals(4,calls.size)
+    assertEquals(JSONArray().put(pair("good_recording",b)).toString(),JSONObject(calls.last().sent.toString()).getJSONArray("pairs").toString())
   }
 
   @Test fun retainsDockerHitsUploadsOnlyDeviceFilesAndReportsUnavailableSongs() {

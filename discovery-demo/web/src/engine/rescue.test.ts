@@ -76,7 +76,7 @@ describe('the search list never hides Play (NP-ALWAYS-001)', () => {
     expect(search).not.toMatch(/\{\w+ && <RowPlayButton track=\{t\}/);
     const button = readFileSync(new URL('../RowPlay.tsx', import.meta.url), 'utf8');
     // PLAY-DISC-001: RowPlayButton hands its label to the shared PlayDisc.
-    expect(button).toMatch(/label=\{`Play \$\{track\.title\}`\}/);
+    expect(button).toContain("label={`${control.playing ? 'Pause' : 'Play'} ${track.title}`}");
   });
 });
 

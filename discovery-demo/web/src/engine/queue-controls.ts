@@ -31,7 +31,7 @@ export interface CardCache {
 
 export function streamingCard(card:CardCache, available:boolean):CardCache {
   if (!available || card.state==='ready') return card;
-  return { ...card, state:'ready', glyph:'✓', text:'Ready to stream from Docker', progress:100, indeterminate:false };
+  return { ...card, state:'ready', glyph:'✓', text:'Ready to stream from jPlay', progress:100, indeterminate:false };
 }
 
 export function cacheStateOf(o: {

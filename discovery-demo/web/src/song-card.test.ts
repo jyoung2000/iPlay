@@ -178,10 +178,14 @@ describe('the song card (SONG-CARD-001)', () => {
     expect(css).toMatch(/\.rec__sub \{[^}]*grid-area: sub;/);
   });
 
-  it('asks for artwork at the one row size (COVER-BIG-001: 64px, was 56px)', () => {
+  it('reserves the largest cover size and sizes the three lists from their available widths', () => {
     expect(results).toMatch(/<Art src=\{[^}]*\} size=\{ROW_COVER\} \/>/);
-    expect(readFileSync(join(here, 'row-cover.ts'), 'utf8')).toMatch(/ROW_COVER = 64;/);
-    expect(css).toMatch(/\.rec__art \.art \{[^}]*width: 64px;[^}]*height: 64px;/);
+    const layout = readFileSync(join(here, 'listing-layout.css'), 'utf8');
+    expect(readFileSync(join(here, 'main.tsx'), 'utf8')).toContain("import './listing-layout.css'");
+    expect(readFileSync(join(here, 'row-cover.ts'), 'utf8')).toMatch(/ROW_COVER = 112;/);
+    expect(layout).toMatch(/\.recs,[^{}]*\.tracks--saved,[^{}]*\.radio-stations \{\s*container: song-list \/ inline-size/);
+    expect(layout).toContain('clamp(calc(44px * 1.618), 26cqi, 112px)');
+    expect(layout).toMatch(/\.rec__art,[^{}]*\.track > \.art,[^{}]*\.radio-station__art \{\s*width: var\(--row-cover\);\s*height: var\(--row-cover\);/);
   });
 
   it('has no Why control (owner, 2026-11-19: "remove the why button")', () => {

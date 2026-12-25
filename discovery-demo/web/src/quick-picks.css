@@ -24,7 +24,24 @@
 .pick-grid h2 { margin: 0; font-size: 16px; line-height: 1.25; letter-spacing: -.02em; }
 .pick-grid p { font-size: 12px; line-height: 1.4; margin: 3px 0 0; opacity: .75; }
 .pick-grid header p, .pick-song strong, .pick-song__artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick-grid .pick-grid__refresh { width: 40px; height: 40px; flex: none; color: var(--accent); border-radius: 50%; }
+.pick-grid .pick-grid__refresh {
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  line-height: 0;
+  color: var(--accent);
+  border-radius: 50%;
+}
+.pick-grid .pick-grid__refresh:disabled { opacity: .75; background: var(--accent-soft); }
+.pick-grid__arrow { display: block; transform-box: view-box; transform-origin: center; }
+@media (pointer: coarse) {
+  .pick-grid .pick-grid__refresh { width: 44px; height: 44px; }
+  .pick-grid__arrow { width: 26px; height: 26px; }
+}
 .pick-grid .pick-grid__empty { padding: 14px 10px; background: var(--pearl); border-radius: 8px; text-align: center; }
 .pick-grid__songs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
 .pick-song {
@@ -47,6 +64,20 @@
 .pick-song__play svg { fill: currentColor; }
 .pick-song strong { font-size: 13px; line-height: 1.3; }
 .pick-song__artist { font-size: 12px; line-height: 1.3; opacity: .72; }
+.pick-song--skeleton { pointer-events: none; }
+.pick-song--skeleton .pick-song__cover {
+  background: linear-gradient(120deg, var(--hair-2), var(--pearl));
+}
+.pick-song--skeleton :is(strong,.pick-song__artist) { position: relative; }
+.pick-song--skeleton :is(strong,.pick-song__artist)::before {
+  content: '';
+  position: absolute;
+  inset: 24% 16% 24% 0;
+  background: var(--hair-2);
+  border-radius: 4px;
+}
+.pick-song--skeleton:nth-child(3n+2) strong::before { right: 28%; }
+.pick-song--skeleton .pick-song__artist::before { inset: 28% 42% 28% 0; }
 .pick-song:is(:focus-visible, [aria-current]) .pick-song__play { background: var(--accent); }
 .pick-song:is(:focus-visible, [aria-current]) strong { color: var(--accent); }
 @media (hover: hover) {
@@ -56,9 +87,11 @@
 }
 .pick-song[aria-current] .pick-song__cover { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
-  .pick-grid__refresh:disabled svg { animation: pick-refresh 1s linear infinite; }
+  .pick-grid__arrow[data-turning] { animation: pick-refresh 820ms cubic-bezier(.45,.12,.2,1) infinite; }
+  .pick-song--skeleton { animation: pick-placeholder 1.2s ease-in-out infinite alternate; }
 }
-@keyframes pick-refresh { to { transform: rotate(360deg); } }
+@keyframes pick-refresh { from { transform: rotate(0); } to { transform: rotate(1turn); } }
+@keyframes pick-placeholder { from { opacity: .55; } to { opacity: 1; } }
 @media (max-width: 420px) {
   .pick-grid__songs { column-gap: 7px; }
   .pick-song__play { right: 4px; bottom: 4px; width: 23px; height: 23px; }

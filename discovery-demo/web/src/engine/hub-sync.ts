@@ -1,3 +1,5 @@
+import type { Track } from '../api';
+import { phoneQueueAudio, type QueueAudioPlan } from './phone-queue-audio';
 import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
@@ -299,7 +301,7 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
 }
 
 export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnostics?:LinkedDiagnostics,beforeReset?:()=>void,
-    queueProbe?:{count:number;order:string}){
+    queueProbe?:{count:number;order:string},queueTracks?:(library:string)=>readonly Track[]){
   if(diagnostics?.library && Array.isArray(diagnostics.events)){
     const old=unsent.get(store);
     const previous=old?.library===diagnostics.library ? old.events : [];
@@ -317,6 +319,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+    let plan: QueueAudioPlan | undefined;
     let radio=await beginRadioSync(info.library,!!phone);
     const send=async (delta:Delta)=>{
       const order=beginOrderSync(info.library);
@@ -325,7 +328,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       // Any diagnostics arriving while sending belong to the next exchange.
       const batch=unsent.get(store);
       const events=automatic&&batch?.library===info.library?batch.events:[];
-      const reply=await hubRequest<Reply & SourceUpdate & {profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
+      const reply=await hubRequest<Reply & SourceUpdate & {queueAudio?:QueueAudioPlan;profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
         queueOrder:order.delta,
         ...(queueProbe?{queueProbe}:{}),
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
@@ -347,6 +350,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       if(!reply.conflicts.includes('queue')||reply.queueCleared)order.receive(reply.queueOrder);
       if(phone && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
+      plan=reply.queueAudio;
       if(radio){
         await radio.receive(reply.radio);
         radio=undefined;
@@ -368,6 +372,12 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         if(status.queueCleared)localStorage.setItem('jplay.library-reset.'+info.library,String(status.queueResetRev));
         else localStorage.setItem('jplay.library-revision.'+info.library,String(Math.max(status.rev,status.queueRev??0)));
       } catch { /* foreground refresh still runs */ }
+    }
+    if (phone && queueTracks) {
+      // Only offer the committed queue, never an in-flight edit or a conflict.
+      const eligible = library && info.preload && !status.queuePending && !status.conflicts.includes('queue');
+      try { phoneQueueAudio.update(eligible ? library : '',plan,()=>queueTracks(info.library)); }
+      catch { phoneQueueAudio.reset(); } // Optional audio work cannot fail a completed sync.
     }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
     return status;

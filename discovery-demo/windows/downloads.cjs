@@ -291,6 +291,52 @@ function createDownloads(cfg) {
   const run = cfg.spawnImpl || spawn;
   /** @type {Map<string, any>} */
   const jobs = new Map();
+  // A linked phone can supply a complete local recording to its own private
+  // queue. It never occupies a provider slot or enters the public job API.
+  let incoming;
+  const identity = cfg.cacheIdentity || (url => url);
+  const importing = url => !!incoming && identity(incoming.url) === identity(url);
+  const busyUrl = url => importing(url) || [...jobs.values()].some(j =>
+    (j.state === 'queued' || j.state === 'running') && identity(j.url) === identity(url));
+  function stageCache(key, url, ext, bytes) {
+    const refuse = code => { throw Object.assign(Error('Queue transfer unavailable'), {code}); };
+    if (!cfg.retainQueue || !urlAllowedFor('yt-dlp',url) || !AUDIO_EXT.has(ext) ||
+        !Number.isSafeInteger(bytes) || bytes < 12 || bytes > 96 * 1024 ** 2) refuse(400);
+    if (incoming || busyUrl(url) || hasLocal(url)) refuse(409);
+    if (cacheBytes() + bytes > limitBytes) refuse(507);
+    const id = crypto.randomUUID(), name = id + '.' + ext;
+    const file = path.join(cacheDir, id + '.part'), dest = path.join(cacheDir, name);
+    const transfer = incoming = {key, url};
+    return {
+      file,
+      publish: check => serialize(() => {
+        if (incoming !== transfer || transfer.cancelled || hasLocal(url)) refuse(409);
+        const stat = fs.lstatSync(file, {throwIfNoEntry:false});
+        if (!stat?.isFile() || stat.size !== bytes) refuse(400);
+        if (cacheBytes() + bytes > limitBytes) refuse(507);
+        check(); // Final synchronous session, queue and policy check before rename.
+        const prior = cached.get(url);
+        fs.renameSync(file, dest);
+        dropCache(url);
+        cached.set(url,{name,bytes,display:'audio.'+ext,at:Date.now()});
+        totalBytes += bytes;
+        try { persistCache(); }
+        catch (error) {
+          dropCache(url);
+          if (prior) { cached.set(url, prior); totalBytes += prior.bytes; }
+          fs.rmSync(dest,{force:true});
+          throw error;
+        }
+        incoming = null;
+        cfg.onCacheEvent?.('cached',{url,bytes});
+        cfg.onJobEvent?.({url,state:'ready'});
+      }),
+      close: async () => {
+        if (incoming === transfer) incoming = null;
+        await fs.promises.rm(file,{force:true});
+      },
+    };
+  }
   const completed = new Set();
   function finished(j) {
     if (jobs.get(j.id) !== j || completed.has(j.id)) return;
@@ -724,6 +770,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       case 'spotify-search':
         return searchSpotify(req.query, req.limit);
       case 'start':
+        if (req.cache && importing(req.url)) return {job:null,running:true};
         return { job: start(req) };
       case 'jobs':
         return { jobs: [...jobs.values()].filter(j => !req.active || j.finishedAt == null || Date.now() - j.finishedAt <= 10_000).map(view) };
@@ -789,6 +836,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         return { bytes: cacheBytes(), limitBytes, parallel: backgroundParallel };
       }
       case 'cache-clear': {
+        if (incoming) incoming.cancelled = true;
         /*
          * RESET-APP-001: put the audio cache back to empty, as part of "reset everything back to
          * default". Only the app's own evictable cache is touched — a copy the owner chose to Keep
@@ -872,7 +920,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const keptPath = library.get(url);
         const cachedPath = cachedFile(url);
         const p = keptPath || cachedPath;
-        const running = [...jobs.values()].some((j) => j.url === url && (j.state === 'queued' || j.state === 'running'));
+        const running = busyUrl(url);
         // Never resurrect an old failure after a successful retry was evicted.
         const latest = [...jobs.values()].reverse().find((j) => j.url === url);
         return { file: p ? { name: path.basename(p), bytes: fs.statSync(p).size } : null, kept: Boolean(keptPath), cached: Boolean(cachedPath), running, error: !p && !running ? latest?.error || null : null };
@@ -1036,6 +1084,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   }
 
   function shutdown() {
+    if (incoming) incoming.cancelled = true;
     cfg.network?.slots?.forget(pump);
     for (const j of jobs.values()) {
       j.cancelled = true;
@@ -1055,7 +1104,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
       fs.lstatSync(src, {throwIfNoEntry:false})?.isFile() ? src : null;
   };
 
-  const busy = () => active.foreground > 0 || active.background > 0;
+  const busy = () => !!incoming || active.foreground > 0 || active.background > 0;
   const cacheStatus = () => ({ scope: cfg.cacheScope, bytes: totalBytes, limit: limitBytes, count: cached.size, active: busy() });
   // Internal Docker metadata lookups must not count as plays or change eviction order.
   function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
@@ -1064,7 +1113,8 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     const entry = cached.get(url);
     if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }
   }
-  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold, setQueueOrder };
+  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold, setQueueOrder,
+    stageCache, busyUrl, importing, incomingSource:key=>incoming?.key===key?incoming?.url:null };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

@@ -112,7 +112,7 @@ function CredentialForm() {
       <label>Client ID<input name="clientId" type="password" maxLength={227} autoComplete="new-password" disabled={!config || busy}/></label>
       <label>Client secret<input name="clientSecret" type="password" maxLength={256} autoComplete="new-password" disabled={!config || busy}/></label>
     </div>
-    <p>Credentials stay encrypted in Docker’s data folder across restarts. Leave fields blank to keep saved values.</p>
+    <p>Credentials stay encrypted in jPlay’s data folder across restarts. Leave fields blank to keep saved values.</p>
     {config?.key && <button type="button" disabled={busy} onClick={() => {
       if (confirm('Remove the saved YouTube API key?')) void save({apiKey:''});
     }}>Remove API key</button>}
@@ -169,9 +169,9 @@ export function DockerYouTubeSettings() {
   if (!info) return <p role="status">Checking YouTube access…</p>;
   return <>
     {info.youtubePublic && <p className="ytsign__state is-ok" role="status">Public YouTube search is available without signing in. Enable remixes and mashups in Discovery to include them in your queue.</p>}
-    {account && info.viewer === false && window.isSecureContext ? <DockerYouTubeAccount publicAccess={info.youtubePublic}/> :
+    {account && typeof info.viewer === 'boolean' && window.isSecureContext ? <DockerYouTubeAccount publicAccess={info.youtubePublic}/> :
       !info.youtubePublic && <p>{!window.isSecureContext ? 'Open jPlay over HTTPS to connect YouTube.' :
-        account ? 'Sign in as the library owner in Profile to connect YouTube.' : 'Sign in to a jPlay account in Profile to connect YouTube.'}</p>}
+        account ? 'Reconnect your jPlay library in Profile to connect YouTube.' : 'Sign in to a jPlay account in Profile to connect YouTube.'}</p>}
   </>;
 }
 

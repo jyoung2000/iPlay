@@ -148,3 +148,89 @@
   .acct-code .acct-row > input { flex-basis: 100%; }
   .hub-session { flex-wrap: wrap; }
 }
+
+/* Mobile Profile keeps the identity, sync status and toggles in one column.
+   The less frequent actions expand in place without a second settings card. */
+.acct[data-compact] .acct-block { padding: 12px 14px; }
+.acct[data-compact] .acct-head { padding-block: 8px; }
+.hub-panel.acct[data-compact] .acct-head .profile-open {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  padding: 3px 0;
+  gap: 10px;
+}
+.acct[data-compact] .profile-person {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.acct[data-compact] .profile-person :is(small, strong, .profile-preload) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.acct[data-compact] .profile-person :is(small, .profile-preload) {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.acct[data-compact] .profile-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-end: 3px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.acct[data-compact] .profile-action::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.acct[data-compact] .profile-sync-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 8px;
+}
+.acct[data-compact] .profile-sync-row p { margin: 2px 0 0; font-size: 12px; }
+.acct[data-compact] .auto-library { margin-top: 8px; }
+.acct[data-compact] label:has(input[type=checkbox]) {
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin: 0;
+  padding-block: 4px;
+  box-sizing: border-box;
+}
+.acct[data-compact] input[type=checkbox] { width: 19px; height: 19px; }
+.acct[data-compact] .profile-transfer,
+.acct[data-compact] .profile-sync-details p {
+  font-size: 12px;
+  line-height: 1.45;
+}
+.acct[data-compact] .profile-pairing .profile-transfer { margin-top: 0; }
+.acct[data-compact] #acct-sync { padding-bottom: 4px; }
+.acct[data-compact] .profile-sync-details { margin-top: 4px; }
+.acct[data-compact] .profile-sync-details[open] { padding-bottom: 10px; }
+.acct[data-compact] .profile-sync-details summary { color: var(--accent); font-size: 13px; }
+.acct[data-compact] .profile-group { padding-block: 2px; }
+.acct[data-compact] .profile-group__body { padding: 0 0 12px; }
+.acct[data-compact] .profile-group__body > :first-child { margin-top: 0; }
+.acct[data-compact] :is(summary,button,input:not([type=checkbox])) { min-height: 44px; }
+.acct[data-compact] .profile-actions .acct-row { gap: 8px; }
+.acct[data-compact] .profile-group .profile-actions { margin-top: 12px; }
+.acct[data-compact] .profile-code-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.acct[data-compact] .profile-server { grid-column: 1 / -1; grid-row: 2; }
+.acct[data-compact] .profile-code-row button { min-width: 72px; }
+.acct[data-compact] .profile-playback p { font-size: 12px; margin: 0; }

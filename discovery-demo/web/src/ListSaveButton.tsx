@@ -29,7 +29,7 @@ export function ListSaveButton({ tracks, kind, name, label, icon = false }: { tr
       : null;
   const open = async () => {
     if (s.folder?.startsWith('/data/Music/')) {
-      setNote('Saved on Docker in ' + s.folder);
+      setNote('Saved on jPlay in ' + s.folder);
       return;
     }
     try {

@@ -43,7 +43,7 @@ it('streams verified phone matches without duplicate transfers and honors a manu
   await tick();
   expect(r.started).toEqual(['url:t1']);
   expect(loader.snapshotFor(songs)).toMatchObject({ready:1,active:1});
-  expect(loader.cardOf('t0',{kept:false,percent:null})).toMatchObject({state:'ready',text:'Ready to stream from Docker'});
+  expect(loader.cardOf('t0',{kept:false,percent:null})).toMatchObject({state:'ready',text:'Ready to stream from jPlay'});
   expect(loader.isReady(songs[0]!)).toBe(false);
   loader.downloadAll([songs[0]!],true);
   await tick();

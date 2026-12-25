@@ -126,7 +126,7 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
   return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,prioritize,
     cacheLimit:()=>limits.limitGb,compression:()=>limits.compression||'balanced',
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
-    client:engine.client,control:engine.control,permitted:engine.permitted,
+    client:engine.client,control:engine.control,permitted:engine.permitted,preparing:engine.preparing,
     reset(user){
       engine.reset(user);
       if(!user)configureCache(limits,[],[],[]);

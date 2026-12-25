@@ -48,6 +48,24 @@ export async function readYouTubeSelection(library:string, connectionId:string, 
     likes:boolean, history:YouTubeSong[], progress:(text:string)=>void, signal:AbortSignal) {
   const input:YouTubeImport = {history, likes:[], playlists:[]};
   const capped:string[]=[];
+  // Leave headroom below the server's 120 metadata requests per minute for
+  // the picker and other linked clients. Never delay a small selection.
+  let windowStart=Date.now(), pages=0;
+  async function nextPageSlot() {
+    if (pages>=100 && Date.now()-windowStart<60_000) {
+      progress('Large import · waiting for the next YouTube request window…');
+      await new Promise<void>((resolve,reject)=>{
+        const cancel=()=>{clearTimeout(timer);reject(signal.reason)};
+        const timer=setTimeout(()=>{
+          signal.removeEventListener('abort',cancel);
+          resolve();
+        },Math.min(60_000,60_000-(Date.now()-windowStart)));
+        signal.addEventListener('abort',cancel,{once:true});
+      });
+    }
+    if (pages>=100 || Date.now()-windowStart>=60_000) {pages=0;windowStart=Date.now()}
+    pages++;
+  }
   async function load(list?:YouTubeList) {
     const label = list?.name ?? 'Liked music';
     const songs:YouTubeSong[]=[];
@@ -57,6 +75,8 @@ export async function readYouTubeSelection(library:string, connectionId:string, 
       signal.throwIfAborted();
       if (visited.has(pageToken) || visited.size >= 30) throw Error('Invalid or excessive pagination');
       visited.add(pageToken);
+      await nextPageSlot();
+      signal.throwIfAborted();
       progress('Reading ' + label + ' · ' + songs.length + ' songs');
       const page:Songs = await youtubeRequest(library, list ? 'items':'likes',
         {connectionId,...(list?{playlistId:list.id}:{}),...(pageToken?{pageToken}:{})});

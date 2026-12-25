@@ -346,7 +346,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                 aria-label={`${l.name} by ${l.album!.artist}, ${l.count} ${l.count === 1 ? 'song' : 'songs'}`}
                 onClick={(e) => open(l.id, e.currentTarget)}
               >
-                <Art src={l.album!.artwork} size={30} />
+                <Art src={l.album!.artwork} size={44} />
                 <span className="lists__album-text">
                   <span className="lists__album-title">{l.name}</span>
                   <span className="lists__album-artist">{l.album!.artist}</span>
@@ -511,7 +511,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
           <h2 className="saved-queue__title"><span>{current?.name ?? savedName}</span> <span className="count">{rows.length}</span></h2>
           {(playable.length > 0 || !albumOf) && (
             <div className="queue__actions">
-              {playable.length > 0 && <ListPlayButton tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
+              {playable.length > 0 && <ListPlayButton list={view} tracks={playable} cacheOf={cacheOf} className="iconbtn queue__play"
                 label={albumOf ? 'Play album' : current ? 'Play ' + current.name : savedName === DEFAULT_NAME ? 'Play all saved songs' : 'Play ' + savedName}
                 onClick={() => onPlayAll ? onPlayAll(playable, view) : onPreview(playable[0]!, view)}>
                 <Glyph name="play" size={14} />

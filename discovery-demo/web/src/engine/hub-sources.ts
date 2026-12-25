@@ -49,6 +49,7 @@ export function onHubSources(fn:(before:ReadonlyMap<string,string>)=>void) {
   listeners.add(fn);
   return ()=>{ listeners.delete(fn); };
 }
+export function activeSources(library:string) { return !!library && active === library; }
 export function sourceSnapshot(library: string): SourceUpdate {
   return library && active===library ? {cachedSources:[...hints],sourceVersion:version} : {};
 }

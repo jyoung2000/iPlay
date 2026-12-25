@@ -360,6 +360,10 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       let alternate;
       function choose(track){
         const key=track.key;
+        // The phone is supplying these bytes to this library. Keep the
+        // row in position without scheduling a competing source lookup.
+        const incoming=r.worker.incomingSource?.(key);
+        if(incoming){localOnly.add(incoming);return incoming}
         // Different watch hosts name the same recording. Match already held
         // files only, even if the file disappears before dispatch.
         const aliases=recordingUrls(track),local=aliases.find(r.held);
@@ -470,6 +474,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       try{
         const row=await r.worker.handle({op:'local',url});
         if(scopes.get(r.id)!==r)return;
+        if(r.worker.incomingSource?.(candidates.get(url)))continue;
         if(row.running){runningElsewhere++;continue}
         if(row.file)continue;
         attempts++;
@@ -510,7 +515,16 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     }
     if(firstError)throw firstError;
   }
-  return {tick,control,client,permitted,stop,reset,searching:()=>!!search,
+  // A resolved replacement may already be running under a different URL
+  // that has not reached the cachedSources table yet.
+  function preparing(account,key){
+    const scope=scopes.get(account);
+    if(!scope)return false;
+    for(const [url,job] of scope.jobs)
+      if(job.key===key&&!scope.worker.importing?.(url)&&scope.worker.busyUrl?.(url))return true;
+    return false;
+  }
+  return {tick,control,client,permitted,preparing,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
 module.exports={linkedQueue,source,queuePlan};

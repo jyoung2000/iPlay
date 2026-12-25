@@ -2,17 +2,17 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { MoodManualState, PlaylistSummary, RecItem, SavedItem, TasteSummary, Track } from './api';
 import { Art } from './Art';
-import { RadioRefreshGlyph } from './RadioGlyphs';
+import { ARTIST_TITLE, PickGridFrame, QUICK_TITLE } from './QuickPicksSkeleton';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
 import { guest, guestPicks, readyGrids, rememberGuestPicks } from './engine/guest-start';
 import { queueAudio } from './engine/queue-audio';
 import { localLibrary } from './engine/local-audio';
 import { outsideGrid, releaseArtists, artistGrid, type ArtistGrid, artistReleases, discoveryPool, moodPicks, selectPicks, fillPicks, pickLibrary, searchChoices, gridAlternatives, pairReady, pickYear } from './engine/quick-picks';
-import './quick-picks.css';
 
 type Player = { playingKey: string | null; onPick: (t: Track) => void; enqueue?: boolean };
 type Props = Player & {
+  pending?: boolean;
   onQuickRows?: (rows:Track[])=>void;
   onArtistRows?: (rows:Track[])=>void;
   lists: PlaylistSummary[]; saved: SavedItem[] | null; mood: MoodManualState | null;
@@ -24,13 +24,7 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, e
   newSongs?: ReadonlySet<string>;
   title: string; detail: string; empty: string; rows: Track[]; busy: boolean; refresh: () => void; releases?: boolean;
 }) {
-  return <section className="pick-grid" aria-label={title} aria-busy={busy}>
-    <header>
-      <div><h2>{title}</h2><p aria-live="polite">{detail}</p></div>
-      <button className="iconbtn pick-grid__refresh" type="button" aria-label={'Refresh ' + title}
-        title={'Refresh ' + title} onClick={refresh} disabled={busy}><RadioRefreshGlyph size={19} /></button>
-    </header>
-    {rows.length ? <div className="pick-grid__songs">
+  return <PickGridFrame title={title} detail={detail} busy={busy} count={rows.length} refresh={refresh} empty={empty}>
       {rows.map(t => {
         const artist = artistOf(t), playing = t.key === playingKey;
         const year = releases && pickYear(t);
@@ -46,8 +40,7 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, e
           <strong>{t.title}</strong><span className="pick-song__artist">{artist}</span>
         </button>;
       })}
-    </div> : <p className="pick-grid__empty" role="status">{busy ? 'Finding songs…' : empty}</p>}
-  </section>;
+  </PickGridFrame>;
 }
 
 // Report the tiles that actually made it onto the screen. Ignore transient
@@ -67,7 +60,7 @@ function useGridPreload(rows: Track[], publish?: (rows:Track[])=>void) {
   useEffect(()=>()=>{if (!window.AirwaveNative?.linked) publish?.([])},[publish]);
 }
 
-function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean;extras:Track[]}) {
+function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], pending, ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean;extras:Track[]}) {
   const pool = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
   const fresh = useMemo(() => discoveryPool(discoveries ?? [], saved, heard, blocked),
     [discoveries, saved, heard, blocked]);
@@ -119,13 +112,13 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
   const source = manual.length?'Your choices & discoveries':visible.some(t => freshKeys.has(t.key)) ? (pool.length ? 'Playlists & discoveries' : 'Discoveries') : 'Your playlists';
-  return <Grid {...player} title="Quick picks" rows={visible} newSongs={freshKeys} busy={busy || (!reveal && ready)}
+  return <Grid {...player} title={QUICK_TITLE} rows={visible} newSongs={freshKeys} busy={busy || !reveal || (!!pending && !visible.length)}
     refresh={() => refresh(n => n + 1)}
     detail={moodLabel ? source + ' · ' + moodLabel : source}
     empty="Save a playlist or listen to music to get quick picks." />;
 }
 
-function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved, discoveries=[], playingKey, onPick, enqueue }: Props, quick:{current:Track[]}) {
+function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved, discoveries=[], playingKey, onPick, enqueue, pending }: Props, quick:{current:Track[]}) {
   const stars = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
   const status = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.status);
   const retried = useRef(false);
@@ -229,8 +222,8 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     : source === 'favorites' ? 'Latest releases you haven’t played'
     : source === 'library' ? 'Based on your saved songs, searches and listening'
     : artists.length ? 'Artists in your queue until you choose favorites' : 'Latest releases you haven’t played';
-  return {visible,extras:selection.extras,reveal:selection.show||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
-    releases rows={visible} busy={busy || (!visible.length && status === 'loading')}
+  return {visible,extras:selection.extras,reveal:selection.show||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title={ARTIST_TITLE}
+    releases rows={visible} busy={busy || (!visible.length && (status === 'loading' || !!pending))}
     refresh={() => { if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
     detail={visible.length && visible.length < 9 ? visible.length+' of 9 · '+detail : detail}
     empty={artists.length ? 'No unheard releases found. Try refreshing.' : 'Favorite an artist or save a song to get started.'} />};
@@ -239,7 +232,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
 // Guests use only session-verified files, including any of their own
 // discoveries that finished since startup. Never fill an empty tile with
 // an unverified catalog recommendation or request one on Refresh.
-function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKey, onPick, enqueue }: Props) {
+function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKey, onPick, enqueue, pending }: Props) {
   const [selected,setSelected]=useState(()=>guestPicks()??{quick:[],artists:[]});
   const [revision,update]=useState(0);
   useEffect(()=>{
@@ -274,11 +267,11 @@ function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKe
     rememberGuestPicks(next);
     setSelected(next);
   };
-  const common={playingKey,onPick,enqueue,busy:false,empty:'Songs will appear here as they finish loading.'};
+  const common={playingKey,onPick,enqueue,empty:'Songs will appear here as they finish loading.'};
   const detail=(rows:Track[])=>rows.length ? 'Guest picks · Ready to play' : 'Guest picks';
   return <div className="discover-picks">
-    <Grid {...common} title="Quick picks" rows={pair.quick} detail={detail(pair.quick)} refresh={()=>rotate('quick')} />
-    <Grid {...common} title="New from favorite artists" releases rows={pair.artists} detail={detail(pair.artists)} refresh={()=>rotate('artists')} />
+    <Grid {...common} title={QUICK_TITLE} rows={pair.quick} busy={!!pending && !pair.quick.length} detail={detail(pair.quick)} refresh={()=>rotate('quick')} />
+    <Grid {...common} title={ARTIST_TITLE} releases rows={pair.artists} busy={!!pending && !pair.artists.length} detail={detail(pair.artists)} refresh={()=>rotate('artists')} />
   </div>;
 }
 

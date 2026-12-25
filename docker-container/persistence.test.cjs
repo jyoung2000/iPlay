@@ -6,7 +6,7 @@ const {verifyProfile}=require('./profile.test.cjs');
 const key=()=>randomBytes(18).toString('hex');
 test('profile and library survive stop/start and replacement of the Docker container',{skip:process.env.JPLAY_SMOKE!=='1',timeout:100000},async t=>{
   const name='jplay-persistence-'+key(),volume=name+'-data';
-  const admin=key(),image=process.env.JPLAY_PROFILE_IMAGE||'jplay:0.20.152';
+  const admin=key(),image=process.env.JPLAY_PROFILE_IMAGE||'jplay:0.20.153';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],
     env:{...process.env,JPLAY_ADMIN_PASSWORD:admin}}).trim();
   let created=false;

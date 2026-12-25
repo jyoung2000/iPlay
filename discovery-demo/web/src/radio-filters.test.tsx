@@ -14,11 +14,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Broadcast, RadioStation } from './engine/radio';
 import type { PlayingStation } from './engine/radio-tunein';
-const f = vi.hoisted(() => ({ search: vi.fn(), playing: vi.fn(), probe: vi.fn(), tune: vi.fn(), setStations: vi.fn(), session: vi.fn(), stars: vi.fn() }));
+const f = vi.hoisted(() => ({ search: vi.fn(), playing: vi.fn(), probe: vi.fn(), tune: vi.fn(), pause: vi.fn().mockResolvedValue(undefined), setStations: vi.fn(), session: vi.fn(), stars: vi.fn() }));
 vi.mock('./engine/radio-client', () => ({
   matchSongBroadcast: async () => null,
   radioDirectory: { page: async (...a: unknown[]) => ({ stations: await f.search(...a), nextOffset: null }), search: (...a: unknown[]) => f.search(...a), countries: async () => [] },
-  radioSession: { subscribe: () => () => {}, get: () => f.session(), setStations: (a: unknown) => f.setStations(a) },
+  radioSession: { pause:f.pause, subscribe: () => () => {}, get: () => f.session(), setStations: (a: unknown) => f.setStations(a) },
   favouriteStations: async () => f.stars(), saveFavouriteStations: async (s: unknown) => s, stationMetadata: (s: RadioStation) => f.probe(s), shareRadioPlaces: async () => {},
 }));
 vi.mock('./engine/radio-playing-client', () => ({ radioPlayingNow: { search: (q: string) => f.playing(q) } }));
@@ -171,6 +171,21 @@ describe('the on-air search obeys the filters the listener has applied (RADIO-FI
 describe('changing a filter updates the station list at once (RADIO-FILTERS-001)', () => {
   const ROCK_ROW = station('rb-rock', 'Directory Rock', { tags: ['rock'] });
   const JAZZ_ROW = station('rb-jazz', 'Directory Jazz', { tags: ['jazz'] });
+
+  it('pauses and resumes the active station from its row without retuning',async()=>{
+    f.search.mockResolvedValue([ROCK_ROW,JAZZ_ROW]);
+    f.session.mockReturnValue({station:ROCK_ROW,snapshot:{paused:false}});
+    await mount();
+    const disc=()=>host.querySelector<HTMLButtonElement>('[data-station-id="rb-rock"] .radio-station__play')!;
+    expect(disc().getAttribute('aria-label')).toBe('Pause Directory Rock');
+    await act(async()=>disc().click());
+    f.session.mockReturnValue({station:ROCK_ROW,snapshot:{paused:true}});
+    await mount();
+    expect(disc().getAttribute('aria-label')).toBe('Play Directory Rock');
+    await act(async()=>disc().click());
+    expect(f.pause).toHaveBeenCalledTimes(2);
+    expect(f.tune).not.toHaveBeenCalled();
+  });
 
   it('the previous filter rows are gone before the new request answers', async () => {
     f.search.mockImplementation(async (o: { tag?: string }) => (o.tag === 'jazz' ? [JAZZ_ROW] : [ROCK_ROW]));

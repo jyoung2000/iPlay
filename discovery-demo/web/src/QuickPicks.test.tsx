@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, type ArtistView, type FavArtist, type PlaylistSummary, type Track } from './api';
 import { QuickPicks } from './QuickPicks';
+import { PickGridFrame, QuickPicksSkeleton } from './QuickPicksSkeleton';
 import { favArtistsStore } from './fav-artists-store';
 import { outsideGrid, artistReleases, discoveryPool, latestPicks, moodPicks, playlistPool, pickYear } from './engine/quick-picks';
 
@@ -15,6 +16,52 @@ const list = (tracks: Track[]) => ({ id: 'road', items: tracks.map(track => ({ k
 const star = { name: 'River', pageId: 'dz:42' } as FavArtist;
 
 afterEach(() => { cleanup(); favArtistsStore.reset(); vi.restoreAllMocks(); });
+
+it('reserves both grids through lazy loading, favorites lookup and pending discovery, then shows genuine empty states', async () => {
+  let finish!: (response:{artists:FavArtist[]})=>void;
+  vi.spyOn(api,'favArtists').mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  const {container,rerender}=render(<QuickPicksSkeleton/>);
+  const view=(pending:boolean)=><QuickPicks lists={[]} saved={null} follow={false} mood={null} pending={pending}
+    discoveries={[]} heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null}/>;
+  const loading=()=>{
+    expect(container.querySelectorAll('.pick-grid[aria-busy=true]')).toHaveLength(2);
+    expect(container.querySelectorAll('.pick-grid__refresh:disabled')).toHaveLength(2);
+    expect(container.querySelectorAll('.pick-song--skeleton[aria-hidden=true]')).toHaveLength(18);
+    expect(screen.queryByRole('button',{name:/^Play /})).toBeNull();
+  };
+  loading();
+  rerender(view(false));
+  await waitFor(()=>expect(finish).toBeDefined());
+  loading();
+  rerender(view(true));
+  await act(async()=>finish({artists:[]}));
+  loading();
+  rerender(view(false));
+  expect(container.querySelectorAll('.pick-song--skeleton')).toHaveLength(0);
+  expect(screen.getAllByRole('status')).toHaveLength(2);
+  expect(container.querySelectorAll('.pick-grid[aria-busy=false]')).toHaveLength(2);
+});
+
+it('keeps playable picks during a refresh and gives an instant result a complete turn', () => {
+  const refresh=vi.fn();
+  const view=(busy:boolean)=><PickGridFrame title="Quick picks" count={1} busy={busy} refresh={refresh}>
+    <button type="button" className="pick-song">Play fixture</button>
+  </PickGridFrame>;
+  const {container,rerender}=render(view(true));
+  const playable=screen.getByRole('button',{name:'Play fixture'});
+  expect(container.querySelectorAll('.pick-song--skeleton')).toHaveLength(8);
+  rerender(view(false));
+  expect(container.querySelectorAll('.pick-song--skeleton')).toHaveLength(0);
+  expect(screen.getByRole('button',{name:'Play fixture'})).toBe(playable);
+  const button=screen.getByRole('button',{name:'Refresh Quick picks'});
+  const arrow=button.querySelector('svg')!;
+  expect(arrow.getAttribute('viewBox')).toBe('0 0 24 24');
+  fireEvent.click(button);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(arrow.dataset.turning).toBe('true');
+  fireEvent.animationIteration(arrow);
+  expect(arrow.dataset.turning).toBeUndefined();
+});
 
 it('uses the release year from catalog or queue metadata and omits missing or invalid dates',()=>{
   const t={...song('One'),release:undefined};

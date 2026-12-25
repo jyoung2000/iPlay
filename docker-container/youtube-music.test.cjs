@@ -75,6 +75,139 @@ test('a late page cannot escape a disconnect, grant switch or cancelled phone li
   await assert.rejects(service.music(id,{action:'likes'},()=>true));
 });
 
+test('a revoked refresh token disconnects only its grant, while transient failures preserve the choice',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-viewer-refresh-')),db=new DatabaseSync(':memory:');
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true})});
+  let revoked=false;
+  const service=youtubeLibrary(db,root,async(_url,{body})=>{
+    if(body.has('code'))return Response.json({scope,access_token:key(),refresh_token:key(),expires_in:1});
+    return revoked?Response.json({error:'invalid_grant'},{status:400}):Response.json({error:'unavailable'},{status:503});
+  });
+  service.configure(cfg);
+  const ids=['viewer:'+key(),'viewer:'+key()];
+  for(const id of ids){
+    const {url,binding}=service.account('connect',id,'https://fixture.test',key());
+    const params=new URL(url).searchParams;
+    params.set('code','confirmed');
+    await service.callback(params,binding,'fixture.test',()=>true);
+  }
+  const before=ids.map(id=>service.account('status',id));
+  const request=()=>service.music(ids[0],{action:'likes',connectionId:before[0].connectionId},()=>true);
+  await assert.rejects(request());
+  assert.deepEqual(service.account('status',ids[0]),before[0]);
+  revoked=true;
+  await assert.rejects(request());
+  assert.deepEqual(service.account('status',ids[0]),{enabled:true,connected:false});
+  assert.deepEqual(service.account('status',ids[1]),before[1]);
+});
+
+test('paired HTTPS browsers reuse one OAuth setup and import with independent, revocable Google choices',async t=>{
+  const lifecycle={admin:key(),youtube:async(address,options)=>{
+    if(address==='https://oauth2.googleapis.com/token'){
+      if(!options.body.has('code_verifier'))throw Error('Missing verifier');
+      const who=options.body.get('code');
+      return Response.json({scope:'https://www.googleapis.com/auth/youtube.readonly',access_token:who+'-access',
+        refresh_token:who+'-refresh',expires_in:3600});
+    }
+    const who=options.headers.Authorization?.match(/^Bearer (owner|first|second|phone)-access$/)?.[1];
+    if(!who)throw Error('No personal grant');
+    const {pathname,searchParams:p}=new URL(address);
+    if(pathname.endsWith('/channels')&&p.get('mine')==='true')
+      return Response.json({items:[{snippet:{title:who}}]});
+    if(pathname.endsWith('/playlists')&&p.get('mine')==='true')
+      return Response.json({items:[{id:'PL'+who,snippet:{title:who+' playlist'},contentDetails:{itemCount:1}}]});
+    if(pathname.endsWith('/playlistItems')&&p.get('playlistId')==='PL'+who)
+      return Response.json({items:[{contentDetails:{videoId:'fixture0001'}}]});
+    if(pathname.endsWith('/videos')&&(p.get('myRating')==='like'||p.get('id')==='fixture0001'))
+      return Response.json({items:[{id:'fixture0001',snippet:{title:'Test',channelTitle:who,categoryId:'10'}}]});
+    throw Error('Unexpected metadata request');
+  }};
+  const base=await fixture(t,null,lifecycle),origin=base.replace('http:','https:');
+  const tls={'X-Forwarded-Proto':'https'};
+  const browser=async()=>({...tls,origin,'X-jPlay':'guest',cookie:(await fetch(base)).headers.get('set-cookie').split(';')[0]});
+  async function post(headers,route,body={},status=200){
+    const res=await fetch(base+'/hub/'+route,{headers,method:'POST',body:JSON.stringify(body)});
+    assert.equal(res.status,status,route+' '+body.action+' returned '+res.status);
+    const data=await res.json();
+    if(route==='account'||route==='pair'&&headers.origin){
+      headers.cookie=res.headers.get('set-cookie').split(';')[0];
+      headers['X-jPlay']=data.mode||'web';
+    }else if(data.url&&headers.origin){
+      const cookie=res.headers.get('set-cookie');
+      assert.match(cookie,/HttpOnly; SameSite=Lax; Secure/);
+      data.cookie=cookie.split(';')[0];
+    }
+    return data;
+  }
+  const owner=await browser(),first=await browser(),second=await browser(),guest=await browser();
+  await post(owner,'account',{action:'register',name:'Owner',password:key()});
+  await post(owner,'admin',{action:'unlock',password:lifecycle.admin});
+  await post(owner,'admin',cfg);
+  const syncKey=key(),code=(await post(owner,'ticket')).code;
+  const {secret,library}=await post({'X-jPlay':'1'},'pair',{code,syncKey});
+  const phone={...tls,'X-jPlay':'1',authorization:'Bearer '+secret};
+  for(const tab of [first,second])await post(tab,'pair',{code:syncKey});
+  const ask=(h,action,extra={},status=200)=>post(h,'youtube',{action,library,...extra},status);
+  const status=h=>ask(h,'status');
+  const unlinked={enabled:true,connected:false};
+  async function begin(h,who){
+    const login=who==='admin'?await post(h,'admin',{action:'youtube-signin',operation:'connect'}):await ask(h,'connect');
+    assert.ok(!JSON.stringify(login).includes(cfg.clientSecret));
+    let google=new URL(login.url),cookie=login.cookie;
+    if(h===phone){
+      const res=await fetch(base+google.pathname+google.search,{headers:tls,redirect:'manual'});
+      google=new URL(res.headers.get('location'));cookie=res.headers.get('set-cookie').split(';')[0];
+    }
+    assert.equal(google.origin,'https://accounts.google.com');
+    assert.equal(google.searchParams.get('client_id'),cfg.clientId);
+    assert.equal(google.searchParams.get('prompt'),'select_account consent');
+    assert.equal(google.searchParams.get('scope'),scope);
+    assert.equal(google.searchParams.get('redirect_uri'),origin+'/hub/youtube/return');
+    return async()=>fetch(base+'/hub/youtube/return?state='+google.searchParams.get('state')+'&code='+who,{headers:{...tls,cookie}});
+  }
+  await ask(guest,'status',{},403);
+  await ask({...first,origin:base},'connect',{},403);
+  await ask(first,'status',{library:'unrelated'},403);
+  await post(first,'admin',cfg,403);
+  for(const [h,who] of [[owner,'admin'],[owner,'owner'],[phone,'phone']]){
+    const finish=await begin(h,who);
+    assert.equal((await finish()).status,200);
+  }
+  assert.deepEqual(await status(first),unlinked);
+  await ask(first,'library',{id:'oauth:public-catalog'},400);
+  for(const [h,who] of [[first,'first'],[second,'second']]){
+    assert.deepEqual(await status(h),unlinked);
+    const finish=await begin(h,who);
+    assert.equal((await finish()).status,200);
+    assert.equal((await finish()).status,400);
+  }
+  const saved=new Map();
+  for(const [h,who] of [[owner,'owner'],[phone,'phone'],[first,'first'],[second,'second']]){
+    const {connectionId}=await status(h);
+    saved.set(h,connectionId);
+    const result=await ask(h,'library',{connectionId});
+    assert.equal(result.channel,who);
+    assert.equal(result.playlists[0].id,'PL'+who);
+    assert.equal((await ask(h,'items',{connectionId,playlistId:result.playlists[0].id})).songs[0].artist,who);
+    assert.equal((await ask(h,'likes',{connectionId})).songs[0].artist,who);
+    assert.doesNotMatch(JSON.stringify(result),/access|refresh/);
+  }
+  assert.equal(new Set(saved.values()).size,4);
+  await ask(first,'likes',{connectionId:saved.get(owner)},400);
+  await ask(first,'likes',{connectionId:saved.get(second)},400);
+  assert.deepEqual(await ask(second,'disconnect'),unlinked);
+  assert.equal((await status(first)).connectionId,saved.get(first));
+  const revoked=await begin(first,'first');
+  const {sessions}=await post(phone,'sessions');
+  for(const session of sessions)await post(phone,'revoke',{id:session.id});
+  assert.equal((await revoked()).status,400);
+  await ask(first,'likes',{},401);
+  assert.equal((await status(owner)).connectionId,saved.get(owner));
+  assert.equal((await status(phone)).connectionId,saved.get(phone));
+  assert.equal((await post(owner,'admin',{action:'youtube'})).catalogConnected,true);
+  await lifecycle.restart(db=>assert.equal(db.prepare("SELECT count(*) n FROM youtube_credentials WHERE id LIKE 'viewer:%'").get().n,0));
+});
+
 for(const legacy of [false,true])test((legacy?'a legacy Android owner':'a linked Android phone')+
   ' chooses its own Google account and imports music privately through Docker',async t=>{
   const lifecycle={admin:key(),youtube:async(address,options)=>{

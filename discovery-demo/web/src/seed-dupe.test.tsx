@@ -12,7 +12,7 @@ import type { RecItem, Track } from './api';
  * Since QUEUE-SEED-001 the row's + button both queues a song and makes it a starting song, so the
  * same recording was drawn twice: once as the "Starting song" row and once as queue entry 1.
  * One song, one row. The queue row is the one that stays - it is the playable one, with its rank,
- * cache state and feedback - and it carries the starting-song marker and controls instead.
+ * cache state and feedback - and it keeps the starting-song controls.
  */
 const track = (over: Partial<Track> = {}): Track => ({
   key: 'k1', id: 'yt:1', provider: 'ytmusic', platform_id: '1',
@@ -56,11 +56,12 @@ describe('one song, one row (SEED-DUPE-001)', () => {
     expect(within(row!).getByText('You added it to the queue.')).toBeTruthy();
   });
 
-  it('says on that row that it is a starting song', () => {
+  it.each(['mood', 'taste'])('keeps the controls without starting song and %s labels', factor => {
     const t = track();
-    draw([t], [item(t)]);
-    const [row] = rowsFor('tell me what you want');
-    expect(within(row!).getByText(/Starting song/)).toBeTruthy();
+    const other = track({key:'k2', id:'yt:2', platform_id:'2', title:'Another song', url:'https://music.youtube.com/watch?v=2'});
+    draw([t,other], [{...item(t),reasons:[{factor, text:'Fits your current listening mood.',weight:1}]}]);
+    expect(screen.queryByText(/Starting song|Fits your current listening mood/)).toBeNull();
+    expect(screen.getAllByRole('button', {name:/^Emphasise /})).toHaveLength(2);
   });
 
   it('can still stop a queued song being a starting song', async () => {

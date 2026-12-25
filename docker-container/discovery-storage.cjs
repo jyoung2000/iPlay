@@ -107,6 +107,7 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
       }
       if(p.op==='cache-clear')clear(scope);
       if(p.op==='start'&&p.cache&&publicSource(p.url)){
+        if(worker.importing?.(p.url))return {job:null,running:true};
         if(localFile(p.url)){
           worker.hold?.(p.url);
           if(mayRead(p.url)){grant.run(scope,p.url);current().hold?.(p.url)}
@@ -132,6 +133,7 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
       return answer;
     }
     return {...worker,localFile,handle,
+      busyUrl:url=>!!worker.busyUrl?.(url)||(mayRead(url)&&!!current().busyUrl?.(url)),
       cacheRetryAt:url=>shared&&publicSource(url)?current().cacheRetryAt?.(url):worker.cacheRetryAt?.(url),
       hasLocal:url=>worker.hasLocal(url)||(mayRead(url)&&current().hasLocal(url)),
       *knownUrls(){yield* worker.knownUrls();for(const {url} of entries.all(scope))if(current().hasLocal(url))yield url},

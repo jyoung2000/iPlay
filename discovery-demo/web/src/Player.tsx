@@ -118,6 +118,8 @@ export interface UpNext {
 
 interface Props {
   /** Start an already held browser file in the actual tap handler. */
+  transport?: import('./queue-transport').QueueTransport;
+  transportList?: string|null;
   readyTap?: {current: ((track: Track) => void) | null};
   playing: Playing | null;
   upNext: UpNext[];
@@ -211,7 +213,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, readyTap, upNext, continuousNext = upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
+export function Player({ playing, readyTap, transport: rowTransport, transportList, upNext, continuousNext = upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -1572,6 +1574,13 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   const upcomingState = upcomingUrl ? localLibrary.status(upcomingUrl) : 'idle';
   const loadingNext = Boolean(heldShown) || upcomingState === 'running' || /^(Preparing|Downloading|Waiting for the next)/i.test(mixNote ?? '');
   const shownPaused = heldShown ? heldShown.paused : paused;
+  useLayoutEffect(() => {
+    if (!rowTransport) return;
+    const controllable = t && !playReady && !err && (!playing?.restored || !shownPaused) &&
+      (native || heldShown || (mode === 'full' ? ytReady : !!src));
+    rowTransport.publish(controllable && t ? {key:t.key, list:transportList ?? null, paused:shownPaused, toggle} : null);
+  });
+  useLayoutEffect(() => () => rowTransport?.publish(null), [rowTransport]);
   const shuffleBtn = (
     <button
       className={classNames('tbtn', 'tbtn--mode', shuffle && 'is-on')}
@@ -1731,7 +1740,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       {`Preview from ${previewFrom === 'apple' ? 'Apple Music' : 'Deezer'}${loading ? ' — loading…' : ': no full version could be played.'}`}
     </p>
   ) : linkedStream && !localError && (!streaming || dockerStreamKey === key) ? (
-    <p className="np__note vh">{streaming ? 'Streaming from Docker' : 'Ready to stream from Docker'}</p>
+    <p className="np__note vh">{streaming ? 'Streaming from jPlay' : 'Ready to stream from jPlay'}</p>
   ) : pending ? (
     <p className="np__note vh">
       {askingLocal ? 'Loading the full song…' : fetchingLocal ? 'Downloading the full song to the player…' : 'Finding the full song…'}

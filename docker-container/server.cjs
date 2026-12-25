@@ -23,21 +23,30 @@ const listening=require('./listening-status.cjs').listeningStatus(db);
 const admin=require('./admin.cjs').admin(state);
 const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root,undefined,Date.now,
   event=>console.info('JPLAY_YOUTUBE '+JSON.stringify(event)));
-// Paired phones can import into the linked library but cannot inspect or
-// replace the owner's browser grant (or any other phone's Google account).
+// A sync code grants access to a library, never to the owner's, phone's,
+// or another browser's private Google collection. Remove the paired grant
+// on every revocation path, including expiry, code rotation and unlink.
 db.exec(`CREATE TRIGGER IF NOT EXISTS drop_youtube_native AFTER DELETE ON devices WHEN OLD.kind IN ('phone','android')
-  BEGIN DELETE FROM youtube_credentials WHERE id='phone:'||OLD.id; END;`);
+  BEGIN DELETE FROM youtube_credentials WHERE id='phone:'||OLD.id; END;
+  CREATE TRIGGER IF NOT EXISTS drop_youtube_viewer AFTER DELETE ON devices WHEN OLD.kind='viewer'
+  BEGIN DELETE FROM youtube_credentials WHERE id='viewer:'||OLD.id; END;`);
+function googleGrant(kind,session,account){
+  if(kind==='phone'||kind==='android')return 'phone:'+session;
+  if(kind==='viewer'&&account)return 'viewer:'+session;
+  if(kind==='account'&&account)return account;
+}
 const googleSession=db.prepare(`SELECT d.kind,u.id FROM devices d LEFT JOIN account_sessions a ON d.id=a.device
   LEFT JOIN accounts u ON a.account=u.id WHERE d.id=? AND (d.kind='android' OR u.disabled=0)`);
 function validGoogleSession(session,id,serverConsent){
   if(serverConsent)return admin.hasDevice(session);
   const grant=googleSession.get(session);
-  return grant?.kind==='phone'||grant?.kind==='android'?id==='phone:'+session:grant?.kind==='account'&&grant.id===id;
+  return !!id&&googleGrant(grant?.kind,session,grant?.id)===id;
 }
 const googleCookie=(res,binding,secure)=>res.setHeader('Set-Cookie','jpyt='+binding+
   '; Path=/hub/youtube/return; Max-Age='+(binding?'600':'0')+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
 const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
 const preloadLog=require('./preload-log.cjs').createPreloadLog(db,(...args)=>userLog.preload(...args));
+const {retrySource}=require('./preload-log.cjs');
 const radio=require('./radio-service.cjs').radioService(require('./radio.cjs'));
 const {accountScope,guestScope}=preloadLog;
 const userLog=require('./user-log.cjs').createUserLog(db,accountScope);
@@ -56,7 +65,7 @@ for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recurs
 function downloader(dir,scope='Shared',onEvent){
   const options={
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
-    cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),
+    cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),cacheIdentity:retrySource,
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
       preloadLog.event(action,options.cacheScope,details);
       // Direct browser jobs are not part of the linked scheduler's job
@@ -227,24 +236,33 @@ function audioHeader(format,bytes){
     default:return false;
   }
 }
-async function upload(req,res,u,format,savePhone){
-  if(!allowed(u)||!/^([a-z0-9]{2,5})$/.test(format)||!mime[format]?.startsWith('audio/'))fail();
-  const id=hash(u),expected=Number(req.headers['content-length']);
+function audioSize(req,format,strict){
+  if(!/^([a-z0-9]{2,5})$/.test(format)||!mime[format]?.startsWith('audio/'))fail();
+  const expected=Number(req.headers['content-length']);
   if(!Number.isSafeInteger(expected)||expected<=0||expected>96*1024*1024)fail(413);
-  if(savePhone&&(expected<12||req.headers['content-type']?.split(';')[0].trim().toLowerCase()!==mime[format]))fail(415);
-  const dest=join('Inbox',id+'.'+format),tmp=join('Work',randomUUID()+'.'+format);
+  if(strict&&(expected<12||req.headers['content-type']?.split(';')[0].trim().toLowerCase()!==mime[format]))fail(415);
+  return expected;
+}
+async function stageAudio(req,tmp,expected,format,strict){
   const header=Buffer.alloc(12);
   const h=createHash('sha256');let size=0;
+  await pipeline(req,new Transform({transform(buf,_,cb){
+    if(size<header.length)buf.copy(header,size);
+    size+=buf.length;h.update(buf);cb(null,buf);
+  }}),fs.createWriteStream(tmp,{flags:'wx',mode:0o600}));
+  if(size!==expected)fail();
+  const digest=h.digest('hex');
+  if(req.headers['x-jplay-sha256']&&req.headers['x-jplay-sha256']!==digest)fail();
+  if(strict&&!audioHeader(format,header))fail(415);
+  return {digest,size};
+}
+async function upload(req,res,u,format,savePhone){
+  if(!allowed(u))fail();
+  const id=hash(u),expected=audioSize(req,format,savePhone);
+  const dest=join('Inbox',id+'.'+format),tmp=join('Work',randomUUID()+'.'+format);
   try{
-    await pipeline(req,new Transform({transform(buf,_,cb){
-      if(size<header.length)buf.copy(header,size);
-      size+=buf.length;h.update(buf);cb(null,buf);
-    }}),fs.createWriteStream(tmp,{flags:'wx',mode:0o600}));
-    if(size!==expected)fail();
-    const digest=h.digest('hex');
-    if(req.headers['x-jplay-sha256']&&req.headers['x-jplay-sha256']!==digest)fail();
+    const {digest,size}=await stageAudio(req,tmp,expected,format,savePhone);
     if(savePhone){
-      if(!audioHeader(format,header))fail(415);
       const result=savePhone(tmp);
       if(!result.saved.length)fail(result.full?507:400);
       return json(res,{ok:true,saved:result.saved});
@@ -323,7 +341,7 @@ async function downloads(p,worker=dl,user=null,starter=null){
     return {plays:db.prepare("SELECT body FROM events WHERE body!='null' ORDER BY rev DESC LIMIT 1500").all().map(r=>JSON.parse(r.body)).filter(e=>['play','listen','complete','skip'].includes(e.kind)&&e.track).map(e=>({id:e.key,title:e.track.title,artist:e.artist,at:e.ts*1000}))};
   }
   if(p.op==='save-list'||p.op==='open-list')return folder(p);
-  if(p.op==='open-saved')return {ok:true,folder:'Docker Music'};
+  if(p.op==='open-saved')return {ok:true,folder:'jPlay Music'};
   if(guest&&['local','start'].includes(p.op)){
     const file=worker.savedFile(p.url);
     if(file)return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null};
@@ -333,7 +351,7 @@ async function downloads(p,worker=dl,user=null,starter=null){
   }
   if(!guest&&['local','keep','start'].includes(p.op)){
     const file=held(p.url);
-    if(file && file.startsWith(join('Inbox')+'/'))return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null,saved_to:'Docker Music'};
+    if(file && file.startsWith(join('Inbox')+'/'))return {ok:true,kept:true,cached:false,file:{name:path.basename(file),bytes:fs.statSync(file).size},job:null,saved_to:'jPlay Music'};
   }
   if(p.op==='start' && (!allowed(p.url)||p.tool!=='yt-dlp'))fail();
   if(!guest&&p.op==='cache-config'){
@@ -371,6 +389,8 @@ async function downloads(p,worker=dl,user=null,starter=null){
 }
 const background=require('./background.cjs').background({state,accounts,dl,held:dl.hasLocal,allowed,network,searches,
   privateDownloads:user=>personalWorker(null,user).dl,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
+const queueAudio=require('./queue-audio.cjs').queueAudio(db,background);
+const queueUploads=new Set();
 prune();setInterval(prune,300000).unref();
 const page=fs.readFileSync(path.join(web,'index.html'),'utf8');
 const build=createHash('sha256').update(page).update(fs.readFileSync(path.join(__dirname,'hub.js')))
@@ -444,7 +464,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.152',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.153',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -834,6 +854,32 @@ const server=http.createServer(async(req,res)=>{
       return json(res,{ok:true});
     }
     const canSave=()=>savedAudio.allowed()||!!user&&canSaveLibrary(db,user.id)||admin.has(secret);
+    if(route==='/hub/queue-audio'){
+      // Only a paired Android phone can donate cached audio to its own
+      // temporary queue. This is independent of permanent library copies.
+      if(device!=='phone'||!user||browser||req.headers.authorization!=='Bearer '+secret)fail(403);
+      const id=hash(secret);
+      if(!queueAudio.policy(id).enabled)fail(403);
+      if(network.gate[0])fail(429);
+      const ctx={account:user.id,device:id,worker:libraryWorker(),library:fn=>accounts.library(user,fn),
+        current:()=>state.device(secret)==='phone'&&accounts.profile(secret)?.id===user.id};
+      if(req.method==='POST'){
+        throttle('queue-manifest:'+user.id,60);
+        return json(res,queueAudio.manifest(ctx,await body(req,256*1024)));
+      }
+      if(req.method!=='PUT')fail(405);
+      throttle('queue-upload:'+user.id,60);
+      if(queueUploads.size>=3||queueUploads.has(user.id))fail(429);
+      if(!/^[a-f0-9]{64}$/.test(req.headers['x-jplay-sha256']||''))fail();
+      const q=url.searchParams,ext=q.get('ext'),bytes=audioSize(req,ext,true);
+      if([...q.keys()].length!==4)fail();
+      queueUploads.add(user.id);
+      try{
+        const reply=await queueAudio.receive(ctx,{library:q.get('library'),key:q.get('key'),url:q.get('u'),ext,bytes},
+          file=>stageAudio(req,file,bytes,ext,true));
+        return json(res,reply);
+      }finally{queueUploads.delete(user.id)}
+    }
     if(route==='/hub/audio'&&req.method==='PUT'&&device==='phone'){
       if(!canSave())fail(403);
       const u=url.searchParams.get('u'),key=url.searchParams.get('key');
@@ -857,11 +903,11 @@ const server=http.createServer(async(req,res)=>{
     }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
-         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile'].includes(route))&&
+         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/youtube'].includes(route))&&
          !(device==='account'&&route==='/hub/password')&&
-         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
+         !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
-         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work','/hub/youtube'].includes(route)))fail(403);
+         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
       // A full queue generates many status requests. Keep sync and discovery
       // independent of those polls and of other devices behind the same NAT.
       const lane=route==='/hub/sync'?'sync':route==='/hub/downloads'?'downloads':route==='/hub/request'?'catalog':'control';
@@ -957,12 +1003,13 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/preload'&&!background.permitted(hash(secret)))return json(res,{count:0});
     if(route==='/hub/youtube'){
-      if(!native&&device!=='account')fail(403);
+      const session=hash(secret),id=googleGrant(device,session,user?.id);
+      if(!validGoogleSession(session,id,false))fail(403);
       if(native){
         if(!secure||!p.library)fail(403);
-      }else if(!origin||(!origin.startsWith('https:')&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
+      }else if(!origin||(new URL(origin).protocol!=='https:'&&
+        (device!=='account'||!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))))fail(403);
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
-      const session=hash(secret),id=native?'phone:'+session:user.id;
       if(['library','playlist','items','likes'].includes(p.action)){
         throttle('yt-import:'+(user?.id||session),120);
         return json(res,await youtube.music(id,p,()=>validGoogleSession(session,id,false)));
@@ -1091,6 +1138,7 @@ const server=http.createServer(async(req,res)=>{
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{
       const snapshot=s.sync(p);
       queueActivity(snapshot);
+      if(device==='phone')snapshot.queueAudio=queueAudio.policy(hash(secret));
       if(p.wantSources&&!snapshot.conflicts.includes('queue'))libraryWorker().watchSources(s.library);
       if(device==='phone' && typeof p.profileIcon==='string'){
         const avatar=user.avatar||null;

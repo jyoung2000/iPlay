@@ -12,6 +12,7 @@ import { ROW_COVER } from './row-cover';
 import './song-row.css';
 import type { ArtistTarget, Characteristics, FeedbackKind, PlaylistSummary, RecItem, Track } from './api';
 import type { CacheState, CardCache } from './engine/queue-controls';
+import { useQueueControl } from './queue-transport';
 import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { Art } from './Art';
 import { pickedCount } from './engine/queue-context';
@@ -286,6 +287,7 @@ const StartingRow = memo(function StartingRow({
   const strong = (s.emphasis ?? 1) > 1;
   const pb = playbackOfTrack(s);
   const seedPlayable = canPlayHere(pb);
+  const control = useQueueControl(s.key, () => onPlayTrack(s));
   const seedItem = { ...playbackRows([s])[0]!, rank: 0, ...(s.characteristics ? { characteristics: s.characteristics } : {}) };
   // GENRE-ALL-001: the engine sends a starting song's genres worked out; an older answer has only its tags.
   const seedBubbles = songTagBubbles(s.characteristics, s.tags);
@@ -298,15 +300,15 @@ const StartingRow = memo(function StartingRow({
       <button
         className="rec__art"
         type="button"
-        onClick={() => (seedPlayable ? onPlayTrack(s) : undefined)}
+        onClick={control.press}
         disabled={!seedPlayable}
-        aria-label={seedPlayable ? `Play ${s.title}` : `${s.title} has no player here`}
+        aria-label={seedPlayable ? `${control.playing?'Pause':'Play'} ${s.title}` : `${s.title} has no player here`}
         tabIndex={-1}
       >
         <Art src={s.artwork} size={ROW_COVER} />
         {seedPlayable && (
           <span className="rec__playover" aria-hidden="true">
-            <Glyph name="play" size={16} />
+            <Glyph name={control.playing ? "pause" : "play"} size={16} />
           </span>
         )}
       </button>
@@ -315,7 +317,6 @@ const StartingRow = memo(function StartingRow({
         <SongCredits track={s} onOpenAlbum={onOpenAlbum} onOpenArtist={onOpenArtist} artistClassName="rec__artist" />
       </div>
       <div className="rec__sub">
-        <span className="rec__why1">Starting song{strong ? ' · counts double' : ''}</span>
         {/* GENRE-LOAD-001: a starting song shows its genres like every other row. */}
         <TagStrip className="rec__facts">
           <SourceFact track={s} />
@@ -439,11 +440,13 @@ const QueueRow = memo(function QueueRow({
 }: QueueRowProps) {
   const t = it.track;
   const playable = canPlayHere(it.playback);
+  const control = useQueueControl(t.key, () => onPlay(it));
   const facts = describeCharacteristics(it.characteristics);
   // One coloured bubble per genre or subgenre, no separators. The Taste Picker colour sits on the family/subgenre bubble.
   const bubbles = songTagBubbles(it.characteristics, t.tags);
   const toneFact = toneLabel(it.characteristics);
-  // SEED-DUPE-001: this queue row is also the starting song, so it says so and carries its controls.
+  // SEED-DUPE-001: this queue row is also the starting song, so it keeps its controls.
+  const reason = it.reasons[0];
   const seedStrong = (seed?.emphasis ?? 1) > 1;
   const removeRow = () => {
     // The queue can display a starting song as a recommendation too. Removing that row
@@ -496,11 +499,11 @@ const QueueRow = memo(function QueueRow({
       <span className="rec__rank" aria-hidden="true">
         {playing ? <Glyph name="speaker" size={12} /> : i + 1}
       </span>
-      <button className="rec__art" type="button" onClick={() => (playable ? onPlay(it) : undefined)} disabled={!playable} aria-label={playable ? `Play ${t.title}` : `${t.title} has no player here`} tabIndex={-1}>
+      <button className="rec__art" type="button" onClick={control.press} disabled={!playable} aria-label={playable ? `${control.playing?'Pause':'Play'} ${t.title}` : `${t.title} has no player here`} tabIndex={-1}>
         <Art src={t.artwork} size={ROW_COVER} />
         {playable && (
           <span className="rec__playover" aria-hidden="true">
-            <Glyph name="play" size={16} />
+            <Glyph name={control.playing ? "pause" : "play"} size={16} />
           </span>
         )}
         {cache && (
@@ -522,12 +525,8 @@ const QueueRow = memo(function QueueRow({
         <SongCredits track={t} onOpenAlbum={onOpenAlbum} onOpenArtist={onOpenArtist} artistClassName="rec__artist" />
       </div>
       <div className="rec__sub">
-        {seed && (
-          <span className="rec__why1 rec__why1--seed">
-            <Glyph name="heart" size={11} /> Starting song{seedStrong ? ' · counts double' : ''}
-          </span>
-        )}
-        <span className="rec__why1">{it.reasons[0]?.text ?? 'Found from your starting songs.'}</span>
+        {reason?.text && reason.factor !== 'mood' && reason.factor !== 'taste' &&
+          <span className="rec__why1">{reason.text}</span>}
         {/* SOURCE-LABEL-001: every row says where the song comes from, with the same mark and name as Search,
             so a youtube.com upload reads "YouTube" and a catalogue song "YouTube Music". */}
         <TagStrip className="rec__facts">

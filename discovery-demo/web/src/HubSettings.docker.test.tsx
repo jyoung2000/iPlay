@@ -11,6 +11,8 @@ import { SettingsView } from './Settings';
 import { api } from './api';
 
 beforeEach(() => {
+  vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api,'settings').mockImplementation(() => new Promise(() => {}));
   vi.stubGlobal('isSecureContext', true);
   vi.stubGlobal('AirwaveNative', { docker: true, hubMode: 'guest', downloads: () => undefined });
 });
@@ -22,6 +24,23 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.removeItem('jplay.issue-ticket');
+});
+
+it('places the Android update action immediately before the compact mobile profile', async () => {
+  vi.stubGlobal('AirwaveNative', {
+    hubAvailable: () => true,
+    updateInfo: () => JSON.stringify({ version: '0.20.153', code: 213, kind: 'arm64' }),
+  });
+  vi.spyOn(api,'health').mockImplementation(()=>new Promise(()=>{}));
+  vi.spyOn(api,'status').mockImplementation(()=>new Promise(()=>{}));
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false}));
+  render(<SettingsView settings={null} onSettings={vi.fn()} onReset={vi.fn()} onResetTaste={vi.fn()}/>);
+  const updates = await screen.findByRole('region', { name: 'App updates' });
+  const profile = screen.getByRole('region', { name: 'Profile' });
+  expect(updates.nextElementSibling).toBe(profile);
+  expect(profile.dataset.compact).toBe('true');
+  expect(within(updates).getByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  expect(within(profile).getByText(/Private libraries also upload/)).toBeTruthy();
 });
 
 it('Docker guest Settings generates an Android sync code without an account', async () => {
@@ -238,6 +257,21 @@ function mockAccount(viewer=false) {
     return {};
   });
 }
+
+it('shows one mobile identity row and keeps the account editor available on tap', async () => {
+  vi.stubGlobal('navigator', {userAgent:'Macintosh',maxTouchPoints:5});
+  mockAccount();
+  render(<SyncedSettings/>);
+  const identity=await screen.findByRole('button',{name:'Open profile for Test account'});
+  expect(screen.queryByLabelText('Display name')).toBeNull();
+  expect(screen.getByText('Link to Android').closest('details')?.open).toBe(false);
+  fireEvent.click(identity);
+  const editor=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  expect((editor.getByLabelText('Display name') as HTMLInputElement).value).toBe('Test account');
+  fireEvent.click(editor.getByRole('button',{name:'Done'}));
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByRole('button',{name:'Sync now'})).toBeTruthy();
+});
 
 it('edits the profile independently, confirms passwords, and preserves password whitespace', async () => {
   mockAccount();

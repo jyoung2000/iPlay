@@ -18,7 +18,7 @@ const localInput = ['-protocol_whitelist', 'file', '-format_whitelist',
 async function inspect(file, signal) {
   const { stdout } = await run('ffprobe', [
     '-v', 'error', ...localInput, '-show_entries',
-    'format=duration:format_tags=' + tags.join(',') +
+    'format=format_name,duration:format_tags=' + tags.join(',') +
       ':stream=codec_type,codec_name,channels,sample_rate,bit_rate:stream_disposition=attached_pic',
     '-of', 'json', file,
   ], { signal, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 65536, windowsHide: true });
@@ -29,7 +29,7 @@ async function inspect(file, signal) {
   if (audio.length !== 1 || audio.length + covers.length !== streams.length ||
       ![1, 2].includes(audio[0].channels) || !(duration > 0 && duration <= 1800)) return null;
   const metadata = Object.fromEntries(Object.entries(format.tags || {}).map(([k,v]) => [k.toLowerCase(),v]));
-  return { audio: audio[0], covers: covers.length, duration, metadata };
+  return { audio: audio[0], covers: covers.length, duration, metadata, container:format.format_name };
 }
 
 async function sampleDigest(file,signal) {
@@ -100,4 +100,4 @@ function createCacheCompressor(preference = ()=>'balanced') {
   };
 }
 
-module.exports = { createCacheCompressor };
+module.exports = { createCacheCompressor, inspect };

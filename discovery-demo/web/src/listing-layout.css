@@ -1,0 +1,158 @@
+/* A queue beside Discover can be narrower than a phone in landscape. Size
+   each list from its own space, keeping the player and search independent. */
+.recs,
+.saved-queue .tracks--saved,
+.radio-stations {
+  container: song-list / inline-size;
+}
+
+/* The smallest sleeve is one golden ratio up from the 44px play disc.
+   Keep the 8, 13, 21 spacing scale even as the cover grows to ROW_COVER. */
+.recs > .rec:not(.history-row, .rec--deferred),
+.saved-queue ul.tracks--saved > li.track,
+.radio-stations > .radio-station {
+  --row-cover: var(--list-cover, 72px);
+  --row-gap: 13px;
+  --cover-radius: calc(var(--row-cover) / 8);
+}
+@container song-list (min-width: 0px) {
+  :is(.rec, .track, .radio-station) { --list-cover: clamp(calc(44px * 1.618), 26cqi, 112px); }
+}
+
+.recs > .rec:not(.history-row) .rec__art,
+.saved-queue .tracks--saved > li.track > .art,
+ul.radio-stations .radio-station__art {
+  width: var(--row-cover);
+  height: var(--row-cover);
+  border-radius: var(--cover-radius);
+  box-shadow: 0 2px 5px rgb(0 0 0 / 12%);
+}
+.recs > .rec:not(.history-row) .rec__art .art {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.recs .rec__art .rec__playover { border-radius: inherit; }
+.recs .rec__playover svg { width: 27%; height: 27%; }
+.recs .rec__dl-mark { width: 19px; height: 19px; }
+.radio-stations .radio-station__art > span { font-size: calc(var(--row-cover) / 3); color: var(--ink-3); }
+
+.recs .rec__title,
+.saved-queue .track__title,
+.radio-stations .radio-station__name {
+  font-size: 16px;
+  font-size: clamp(16px, 3.2cqi, 18px);
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+}
+.recs .rec__artist,
+.saved-queue .track__artist { font-size: 14px; line-height: 1.4; }
+.recs .rec__why1 { font-size: 12px; color: var(--ink-2); }
+.recs .rec__tier,
+.saved-queue .tracks--saved .track__played {
+  font-size: 11px;
+  letter-spacing: 0.015em;
+  text-transform: none;
+  white-space: normal;
+  max-width: none;
+  text-align: left;
+  align-self: center;
+}
+.recs :is(.rec__tier, .rec__dur, .rec__rank),
+.saved-queue .tracks--saved .track__played:not(.is-on) { color: var(--ink-2); }
+
+/* On phones keep the title and its credits together. Metadata and controls
+   each have the full row width, including the sixth button on a seed. */
+.recs > .rec:not(.history-row, .rec--deferred),
+.saved-queue ul.tracks--saved > li.track {
+  gap: 8px var(--row-gap);
+  padding: 13px;
+}
+.recs > .rec:not(.history-row, .rec--deferred) {
+  grid-template-columns: minmax(16px, auto) var(--row-cover) minmax(0, 1fr) auto;
+  grid-template-areas:
+    'rank art text text'
+    'rank art tier dur'
+    'sub sub sub sub'
+    'actions actions actions actions';
+}
+.recs .rec__rank { text-align: center; }
+.saved-queue ul.tracks--saved > li.track {
+  grid-template-columns: var(--row-cover) minmax(0, 1fr) auto;
+  grid-template-areas:
+    'art text text'
+    'art played duration'
+    'actions actions actions';
+}
+.saved-queue .tracks--saved > li.track > .art { align-self: center; }
+.saved-queue .saved-queue__number { display: none; }
+.saved-queue .saved-queue__duration {
+  display: block;
+  grid-area: duration;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.saved-browser .lists__album .art { border-radius: 8px; }
+.saved-browser .lists__album-text { overflow-wrap: anywhere; }
+
+/* Keep six controls together even on the narrowest phones. A seed can
+   have up to eight actions with native export and the emphasis controls. */
+.recs > .rec .rec__actions { flex-wrap: wrap; }
+@container song-list (max-width: 302px) {
+  .recs > .rec .rec__actions:has(> :nth-child(7)) {
+    display: grid;
+    grid-template-columns: repeat(4, 44px);
+    justify-items: center;
+  }
+}
+@container song-list (max-width: 336px) {
+  .recs > .rec:not(.history-row, .rec--deferred),
+  .saved-queue ul.tracks--saved > li.track { padding-inline: 8px; column-gap: 8px; }
+  .recs > .rec .rec__actions,
+  .saved-queue .tracks--saved > .track > .track__actions { gap: 4px; }
+}
+@container song-list (min-width: 520px) {
+  .recs > .rec:not(.history-row, .rec--deferred),
+  .saved-queue ul.tracks--saved > li.track {
+    grid-template-columns: minmax(21px, auto) var(--row-cover) minmax(0, 1fr) auto auto;
+    padding-block: 16px;
+  }
+  .recs > .rec:not(.history-row, .rec--deferred) {
+    grid-template-areas:
+      'rank art text tier dur'
+      'rank art sub sub sub'
+      'rank art actions actions actions';
+  }
+  .saved-queue ul.tracks--saved > li.track {
+    grid-template-areas:
+      'rank art text played duration'
+      'rank art actions actions actions';
+  }
+  .saved-queue .saved-queue__number {
+    display: block;
+    grid-area: rank;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    color: var(--ink-2);
+    align-self: center;
+    line-height: normal;
+  }
+  .recs .rec__tier, .recs .rec__dur,
+  .saved-queue .tracks--saved .track__played, .saved-queue .saved-queue__duration {
+    align-self: start;
+    line-height: 21px;
+  }
+}
+
+/* Keep Radio's logo uncropped and give the station name the full line. */
+ul.radio-stations > li.radio-station { padding: 16px 0; }
+.radio-stations .radio-location { margin-bottom: 5px; }
+.radio-stations .radio-station__tags { margin-top: 5px; }
+@container song-list (min-width: 440px) {
+  ul.radio-stations .radio-station__body { grid-template-columns: auto minmax(0, 1fr); }
+  .radio-station__info { grid-column: 1 / -1; }
+  ul.radio-stations .radio-station__body > .radio-station__actions.song-actions { grid-column: 1; }
+  .radio-station__details { align-self: center; }
+}

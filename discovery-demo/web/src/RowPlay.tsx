@@ -1,4 +1,5 @@
 import { useContext, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useQueueControl } from './queue-transport';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { Track } from './api';
 import type { CardCache } from './engine/queue-controls';
@@ -22,12 +23,13 @@ export function isLocalTrack(t: RowSource): boolean {
  * local song) is a light blue filled button; the words in the title say why, so colour is never alone.
  */
 export function RowPlayButton({ track, cache, onPlay, size = 16 }: { track: Track; cache: CardCache | null | undefined; onPlay: () => void; size?: number }) {
+  const control = useQueueControl(track.key, onPlay);
   const local = isLocalTrack(track);
   const ready = local || cache?.state === 'ready';
   // PLAY-LIVE-001: a song still to download wears a blue ring filled to its real download progress.
   const ring = songRing(cache, local);
   const title = local ? 'Play — local file' : ready ? 'Play — ready locally' : ring && ring.progress > 0 ? `Play — downloading, ${ring.progress}%` : ring?.moving ? 'Play — downloading' : 'Play';
-  return <PlayDisc ready={ready} local={local} ring={ring} onPlay={onPlay} label={`Play ${track.title}`} title={title} size={size} />;
+  return <PlayDisc ready={ready} local={local} ring={ring} playing={control.playing} onPlay={control.press} label={`${control.playing ? 'Pause' : 'Play'} ${track.title}`} title={control.playing ? 'Pause' : title} size={size} />;
 }
 
 /**
@@ -112,16 +114,18 @@ export function useListProgress(tracks: readonly Track[], cacheOf: ((key: string
   return JSON.parse(useListSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k))))) as ReturnType<typeof listPlayState>;
 }
 
-export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given }: { tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {
+export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given, list }: { list?:string|null; tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {
   const fromApp = useContext(CardCacheContext);
   const s = useListProgress(tracks, given ?? fromApp);
+  const control = useQueueControl(undefined, onClick, list);
+  const action = control.playing ? label.replace(/^Play\b/, 'Pause') : label;
   const words = s.ready ? 'every song downloaded' : `${s.done} of ${s.total} song${s.total === 1 ? '' : 's'} downloaded`;
   return (
-    <button className={`${className} listplay`} type="button" disabled={disabled} onClick={onClick} aria-label={label}
+    <button className={`${className} listplay`} type="button" disabled={disabled} onClick={control.press} aria-label={action} aria-pressed={control.playing}
       aria-description={words + ' · ' + s.progress + '%'} data-percent={s.progress}
-      title={`${title ?? label} — ${words}`} data-ready={s.ready || undefined} data-progress={!s.ready || undefined} data-moving={s.moving || undefined}
+      title={`${control.playing ? action : title ?? label} — ${words}`} data-ready={s.ready || undefined} data-progress={!s.ready || undefined} data-moving={s.moving || undefined}
       style={s.ready ? undefined : ({ '--dl': String(s.progress) } as CSSProperties)}>
-      {children}
+      {control.playing ? <Glyph name="pause" size={14} /> : children}
     </button>
   );
 }

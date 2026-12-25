@@ -245,11 +245,14 @@ object Downloads {
       .sumOf { cacheFile(context, it)?.takeIf(File::isFile)?.length() ?: 0L }
   }
 
+  private fun cacheHash(url: String) = MessageDigest.getInstance("SHA-256")
+    .digest(url.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
   private fun cacheSong(context: Context, job: Job, source: File): File {
     // Stage the complete bytes OUTSIDE libraryLock: two downloads should not queue their full file
     // copies behind one another (nor block local-status checks), even when both fetched in parallel.
     val extension = source.extension.lowercase()
-    val hash = MessageDigest.getInstance("SHA-256").digest(job.url.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    val hash = cacheHash(job.url)
     val target = File(cacheDir(context), "$hash.$extension")
     val temp = stageCacheCopy(source, cacheDir(context), hash, job.id)
     try {
@@ -304,6 +307,22 @@ object Downloads {
 
   /** CAR-DOWNLOAD-001: true when the complete recording of this link is in the private cache. */
   fun isCached(context: Context, url: String): Boolean = urlAllowed(url) && cachedGet(context, url) != null
+
+  /** Automatic sync can only read completed files owned by the private queue
+   * cache. Never fall through to Downloads, MediaStore or a folder import. */
+  internal fun queueCopy(context: Context, url: String) =
+    queueCopy(url, cacheDir(context)) { cachedGet(context, url, touch = false) }
+
+  internal fun queueCopy(url: String, directory: File, lookup: () -> File?): HubMusicCopy.Audio? {
+    if (!hubPublicPage.matches(url)) return null
+    val file = lookup() ?: return null
+    val expected = File(directory.canonicalFile, file.name)
+    if (file.nameWithoutExtension != cacheHash(url) || file.canonicalFile != expected) return null
+    val size = file.length()
+    return HubMusicCopy.Audio(size, mime[file.extension] ?: return null, file.extension) {
+      if (file.length() == size && lookup() == file && file.canonicalFile == expected) file.inputStream() else null
+    }
+  }
 
   /**
    * CAR-DOWNLOAD-001: the car's Download button. Keeps the song's held copy exactly as the phone's
@@ -544,7 +563,7 @@ object Downloads {
     "open-list" -> ListFolder.open(context, req)
     "hub" -> HubLink.handle(context, req)
     "save-list" -> if (HubLink.folders(context) || req.optString("library").isNotEmpty()) HubLink.saveList(context, req) else ListSave.save(context, req)
-    "open-saved" -> if (HubLink.folders(context)) JSONObject().put("ok",false).put("folder","Docker Music") else ListSave.open(context, req)
+    "open-saved" -> if (HubLink.folders(context)) JSONObject().put("ok",false).put("folder","jPlay Music") else ListSave.open(context, req)
     "local-batch" -> {
       // READ-ONLY-BADGE-001: one bounded bridge round trip for visible badges; no cache-recency touch
       // and no index pruning on transient storage-provider errors.

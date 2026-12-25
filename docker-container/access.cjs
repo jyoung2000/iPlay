@@ -67,7 +67,7 @@ function publicDownloads(value){
     if(['path','dir','exe','command','args','stderr','stdout','trace','stack','log','filePath','cookies'].includes(name))continue;
     if(name==='message'){result[name]=null;continue}
     if(name==='error'&&x){result.error=message(String(x));continue}
-    if(name==='folder'||name==='saved_to'||name==='saves_to'){result[name]=x?'Docker storage':null;continue}
+    if(name==='folder'||name==='saved_to'||name==='saves_to'){result[name]=x?'jPlay storage':null;continue}
     result[name]=publicDownloads(x);
   }
   return result;

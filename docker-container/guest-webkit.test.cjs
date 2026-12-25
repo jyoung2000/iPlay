@@ -59,6 +59,12 @@ test('WebKit guest advances three tracks on one iPad tap and supports manual swi
        !a.paused && !a.muted && a.volume>0 && a.currentTime>0.2 && a.src.includes(id) && a.src.includes('jp_guest='));
    },i,{timeout:18000});
    await current.dispose();
+   await page.waitForFunction(index=>{
+     const row=document.querySelectorAll('.queue .rec__art')[index];
+     const disc=row?.closest('.rec')?.querySelector('.rec__actions .playbtn');
+     const header=document.querySelector('.queue .queue__play');
+     return [row,disc,header].every(el=>el?.getAttribute('aria-label')?.startsWith('Pause '));
+   },i,{timeout:3000});
  }
  if(name.startsWith('iPad')){
    assert.deepEqual(registrations,[]);

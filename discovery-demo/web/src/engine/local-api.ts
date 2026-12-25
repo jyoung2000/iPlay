@@ -669,7 +669,7 @@ export class LocalApi {
           this.store.drop('pending_discovery_resumed');
           this.lastCleared.clear();
           this.clearedForRefill.clear();
-        },queueProbe);
+        },queueProbe,library=>this.linkedQueueTracks(readOrder(library).keys));
         if (status.changed) {
           setPreferExplicit(this.settings().prefer_explicit === true);
           this.moodManualNow = undefined;

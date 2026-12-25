@@ -40,6 +40,47 @@ function controlled(t, network, retainQueue=false) {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const start = (dl, id, background = true) => dl.handle({ op: 'start', url: url(id), tool: 'yt-dlp', format: 'original', cache: true, background }).job;
 
+test('private queue imports recheck quota after another writer finishes, without evicting its song or leaking a job', async t => {
+  const {dl, active} = controlled(t, undefined, true);
+  const quota = 256 * 1024 * 1024;
+  dl.handle({op:'cache-config',limitGb:0.25,wanted:[url('other'),url('phone')],protected:[]});
+  const other = start(dl, 'other');
+  await tick();
+  assert.throws(() => dl.stageCache('other',url('other'),'wav',20), {code:409});
+  const incoming = dl.stageCache('phone',url('phone'),'wav',20);
+  try {
+    fs.writeFileSync(incoming.file, Buffer.alloc(20));
+    assert.equal(start(dl, 'phone'),null);
+    assert.equal(dl.handle({op:'jobs'}).jobs.length,1);
+    active[0].finish(quota - 10);
+    assert.equal((await done(dl,other.id)).state,'done');
+    await assert.rejects(incoming.publish(()=>{}),{code:507});
+  } finally { await incoming.close(); }
+  assert.equal(dl.hasLocal(url('other')),true);
+  assert.equal(dl.hasLocal(url('phone')),false);
+  assert.equal(dl.cacheStatus().bytes,quota-10);
+  assert.equal(dl.busy(),false);
+  assert.equal(fs.existsSync(incoming.file),false);
+  assert.throws(() => dl.stageCache('phone',url('phone'),'wav',20),{code:507});
+});
+
+test('a clear during a phone transfer or an index write failure leaves no visible or unmetered song', async t => {
+  const {dl,options} = controlled(t, undefined, true);
+  for (const operation of ['clear','index']) {
+    const incoming = dl.stageCache('phone',url('phone'),'wav',20);
+    try {
+      fs.writeFileSync(incoming.file,Buffer.alloc(20));
+      if (operation === 'clear') await dl.handle({op:'cache-clear'});
+      else fs.mkdirSync(path.join(options.cacheDir,'index.json.tmp'));
+      await assert.rejects(incoming.publish(()=>{}),operation==='clear'?{code:409}:undefined);
+    } finally { await incoming.close(); }
+    assert.equal(dl.hasLocal(url('phone')),false);
+    assert.equal(dl.cacheStatus().bytes,0);
+    assert.equal(dl.busy(),false);
+    assert.deepEqual(fs.readdirSync(options.cacheDir).filter(name=>/\.(wav|part)$/.test(name)),[]);
+  }
+});
+
 test('turning preloading off stops automatic work but preserves manual and foreground songs', async t => {
   const { dl, active } = controlled(t);
   const automatic = start(dl, 'auto'), manual = start(dl, 'manual'), playing = start(dl, 'playing', false);

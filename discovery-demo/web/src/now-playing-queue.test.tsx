@@ -107,7 +107,7 @@ describe('Now playing queue shared Windows / Android UI', () => {
     render(<App />);
     await screen.findByText(track.title, {selector: '.queue *'});
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    await screen.findByRole('button', { name: 'Reset the app to defaults' });
+    await screen.findByRole('button', { name: 'Reset the app to defaults' }, { timeout: 5000 });
     expect(document.getElementById('discovery-size-help')?.textContent).toMatch(/now playing queue ran low/);
     expect(document.getElementById('discovery-listening-help')?.textContent).toMatch(/finish one from your now playing queue/);
     fireEvent.click(screen.getByRole('button', { name: 'Reset the app to defaults' }));

@@ -4,11 +4,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Timer
 import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.schedule
 
-/** A single user-requested copy. All addresses and credentials come from the pinned link in HubLink.
+/** A bounded copy. All addresses and credentials come from the pinned link in HubLink.
  * A retry repeats the manifest first, so a lost acknowledgement never requires another file transfer. */
 internal class HubMusicCopy(
   private val local: (String) -> Audio?,
@@ -61,7 +62,7 @@ internal class HubMusicCopy(
     if (policy.opt("allowSaved") == false) denied()
     if (policy.opt("personal") == false && songs != null) return@checked legacy(data,songs)
     if (policy.opt("personal") != true || policy.opt("savedCopy") != true || policy.opt("allowSaved") != true) {
-      throw Failure("Update jPlay on Docker to copy saved music.")
+      throw Failure("Update the jPlay server to copy saved music.")
     }
     val tracks = linkedMapOf<String,String>()
     for (i in 0 until rows.length()) {
@@ -90,7 +91,7 @@ internal class HubMusicCopy(
         val uploaded = upload(url,key) ?: continue
         if (uploaded.optBoolean("full")) { full = true; break }
         if (!uploaded.optBoolean("ok") || uploaded.optJSONArray("saved")?.opt(0) != key) {
-          throw Failure("Docker did not confirm the song. Retry the copy.")
+          throw Failure("The jPlay server did not confirm the song. Retry the copy.")
         }
         saved.add(key)
       }
@@ -100,7 +101,7 @@ internal class HubMusicCopy(
     if (folder) {
       if (full && saved.size < tracks.size) throw Failure(LIMIT)
       val count = (0 until rows.length()).count { rows.getJSONObject(it).getString("key") in saved }
-      return@checked JSONObject().put("ok",count > 0).put("held",count).put("folder","Docker Music")
+      return@checked JSONObject().put("ok",count > 0).put("held",count).put("folder","jPlay Music")
         .put("total",data.optInt("total",rows.length()))
     }
     JSONObject().put("saved",JSONArray(saved)).put("missing",JSONArray(tracks.keys - saved)).put("full",full)
@@ -119,27 +120,92 @@ internal class HubMusicCopy(
     return request("/hub/downloads",data)
   }
 
+  /** Server jobs and existing files win. A manifest reply may narrow the
+   * submitted set but cannot authorize a different recording or local path. */
+  fun supplyQueue(library: String, rows: JSONArray): Int {
+    if (rows.length() !in 1..100) return 0
+    checkActive()
+    val offered = linkedMapOf<String,String>()
+    val pairs = JSONArray()
+    for (i in 0 until rows.length()) {
+      val pair = rows.optJSONArray(i) ?: continue
+      val key = pair.opt(0) as? String ?: continue
+      val url = pair.opt(1) as? String ?: continue
+      if (pair.length() != 2 || !HubPoint.safeKey(key) || key.startsWith('/') || '\\' in key ||
+          key in offered || url.length > 500 || !hubPublicPage.matches(url)) continue
+      if (coolingDown(Triple(library,key,url))) continue
+      val file = local(url) ?: continue
+      if (file.size !in 12..MAX_AUDIO || type(file) == null) continue
+      offered[key] = url
+      pairs.put(JSONArray().put(key).put(url))
+    }
+    if (pairs.length() == 0) return 0
+    val missing = request("/hub/queue-audio",JSONObject().put("library",library).put("pairs",pairs))
+      .getJSONArray("missing")
+    if (missing.length() > 10) return 0
+    var sent = 0
+    var budget = MAX_AUDIO
+    val seen = mutableSetOf<String>()
+    for (i in 0 until missing.length()) {
+      val row = missing.optJSONArray(i) ?: continue
+      val key = row.opt(0) as? String ?: continue
+      val url = offered.remove(key) ?: continue
+      if (row.length() != 2 || row.opt(1) != url || !seen.add(url)) continue
+      checkActive()
+      val file = local(url) ?: continue
+      if (file.size !in 12..MAX_AUDIO) continue
+      if (file.size > budget) break
+      val ext = type(file) ?: continue
+      val digest = checksum(file) ?: continue
+      val path = "/hub/queue-audio?library=" + URLEncoder.encode(library,"UTF-8") +
+        "&key=" + URLEncoder.encode(key,"UTF-8") + "&u=" + URLEncoder.encode(url,"UTF-8") + "&ext=" + ext
+      val result = request(path, file = file, mime = types.getValue(ext), digest = digest)
+      budget -= file.size
+      if (result.optBoolean("rejected")) reject(Triple(library,key,url))
+      if (result.optBoolean("ok") && result.optBoolean("cached")) sent++
+    }
+    return sent
+  }
+
+  private fun checksum(file: Audio): String? {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(65536)
+    file.input()?.use { input ->
+      var read = 0L
+      while (read < file.size) {
+        checkActive()
+        val n = input.read(buffer)
+        if (n <= 0 || read + n > file.size) return null
+        digest.update(buffer,0,n)
+        read += n
+      }
+    } ?: return null
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
   private fun upload(url: String, key: String?): JSONObject? {
     checkActive()
     val file = local(url) ?: return null
-    if (file.size !in 12..96L*1024*1024) return null
-    val ext = when (val mime = file.mime.substringBefore(';').trim().lowercase()) {
-      "audio/x-m4a" -> "m4a"
-      "audio/opus" -> "opus"
-      "audio/x-wav" -> "wav"
-      else -> types.entries.firstOrNull { it.value == mime }?.key ?: file.extension
-    } ?: return null
-    if (ext !in types) return null
+    if (file.size !in 12..MAX_AUDIO) return null
+    val ext = type(file) ?: return null
     val path = "/hub/audio?u=" + URLEncoder.encode(url,"UTF-8") + "&ext=" + ext +
       (if (key != null) "&key=" + URLEncoder.encode(key,"UTF-8") else "")
     return request(path, file = file, mime = types.getValue(ext), privateUpload = key != null)
   }
 
+  private fun type(file: Audio): String? =
+    when (val mime = file.mime.substringBefore(';').trim().lowercase()) {
+      "audio/x-m4a" -> "m4a"
+      "audio/opus" -> "opus"
+      "audio/x-wav" -> "wav"
+      else -> types.entries.firstOrNull { it.value == mime }?.key ?: file.extension
+    }?.takeIf { it in types }
+
   private fun denied(): Nothing = throw Failure("Ask the server admin to allow saved music for this library.")
 
   private fun request(
     path: String, json: JSONObject? = null, file: Audio? = null,
-    mime: String = "application/json", privateUpload: Boolean = false,
+    mime: String = "application/json", privateUpload: Boolean = false, digest: String? = null,
   ): JSONObject {
     checkActive()
     val c = open(path)
@@ -156,6 +222,7 @@ internal class HubMusicCopy(
       c.requestMethod = if (file == null) "POST" else "PUT"
       c.doOutput = true
       c.setRequestProperty("Content-Type",mime)
+      if (digest != null) c.setRequestProperty("X-jPlay-SHA256",digest)
       if (file == null) {
         val bytes = checkNotNull(json).toString().toByteArray()
         c.setFixedLengthStreamingMode(bytes.size)
@@ -181,8 +248,10 @@ internal class HubMusicCopy(
         200 -> Unit
         401 -> throw Failure("Pairing expired. Connect this device again before copying saved music.")
         403 -> denied()
-        404,405 -> throw Failure("Update jPlay on Docker to copy saved music.")
-        400,413,415,422 -> invalid()
+        404,405 -> throw Failure("Update the jPlay server to copy saved music.")
+        409 -> if (digest != null) return JSONObject() else invalid()
+        415,422 -> if (digest != null) return JSONObject().put("rejected",true) else invalid()
+        400,413 -> invalid()
         507 -> if (privateUpload) return JSONObject().put("full",true) else throw Failure(LIMIT)
         else -> throw Failure("Music server temporarily unavailable. Retry the copy.")
       }
@@ -207,6 +276,16 @@ internal class HubMusicCopy(
   }
 
   private companion object {
+    // A mismatched local recording must not be re-sent every sync or
+    // prevent the next candidate in the same manifest from being checked.
+    val rejected = linkedMapOf<Triple<String,String,String>,Long>()
+    @Synchronized fun coolingDown(row: Triple<String,String,String>): Boolean =
+      rejected[row]?.let { it > System.nanoTime() } == true
+    @Synchronized fun reject(row: Triple<String,String,String>) {
+      rejected[row] = System.nanoTime() + 600_000_000_000L
+      if (rejected.size > 128) rejected.remove(rejected.keys.first())
+    }
+    const val MAX_AUDIO = 96L * 1024 * 1024
     const val LIMIT = "Saved music limit reached. Contact your server admin."
     val types = mapOf("mp3" to "audio/mpeg", "m4a" to "audio/mp4", "aac" to "audio/aac", "flac" to "audio/flac",
       "ogg" to "audio/ogg", "opus" to "audio/ogg", "wav" to "audio/wav", "webm" to "audio/webm")

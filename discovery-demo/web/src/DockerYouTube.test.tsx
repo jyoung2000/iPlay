@@ -139,10 +139,10 @@ it('explains missing Docker access and setup without exposing native sign-in or 
   await screen.findByText(/Sign in to a jPlay account/);
   expect(hubRequest).toHaveBeenCalledWith('info');
   vi.stubGlobal('AirwaveNative',{docker:true,account:true});
-  hubRequest.mockResolvedValueOnce({viewer:true});
+  hubRequest.mockResolvedValueOnce({viewer:true}).mockResolvedValueOnce({enabled:true,connected:false});
   form.rerender(<YouTubeSignIn/>);
-  await screen.findByText(/library owner/);
-  expect(hubRequest).toHaveBeenCalledTimes(2);
+  await screen.findByRole('button',{name:'Sign in with Google'});
+  expect(hubRequest).toHaveBeenLastCalledWith('youtube',{action:'status'});
   form.unmount();
   hubRequest.mockResolvedValueOnce({viewer:false}).mockResolvedValueOnce({enabled:false,connected:false});
   render(<YouTubeSignIn/>);
@@ -213,12 +213,12 @@ it('imports only Google web client fields, opens the server picker synchronously
 it.each(['guest','viewer','owner'])('shows shared public YouTube discovery to a %s without personal sign-in',async role=>{
   vi.stubGlobal('AirwaveNative',{docker:true,account:role!=='guest'});
   hubRequest.mockResolvedValueOnce({viewer:role==='viewer',youtubePublic:true});
-  if(role==='owner')hubRequest.mockResolvedValueOnce({enabled:false,connected:false});
+  if(role!=='guest')hubRequest.mockResolvedValueOnce({enabled:false,connected:false});
   await act(async()=>{render(<YouTubeSignIn/>)});
   expect(screen.getByText(/Public YouTube search is available without signing in/)).toBeTruthy();
   expect(screen.queryByText(/Sign in to a jPlay account|add an OAuth client|Sign in as the library owner/)).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
-  expect(hubRequest.mock.calls.map(c=>c[0])).toEqual(role==='owner'?['info','youtube']:['info']);
+  expect(hubRequest.mock.calls.map(c=>c[0])).toEqual(role!=='guest'?['info','youtube']:['info']);
 });
 
 it('disconnects the current account and restores its connect action', async () => {

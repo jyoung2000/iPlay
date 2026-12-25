@@ -124,9 +124,9 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal((await put()).status,200);
   assert.equal((await post('downloads',playlist)).held,1);
   assert.equal((await media(guest))[0],404);
-  assert.equal(await page.getByLabel('Docker queue cache').inputValue(),'100');
+  assert.equal(await page.getByLabel('jPlay queue cache').inputValue(),'100');
   assert.equal(await page.getByLabel('Upcoming songs to prepare').inputValue(),'10000');
-  assert.equal(await page.getByLabel('Docker download slots').inputValue(),'10');
+  assert.equal(await page.getByLabel('jPlay download slots').inputValue(),'10');
   assert.deepEqual(await guest.evaluate(()=>window.AirwaveNative.preloadPlan),{parallel:10,songs:10000});
   const adaptive=page.getByRole('checkbox',{name:'Adaptive network speeds',exact:true});
   await adaptive.waitFor();
@@ -140,7 +140,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   await page.waitForFunction(()=>document.querySelector('.admin-limits select')&&!document.querySelector('.admin-limits select:disabled'));
   assert.equal((await work()).savedGb,50);
   await adaptive.click();
-  await page.getByText(/Full speed. Docker uses/).waitFor();
+  await page.getByText(/Full speed. jPlay uses/).waitFor();
   assert.equal((await work()).adaptive,false);
   assert.equal((await api(guest,'admin','guest',{action:'work',parallel:1})).status,403);
   const changed=(await api(page,'admin','web',{action:'work',parallel:3,songs:25,limitGb:2})).value;

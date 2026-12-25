@@ -3,6 +3,8 @@ package com.nowplaying.discovery
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import com.nowplaying.discovery.engine.AudioBlocks
@@ -15,9 +17,16 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 internal val hubPublicPage = Regex("""https://(?:(?:music\.|www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|(?:www\.)?soundcloud\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)""")
+
+internal fun recentSourceSnapshot(savedAt: Long, now: Long): Boolean =
+  savedAt > 0 && now >= savedAt && now - savedAt < 5 * 60_000L
 
 /** Only public, server-confirmed track pages, never tokens or filesystem paths.
  * Keep these in memory for Android Auto when the UI WebView isn't running. */
@@ -63,6 +72,10 @@ internal class HubTransfers {
 /** The account credential stays in Android private storage. Only the separate, revocable
  * browser code is ever returned to the settings view. */
 internal object HubLink {
+  // Both WebViews can sync. Never accumulate stale manifests behind an upload.
+  private val queueCopies = ThreadPoolExecutor(0,1,30L,TimeUnit.SECONDS,SynchronousQueue()) { task ->
+    Thread(task, "jPlay queue sync").apply { isDaemon = true }
+  }
   // A playhead poll can see a queue reset before the library catches up.
   // Keep the watermark local to this pairing, never to a shared account ID.
   private data class Reset(val library:String,val client:String,val revision:Long)
@@ -89,6 +102,7 @@ internal object HubLink {
   private var first:Warm?=null
   fun discardWarm() = synchronized(sourceLock) { first?.blocks?.close(); first=null }
   private const val savedSources = "held_sources"
+  private const val confirmedAt = "held_sources_time"
   @Volatile private var unavailableUntil = 0L
   private fun dropSources() = synchronized(sourceLock) {
     initialized = true
@@ -104,7 +118,9 @@ internal object HubLink {
     val p = prefs(context)
     synchronized(sourceLock) {
       if (!initialized && p.contains("secret") && p.getBoolean("preload",false) && p.getBoolean("automatic",true)) {
-        sources.restore(p.getString(savedSources,null))
+        if (recentSourceSnapshot(p.getLong(confirmedAt,0),System.currentTimeMillis())) {
+          sources.restore(p.getString(savedSources,null))
+        }
       }
       initialized = true
     }
@@ -289,6 +305,7 @@ internal object HubLink {
         return reply
       }
       "show" -> return JSONObject().put("code",p.getString("sync",""))
+      "queue-audio" -> return JSONObject().put("queued",enqueueAudio(context.applicationContext,data))
       "copy-saved" -> return copySaved(data, { p.all }, localAudio(context))
       "saved-matches" -> return copySaved(data, { p.all }, { null }, matchesOnly = true)
       "config" -> {
@@ -324,7 +341,10 @@ internal object HubLink {
               initialized = true
               sources.receive(reply)
               val next=sources.encode()
-              if (next!=p.getString(savedSources,null)) p.edit().putString(savedSources,next).apply()
+              val now=System.currentTimeMillis()
+              if (next!=p.getString(savedSources,null) || !recentSourceSnapshot(p.getLong(confirmedAt,0),now)) {
+                p.edit().putString(savedSources,next).putLong(confirmedAt,now).apply()
+              }
             }
           } else { dropSources(); reply.remove("cachedSources"); reply.remove("sourceVersion") }
         }
@@ -478,6 +498,47 @@ internal object HubLink {
         copied
       } finally { c.disconnect(); MusicPause.shared.end(work); part.delete() }
     }.getOrDefault(false)
+  }
+
+  private fun enqueueAudio(context: Context, data: JSONObject): Boolean {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    val network = cm.activeNetwork ?: return false
+    val work = queueCopy(data, { prefs(context).all }, { Downloads.queueCopy(context,it) }, {
+      network == cm.activeNetwork &&
+        cm.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+    }) { url -> network.openConnection(url) as HttpsURLConnection } ?: return false
+    return try {
+      queueCopies.execute {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        // A future sync rechecks the manifest. Never surface a URL or a
+        // credential through the bridge or the platform exception logger.
+        runCatching { work() }
+      }
+      true
+    } catch (_: RejectedExecutionException) { false }
+  }
+
+  internal fun queueCopy(
+    data: JSONObject, settings: () -> Map<String,*>, local: (String) -> HubMusicCopy.Audio?,
+    unmetered: () -> Boolean, openConnection: (URL) -> HttpsURLConnection,
+  ): (() -> Int)? {
+    val original = settings()
+    val base = original["url"] as? String ?: return null
+    val secret = original["secret"] as? String ?: return null
+    val library = original["library"] as? String ?: return null
+    val pairs = data.optJSONArray("pairs") ?: return null
+    if (library.isBlank() || data.opt("library") != library || pairs.length() !in 1..100 ||
+        secret.isBlank() || runCatching { origin(base) }.isFailure) return null
+    fun allowed(): Boolean {
+      val link = settings()
+      return link["library"] == library && link["url"] == base && link["secret"] == secret &&
+        link["automatic"] == true && link["preload"] == true && !MusicPause.shared.updating && unmetered()
+    }
+    if (!allowed()) return null
+    return {
+      HubMusicCopy(local, ::allowed) { path -> connect(base,path,secret,openConnection) }
+        .supplyQueue(library,pairs)
+    }
   }
 
   private fun localAudio(context: Context): (String) -> HubMusicCopy.Audio? = { url ->
