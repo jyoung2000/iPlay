@@ -1,0 +1,117 @@
+import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { api } from '../api';
+import { buildFeedback2 } from './engine';
+import { exchange } from './hub-sync';
+import { recordingKey } from './identity';
+import { LocalApi } from './local-api';
+import { parsePlaylists } from './playlists';
+import { MemoryBackend, Store } from './store';
+import { importYouTubeMusic, type YouTubeBatch, type YouTubeCounts } from './youtube-import';
+
+const song = {id:'abcDEF123_-', artist:'Example Artist - Topic', title:'First song', duration:123};
+const next = {...song,id:'abcDEF123_2',title:'Second song'};
+const key = recordingKey(song.title,['Example Artist']);
+const list = {id:'PL_fixture-1',name:'Road trip',songs:[song,next,song]};
+const empty = {playlists:0,songs:0,signals:0};
+const route = '/api/import/youtube-music';
+const time = new Date(Date.now()-3600_000).toISOString();
+const local = (store:Store) => new LocalApi({store,encoder:null,port:{request:async()=>{throw Error('No network')}}});
+afterEach(()=>vi.restoreAllMocks());
+
+it('imports real preferences once with original history time and no current session, completion or star',async()=>{
+  const backend = new MemoryBackend();
+  const store = await Store.open(backend);
+  const engine = local(store);
+  const queue = {items:[{track:{key,title:song.title,artists:['Example Artist'],bpm:135,
+    tags:[{name:'dance',label:'Dance',source:'Deezer',scope:'track',confidence:0.9}]}}]};
+  await store.put('last_result',queue);
+  const batch = vi.spyOn(api,'importYouTubeBatch').mockImplementation(async data=>{
+    const response = await engine.handle('POST',route,data);
+    expect(response.status).toBe(200);
+    return response.body as YouTubeCounts;
+  });
+  const input = {history:[{...song,time},{...song,time}],likes:[song,song],playlists:[list]};
+  expect(await importYouTubeMusic(input)).toEqual({playlists:1,songs:2,signals:2});
+  expect(batch).toHaveBeenCalledTimes(3);
+  expect(await importYouTubeMusic(input)).toEqual(empty);
+  expect(store.get('last_result')).toEqual(queue);
+  expect(store.seeds()).toEqual([]);
+  expect(engine.heardQueueKeys().size).toBe(0);
+  const reopened = await Store.open(backend);
+  expect(reopened.feedback()).toMatchObject([
+    {kind:'qualified',ts:Math.floor(Date.parse(time)/1000),key,origin:'import:youtube-music',listened:null,session:null,confidence:0.5},
+    {kind:'keep',key,origin:'import:youtube-music',listened:null,session:null,confidence:0.8},
+  ]);
+  expect(local(reopened).tasteEvidenceForTest().informative).toBeGreaterThan(0);
+  const feedback = buildFeedback2(reopened.feedback(),Date.now()/1000);
+  expect(feedback.track[key]).toBeGreaterThan(0);
+  expect(feedback.artist['example artist']).toBeGreaterThan(0);
+});
+
+it('keeps a namesake local playlist, saved file source, edits and removals on reimport',async()=>{
+  const store = await Store.open(new MemoryBackend());
+  const engine = local(store);
+  const saved = {id:'local',name:'Road trip',created:10,entries:[{key,added:10}]};
+  const file = {key,title:song.title,provider:'imported',url:'imported:local'};
+  await store.putBatch([['playlists',[saved]],['list_tracks',{[key]:file}]]);
+  const batch = {type:'playlist',...list};
+  const added = await engine.handle('POST',route,batch);
+  expect(added.body).toEqual({...empty,playlists:1,songs:2});
+  const lists = parsePlaylists(store.get('playlists'));
+  expect(lists[0]).toEqual(saved);
+  expect(lists[1]!.id).toMatch(/^ytm-[0-9a-f]{64}$/);
+  expect(lists[1]!.name).toBe('Road trip (YouTube Music)');
+  expect(lists[1]!.entries.map(row=>row.key)).toEqual([key,recordingKey(next.title,['Example Artist'])]);
+  expect(store.get<Record<string,unknown>>('list_tracks')![key]).toEqual(file);
+  lists[1]!.name = 'Renamed';
+  lists[1]!.entries.shift();
+  await store.put('playlists',lists);
+  expect((await engine.handle('POST',route,batch)).body).toEqual(empty);
+  expect(store.get('playlists')).toEqual(lists);
+});
+
+it('shares saved playlist order, recording identity and listening signals with another device via Docker',async({onTestFinished})=>{
+  const dir = mkdtempSync(join(tmpdir(),'jplay-yt-import-'));
+  const {State} = createRequire(import.meta.url)('../../../../docker-container/state.cjs');
+  const server = new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const source = await Store.open(new MemoryBackend());
+  const peer = await Store.open(new MemoryBackend());
+  const engine = local(source);
+  await engine.handle('POST',route,{type:'playlist',...list});
+  await engine.handle('POST',route,{type:'history',songs:[{...song,time}]});
+  for (const client of [source,peer]) await exchange(client,server.library,async delta=>server.sync(delta));
+  expect(peer.get('playlists')).toEqual(source.get('playlists'));
+  expect(peer.get('list_tracks')).toEqual(source.get('list_tracks'));
+  expect(peer.feedback()).toHaveLength(1);
+  expect(peer.get('last_result')).toBeUndefined();
+  expect((await local(peer).handle('POST',route,{type:'playlist',...list})).body).toEqual(empty);
+  expect((await local(peer).handle('POST',route,{type:'history',songs:[{...song,time}]})).body).toEqual(empty);
+});
+
+it('validates untrusted metadata and cannot create invented listens or overwrite local hides',async()=>{
+  const store = await Store.open(new MemoryBackend());
+  const engine = local(store);
+  const fake = {...song,url:'file:///bad',key:'fake',kind:'complete',origin:'queue',confidence:1};
+  await store.addFeedback('hide',key,'hide','example artist',null,null);
+  await engine.handle('POST',route,{type:'history',songs:[fake,{...fake,time:'invalid'},{...fake,time,id:'file:///bad'}]});
+  expect(store.feedback()).toHaveLength(1);
+  await engine.handle('POST',route,{type:'likes',songs:[fake]});
+  expect(store.feedback()[1]).toMatchObject({kind:'keep',key,track:{provider:'ytmusic',url:'https://music.youtube.com/watch?v='+song.id}});
+  expect(buildFeedback2(store.feedback(),Date.now()/1000).hidden.has(key)).toBe(true);
+  expect((await engine.handle('POST',route,{type:'playlist',...list,id:'../bad'})).status).toBe(400);
+  expect((await engine.handle('POST',route,{type:'likes',songs:Array(501).fill(song)})).status).toBe(400);
+});
+
+it('limits service messages and rejects a large playlist before sending a partial import',async()=>{
+  const calls:YouTubeBatch[] = [];
+  vi.spyOn(api,'importYouTubeBatch').mockImplementation(async batch=>{calls.push(batch);return empty});
+  await expect(importYouTubeMusic({history:[],likes:[],playlists:[list,{...list,songs:Array(501).fill(song)}]})).rejects.toThrow('500');
+  expect(calls).toHaveLength(0);
+  await importYouTubeMusic({history:Array(2000).fill({...song,time}),likes:[],playlists:[]});
+  expect(calls.map(batch=>batch.songs.length)).toEqual([500,500,500,500]);
+});

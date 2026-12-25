@@ -7,6 +7,17 @@ class IdleDeadlineTest {
   private val hour = 3_600_000L
   private val start = 1_700_000_000_000L
 
+  @Test fun linkedPlaybackKeepsTheQueueAliveWithoutStartingLocalAudio() {
+    val clock = IdleDeadline(start, start)
+    clock.remotePlayback(start + hour)
+    assertFalse(clock.playing)
+    assertFalse(clock.due(start + 2 * hour - 1))
+    assertTrue(clock.due(start + 2 * hour))
+    clock.setAutoClear(false, start + 2 * hour)
+    clock.remotePlayback(start + 3 * hour)
+    assertEquals(0L, clock.since)
+  }
+
   @Test fun disabledAtStartupIgnoresAnExpiredDeadlineAndAnEntireDrive() {
     val clock = IdleDeadline(start, start + 2 * hour, enabled = false)
     assertEquals(0L, clock.since)

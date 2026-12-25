@@ -161,6 +161,8 @@ internal class LinkedPlayback(
             val data=result.getOrThrow()
             val reset=noteReset(current,data)
             val answer=lease.receive(request,data)
+            if (!reset && !data.optBoolean("own") && answer.restore?.playing == true)
+              ListeningIdle.remotePlayback()
             if (player.transportRevision==revision) {
               if (answer.pause) player.pagePlay(false)
               if (!reset && answer.restore!=null && !player.playWhenReady) {

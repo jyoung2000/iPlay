@@ -250,7 +250,7 @@ object EngineHub {
     val source = MediaHub.serviceQueueLink
     if (source != null) {
       if (!p.samePairing(source)) return
-      if (page?.live != true) { p.linkedQueue(s.queue); return }
+      if (page?.live != true) { p.linkedQueue(s.queue, shuffle = MediaHub.serviceShuffle); return }
     }
     p.libraryChanged(s.queue, s.shuffle, s.repeat, s.once)
   }
@@ -342,11 +342,11 @@ object EngineHub {
     MediaHub.clearDiscoveryQueue()
     NativeLibraryState.clearPlayback()
   }
-  internal fun linkedQueue(link: HubLink.Session, songs: List<MediaHub.Song>, cleared:Boolean=false) {
+  internal fun linkedQueue(link: HubLink.Session, songs: List<MediaHub.Song>, cleared:Boolean=false, shuffle:Boolean?=null) {
     if (page?.live == true) { player?.let { page?.state(it.snapshotForOwner()) }; return }
     if (cleared && player?.discoverSession() != false) forgetDiscovery()
-    MediaHub.applyServiceQueue(link, songs)
-    player?.linkedQueue(songs,cleared)
+    MediaHub.applyServiceQueue(link, songs, shuffle)
+    player?.linkedQueue(songs,cleared,shuffle)
   }
 
   /**

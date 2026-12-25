@@ -119,6 +119,36 @@ function linkedQueue() {
   return {sync,refresh,View,advance,unchanged};
 }
 
+it('recovers a timed-out queue exchange even if the service already consumed the update', async () => {
+  const {sync,refresh,View,advance}=linkedQueue();
+  sync.mockRejectedValueOnce(new Error('SocketTimeoutException: timeout'));
+  render(<View order={['a','b']}/>);
+  await advance(1999);
+  expect(sync).toHaveBeenCalledOnce();
+  await advance(1);
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledOnce();
+  await advance(30000);
+  expect(sync).toHaveBeenCalledTimes(2);
+});
+
+it('backs off after a 503, cancels the retry on reconnect and leaves an expired pairing alone', async () => {
+  const {sync,View,advance}=linkedQueue();
+  sync.mockRejectedValueOnce(Object.assign(new Error('The music engine stopped.'),{status:503}))
+    .mockRejectedValueOnce(new Error('HTTP 503'));
+  const ui=render(<View order={['a']}/>);
+  await advance(2000);
+  expect(sync).toHaveBeenCalledTimes(2);
+  fireEvent(window,new Event('online'));
+  await advance(10000);
+  expect(sync).toHaveBeenCalledTimes(3);
+  ui.unmount();
+  sync.mockRejectedValueOnce(new Error('Invalid or expired pairing.'));
+  render(<View order={['a']}/>);
+  await advance(10000);
+  expect(sync).toHaveBeenCalledTimes(4);
+});
+
 it('retries a failed view refresh on a no-op exchange and stops retrying after success', async () => {
   const {sync,refresh,View,advance,unchanged} = linkedQueue();
   sync.mockResolvedValueOnce({...unchanged,queueChanged:true});

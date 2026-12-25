@@ -44,6 +44,28 @@ test('only a playing owner heartbeat refreshes activity, and stale playback stay
   assert.equal(later.revision,paused.revision);
 });
 
+test('handoffs keep the shared Discover round across partial phone and car heartbeats',t=>{
+  const {ask}=setup(t);
+  ask({action:'claim',point:{...point,heard:['a','b','c']}});
+  const car={client:'car-00001',point:{...point,key:'d',heard:['c','d']}};
+  assert.deepEqual(ask({...car,action:'claim'}).point.heard,['a','b','c',point.key,'d']);
+  const stale=ask({...car,action:'update',point:{...car.point,heard:[]}});
+  assert.deepEqual(stale.point.heard,['a','b','c',point.key,'d']);
+  const next=ask({action:'claim',point:{...point,session:'new',heard:['e']}});
+  assert.deepEqual(next.point.heard,['e']);
+  const list=ask({action:'update',point:{...point,session:'new',list:'album',heard:['f']}});
+  assert.deepEqual(list.point.heard,['f']);
+  assert.deepEqual(ask({action:'update',point:{...point,session:'new',heard:[]}}).point.heard,[]);
+});
+
+test('a large shuffle round keeps the most recent 500 distinct heard keys',t=>{
+  const {ask}=setup(t);
+  const heard=Array.from({length:500},(_,i)=>String(i));
+  ask({action:'claim',point:{...point,heard}});
+  const next=ask({action:'update',point:{...point,key:'next',heard:['next']}});
+  assert.deepEqual(next.point.heard,[...heard.slice(2),point.key,'next']);
+});
+
 test('progress changes reach the other player without echoing unchanged orders',t=>{
   const {ask}=setup(t);
   const sent=ask({action:'claim',compact:true,point});

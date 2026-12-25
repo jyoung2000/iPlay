@@ -8,6 +8,10 @@ import { MemoryBackend, Store } from './store';
 import { exchange, syncHub } from './hub-sync';
 import { readOrder } from './linked-order';
 import { LocalApi } from './local-api';
+import { carQueueSnapshot } from './service-sync';
+import { songFromTrack } from './media-native';
+import { rememberStarted } from './shuffle-order';
+import { clearQueueForSession } from './session-state';
 import type { HttpPort } from './net';
 import * as downloads from './downloads';
 
@@ -19,6 +23,72 @@ const queue=(...keys:string[])=>({seeds:[],result:result(...keys),playlist:null}
 const order=(s:Store)=>s.get<ReturnType<typeof result>>('last_result')?.items.map(row=>row.track.key);
 const open=()=>Store.open(new MemoryBackend());
 afterEach(()=>{vi.restoreAllMocks();localStorage.clear()});
+
+it('reconciles a 326-song Docker shuffle after a lost reply, then restores it for Android Auto',async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-car-'));
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const backend=new MemoryBackend();
+  const phone=await Store.open(backend);
+  const keys=Array.from({length:326},(_,i)=>'track-'+i);
+  await phone.put('last_result',result(...keys));
+  const initial=await exchange(phone,server.library,async d=>server.sync(d));
+  const shuffled=[...keys].reverse();
+  const send=vi.spyOn(downloads,'hubRequest').mockImplementation(async (action,data)=>{
+    if(action==='info')return {connected:true,library:server.library};
+    return server.sync(data);
+  });
+  server.sync({library:server.library,since:initial.rev,queueBaseRev:initial.queueRev,
+    changes:{},events:[],queueOrder:{version:0,keys:shuffled}});
+  await phone.put('last_result',result(...keys,'tap'));
+  await expect(exchange(phone,server.library,async d=>{
+    server.sync(d);
+    throw Error('timeout');
+  })).rejects.toThrow('timeout');
+  const store=await Store.open(backend);
+  const local=new LocalApi({store,port:{request:async()=>{throw Error('Offline')}} as HttpPort,encoder:null});
+  await syncHub(store);
+  expect(send).toHaveBeenCalledWith('sync',expect.objectContaining({queueBaseRev:initial.queueRev}));
+  await store.addFeedback('a','track-4','skip','artist',null,0);
+  await store.addFeedback('b','track-5','complete','artist',null,60);
+  rememberStarted('track-6');
+  clearQueueForSession(localStorage,['track-5']);
+  const tracks=local.linkedQueueTracks(readOrder(server.library).keys);
+  const snapshot=carQueueSnapshot(server.library,tracks,t=>songFromTrack(t,false),local.heardQueueKeys(),false);
+  expect(snapshot.linkedShuffle).toBe(true);
+  expect(snapshot.linkedQueue.map(t=>t.id)).toEqual([...shuffled,'tap']);
+  expect(snapshot.linkedQueue.filter(t=>t.heard).map(t=>t.id)).toEqual(['track-6','track-4']);
+});
+
+it('stages a seed-only shared playlist and distinguishes an unset order from shuffle off',async()=>{
+  const store=await open();
+  const local=new LocalApi({store,port:{} as HttpPort,encoder:null});
+  await store.setSeeds([{key:'a',title:'A'},{key:'b',title:'B'}]);
+  await store.put('queue_playlist',{id:'fixture',name:'List'});
+  const snapshot=()=>carQueueSnapshot('one',local.linkedQueueTracks([]),t=>songFromTrack(t,false),new Set(['a']),false);
+  expect(snapshot().linkedQueue.map(s=>s.id)).toEqual(['a','b']);
+  expect(snapshot()).not.toHaveProperty('linkedShuffle');
+  localStorage.setItem('jplay.queue-order.one',JSON.stringify({version:2,keys:[]}));
+  expect(snapshot().linkedShuffle).toBe(false);
+  expect(snapshot().linkedQueue.some(t=>t.heard)).toBe(false);
+});
+
+it('inserts a phone tap into the queue Docker just changed during the device storage check',async()=>{
+  let hold=false, release!:()=>void;
+  const paused=new Promise<void>(r=>{release=r});
+  const store=await Store.open(new MemoryBackend(),{freeFloor:1,freeBytes:async()=>{
+    if(hold){hold=false;await paused}
+    return 1e9;
+  }});
+  const api=new LocalApi({store,port:{} as HttpPort,encoder:null});
+  await store.put('last_result',result('old','anchor'));
+  hold=true;
+  const tap=api.handle('POST','/api/queue/add',{item:result('tap').items[0],after:'anchor'});
+  await store.applyLinkedQueue(queue('anchor','docker'),'one',()=>true);
+  release();
+  expect((await tap).status).toBe(200);
+  expect(order(store)).toEqual(['anchor','tap','docker']);
+});
 
 it('links to a blank server then keeps queue changes moving both directions across a mood conflict and a restart',async({onTestFinished})=>{
   const dir=mkdtempSync(join(tmpdir(),'jplay-reconcile-'));

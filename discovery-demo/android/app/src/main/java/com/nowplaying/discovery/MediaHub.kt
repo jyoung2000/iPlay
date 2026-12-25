@@ -97,6 +97,7 @@ object MediaHub {
 
   @Volatile var state: State = State(); private set
   @Volatile internal var serviceQueueLink: HubLink.Session? = null; private set
+  @Volatile internal var serviceShuffle: Boolean? = null; private set
   @Volatile var songs: List<Song> = emptyList(); private set
   @Volatile var playlists: List<Folder> = emptyList(); private set
 
@@ -110,12 +111,14 @@ object MediaHub {
 
   /** A service-owned sync is a complete Discover replacement, not just new lookup entries.
    * Keep it available through a player restart without claiming the phone page is answering. */
-  internal fun applyServiceQueue(link: HubLink.Session, rows: List<Song>) {
+  internal fun applyServiceQueue(link: HubLink.Session, rows: List<Song>, shuffle: Boolean? = null) {
     val old = state
     val at = rows.indexOfFirst { it.id == old.mediaId }
     state = if (at >= 0) old.copy(queue = rows, queueIndex = at)
       else State(queue = rows, shuffle = old.shuffle, repeat = old.repeat, once = old.once)
     songs = rows
+    serviceShuffle = shuffle
+    if (shuffle != null) state = state.copy(shuffle = shuffle, once = shuffle)
     serviceQueueLink = link
     libraryChanged()
     recordLibrary(JSONObject().put("songs", JSONArray().apply { rows.forEach { put(NativeStateCodec.songJson(it)) } }))

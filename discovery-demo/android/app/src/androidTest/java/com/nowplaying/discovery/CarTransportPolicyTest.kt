@@ -133,10 +133,35 @@ class CarTransportPolicyTest {
     }
   }
 
+  @Test fun aCarOnlyRefreshUsesTheSharedModeAndSkipsHeardRowsWithoutRestarting() {
+    instr.runOnMainSync {
+      val rows = MediaHub.songsOf(JSONArray(songs)).mapIndexed { i, song -> song.copy(heard = i == 0) }
+      player.linkedQueue(rows, shuffle = true)
+      assertTrue(player.shuffleModeEnabled)
+      assertEquals("handoff2", player.currentMediaItem?.mediaId)
+      assertTrue(player.queueSnapshot().control.staged)
+      assertTrue(player.queueSnapshot().control.played.isEmpty())
+      val point = HubPoint("handoff2", 29000, 180000, false, "fixture", true,
+        com.nowplaying.discovery.engine.PlayQueue.Repeat.OFF, rows.map { it.id }, listOf("handoff2", "handoff1"))
+      assertTrue(player.follow(point))
+      player.linkedQueue(rows.reversed())
+      assertTrue(player.shuffleModeEnabled)
+      assertEquals("handoff2", player.currentMediaItem?.mediaId)
+      assertEquals(29000L, player.queueSnapshot().positionMs)
+      assertFalse(player.playWhenReady)
+      player.linkedQueue(rows, shuffle = false)
+      assertFalse(player.shuffleModeEnabled)
+      assertEquals("handoff2", player.currentMediaItem?.mediaId)
+      assertFalse(player.playWhenReady)
+    }
+  }
+
   @Test fun theServiceUpdatesTheQueueReplayedToThePhoneBeforePlayerAttachment() {
     val rows = MediaHub.songsOf(JSONArray(songs)).drop(1).reversed()
     instr.runOnMainSync {
-      EngineHub.linkedQueue(HubLink.Session("fixture", "device", "session", false), rows)
+      EngineHub.linkedQueue(HubLink.Session("fixture", "device", "session", false), rows, shuffle = true)
+      assertTrue(MediaHub.state.shuffle)
+      assertEquals(true, MediaHub.serviceShuffle)
       assertEquals(rows, MediaHub.state.queue)
       assertEquals(rows, EngineHub.queueForCar())
     }

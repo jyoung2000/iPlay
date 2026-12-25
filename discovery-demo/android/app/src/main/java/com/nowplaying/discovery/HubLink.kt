@@ -1,7 +1,9 @@
 package com.nowplaying.discovery
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.util.Base64
 import com.nowplaying.discovery.engine.AudioBlocks
 import com.nowplaying.discovery.engine.ProgressiveAudio
@@ -208,6 +210,14 @@ internal object HubLink {
     } finally { c.disconnect() }
   }
 
+  internal fun youtubeLaunch(base: String, address: String): String {
+    val prefix = origin(base) + "/hub/youtube/launch?ticket="
+    require(address.startsWith(prefix) && Regex("[A-Za-z0-9_-]{43}").matches(address.removePrefix(prefix))) {
+      "Invalid Google sign-in link."
+    }
+    return address
+  }
+
   fun handle(context: Context, req: JSONObject): JSONObject {
     val p = prefs(context)
     val data = req.optJSONObject("payload") ?: JSONObject()
@@ -248,6 +258,24 @@ internal object HubLink {
           .put("session",session).put("shuffle",data.optBoolean("shuffle")).put("repeat",data.optString("repeat"))
         return JSONObject().put("session",p.getString("session",session)).put("automatic",automatic)
           .apply { if (data.optBoolean("bootstrap") && p.getBoolean("preload",false)) put("cachedSources",JSONArray(sources.encode())) }
+      }
+      "youtube" -> {
+        val link = p.all
+        val operation = data.getString("action")
+        require(operation in setOf("status", "connect", "disconnect", "library", "playlist", "likes", "items"))
+        require(link["library"] == data.getString("library") && link["secret"] != null)
+        val base = link["url"] as String
+        val reply = post(connect(base,"/hub/youtube",link["secret"] as String), data)
+        check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
+        if (operation == "connect") {
+          // Google's account chooser belongs in the system browser. The
+          // one-time launch ticket never travels through the WebView.
+          val address = youtubeLaunch(base, reply.getString("url"))
+          reply.remove("url")
+          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))
+            .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return reply
       }
       "playhead","queue-work" -> {
         val link=p.all

@@ -402,17 +402,19 @@ class MainActivity : Activity() {
           if (pendingMic === request) pendingMic = null
         }
 
-        // <input type="file" accept="audio/*"> from the search bar's File: one audio file from the system picker.
+        // Keep the audio search picker separate from listening-history imports.
         override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
           pendingFile?.onReceiveValue(null)
           pendingFile = callback
+          val json = params.acceptTypes.any { it == "application/json" || it == ".json" }
           val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "audio/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/webm", "application/ogg"))
+            type = if (json) "*/*" else "audio/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, if (json) arrayOf("application/json","text/plain","application/octet-stream")
+              else arrayOf("audio/*", "video/webm", "application/ogg"))
           }
           return try {
-            startActivityForResult(Intent.createChooser(pick, "Choose an audio file"), REQ_FILE)
+            startActivityForResult(Intent.createChooser(pick, if (json) "Choose listening history" else "Choose an audio file"), REQ_FILE)
             true
           } catch (e: Exception) {
             pendingFile = null

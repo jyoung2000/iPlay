@@ -1,5 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { HandoffClient, type HandoffReply } from './handoff';
+import { handoffHeard, HandoffClient, type HandoffReply } from './handoff';
+
+it('preserves local skips on a partial handoff only in the same Discover session',()=>{
+  const played=new Set(['short-skip','a']);
+  const point={session:'same',key:'current',heard:['a','from-car']};
+  expect([...handoffHeard(point,'same',null,played)]).toEqual(['short-skip','a','from-car','current']);
+  expect(handoffHeard(point,'new',null,played).has('short-skip')).toBe(false);
+  expect(handoffHeard({...point,list:'album'},'same',null,played).has('short-skip')).toBe(false);
+  expect(handoffHeard(point,'same','album',played).has('short-skip')).toBe(false);
+});
 
 const order=()=>({session:'library_session',shuffle:true,repeat:'off' as const,order:['a','b'],heard:['x']});
 const playing={key:'a',positionMs:42000,durationMs:160000,playing:true};

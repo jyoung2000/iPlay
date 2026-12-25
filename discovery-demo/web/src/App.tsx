@@ -78,7 +78,8 @@ import { dl, downloadsAvailable } from './engine/downloads';
 import { searchPlayNeedsDownload } from './search-download';
 import { hubStream } from './engine/hub-sources';
 import { useHandoff } from './useHandoff';
-import type { Handoff } from './engine/handoff';
+import { handoffHeard, type Handoff } from './engine/handoff';
+import { readQueueOnLaunch } from './engine/sync-retry';
 import { adoptListeningId } from './engine/session';
 import { clearResume, readResume, LOCAL_RESUME_MS } from './engine/resume';
 import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, readStoppedAt, writeStoppedAt } from './engine/session';
@@ -528,7 +529,7 @@ export function App() {
         const point = downloadsAvailable() ? readResume() : null;
         if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: true });
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
-        (lastOnLaunch.current ??= api.last()).then(
+        (lastOnLaunch.current ??= readQueueOnLaunch(api.last)).then(
           (r) => {
             r.items.forEach((x) => shownRef.current.add(x.track.key));
             // SESSION-RESET-001: a new session makes the queue's songs eligible for shuffle again.
@@ -1344,7 +1345,14 @@ export function App() {
   const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase;
-  const firstHeld = () => cachedStart(visibleOrder, t => queueAudio.isReady(t));
+  // Shared order includes the history at the head. A queue-level Play must
+  // skip it on both devices, while a tap on a specific row remains explicit.
+  const startRows = () => {
+    if (!discoverShuffle) return visibleOrder;
+    const heard = heardNow();
+    return visibleOrder.filter(row => row.track.key !== playingKey && !heard.has(row.track.key));
+  };
+  const firstHeld = () => cachedStart(startRows(), t => queueAudio.isReady(t));
   // Selecting a row sets playingKey before a source is known. A failed
   // selection can remain on the deck indefinitely, including after a handoff.
   // Never make that row the queue's start merely because it is selected.
@@ -1370,12 +1378,21 @@ export function App() {
       if (it) play(it);
       else playDiscoverTrack(t);
     };
-    if (!dockerStart || !canStartQueue) return startList(queuePlayRows.map(x => x.track), select);
+    if (discoverShuffle && !startRows().length) {
+      if (playingKey) owedNextRef.current = playingKey;
+      askQueueTopUp(playingKey ?? '', true);
+      flash('Every song in this shuffle has played. Choose a song or find new music.');
+      return;
+    }
+    if (!(linkedQueue && discoverShuffle) && (!dockerStart || !canStartQueue)) {
+      const rows = discoverShuffle ? startRows() : queuePlayRows;
+      return startList(rows.map(x => x.track), select);
+    }
     const token = ++startTokenRef.current;
     const begin = () => {
       if (token !== startTokenRef.current) return;
       const held = firstHeld();
-      const row = visibleOrder.find(x => x.track.key === held) ?? visibleOrder[0];
+      const row = visibleOrder.find(x => x.track.key === held) ?? startRows()[0];
       if (!row) return;
       setStartedHead(held);
       select(row.track);
@@ -1383,7 +1400,7 @@ export function App() {
     // A cold tab may not yet have checked the server's file index. Never
     // wait for a lookup when a confirmed row can already start.
     if (firstHeld() || !queueAudio.look) return begin();
-    void settledWithin(queueAudio.look(visibleOrder.map(x => x.track)), LIST_LOOK_MS).then(begin);
+    void settledWithin(queueAudio.look(startRows().map(x => x.track)), LIST_LOOK_MS).then(begin);
   };
   // The rows the skip buttons walk: the queue, the saved list played from, or the search results.
   const activeItems = useMemo(() => contextRows(playingContext, { queueRows: queuePlayRows, search: searchList, saved, lists }), [queuePlayRows, playingContext, searchList, saved, lists]);
@@ -2330,7 +2347,8 @@ export function App() {
       if(st.id && st.handoff && !st.playWhenReady && !st.playing){
         if(st.handoff.updatedAt>nativeUpdate.current){
           nativeUpdate.current=st.handoff.updatedAt;
-          setNativeHandoff({...st.handoff,key:st.id,positionMs:st.positionMs,durationMs:st.durationMs,playing:false});
+          setNativeHandoff({...st.handoff,key:st.id,positionMs:st.positionMs,durationMs:st.durationMs,playing:false,
+            heard:[...new Set([...st.handoff.heard,...(st.played??[])])]});
         }
         return;
       }
@@ -2654,11 +2672,16 @@ export function App() {
     if(!track || hidden.has(track.key) || String(track.provider)==='imported')return;
     appliedHandoff.current=id;
     restoreRef.current=null;
+    const heard=handoffHeard(point,listeningId(),playingContext,heardRef.current);
     adoptListeningId(point.session);
     enterPlayingContext(list);
     playingListRef.current=list;
-    heardRef.current=new Set(point.heard);
+    heardRef.current=heard;
     heardCache.current=null;
+    historyRef.current=[point.key];
+    historyPosRef.current=0;
+    forgetShuffleNext();
+    setNativeRoundRevision(n=>n+1);
     // The shared queue also covers idle reshuffles. A delayed playback
     // heartbeat only has a partial order and must never replace it.
     if (list) {
@@ -2673,7 +2696,7 @@ export function App() {
     setSongPlaying(false);
     setFocusKey(track.key);
     if(nativeHandoff)setNativeHandoff(null);
-  },[checkingLink,linkedLibrary,nativeHandoff,incoming,loaded,queueRestoring,radioStation,queuePlayRows,lists,saved,songPlaying]);
+  },[checkingLink,linkedLibrary,nativeHandoff,incoming,loaded,queueRestoring,radioStation,queuePlayRows,lists,saved,songPlaying,playingContext]);
   useEffect(()=>{
     if(linkedLibrary || !playing || songPlaying || radioStation)return;
     const expire=()=>{
@@ -3270,6 +3293,13 @@ export function App() {
             key={settingsEpoch}
             preloadLabel={profileInSettings ? preloadLabel : undefined}
             beforeExport={() => settingWrites.current}
+            onMusicImported={() => {
+              void refreshTaste();
+              const version = ++listsVersion.current;
+              void api.playlists().then(r => {
+                if (version === listsVersion.current) setLists(r.lists);
+              }, () => undefined);
+            }}
             settings={settings}
             sources={Object.fromEntries(srcEntries)}
             downloads={dls}

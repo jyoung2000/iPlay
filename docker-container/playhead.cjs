@@ -28,12 +28,22 @@ function point(input,previous,now){
       typeof input.session!=='string'||!/^[\w-]{1,96}$/.test(input.session))return;
   const old=previous?.session===input.session ? previous : {};
   const {key,playing,session,durationMs}=input;
+  const list=typeof input.list==='string'&&/^[\w-]{1,96}$/.test(input.list)?input.list:undefined;
+  // Android Auto can report only the songs in its current window. A claim
+  // or heartbeat with a shorter window must not reopen the rest of the round.
+  // A saved list has its own round and can legitimately start over.
+  let heard=keys(input.heard);
+  if(!list&&!old.list&&old.key){
+    const round=new Set(keys(old.heard));
+    if(old.playing&&old.key!==key&&validKey(old.key))round.add(old.key);
+    for(const id of heard)round.add(id);
+    heard=[...round].slice(-500);
+  }else if(list&&list===old.list&&input.heard==null)heard=keys(old.heard);
   return {key,playing,session,durationMs,updatedAt:now,
     positionMs:Math.min(input.positionMs,durationMs||86400000),
     shuffle:typeof input.shuffle==='boolean'?input.shuffle:!!old.shuffle,
     repeat:['off','one','once','twice','all'].includes(input.repeat)?input.repeat:old.repeat??'off',
-    order:keys(input.order??old.order),heard:keys(input.heard??old.heard),
-    ...(typeof input.list==='string'&&/^[\w-]{1,96}$/.test(input.list)?{list:input.list}:{})};
+    order:keys(input.order??old.order),heard,...(list?{list}:{})};
 }
 
 // The server clock and authenticated session arbitrate possession. Merely

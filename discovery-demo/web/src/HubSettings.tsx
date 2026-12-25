@@ -3,6 +3,7 @@ import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { relayDiagnostics } from './engine/hub-diagnostics';
 import { readOrder } from './engine/linked-order';
+import { SyncRetry } from './engine/sync-retry';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { sourceUrlFor } from './engine/local-audio';
@@ -164,6 +165,14 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
     let revisionSeen=0, recheckView=false;
+    const retry=new SyncRetry();
+    const retrySync=(error?:unknown)=>{
+      if(!live||!info.connected||!automatic())return;
+      const library=info.library;
+      retry.schedule(error,()=>{
+        if(live&&info.connected&&info.library===library&&automatic())void sync();
+      });
+    };
     let workLibrary='', lastWork=0, registeredWork='';
     const refreshView=()=>{
       if(latest.current.busy())deferred.current=info.library??'';
@@ -172,6 +181,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     const sync=async (choice?:Choice,manual=false)=>{
       if(!live)return;
       if(running){pending=true;pendingManual ||= manual;pendingChoice=choice??pendingChoice;return}
+      retry.cancel();
       running=true;
       try{
         const revision=profileRevision;
@@ -180,7 +190,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
         const switched=link.library!==info.library || link.connected!==info.connected;
         info=link;
-        if(switched){deferred.current='';revisionSeen=0;recheckView=false;notify()}
+        if(switched){retry.reset();deferred.current='';revisionSeen=0;recheckView=false;notify()}
         if(!info.connected){message='';conflicts=[];return}
         // Register this browser independently of the potentially large library
         // exchange. An old tab, a conflict or a failed sync can leave the server
@@ -215,13 +225,26 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
           if(status.queueCleared){deferred.current='';previous=''}
           else if(latest.current.busy())deferred.current=link.library??'';
           try { await latest.current.refresh(status.queueCleared) }
-          catch {
+          catch (error) {
             recheckView=true;
+            // The server already acknowledged the change. Retry only the
+            // local read, without resending an edit or replaying a clear.
+            if(live&&automatic())retry.schedule(error,()=>{
+              if(!live||info.library!==link.library||!automatic()||!recheckView)return;
+              recheckView=false;
+              refreshView();
+            });
             if(live && info.library===link.library)message='Sync complete. Retrying the library refresh automatically.';
             return;
           }
         }
         revisionSeen=Math.max(revisionSeen,status.queueRev??status.rev,status.queueResetRev??0);
+        if(status.queuePending){
+          retrySync();
+          message='Queue changes are still waiting to sync.';
+          return;
+        }
+        retry.reset();
         if(!status.changed&&!conflicts.length&&!info.account && info.work?.enabled!==false && (info.preload||info.web) && !window.AirwaveNative?.musicPaused?.()){
           const urls=latest.current.tracks.slice(0,info.plan?.songs??10000).map(t=>queueAudio.sourceHint(t)??sourceUrlFor(ownVideoId(t))).filter(Boolean);
           const key=JSON.stringify(urls);
@@ -231,7 +254,12 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
           }
         }
         message=conflicts.length?'Changes on both devices need your choice.':'Last synced '+new Date().toLocaleTimeString();
-      }catch{message='Sync unavailable. Local changes stay on this device. Retrying automatically.'}
+      }catch(error){
+        // A lost reply does not tell us whether the shared store was updated.
+        recheckView=true;
+        retrySync(error);
+        message='Sync unavailable. Local changes stay on this device. Retrying automatically.';
+      }
       finally{
         running=false;
         if(live)notify();
@@ -304,6 +332,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       window.clearTimeout(deadline);
       window.clearTimeout(later);
       window.clearTimeout(queueTimer);
+      retry.reset();
       window.removeEventListener('jplay-queue-edited',queueEdited);
       window.removeEventListener('jplay-queue-revision',remoteEdit);
       window.removeEventListener('online',queueEdited);

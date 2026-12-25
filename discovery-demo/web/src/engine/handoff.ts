@@ -9,6 +9,14 @@ export type Handoff = PlayOrder & Progress & {updatedAt:number;track?:import('..
 type Request = {library:string;client:string;compact:boolean;since:number;action:'claim'|'update'|'poll'|'clear';point?:Progress&PlayOrder};
 export type HandoffReply = {ok:boolean; own:boolean; accepted:boolean; revision:number; serverTime:number; point:Handoff|null};
 
+/** A playback point contains a bounded set of heard keys, never a navigation
+ * history. An older or smaller window cannot reopen songs in this session. */
+export function handoffHeard(point: Pick<Handoff,'heard'|'key'|'list'|'session'>,
+    session:string, context:string|null, local:ReadonlySet<string>) {
+  const sameQueue=!point.list && !context && session===point.session;
+  return new Set([...(sameQueue ? local : []),...point.heard,point.key]);
+}
+
 // Only a local Play can move ownership. Heartbeats cannot reclaim a session
 // after a disconnect. An outstanding poll must not overwrite a newer Play.
 export class HandoffClient {

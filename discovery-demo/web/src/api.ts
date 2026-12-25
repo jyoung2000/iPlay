@@ -899,6 +899,8 @@ export const api = {
   algorithmData: () => call<import('./engine/algorithm-data').AlgorithmData>('/api/algorithm-data'),
   importAlgorithmData: (data: unknown) => call<import('./engine/algorithm-data').ImportCounts>('/api/import/algorithm-data', { method: 'POST', body: json(data) }),
   importHistory: (events: import('./engine/import').ImportedEvent[]) => call<{ recorded: number; duplicates: number; skipped: number }>('/api/import/history', { method: 'POST', body: json({ events }) }),
+  importYouTubeBatch: (batch: import('./engine/youtube-import').YouTubeBatch) =>
+    call<import('./engine/youtube-import').YouTubeCounts>('/api/import/youtube-music', { method: 'POST', body: json(batch) }),
   impressions: (keys: string[]) => call<{ recorded: number }>('/api/impressions', { method: 'POST', body: json({ keys }) }),
   /** SOURCE-CHAIN-001: `url` carries a non-YouTube source (SoundCloud); `exclude` names links that failed. */
   fullSong: (track: Track, retry = false, exclude: readonly string[] = [], options: { avoid_youtube?: boolean } = {}) =>

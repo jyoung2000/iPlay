@@ -177,7 +177,7 @@ export function DockerYouTubeSettings() {
 
 // Open synchronously inside the click. A browser that blocks windows can
 // still complete the same authorization in this tab.
-function openConsent() {
+export function openConsent() {
   let popup: Window | null = null;
   try {
     popup = window.open('about:blank','_blank','popup,width=540,height=720');

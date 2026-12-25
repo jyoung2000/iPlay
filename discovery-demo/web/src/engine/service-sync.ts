@@ -2,6 +2,25 @@ import { hubRequest } from './downloads';
 import { receiveSources, requestSources, type SourceUpdate } from './hub-sources';
 import { listeningId } from './session';
 import { editOrder, readOrder } from './linked-order';
+import { SyncRetry } from './sync-retry';
+import { clearedKeys, subtractCleared } from './session-state';
+import { startedOnRecord, unionHeard } from './shuffle-order';
+import type { Track } from '../api';
+import type { NativeSong } from './media-native';
+
+export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=>NativeSong,
+    feedback:ReadonlySet<string>, cleared:boolean) {
+  const order=readOrder(library);
+  const shuffle=order.keys.length>0;
+  const heard=subtractCleared(unionHeard(feedback,startedOnRecord()),clearedKeys(localStorage));
+  const linkedQueue=tracks.slice(0,500).map(t=>{
+    const row=song(t);
+    return shuffle && heard.has(t.key) ? {...row,heard:true} : row;
+  });
+  return {linkedQueue,linkedLibrary:library,
+    ...(order.version || order.pending ? {linkedShuffle:shuffle} : {}),
+    ...(cleared?{linkedQueueCleared:true}:{})};
+}
 
 type Info = {connected:boolean;library:string;preload:boolean;automatic?:boolean;session?:string};
 type Session = {automatic:boolean;session:string}&SourceUpdate;
@@ -18,10 +37,14 @@ export class ServiceSync {
   private queued=false;
   private shuffle?:string[];
   private orderVersion=0;
-  constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[];queueCleared?:boolean;queueChanged?:boolean;queueRev?:number}>, private refresh:(cleared:boolean,keys:string[],library:string)=>Promise<void>) {}
+  private queueRev=0;
+  private pendingClear='';
+  private readonly retry=new SyncRetry();
+  constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[];queueCleared?:boolean;queueChanged?:boolean;queueRev?:number;queuePending?:boolean}>, private refresh:(cleared:boolean,keys:string[],library:string)=>Promise<void>) {}
   observe(state:{pageLive?:boolean;handoff?:{session?:string};linkedShuffleKeys?:string[];queueRev?:number;queueResetRev?:number;queueOrderVersion?:number}) {
     const tookOwnership=this.foreground&&state.pageLive===false;
     this.foreground=state.pageLive!==false;
+    if(this.foreground){this.retry.reset();this.pendingClear=''}
     // A foreground sync already wrote the shared LocalApi store. The next
     // server reply can be empty even when the car still has an older list.
     if(tookOwnership)this.library='';
@@ -29,7 +52,9 @@ export class ServiceSync {
     if (id && /^[A-Za-z0-9_-]{1,96}$/.test(id)) {
       try { localStorage.setItem('jplay.listening-id',id); } catch { /* storage is optional */ }
     }
-    if(!this.foreground && (state.queueRev||state.queueResetRev||state.queueOrderVersion||state.linkedShuffleKeys)){
+    const newerQueue=Math.max(state.queueRev??0,state.queueResetRev??0)>(this.library?this.queueRev:0);
+    const newerOrder=(state.queueOrderVersion??0)>(this.library?this.orderVersion:0);
+    if(!this.foreground && (newerQueue||newerOrder||state.linkedShuffleKeys)){
       if(Array.isArray(state.linkedShuffleKeys))this.shuffle=state.linkedShuffleKeys;
       void this.tick(true);
       return false;
@@ -57,25 +82,46 @@ export class ServiceSync {
   async tick(urgent=false) {
     if(this.foreground)return;
     if(this.busy){if(urgent)this.queued=true;return}
+    this.retry.cancel();
     this.busy=true;
     try {
-      const shuffle=this.shuffle;
-      this.shuffle=undefined;
       const info=await hubRequest<Info>('info');
-      if (this.foreground || !info.connected || !info.library || info.automatic===false || !automatic(info.library)) return;
-      if(shuffle)editOrder(info.library,shuffle,false);
+      if (!info.connected || !info.library || info.automatic===false || !automatic(info.library)) {
+        this.shuffle=undefined;
+        this.pendingClear='';
+        return;
+      }
+      if(this.pendingClear!==info.library)this.pendingClear='';
+      if(this.shuffle){
+        editOrder(info.library,this.shuffle,false);
+        this.shuffle=undefined;
+      }
+      if(this.foreground)return;
       const result=await this.sync();
+      if(this.foreground)return;
+      if(result.queueCleared)this.pendingClear=info.library;
+      if(result.queuePending){this.retry.schedule(null,()=>void this.tick());return}
       const order=readOrder(info.library);
-      // Shared shuffle has its own version, independent of queue contents.
-      const unchanged=!result.changed && this.library===info.library && this.orderVersion===order.version;
+      // The cursor belongs to the store. Track what the native player actually
+      // received separately, including edits already acknowledged by the phone.
+      const unchanged=!result.changed && !result.queueChanged && this.library===info.library &&
+        this.orderVersion===order.version && this.queueRev===(result.queueRev??0);
       const blocked=result.conflicts.includes('queue') || (result.conflicts.length && result.queueRev===undefined && !result.queueChanged);
-      if (this.foreground || (!result.queueCleared && (blocked || unchanged))) return;
+      if(!this.pendingClear && (blocked || unchanged)){this.retry.reset();return}
       const current=await hubRequest<Info>('info');
-      if (this.foreground || !current.connected || current.library!==info.library || current.automatic===false) return;
-      await this.refresh(!!result.queueCleared,order.keys,info.library);
+      if (this.foreground || !current.connected || current.library!==info.library || current.automatic===false || !automatic(info.library)) return;
+      const latest=readOrder(info.library);
+      await this.refresh(!!this.pendingClear,latest.keys,info.library);
+      this.pendingClear='';
       this.library=info.library;
-      this.orderVersion=order.version;
-    } catch { /* Retry with the next interval. Playback and the local queue remain available. */ }
+      this.orderVersion=latest.version;
+      this.queueRev=result.queueRev??0;
+      this.retry.reset();
+    } catch(error) {
+      // Re-deliver even on a no-op reply if the preceding refresh failed.
+      this.library='';
+      if(!this.foreground)this.retry.schedule(error,()=>void this.tick());
+    }
     finally {
       this.busy=false;
       if(this.queued){this.queued=false;void this.tick()}

@@ -21,6 +21,19 @@ const listening=require('./listening-status.cjs').listeningStatus(db);
 const admin=require('./admin.cjs').admin(state);
 const youtube=require('./youtube-library.cjs').youtubeLibrary(db,root,undefined,Date.now,
   event=>console.info('JPLAY_YOUTUBE '+JSON.stringify(event)));
+// Paired phones can import into the linked library but cannot inspect or
+// replace the owner's browser grant (or any other phone's Google account).
+db.exec(`CREATE TRIGGER IF NOT EXISTS drop_youtube_native AFTER DELETE ON devices WHEN OLD.kind IN ('phone','android')
+  BEGIN DELETE FROM youtube_credentials WHERE id='phone:'||OLD.id; END;`);
+const googleSession=db.prepare(`SELECT d.kind,u.id FROM devices d LEFT JOIN account_sessions a ON d.id=a.device
+  LEFT JOIN accounts u ON a.account=u.id WHERE d.id=? AND (d.kind='android' OR u.disabled=0)`);
+function validGoogleSession(session,id,serverConsent){
+  if(serverConsent)return admin.hasDevice(session);
+  const grant=googleSession.get(session);
+  return grant?.kind==='phone'||grant?.kind==='android'?id==='phone:'+session:grant?.kind==='account'&&grant.id===id;
+}
+const googleCookie=(res,binding,secure)=>res.setHeader('Set-Cookie','jpyt='+binding+
+  '; Path=/hub/youtube/return; Max-Age='+(binding?'600':'0')+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
 const compressCache=require('./cache-compression.cjs').createCacheCompressor(()=>background.compression());
 const preloadLog=require('./preload-log.cjs').createPreloadLog(db,(...args)=>userLog.preload(...args));
 const radio=require('./radio-service.cjs').radioService(require('./radio.cjs'));
@@ -386,7 +399,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.146',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.147',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -441,17 +454,24 @@ const server=http.createServer(async(req,res)=>{
       if(!userLog.appleCheck(scope,input))fail();
       return json(res,{session:pageSession(session,device||'guest',mode||'guest')});
     }
+    if(req.method==='GET'&&route==='/hub/youtube/launch'){
+      if(!secure)fail(403);
+      throttle('yt-launch:'+address,30);
+      const result=youtube.launch(url.searchParams.get('ticket'),req.headers.host,validGoogleSession);
+      googleCookie(res,result.binding,true);
+      res.writeHead(302,{Location:result.url});
+      return res.end();
+    }
     if(req.method==='GET'&&route==='/hub/youtube/return'){
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
       // cookie binds Google's return to the browser that initiated consent.
       const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
-      const valid=(session,id,serverConsent)=>serverConsent?admin.hasDevice(session):
-        !!db.prepare("SELECT 1 FROM devices d JOIN account_sessions a ON d.id=a.device JOIN accounts u ON a.account=u.id WHERE d.id=? AND d.kind='account' AND u.id=? AND u.disabled=0").get(session,id);
-      await youtube.callback(url.searchParams,binding,req.headers.host,valid);
-      res.setHeader('Set-Cookie','jpyt=; Path=/hub/youtube/return; Max-Age=0; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+      const consent=await youtube.callback(url.searchParams,binding,req.headers.host,validGoogleSession);
+      googleCookie(res,'',secure);
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      if(consent.phone)return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connected to jPlay</title><h1>YouTube Music connected</h1><p>Return to the jPlay app to choose what to import.</p>');
       // A same-site navigation sends the normal login cookie again. Avoid
       // redirecting a Strict session into a new guest after a cross-site GET.
-      res.setHeader('Content-Type','text/html; charset=utf-8');
       return res.end('<!doctype html><title>jPlay</title><meta http-equiv="refresh" content="0;url=/"><a href="/">YouTube connected. Return to jPlay</a>');
     }
     if(read&&(route==='/'||route==='/index.html')){
@@ -635,7 +655,7 @@ const server=http.createServer(async(req,res)=>{
         if(input.action==='youtube-signin'){
           if(input.operation==='connect')throttle('google:'+address,8);
           const {binding,...result}=youtube.catalogAccount(input.operation,new URL(origin).origin,hash(secret));
-          if(binding)res.setHeader('Set-Cookie','jpyt='+binding+'; Path=/hub/youtube/return; Max-Age=600; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+          if(binding)googleCookie(res,binding,secure);
           return json(res,result);
         }
         if(input.action==='preload-log'){
@@ -770,7 +790,7 @@ const server=http.createServer(async(req,res)=>{
          !(device==='account'&&route==='/hub/password')&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar','/hub/youtube'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
-         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
+         !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work','/hub/youtube'].includes(route)))fail(403);
       // A full queue generates many status requests. Keep sync and discovery
       // independent of those polls and of other devices behind the same NAT.
       const lane=route==='/hub/sync'?'sync':route==='/hub/downloads'?'downloads':route==='/hub/request'?'catalog':'control';
@@ -781,7 +801,7 @@ const server=http.createServer(async(req,res)=>{
       return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
     }
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
+    const p=await body(req,route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/apple-queue'&&!native){
       throttle('apple-queue:'+hash(secret),30);
@@ -864,14 +884,24 @@ const server=http.createServer(async(req,res)=>{
       return json(res,result);
     }
     if(route==='/hub/preload'&&!background.permitted(hash(secret)))return json(res,{count:0});
-    if(device==='account'){
-      if(route==='/hub/youtube'){
-        if(!origin||(!origin.startsWith('https:')&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
-        if(p.action==='connect')throttle('google:'+address,8);
-        const {binding,...result}=youtube.account(p.action,user.id,new URL(origin).origin,hash(secret));
-        if(binding)res.setHeader('Set-Cookie','jpyt='+binding+'; Path=/hub/youtube/return; Max-Age=600; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
-        return json(res,result);
+    if(route==='/hub/youtube'){
+      if(!native&&device!=='account')fail(403);
+      if(native){
+        if(!secure||!p.library)fail(403);
+      }else if(!origin||(!origin.startsWith('https:')&&!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)))fail(403);
+      if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
+      const session=hash(secret),id=native?'phone:'+session:user.id;
+      if(['library','playlist','items','likes'].includes(p.action)){
+        throttle('yt-import:'+(user?.id||session),120);
+        return json(res,await youtube.music(id,p,()=>validGoogleSession(session,id,false)));
       }
+      if(p.action==='connect')throttle('google:'+address,8);
+      const site=native?'https://'+req.headers.host:new URL(origin).origin;
+      const {binding,...result}=youtube.account(p.action,id,site,session);
+      if(binding)googleCookie(res,binding,secure);
+      return json(res,result);
+    }
+    if(device==='account'){
       if(route==='/hub/ticket')return json(res,{code:accounts.ticket(user.id)});
       if(route==='/hub/disconnect'){accounts.manage(user.id,'unlink');return json(res,{ok:true})}
       if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:p.email===''?'Keep an email address so you can sign in.':'Enter an available email address.'},400);

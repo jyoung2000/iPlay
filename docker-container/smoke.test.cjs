@@ -6,8 +6,8 @@ const {randomBytes}=require('node:crypto');
 const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
-test('guest, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:80000},async(t)=>{
-  const name='jplay-check-146';
+test('guest, music import, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:110000},async(t)=>{
+  const name='jplay-check-147';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -56,6 +56,20 @@ test('guest, Android ownership, browser linking, private media and session contr
   },u);
   assert.equal((await api(guest,'sync','guest',data)).status,403);
   assert.equal((await media(guest))[0],404);
+  // A local export also works on a phone-sized guest view with no OAuth grant.
+  await guest.setViewportSize({width:375,height:740});
+  await guest.getByRole('button',{name:'Settings',exact:true}).first().click();
+  await guest.getByRole('button',{name:'Import from YouTube Music'}).click();
+  const importer=guest.getByRole('dialog',{name:'Import from YouTube Music'});
+  await importer.waitFor();
+  assert.equal(await importer.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+  await importer.locator('input[type=file]').setInputFiles({name:'watch-history.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify([{header:'YouTube Music',title:'Watched Fixture song',subtitles:[{name:'Fixture artist'}],
+      titleUrl:'https://music.youtube.com/watch?v=fixture0001',time:new Date(Date.now()-3600000).toISOString()}]))});
+  await importer.getByRole('button',{name:'Import selected'}).click();
+  await importer.getByText('Import complete',{exact:true}).waitFor();
+  await importer.getByRole('button',{name:'Done'}).click();
+  await importer.waitFor({state:'hidden'});
   await page.waitForTimeout(1000);
   t.diagnostic('First screen '+(await page.locator('body').innerText()).slice(0,170)+' '+errors.join(', '));
   assert.equal(await page.locator('.hub-link').count(),0);
@@ -67,7 +81,26 @@ test('guest, Android ownership, browser linking, private media and session contr
   await page.locator('#music-server form button').click();
   await page.waitForFunction(()=>window.AirwaveNative?.linked);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click();
-  await page.getByText('Synced with Android',{exact:true}).first().waitFor();
+  // Docker shows the linked library's sync controls. The text "Synced
+  // with Android" is specific to the Windows desktop shell.
+  await page.locator('#acct-sync').getByRole('button',{name:'Sync now',exact:true}).waitFor();
+  const linked=await api(page,'info','web');
+  assert.equal(linked.status,200);
+  assert.equal(linked.value.library,info.library);
+  const head={session:'drive-1',key:'song-2',positionMs:29000,durationMs:180000,playing:true,
+    order:['song-1','song-2','song-3'],heard:['song-1'],shuffle:true,repeat:'off'};
+  const car={library:info.library,client:'car-fixture'};
+  assert.equal((await post('playhead',{...car,action:'claim',point:head})).own,true);
+  const handoff=await api(page,'playhead','web',{library:info.library,client:'web-fixture',action:'claim',
+    point:{...head,key:'song-3',heard:['song-3'],positionMs:0}});
+  assert.equal(handoff.status,200);
+  assert.equal(handoff.value.own,true);
+  const received=await post('playhead',{...car,action:'poll'});
+  assert.equal(received.own,false);
+  assert.deepEqual(received.point.order,head.order);
+  assert.deepEqual(received.point.heard,['song-1','song-2','song-3']);
+  assert.equal(received.point.key,'song-3');
+  assert.equal(received.point.shuffle,true);
   assert.equal((await api(page,'work','web',{adaptive:false})).status,403);
   assert.equal((await api(page,'admin','web',{action:'users'})).status,403);
   assert.equal(await page.getByText('Adaptive network speeds').count(),0);

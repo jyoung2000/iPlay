@@ -407,6 +407,17 @@ class PlayQueue<T>(
     startRound()
   }
 
+  /** A sync can remove the paused selection without starting a fresh round.
+   * Stage an unheard preview and leave the recording uncounted until Play. */
+  fun stageLinked(entries: List<T>) {
+    if (entries.isEmpty()) { set(emptyList(), -1); return }
+    if (!shuffle) { set(emptyList(), -1); stage(entries); return }
+    val saved = control()
+    val open = entries.indices.filter { identityOf(entries[it]) !in heard && !(firstRound && heardBefore(entries[it])) }
+    val first = open.firstOrNull { isPlayable(entries[it]) } ?: open.firstOrNull { canStream(entries[it]) } ?: open.firstOrNull() ?: 0
+    restore(entries, saved.copy(index = first, staged = true, order = entries.map(identityOf), nextRound = emptyList()))
+  }
+
   fun set(items: List<T>, startIndex: Int) {
     val old = this.items
     val oldKey = current?.let(identityOf)
@@ -530,8 +541,12 @@ class PlayQueue<T>(
    * session). A cue from a page that is behind (it planned its next song before the engine moved on) must not bring
    * such a song back: on the owner's phone a backgrounded page re-sent one stale cue and Next replayed it three times.
    */
-  fun alreadyPlayed(identity: String): Boolean =
-    shuffle && (identity in heard || identity in sessionPlayed || (shuffleWindowMs > 0L && windowBlocked(indexOf(identity))))
+  fun alreadyPlayed(identity: String): Boolean {
+    if (!shuffle) return false
+    if (identity in heard || identity in sessionPlayed) return true
+    val i = indexOf(identity)
+    return i >= 0 && ((firstRound && heardBefore(items[i])) || windowBlocked(i))
+  }
 
   fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else trailForward()?.first ?: findNext(repeat == Repeat.ALL)?.first
 

@@ -26,14 +26,18 @@ internal data class HubPoint(
       null,null,durationMs,false,source)
   }
 
-  fun controls(previous: PlayQueue.Control, keys: List<String>): PlayQueue.Control? {
+  fun controls(previous: PlayQueue.Control, keys: List<String>, sameSession: Boolean = true): PlayQueue.Control? {
     val index = keys.indexOf(key)
     if (index < 0) return null
     val valid = keys.toHashSet()
-    val played = (heard.filter { it in valid } + key).distinct()
+    val local = previous.takeIf { sameSession }
+    val round = (local?.heard.orEmpty() + heard.filter { it in valid } + key).distinct()
+    // A heard set carries no playback order. Only an intentional Previous
+    // should create forward history for Next or gapless playback.
+    val trail = local?.trail.orEmpty().takeWhile { it != key } + key
     return previous.copy(index = index, repeat = repeat, shuffle = shuffle,
       order = order.filter { it in valid }.ifEmpty { previous.order }, nextRound = emptyList(),
-      heard = played, played = played, trail = played, staged = false)
+      heard = round, played = (local?.played.orEmpty() + round).distinct(), trail = trail, staged = false)
   }
 
   companion object {

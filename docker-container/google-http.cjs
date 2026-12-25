@@ -40,7 +40,7 @@ const agent=new https.Agent({keepAlive:true,maxSockets:8,maxFreeSockets:2,timeou
 async function googleRequest(address,{method='GET',headers,body,signal,timing={}}){
   const url=new URL(address);
   const token=url.origin==='https://oauth2.googleapis.com'&&url.pathname==='/token';
-  const metadata=url.origin==='https://youtube.googleapis.com'&&/^\/youtube\/v3\/(search|videos)$/.test(url.pathname);
+  const metadata=url.origin==='https://youtube.googleapis.com'&&/^\/youtube\/v3\/(search|videos|channels|playlists|playlistItems)$/.test(url.pathname);
   if(url.username||url.password||!(token&&method==='POST'||metadata&&method==='GET'))
     throw Error('Unexpected Google endpoint');
   const data=token?body.toString():undefined;

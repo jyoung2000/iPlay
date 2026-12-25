@@ -15,6 +15,7 @@ import { MOOD_MANUAL_KEY, applyMoodPatch, lockedMood, manualColours, moodState, 
 /** CAR-MOOD-001: the presses the car may send with a mood question. */
 const CAR_MOOD_KINDS = new Set(['like', 'dislike', 'similar', 'complete', 'skip']);
 import type { Track as QueueTrack } from '../api';
+import { linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder } from './linked-order';
 import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
@@ -89,6 +90,8 @@ import { coldReason, coldStarters, type ColdStarter } from './cold-start';
 import { artistLoad, selectNeverDry, withRecentListens } from './artist-variety';
 import { FLOW_KEY, discoveryHeardTest, dryReason, flowPick, flowState } from './queue-data-flow';
 import { SOURCE_LABELS, cleanTrack, playbackFor, round, type Dict } from './shape';
+import { saveYouTubeBatch } from './youtube-music-data';
+import type { YouTubeBatch } from './youtube-import';
 import { trackSourceLabel } from './source-labels';
 import { AppleMusic } from './apple';
 import { Albums } from './albums';
@@ -427,6 +430,17 @@ export class LocalApi {
   onDiscoveryChange?: (running: boolean, cancelled?: boolean) => void;
   onAutomaticQueuePause?: (paused: boolean) => void;
   onQueueCommit?: (tracks: QueueTrack[]) => void;
+
+  // The car needs the stored song metadata only. Read rows and seeds from the
+  // same snapshot, without enriching the whole queue or requiring /last to
+  // exist (a newly loaded playlist may still consist entirely of seeds).
+  linkedQueueTracks(keys:readonly string[]):QueueTrack[] {
+    const seeds=this.store.seeds() as unknown as QueueTrack[];
+    const items=this.store.peek<{items?:import('../api').RecItem[]}>('last_result')?.items??[];
+    const rows=linkedPlaylistRows(items,seeds,!!this.store.peek(QUEUE_PLAYLIST_KEY));
+    return linkedRows(linkedQueueBase(rows,seeds),keys).map(row=>row.track);
+  }
+
   unavailableForPreload?: (key: string) => boolean;
   private clearedForRefill = new Set<string>();
   private handoffWrite: Promise<unknown> = Promise.resolve();
@@ -460,10 +474,15 @@ export class LocalApi {
    * wanted, decided at the moment of writing. Every store write first waits on a disk check, so a job that passed its
    * cancel check could otherwise land after a Clear had dropped the queue and put the cleared songs back.
    */
-  private async putFor(job: Job, key: 'last_result' | 'last_pool', value: Dict): Promise<boolean> {
-    const written = await this.store.update<Dict>(key, () => (job.token.cancelled ? undefined : value));
+  private async putFor(job: Job, key: 'last_result' | 'last_pool', value: Dict | ((current?:Dict)=>Dict)): Promise<boolean> {
+    let saved!:Dict;
+    const written = await this.store.update<Dict>(key, current => {
+      if (job.token.cancelled) return undefined;
+      saved = typeof value === 'function' ? value(current) : value;
+      return saved;
+    });
     if (written && key === 'last_result' && !job.token.cancelled) {
-      this.onQueueCommit?.(((value['items'] ?? []) as { track: QueueTrack }[]).map(row => row.track));
+      this.onQueueCommit?.(((saved['items'] ?? []) as { track: QueueTrack }[]).map(row => row.track));
     }
     return written;
   }
@@ -648,12 +667,8 @@ export class LocalApi {
           this.pool = null;
           this.store.drop('last_pool');
           if((status.queueCleared||status.queueChanged)&&this.onQueueCommit){
-            const {linkedPlaylistRows,linkedQueueBase,linkedRows,readOrder}=await import('./linked-order');
-            const view=this.seedsView() as unknown as import('../api').SeedsView;
-            const current=this.store.peek<{items?:import('../api').RecItem[]}>('last_result')?.items??[];
-            const rows=linkedPlaylistRows(current,view.seeds,!!view.playlist);
             const order=readOrder(status.phone?.library??'');
-            this.onQueueCommit(linkedRows(linkedQueueBase(rows,view.seeds),order.keys).map(row=>row.track));
+            this.onQueueCommit(this.linkedQueueTracks(order.keys));
           }
         }
         return ok(status);
@@ -728,6 +743,20 @@ export class LocalApi {
       }
       if (m === 'POST' && path === '/api/feedback') return await this.feedback(body ?? {});
       if (m === 'POST' && path === '/api/import/history') return await this.importHistory(body ?? {});
+      if (m === 'POST' && path === '/api/import/youtube-music') {
+        const change = this.playlistWrite.then(async () => {
+          try {
+            const counts = await saveYouTubeBatch(this.store, body as YouTubeBatch, this.storedPlaylists(), unixNow());
+            if (counts.playlists) this.playlistsChanged();
+            return ok(counts);
+          } catch (error) {
+            if (error instanceof PlaylistError) return fail(400,error.message);
+            throw error;
+          }
+        });
+        this.playlistWrite = change.then(() => undefined, () => undefined);
+        return await change;
+      }
       // PROFILE-DATA-001: the listener's data as an algorithm file carries it, out and (merged) back in.
       if (m === 'GET' && path === '/api/algorithm-data') { await this.settingsWrite; return ok(collectAlgorithmData(this.store)); }
       if (m === 'POST' && path === '/api/import/algorithm-data') return await this.importAlgorithmData(body);
@@ -1390,18 +1419,20 @@ export class LocalApi {
     if (!item || !track || typeof track['key'] !== 'string' || !track['key']) return fail(400, 'Which song?');
     const key = String(track['key']);
     const after = typeof body['after'] === 'string' ? body['after'] : null;
-    const last = this.store.get<Dict>('last_result') ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
-    const current = (last['items'] ?? []) as Dict[];
     const append = body['placement'] === 'append';
-    if (append && current.some(x => String((x['track'] as Dict)['key']) === key)) return ok(this.completed(last));
-    const rest = current.filter((x) => String((x['track'] as Dict)['key']) !== key);
-    const i = append ? rest.length - 1 : after ? rest.findIndex((x) => String((x['track'] as Dict)['key']) === after) : -1;
     // GENRE-LOAD-001: a song the listener adds never went through a discovery run, so its genres are
     // worked out here from what is already known. What is not known is looked up by /api/queue/genres.
     const added = this.withKnownGenres({ items: [{ ...item, added: true }] })['items'][0] as Dict;
-    const items = [...rest.slice(0, i + 1), added, ...rest.slice(i + 1)].map((x, n) => ({ ...x, rank: n + 1 }));
-    const next = { ...last, items, count: items.length, saved_at: last['saved_at'] ?? unixNow() };
-    await this.store.put('last_result', next);
+    let next!:Dict;
+    await this.store.update<Dict>('last_result', (last = { phase:'final',items:[],count:0,asked:0,sources:{},audio:{},timings:{},transfer:{} })=>{
+      const current = (last['items'] ?? []) as Dict[];
+      const rest = current.filter(x => x.track.key !== key);
+      if (append && rest.length !== current.length) { next=last; return undefined; }
+      const i = append ? rest.length - 1 : after ? rest.findIndex(x => x.track.key === after) : -1;
+      const items = [...rest.slice(0, i + 1), added, ...rest.slice(i + 1)].map((x, n) => ({ ...x, rank: n + 1 }));
+      next = { ...last, items, count: items.length, saved_at: last['saved_at'] ?? unixNow() };
+      return next;
+    });
     return ok(this.completed(next));
   }
 
@@ -3757,7 +3788,9 @@ export class LocalApi {
       // entirely of catalogue songs. Off (the default) leaves the batch exactly as chosen.
       if (settings['include_unofficial'] === true) chosen = reserveUnofficial(chosen, eligible(scored, true), Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize));
       job.timings['total_ms'] = since();
-      job.result = merge(this.serialise(chosen, ctx, 'final', job), this.serialise(scored, ctx, 'final', job));
+      const baseQueue=this.store.peek<Dict>('last_result');
+      const finalResult=merge(this.serialise(chosen, ctx, 'final', job), this.serialise(scored, ctx, 'final', job));
+      job.result = finalResult;
       // The pool keeps every song the list holds, so a later re-rank can reorder all of them.
       // WP2 (plan 2026-11-24, A2): a carried row keeps its raw candidate (provenance, dz_id, links) from the old pool,
       // related artists and seeds are unioned across runs, and the best non-chosen rows wait on a separate bench.
@@ -3785,7 +3818,18 @@ export class LocalApi {
         // reference plus the cached follower counts rebuild it with no provider call.
         size_ref: sizeRef ?? null,
       });
-      if (!(await this.putFor(job, 'last_result', { ...job.result, saved_at: unixNow() }))) {
+      if (!(await this.putFor(job, 'last_result', current=>{
+        // Writing the pool and checking disk space both yield. If a linked
+        // edit landed meanwhile, append only this pass's new rows to it.
+        if(this.store.peek('last_result')!==baseQueue){
+          const rows=current?.items??[];
+          const fresh=finalResult.items.slice((baseQueue?.items??previous).length);
+          const items=appendDiscovery(rows,fresh,fresh.length);
+          job.result={...finalResult,items,count:items.length,
+            discovery:{...finalResult.discovery,added:items.length-rows.length}};
+        }
+        return {...job.result,saved_at:unixNow()};
+      }))) {
         if (this.pool?.job === job) this.pool = null;
         job.token.check();
       }

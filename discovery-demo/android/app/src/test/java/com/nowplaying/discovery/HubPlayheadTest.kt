@@ -94,6 +94,35 @@ class HubPlayheadTest {
     assertEquals(PlayQueue.Repeat.ONCE,restored.repeat)
     assertTrue(restored.shuffle)
   }
+  @Test fun aHandoffHeardSetCannotInventForwardPlaybackAfterTheCurrentSong() {
+    val rows = listOf("a", "b", "c", "d")
+    val queue = PlayQueue<String>({ it }, { true })
+    queue.stage(rows)
+    val point = local.copy(repeat = PlayQueue.Repeat.OFF, order = rows, heard = listOf("b", "a", "c"))
+    queue.restore(rows, point.controls(queue.control(), rows)!!)
+    assertEquals("b", queue.current)
+    assertEquals("d", queue.peekNextPressed()?.let(rows::get))
+    assertEquals("d", queue.advance(false)?.let(rows::get))
+    assertNull(queue.advance(true))
+  }
+  @Test fun aPartialHandoffKeepsTheRoundAcrossAServiceRestart() {
+    val rows = listOf("a", "b", "c", "d")
+    val queue = PlayQueue<String>({ it }, { true }).apply { playsOnce = true; shuffle = true }
+    queue.set(rows, 0)
+    queue.advance(true)
+    val point = local.copy(key = "c", repeat = PlayQueue.Repeat.OFF, order = rows, heard = emptyList())
+    queue.restore(rows, point.controls(queue.control(), rows)!!)
+    assertEquals(listOf("a", "b", "c"), queue.playedForPage())
+    assertEquals("d", queue.advance(true)?.let(rows::get))
+    assertNull(queue.advance(false))
+  }
+  @Test fun aNewListeningSessionDoesNotInheritAPreviousRound() {
+    val q = PlayQueue<String>({ it }, { true })
+    q.set(listOf("a", "b"), 0)
+    val restored = local.controls(q.control(), listOf("a", "b"), sameSession = false)!!
+    assertEquals(listOf("b"), restored.heard)
+    assertEquals(listOf("b"), restored.trail)
+  }
   @Test fun malformedPointsOrUntrustedTrackAddressesAreIgnored() {
     val data=local.json().put("updatedAt",1000)
     for (key in listOf("","imported:content://secret","https://private", "a".repeat(513))) {

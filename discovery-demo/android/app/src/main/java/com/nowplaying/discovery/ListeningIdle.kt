@@ -26,6 +26,11 @@ internal class IdleDeadline(last: Long, now: Long, enabled: Boolean = true) {
   fun touch(now: Long) {
     if (autoClear && !playing && !due(now)) since = now
   }
+  // A confirmed play on the peer counts as listening. The local player
+  // stays paused and the normal deadline resumes if the peer goes away.
+  fun remotePlayback(now: Long) {
+    if (autoClear && !playing) since = now
+  }
   fun refreshed() { if (!playing) since = 0L }
 }
 
@@ -109,6 +114,9 @@ internal class ListeningIdle(context: Context, private val handler: Handler, pri
       }
     }
     fun interaction() { current?.touch() }
+    fun remotePlayback() {
+      current?.run { clock.remotePlayback(now()); save(); tick() }
+    }
     fun resumed() { current?.tick() }
     // A queued request may still be busy after playback resumed or the switch was toggled.
     // Only the current deadline can authorize clearing the native queue.

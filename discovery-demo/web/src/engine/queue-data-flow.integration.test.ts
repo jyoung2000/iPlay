@@ -6,7 +6,7 @@
  * queue, the queue tops up, they hear those too, and so on. New songs must keep arriving, from sources the last
  * top-up did not ask, a song already heard must never come back as new, and a top-up must stay small.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LocalApi } from './local-api';
 import { RESERVE_KEY } from './budget';
 import { MemoryBackend, Store } from './store';
@@ -110,6 +110,29 @@ async function round(api: LocalApi, store: Store, heard: Set<string>) {
 const total = (transfer: unknown) => Object.values((transfer ?? {}) as Record<string, number>).reduce((a, b) => a + b, 0);
 
 describe('on mobile data with the allowance spent, the queue keeps finding new songs', () => {
+  it('keeps a Docker edit between discovery ranking and the final phone write', async () => {
+    const {api,store}=await open();
+    const old={...SEED,key:'old',title:'Removed on Docker'};
+    const peer={...SEED,key:'peer',title:'Added on Docker'};
+    await store.put('last_result',{items:[{track:old}]});
+    const update=store.update.bind(store);
+    let edited=false;
+    vi.spyOn(store,'update').mockImplementation(async(key,fn)=>{
+      if(key==='last_pool'&&!edited){
+        edited=true;
+        await store.applyLinkedQueue({seeds:[SEED],result:{items:[{track:peer}]},playlist:null},'linked',()=>true);
+      }
+      return update(key,fn);
+    });
+    const result=await topUp(api,await hear(api,old));
+    expect(result.error).toBeNull();
+    expect(edited).toBe(true);
+    expect(queue(store)[0]?.key).toBe('peer');
+    expect(queue(store).some(t=>t.key==='old')).toBe(false);
+    expect(queue(store).length).toBeGreaterThan(1);
+    // Job responses also include display-only genre hints.
+    expect((result.result.items as {track:Song}[]).map(row=>row.track.key)).toEqual(queue(store).map(t=>t.key));
+  });
   it('a queue heard through still tops up (the reserve does not stop it)', { timeout: 120_000 }, async () => {
     const { api, store } = await open();
     const out = await round(api, store, new Set());

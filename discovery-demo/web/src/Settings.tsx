@@ -20,6 +20,7 @@ import { QueueDownloadSettings } from './QueueDownloadSettings';
 import { Diagnostics } from './Diagnostics';
 import { DownloadsSettings } from './DownloadsSettings';
 import { YouTubeSignIn } from './YouTubeSignIn';
+import { YouTubeMusicImport } from './YouTubeMusicImport';
 import type { Downloads } from './Downloads';
 import { AudioSettings } from './AudioSettings';
 import { RankingFormulaSettings } from './RankingFormulaSettings';
@@ -53,6 +54,7 @@ interface Props {
   onSettings: (patch: Partial<S>) => void;
   onReset: () => void;
   onResetTaste: () => void;
+  onMusicImported?: () => void;
   onFormulaSaved?: (next: S) => void;
   beforeExport?: () => Promise<void>;
   /**
@@ -89,7 +91,7 @@ function SavedMusicLimit() {
   </>;
 }
 
-export function SettingsView({ settings, preloadLabel, onSettings, onReset, onResetTaste, onFormulaSaved, beforeExport, sources, downloads }: Props) {
+export function SettingsView({ settings, preloadLabel, onSettings, onReset, onResetTaste, onMusicImported, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   const androidLinked = useAndroidLinked();
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
@@ -279,6 +281,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
         <HubSettings preloadLabel={preloadLabel} />
+        <YouTubeMusicImport onImported={onMusicImported}/>
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}

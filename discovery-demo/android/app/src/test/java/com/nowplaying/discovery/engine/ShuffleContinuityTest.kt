@@ -65,6 +65,31 @@ class ShuffleContinuityTest {
     assertNull(q.advance(true))
   }
 
+  @Test fun theOldPhoneCueCannotBypassAHeardMarkFromDocker() {
+    val q = PlayQueue<String>({ it }, { true }, heardBefore = { it == "heard" })
+    q.shuffle = true
+    q.set(listOf("now", "heard", "new"), 0)
+    assertTrue(q.alreadyPlayed("heard"))
+    assertFalse(q.alreadyPlayed("new"))
+    assertEquals(2, q.advance(false))
+  }
+
+  @Test fun removingAPausedSelectionStagesTheNextUnheardSongWithoutStartingANewRound() {
+    val q = PlayQueue<String>({ it }, { true }, heardBefore = { it == "peer" })
+    q.playsOnce = true
+    q.shuffle = true
+    q.set(listOf("a", "b", "c"), 0)
+    q.advance(true)
+    q.stageLinked(listOf("peer", "a", "c", "d"))
+    assertTrue(q.staged)
+    assertEquals("c", q.current)
+    assertEquals(listOf("a", "b"), q.playedForPage())
+    q.stageLinked(listOf("peer", "a", "b", "c", "d"))
+    q.select(q.index)
+    assertEquals(4, q.advance(false))
+    assertNull(q.advance(true))
+  }
+
   @Test fun aPhoneCueSelectsTheExistingCarRowByRecording() {
     val q = queue()
     q.set(listOf("list|a", "list|b", "list|c"), 0)

@@ -75,6 +75,16 @@ class HubLinkTest {
     assertEquals("https://jplay.jymedia.cc",HubLink.origin("https://jplay.jymedia.cc/"))
     assertEquals("https://server.example:8443",HubLink.origin("https://server.example:8443"))
   }
+  @Test fun youtubeConsentOnlyOpensThePairedServerWithOneTicket() {
+    val host = "https://hub.example:8443"
+    val ticket = "a".repeat(43)
+    val path = "/hub/youtube/launch?ticket=$ticket"
+    assertEquals(host + path, HubLink.youtubeLaunch("$host/", host + path))
+    for (url in listOf("https://other.example$path", "https://hub.example$path", "$host/other$path",
+        "$host$path&next=elsewhere", "$host$path#fragment", "$host${path.dropLast(1)}")) {
+      assertThrows(IllegalArgumentException::class.java) { HubLink.youtubeLaunch(host, url) }
+    }
+  }
   @Test fun rejectsUntrustedAddressForms() {
     for (address in listOf("http://test.example","//host","https://user@host",
         "https://test.example/data","https://test.example?token=1","https://test.example#fragment")) {

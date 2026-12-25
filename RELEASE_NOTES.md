@@ -1,3 +1,13 @@
+# jPlay 0.20.147 for Android and Docker
+
+- In Settings, choose Import from YouTube Music to select a Google account, save playlists and use liked music for recommendations. Add a playlist from another channel by link or import recent listening history from Google Takeout.
+- Android Auto keeps the shared shuffle order and skips songs already heard when you switch between the car, phone and Docker. A refresh preserves the current song, playback position and pause state.
+- Play Queue starts with the first ready, unheard song in the shared shuffle. You can still select a specific song to play it again.
+- A delayed discovery result no longer overwrites newer queue edits. Android retries temporary sync failures and reloads the queue after a missed reply.
+- A linked device playing music keeps the Android idle timer from clearing the queue.
+
+Android version code 207. Choose ARM64 for a 64-bit ARM phone or the universal APK for ARM64 and x86_64. Windows remains on 0.20.146.
+
 # jPlay 0.20.146 for Android, Windows and Docker
 
 - Devices linked with the same sync code now reconcile queue changes independently of settings conflicts. Android restores additions, removals, clears and shuffles after switching between the app and Android Auto.

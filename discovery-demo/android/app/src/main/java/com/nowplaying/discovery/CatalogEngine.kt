@@ -251,7 +251,8 @@ class CatalogEngine(private val context: Context) {
         obj.optJSONArray("linkedQueue")?.let { rows ->
           val link = HubLink.session(context)
           if (claimed && rows.length() <= 500 && link != null && link.library == obj.optString("linkedLibrary")) {
-            EngineHub.linkedQueue(link, MediaHub.songsOf(rows,500), obj.optBoolean("linkedQueueCleared"))
+            EngineHub.linkedQueue(link, MediaHub.songsOf(rows,500), obj.optBoolean("linkedQueueCleared"),
+              obj.opt("linkedShuffle") as? Boolean)
           }
         }
         val updates = obj.optJSONArray("sourceUpdates")

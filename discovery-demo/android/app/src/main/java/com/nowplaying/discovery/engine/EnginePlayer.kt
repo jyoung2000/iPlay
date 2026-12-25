@@ -439,7 +439,7 @@ class EnginePlayer(
       val removed = at < 0 && current != null && !queue.staged && discoverSession() && HubLink.automatic(context)
       when {
         // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
-        current == null || queue.staged -> queue.stage(entries)
+        current == null || queue.staged -> if (shuffle && once && queue.shuffle) queue.stageLinked(entries) else queue.stage(entries)
         at >= 0 -> queue.set(entries, at)
         removed && !playingSelection() -> stageReplacement(entries)
         removed -> queue.set(listOf(current) + entries, 0)
@@ -541,7 +541,8 @@ class EnginePlayer(
       val missing=lookup(point.key)?.takeIf { it.id==point.key } ?: point.song() ?: return false
       listOf(Entry(missing)) + queue.items
     }
-    val next = point.controls(queue.control(), entries.map { it.song.id }) ?: return false
+    val next = point.controls(queue.control(), entries.map { it.song.id },
+      sameSession = HubLink.session(context)?.id == point.session) ?: return false
     ++loadGeneration
     main.removeCallbacks(fileWatch)
     pageTransport.clear()
@@ -653,22 +654,25 @@ class EnginePlayer(
     engine.setNext(null, null)
     if (playWhenReady) { playWhenReady = false; holdWake(false) }
     restored = false; pendingStartMs = 0; ended = false; error = null
-    queue.set(emptyList(), -1)
-    queue.stage(rows)
+    queue.stageLinked(rows)
     engine.setRepeatOne(queue.repeatsSong)
   }
 
-  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false) {
+  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false, shuffle:Boolean? = null) {
     if (!discoverSession() || pageLive) return
     detachedKey = null
     if (cleared) {
       clearMediaItems()
       if (songs.isEmpty()) return
     }
+    if (shuffle != null) {
+      queue.shuffle = shuffle
+      queue.playsOnce = shuffle
+    }
     MediaHub.rememberQueueFound(songs)
     val rows = songs.map { Entry(MediaHub.sourced(it)) }
     val current = queue.current
-    if (current == null || queue.staged) queue.stage(rows)
+    if (current == null || queue.staged) queue.stageLinked(rows)
     else {
       val index = rows.indexOfFirst { it.song.id == current.song.id }
       if (index < 0 && !playingSelection()) stageReplacement(rows)
@@ -681,6 +685,8 @@ class EnginePlayer(
     // The service already applied the linked order. Keep heard songs behind us
     // and replace any old gapless cue before the next automatic transition.
     if (queue.shuffle) queue.arrangeRound(rows.map { it.mediaId })
+    cue = null; cueFor = null
+    if (answerOwed()) return
     prepareNext()
     nativeChange()
     invalidateState()

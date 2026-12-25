@@ -141,6 +141,21 @@ describe('Docker Discover queue start', () => {
     expect(order()).toBe(readOrder('test-linked').keys.join(''));
   });
 
+  it.each([{docker:true,linked:true},{hubAvailable:()=>true}])('starts the shared shuffle at the first unheard ready row on %j',async bridge=>{
+    vi.stubGlobal('AirwaveNative',bridge);
+    vi.spyOn(hub,'useLinkedLibrary').mockReturnValue('test-linked');
+    beginOrderSync('test-linked').receive({version:1,keys:['d','c','b','a']});
+    localStorage.setItem('airwave.queue-started',JSON.stringify(['d','c']));
+    shell.ready=new Set(['d','b','a']);
+    render(<App/>);
+    await screen.findByRole('button',{name:'Queue a'});
+    click('Play now playing queue');
+    await waitFor(()=>expect(current()).toBe('b'));
+    expect(order()).toBe('dcba');
+    click('Queue d');
+    expect(current()).toBe('d');
+  });
+
   it('keeps linked Docker rows in Android order even when the second song is the first playable one',async()=>{
     vi.stubGlobal('AirwaveNative',{docker:true,linked:true});
     shell.ready.add('b');

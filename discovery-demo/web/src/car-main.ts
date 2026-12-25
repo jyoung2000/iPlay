@@ -22,8 +22,7 @@ import { carFeedback, carPlaylistAdd, type CarSaveDeps } from './engine/car-save
 import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
 import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
-import { ServiceSync } from './engine/service-sync';
-import { linkedPlaylistRows, linkedQueueBase, linkedRows } from './engine/linked-order';
+import { carQueueSnapshot, ServiceSync } from './engine/service-sync';
 import { hubStream } from './engine/hub-sources';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
@@ -197,16 +196,17 @@ async function startService(n: FullBridge): Promise<void> {
       }
     };
     const linked = new ServiceSync(() => api.hubSync(),async (cleared,keys,linkedLibrary) => {
-      const [result,view]=await Promise.all([cleared ? api.last().catch(()=>null) : api.last(),api.seeds()]);
-      const rows=linkedPlaylistRows(result?.items??[],view.seeds,!!view.playlist);
-      const tracks = linkedRows(linkedQueueBase(rows,view.seeds),keys).map(row=>row.track);
+      const tracks = local.linkedQueueTracks(keys);
       local.onQueueCommit?.(tracks);
-      await savedLists.refresh();
-      const songs = tracks.slice(0,500).map(carSong);
-      n.media?.(JSON.stringify({linkedQueue:songs,linkedLibrary,...(cleared?{linkedQueueCleared:true}:{})}));
+      n.media?.(JSON.stringify(carQueueSnapshot(linkedLibrary,tracks,carSong,local.heardQueueKeys(),cleared)));
+      void savedLists.refresh().catch(e => console.warn('Saved playlists:', e));
     });
     const canLink = window.AirwaveNative?.hubAvailable?.()===true;
-    if(canLink)window.addEventListener('jplay-queue-edited',()=>{void linked.tick(true)});
+    if(canLink){
+      const syncQueue=()=>{void linked.tick(true)};
+      window.addEventListener('jplay-queue-edited',syncQueue);
+      window.addEventListener('online',syncQueue);
+    }
     const bootstrap = canLink ? linked.bootstrap().catch(()=>undefined) : Promise.resolve();
     void bootstrap.then(() => api.last()).then((r) => {
       if (!committed && r?.items?.length) local.onQueueCommit?.(r.items.map(x => x.track));

@@ -6,6 +6,7 @@ const path=require('node:path');
 const {randomBytes,createCipheriv,createDecipheriv,createHash}=require('node:crypto');
 const {createMatching}=require('./youtube-matches.cjs');
 const {googleRequest}=require('./google-http.cjs');
+const {readMusicPage}=require('./youtube-music.cjs');
 // Cold searches can require an OAuth refresh followed by two separate Google requests.
 const tokenMs=10000,pageMs=8000,catalogWaitMs=tokenMs+2*pageMs+1000;
 const scope='https://www.googleapis.com/auth/youtube.readonly';
@@ -170,19 +171,45 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }
     return account(action==='disconnect'?'status':action,catalogId,origin,session);
   }
+  // A new grant gets a fresh randomized envelope, even for the same Google
+  // account. Only a non-authorizing change marker reaches the client.
+  function connectionId(id){
+    const sealed=read.get(id)?.sealed;
+    return sealed?createHash('sha256').update(sealed).digest('base64url'):undefined;
+  }
   function account(action,id,origin,session){
     if(action==='disconnect')forget(id);
-    const status={enabled:!!settings.clientId,connected:!!read.get(id)};
+    const grant=connectionId(id);
+    const status={enabled:!!settings.clientId,connected:!!grant,...(grant&&id!==catalogId?{connectionId:grant}:{})};
     if(action==='status'||action==='disconnect')return status;
     if(action!=='connect'||!settings.clientId)reject();
-    for(const [k,v] of attempts)if(v.until<Date.now()||v.id===id)attempts.delete(k);
+    for(const [k,v] of attempts)if(v.until<now()||v.id===id)attempts.delete(k);
     if(attempts.size>=100)reject();
     const state=nonce(),binding=nonce(),verifier=nonce(),redirect=origin+'/hub/youtube/return';
-    attempts.set(state,{binding,id,session,verifier,redirect,until:Date.now()+600000});
+    const attempt={binding,id,session,verifier,redirect,until:now()+600000};
+    attempts.set(state,attempt);
     const query=new URLSearchParams({client_id:settings.clientId,redirect_uri:redirect,response_type:'code',
       access_type:'offline',prompt:'select_account consent',scope,state,code_challenge_method:'S256',
       code_challenge:createHash('sha256').update(verifier).digest('base64url')});
-    return {...status,binding,url:'https://accounts.google.com/o/oauth2/v2/auth?'+query};
+    const url='https://accounts.google.com/o/oauth2/v2/auth?'+query;
+    if(id.startsWith('phone:')){
+      // The Android app and system browser do not share cookies. Hand the
+      // browser a short-lived launch URL without the phone bearer or verifier.
+      attempt.launch={ticket:nonce(),url,until:now()+90000};
+      return {...status,url:origin+'/hub/youtube/launch?ticket='+attempt.launch.ticket};
+    }
+    return {...status,binding,url};
+  }
+  function launch(ticket,host,valid){
+    if(typeof ticket!=='string'||!/^[-\w]{43}$/.test(ticket))reject();
+    for(const attempt of attempts.values()){
+      const request=attempt.launch;
+      if(request?.ticket!==ticket)continue;
+      if(request.until<now()||new URL(attempt.redirect).host!==host||!valid(attempt.session,attempt.id,false))reject();
+      delete attempt.launch;
+      return {binding:attempt.binding,url:request.url};
+    }
+    reject();
   }
   async function exchange(data){
     const body=new URLSearchParams({...data,client_id:settings.clientId,client_secret:settings.clientSecret});
@@ -192,12 +219,12 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
   }
   async function callback(params,binding,host,valid){
     const state=params.get('state'),attempt=attempts.get(state);
-    if(!attempt||attempt.binding!==binding||new URL(attempt.redirect).host!==host||attempt.until<Date.now())reject();
+    if(!attempt||attempt.launch||attempt.binding!==binding||new URL(attempt.redirect).host!==host||attempt.until<now())reject();
     const {session,id,verifier,redirect}=attempt;
     const authorized=()=>valid(session,id,id===catalogId);
     if(!authorized()||!params.get('code'))reject();
     const answer=await exchange({grant_type:'authorization_code',code:params.get('code'),code_verifier:verifier,redirect_uri:redirect});
-    if(!answer.refresh_token||attempts.get(state)!==attempt||!authorized())reject();
+    if(!answer.refresh_token||attempts.get(state)!==attempt||attempt.until<now()||!authorized())reject();
     attempts.delete(state);
     if(id===catalogId){
       const next={...settings,publicCatalog:true};
@@ -210,6 +237,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }else{put(id,answer.refresh_token);matching.clear(id)}
     refreshing.delete(id);
     access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
+    return {phone:id.startsWith('phone:')};
   }
   async function accessToken(id){
     const refresh=get(id);
@@ -237,10 +265,28 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const result=await google('match','https://youtube.googleapis.com/youtube/v3/videos?'+query,{headers},pageMs);
     return result.items;
   }
+  async function music(id,input,authorized){
+    // Never fall back to the catalog or API key for a private collection.
+    if(!id||id===catalogId||id==='server'||id==='shared'||!settings.clientId)reject();
+    const grant=connectionId(id);
+    if(!grant||(input.connectionId!==undefined&&input.connectionId!==grant))reject();
+    function verify(){
+      if(!authorized()||connectionId(id)!==grant)reject();
+    }
+    verify();
+    const headers={Authorization:'Bearer '+await accessToken(id)};
+    const answer=await readMusicPage(input,async(resource,params)=>{
+      verify();
+      const query=new URLSearchParams(params);
+      return google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs);
+    });
+    verify();
+    return answer;
+  }
   function matches(id,state,worker){
     if(!settings.apiKey&&(!settings.clientId||!read.get(id)))return [];
     try{return matching.find(id,state,worker())}catch{return []}
   }
-  return {configure,account,catalogAccount,callback,matches,publicEnabled,search};
+  return {configure,account,catalogAccount,launch,callback,music,matches,publicEnabled,search};
 }
 module.exports={youtubeLibrary,catalogWaitMs};
