@@ -126,7 +126,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.148',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.149',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

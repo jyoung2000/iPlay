@@ -357,12 +357,11 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   const continuous = useRef<ReturnType<typeof openQueue> | null>(null);
   const [deckRevision, reviseDeck] = useState(0);
   const retryFile = useRef<{ key: string; paused:boolean; direct:boolean } | null>(null);
-  // The user's retry must stay on the fallback file. Recreating the failed
-  // playlist on every tap can use up each new Safari play gesture.
-  const fallbackKey = useRef<string|null>(null);
+  // Keep a failed native loader out of subsequent taps and automatic
+  // transitions on this deck. A fresh page may try native HLS again.
+  const directOnly = useRef(false);
   const reportedClock = useRef(false);
   useLayoutEffect(()=>{reportedClock.current=false;},[key]);
-  useLayoutEffect(()=>{fallbackKey.current=null;},[key]);
   const reconcile = useRef<() => boolean>(() => false);
   const seconds = (a: HTMLMediaElement) => Math.max(0, a.currentTime - (continuous.current?.offset ?? 0));
   const lengthOf = (a: HTMLMediaElement) => {
@@ -373,7 +372,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
   resetQueue.current = direct => {
     const q=continuous.current, a=audio.current;
     if(!q || !a || !key)return;
-    if(direct)fallbackKey.current=key;
+    if(direct)directOnly.current=true;
     retryFile.current={key,paused:q.paused || (!direct && a.paused && !a.error),direct};
     if(a.currentTime>0)resumeAtRef.current=seconds(a);
     q.close();
@@ -394,7 +393,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       const url = readyLocalUrl(track);
       const source = url && localLibrary.src(url);
       if (!source?.startsWith('/local-audio?')) return;
-      const nativeQueue=repeat==='off' && nativePlaylist(a);
+      const nativeQueue=!directOnly.current && repeat==='off' && nativePlaylist(a);
       // A single held track still needs play() inside the original touch.
       // An idle or stale projection cannot promise a second playable row.
       const ticket = nativeQueue && continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track))
@@ -860,14 +859,14 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
 
   const safariRows = (a: HTMLAudioElement) =>
     key && localSource && src && src===localSrc && src.startsWith('/local-audio?') &&
-      canAdvance && repeat==='off' && nativePlaylist(a)
+      canAdvance && !directOnly.current && repeat==='off' && nativePlaylist(a)
       ? contiguous({key,url:localSource}, continuousNext, item=>item.track ? readyLocalUrl(item.track) : null) : [];
 
   // A saved position opens paused on a single seekable file. On the user's
   // first Play, include any tracks that became ready while it was paused.
   // Never swap the source under a running or already continuous player.
   const resumeAsQueue = (a: HTMLAudioElement) => {
-    if (!key || fallbackKey.current===key || continuous.current || !a.paused || safariRows(a).length < 2) return false;
+    if (!key || continuous.current || !a.paused || safariRows(a).length < 2) return false;
     if (a.currentTime > 0) resumeAtRef.current = a.currentTime;
     rangePlayer.current?.cancel();
     reviseDeck(n=>n+1);
@@ -979,7 +978,7 @@ export function Player({ playing, readyTap, upNext, continuousNext = upNext, all
       // moved past must not take over the element, hence the live check.
       let live = true;
       const tap=tapped?.key===key && tapped.src===src ? tapped : null;
-      const rows = !retry?.direct && fallbackKey.current!==key && !holdRestored() ? safariRows(a) : [];
+      const rows = !retry?.direct && !holdRestored() ? safariRows(a) : [];
       if(rows.length>1 && (!tap || tap.ticket)){
         const q=openQueue(rows,()=>{
           if(continuous.current!==q)return;

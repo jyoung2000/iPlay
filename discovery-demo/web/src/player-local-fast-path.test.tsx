@@ -323,7 +323,7 @@ it.each(['waiting','playing'])('recovers a guest playlist stuck at 0 after %s wi
   vi.useFakeTimers();
   const {list,upNext,register}=ipadQueue();
   if(event==='waiting')register.mockReturnValue(new Promise(()=>{}));
-  render(createElement(Player,{...props,playing:list[0]!,upNext}));
+  const view=render(createElement(Player,{...props,playing:list[0]!,upNext}));
   await settle();
   const a=document.querySelector('audio')!;
   expect(a.src).toContain('/hub/apple-queue/');
@@ -334,6 +334,9 @@ it.each(['waiting','playing'])('recovers a guest playlist stuck at 0 after %s wi
   expect(play).toHaveBeenCalledOnce();
   expect(a.paused).toBe(false);
   expect(lookedUp).toEqual([]);
+  view.rerender(createElement(Player,{...props,playing:list[1]!,upNext:upNext.slice(1)}));
+  await settle();
+  expect(a.getAttribute('src')).toBe('/local-audio?u='+encodeURIComponent(readyUrls.get('a2')!)+'&apple=1');
   expect(register).toHaveBeenCalledOnce();
 });
 

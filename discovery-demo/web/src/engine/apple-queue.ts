@@ -4,6 +4,9 @@ import { hubRequest } from './downloads';
 import { logEvent } from './diagnostics';
 
 export function nativePlaylist(a: HTMLAudioElement): boolean {
+  // Safari on iPad can acknowledge a guest manifest without ever loading
+  // a segment. Use the authorized range file and warm the next one instead.
+  if (window.AirwaveNative?.hubMode==='guest' && /iPad|Macintosh/i.test(navigator.userAgent) && guestAudioPass()) return false;
   return directAudio() && appleTouch() && !!globalThis.crypto?.getRandomValues &&
     !!(a.canPlayType?.('application/vnd.apple.mpegurl') || a.canPlayType?.('application/x-mpegURL'));
 }

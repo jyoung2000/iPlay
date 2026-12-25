@@ -4,7 +4,7 @@ const {execFileSync}=require('node:child_process');
 const path=require('node:path'),fs=require('node:fs'),crypto=require('node:crypto');
 const {test}=require('node:test'),assert=require('node:assert/strict');
 // Run with JPLAY_TEST_IMAGE and JPLAY_SAFARI_SMOKE=1 after building the web app.
-test('WebKit guest can start and switch three shared tracks in the full player', {
+test('WebKit guest advances three tracks on one iPad tap and supports manual switching on iPhone', {
  skip: !process.env.JPLAY_TEST_IMAGE || process.env.JPLAY_SAFARI_SMOKE!=='1',
  timeout: 60000
 }, async t=>{
@@ -33,17 +33,35 @@ test('WebKit guest can start and switch three shared tracks in the full player',
  const page=await browser.newPage(devices[name]);
  page.setDefaultTimeout(13000);
  const errors=[];
+ // Desktop Playwright WebKit normally reports no native HLS. Reproduce an
+ // iPad that advertises it but fails to load segments after registration.
+ if(name.startsWith('iPad'))await page.addInitScript(()=>{
+   const canPlay=HTMLMediaElement.prototype.canPlayType;
+   HTMLMediaElement.prototype.canPlayType=function(type){
+     return /mpegurl/i.test(type)?'probably':canPlay.call(this,type);
+   };
+   window.endedTracks=[];
+   document.addEventListener('ended',e=>{
+     if(e.target instanceof HTMLAudioElement)window.endedTracks.push(e.target.src);
+   },true);
+ });
+ const registrations=[];
+ page.on('request',req=>{if(req.url().endsWith('/hub/apple-queue'))registrations.push(req.method())});
  page.on('pageerror',e=>errors.push(e.message.slice(0,130)));
  await page.goto(base,{waitUntil:'domcontentloaded'});
  for(const i of [0,1,2]){
    const row=page.locator('.queue .rec__art').nth(i);
-   await row.click();
+   if(i===0||!name.startsWith('iPad'))await row.click();
    const current=await page.waitForFunction(index=>{
      const id=String(index).padStart(11,'0');
      return Array.from(document.querySelectorAll('audio')).some(a=>
-       !a.paused && a.currentTime>0.2 && a.src.includes(id) && a.src.includes('jp_guest='));
-   },i);
+       !a.paused && !a.muted && a.volume>0 && a.currentTime>0.2 && a.src.includes(id) && a.src.includes('jp_guest='));
+   },i,{timeout:18000});
    await current.dispose();
+ }
+ if(name.startsWith('iPad')){
+   assert.deepEqual(registrations,[]);
+   assert.deepEqual(await page.evaluate(()=>window.endedTracks.map(src=>new URL(src).searchParams.get('u'))),sources.slice(0,2).map(pair=>pair[1]));
  }
  assert.deepEqual(errors,[]);
  await page.close();
