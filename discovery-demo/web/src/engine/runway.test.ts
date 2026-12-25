@@ -66,6 +66,12 @@ describe('the preload order follows the listener', () => {
     const out = preloadOrder([...rows, t('a')], (x) => x.key, { currentKey: null, heard: new Set() });
     expect(out.map((x) => x.key)).toEqual(['a', 'b', 'c', 'd', 'e']);
   });
+  it('follows the playhead across a manual jump without letting previous holes or history displace Next',()=>{
+    const schedule=(currentKey:string|null)=>preloadOrder([...rows,t('b')],x=>x.key,{currentKey,heard:new Set(['a','d']),sequential:true}).map(x=>x.key);
+    expect(schedule('c')).toEqual(['c','d','e','a','b']);
+    expect(schedule(null)).toEqual(['a','b','c','d','e']);
+    expect(schedule('removed')).toEqual(schedule(null));
+  });
   it('counts the unheard rows ahead, the song playing excluded', () => {
     expect(unheardCount(rows, (x) => x.key, new Set(['a']), 'b')).toBe(3);
   });

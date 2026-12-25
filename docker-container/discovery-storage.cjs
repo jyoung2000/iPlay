@@ -132,6 +132,7 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
       return answer;
     }
     return {...worker,localFile,handle,
+      cacheRetryAt:url=>shared&&publicSource(url)?current().cacheRetryAt?.(url):worker.cacheRetryAt?.(url),
       hasLocal:url=>worker.hasLocal(url)||(mayRead(url)&&current().hasLocal(url)),
       *knownUrls(){yield* worker.knownUrls();for(const {url} of entries.all(scope))if(current().hasLocal(url))yield url},
       retainSaved:(pairs,guest)=>worker.retainSaved(pairs,guest,localFile)};

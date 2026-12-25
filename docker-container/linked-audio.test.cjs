@@ -179,7 +179,10 @@ if(require.main===module)test('background cooldown reaches the browser without r
     window.__awDl=(_,json)=>resolve(JSON.parse(json));
     window.AirwaveNative.downloads(1,JSON.stringify({op:'start',url:url.replace('fixture0001','cooldown001'),tool:'yt-dlp',cache:true,background}));
   });
-  assert.deepEqual(await start(true),{job:null,error:'Background retry deferred.'});
+  const before=Date.now();
+  const {retryAt,...deferred}=await start(true);
+  assert.deepEqual(deferred,{job:null,error:'Background retry deferred.'});
+  assert.ok(retryAt>=before+90000&&retryAt<=Date.now()+90000);
   assert.ok((await start(false)).job.id);
   assert.equal(reloads,0);
 });
@@ -248,6 +251,12 @@ if(require.main===module)for(const registered of [true,false]){
     assert.ok(paired.secret&&paired.personal&&paired.library===library);
     await post({'X-jPlay':'1'},'pair',{code,syncKey:key()},401);
     const phone={'X-jPlay':'1',authorization:'Bearer '+paired.secret};
+    for(const address of ['imported:phone','file:///private/example','https://example.invalid/album']){
+      assert.deepEqual(await post(owner,'downloads',{op:'local',url:address}),
+        {file:null,cached:false,kept:false,running:false});
+    }
+    await post(owner,'downloads',{op:'local'},400);
+    await post(owner,'downloads',{op:'start',url:'imported:phone',tool:'yt-dlp',cache:true},400);
     const initial=await sync(phone);
     assert.deepEqual(initial.records.queue,queue);
     assert.equal(initial.profile,undefined);
@@ -313,7 +322,8 @@ if(require.main===module)for(const registered of [true,false]){
     assert.equal((await post(phone,'sync',{...cursor,wantSources:hints.sourceVersion})).cachedSources,undefined);
     const next='https://music.youtube.com/watch?v=fixture0002';
     assert.deepEqual(await post(phone,'work'),{personal:true,enabled:true,savedCopy:true,allowSaved:false});
-    assert.equal((await post(phone,'preload',{urls:[url,next,next]})).count,1);
+    const deferred=Array.from({length:11},(_,i)=>'https://soundcloud.com/test/'+i+'cooldown001');
+    assert.equal((await post(phone,'preload',{urls:[url,...deferred,next,next]})).count,1);
     assert.equal((await post(phone,'preload',{urls:[next]})).count,0);
     await range(owner,206,next);
     await range(phone,206,next);

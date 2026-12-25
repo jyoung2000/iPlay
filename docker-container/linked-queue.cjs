@@ -3,7 +3,7 @@ const {Worker}=require('node:worker_threads');
 const path=require('node:path');
 const {hash}=require('./state.cjs');
 const {publicSource}=require('./saved-audio.cjs');
-const {queueSources,queueTracks,directSources,libraryAlternates}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,queueKeys,directSources,libraryAlternates}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
 const array=value=>Array.isArray(value)?value:[];
@@ -25,15 +25,18 @@ function recording(t){
 function listeningHistory(db,scope){
   const revision=read(db,'revision'),library=read(db,'library');
   if(scope.history&&scope.history.revision===revision&&scope.history.library===library)return scope.history;
-  const keys=new Map(),names=new Set();
+  const keys=new Map(),names=new Set(),skipped=new Set();
   for(const row of db.prepare("SELECT rev,body FROM events WHERE body!='null'").iterate()){
     const event=JSON.parse(row.body);
     if(!['skip','complete','partial','replay'].includes(event.kind))continue;
-    keys.set(event.key,Math.max(row.rev,keys.get(event.key)||0));
+    if(row.rev>=(keys.get(event.key)||0)){
+      keys.set(event.key,row.rev);
+      if(event.kind==='skip')skipped.add(event.key);else skipped.delete(event.key);
+    }
     const name=recording(event.track);
     if(name)names.add(name);
   }
-  return scope.history={revision,library,keys,names};
+  return scope.history={revision,library,keys,names,skipped};
 }
 function queuePlan(db,now,scope={}){
   const row=db.prepare("SELECT rev,body FROM records WHERE id='queue'").get();
@@ -51,21 +54,24 @@ function queuePlan(db,now,scope={}){
   const shared=JSON.parse(read(db,'queue_order_v1')||'null');
   const ordered=shared ? array(shared.keys).filter(k=>tracks.has(k)) : [];
   const preferred=items[0]?.pickedFirst ? items[0].track.key : ordered[0];
-  const first=recent&&head.playing&&now-head.updatedAt<=25000?current:preferred??tracks.keys().next().value;
+  const active=!!current&&head.playing&&now-head.updatedAt<=25000;
+  const first=active?current:preferred??tracks.keys().next().value;
   // Manual non-shuffle orders may deliberately begin again. Discovery
   // shuffle keeps the listening history even across edits and appends.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
   const continuous=row&&row.rev===last?.rev;
   const baseline=continuous?last.baseline:row?.rev;
   const appends=continuous?array(last.appends):[];
-  if(row){
-    const history=listeningHistory(db,scope);
+  const history=row&&listeningHistory(db,scope);
+  if(history){
     for(const [key,t] of tracks){
       if(shuffle ? history.keys.has(key)||history.names.has(recording(t)) : history.keys.get(key)>baseline)heard.add(key);
     }
   }
-  const order=new Set([first,current,...(shared?ordered:recent?array(head.order):[]),...tracks.keys()]);
-  const ahead=[...order].filter(k=>tracks.has(k)&&(!heard.has(k)||k===current||(!shuffle&&k===first))).map(k=>tracks.get(k));
+  const order=shared?ordered:recent?array(head.order):[];
+  const keys=queueKeys(tracks,order,heard,{current,first:shuffle&&heard.has(first)?null:first,
+    sequential:active&&!shuffle,skip:k=>history?.skipped.has(k)&&history.keys.get(k)>baseline});
+  const ahead=[...keys].map(k=>tracks.get(k));
   return {queue,items,tracks,ahead,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
@@ -118,6 +124,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       const {task}=resolver;resolver=null;void task.terminate();
     }
     for(const [id,r] of scopes)if(!scope||scope===r){
+      r.worker.setQueueOrder?.([]);
       for(const job of r.jobs.values())r.worker.handle({op:'cancel',id:job.id});
       scopes.delete(id);
     }
@@ -180,9 +187,19 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     return r;
   }
   function excluded(r,key){
-    const row=r.failed.get(key);
-    if(row&&row.until>now())return row.urls;
+    const urls=r.failed.get(key)?.filter(url=>r.retry.get(url)>now());
+    if(urls?.length)return urls;
     r.failed.delete(key);return [];
+  }
+  function defer(r,key,url,until){
+    r.retry.set(url,until);
+    // A full cache can end the pass before dispatch. Keep the preflight
+    // history bounded even while new queues arrive under storage pressure.
+    if(r.retry.size>10000)r.retry.delete(r.retry.keys().next().value);
+    if(!key)return;
+    r.failed.set(key,[...new Set([...excluded(r,key),url])].slice(-8));
+    if(r.failed.size>10000)r.failed.delete(r.failed.keys().next().value);
+    if(r.resolved.get(key)===url)r.resolved.delete(key);
   }
   function resolve(r,tracks,settings){
     if(resolver||!tracks.length)return;
@@ -292,8 +309,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       r.jobs.delete(url);
       if(r.held(url))landed=true;
       else {
-        r.retry.set(url,now()+900000);
-        if(key){r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until:now()+900000});r.resolved.delete(key)}
+        defer(r,key,url,r.worker.cacheRetryAt?.(url)||now()+900000);
       }
     }
     if(!automatic()||network.gate[0]||scopes.get(r.id)!==r)return;
@@ -317,7 +333,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       const hints=new Map(array(JSON.parse(read(s.db,'cachedSources')||'[]')));
       let alternate;
       function choose(track){
-        const key=track.key, bad=excluded(r,key);
+        const key=track.key;
         // Different watch hosts name the same recording. Match already held
         // files only, even if the file disappears before dispatch.
         const local=recordingUrls(track).find(r.held);
@@ -329,7 +345,15 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         const ready=links.find(r.held);
         if(ready)return ready;
         alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
-        return alternate(track)||links.find(u=>!bad.includes(u)&&!(r.retry.get(u)>now()));
+        return alternate(track)||links.find(u=>{
+          // Another tab, phone, or pre-restart job can already have proved
+          // the preferred link unavailable. Try the next link on this row
+          // immediately, before reserving a slot for the row after it.
+          const until=r.retry.get(u)>now()?r.retry.get(u):r.worker.cacheRetryAt?.(u);
+          if(!until)return true;
+          if(!excluded(r,key).includes(u))defer(r,key,u,until);
+          return false;
+        });
       }
       const ahead=new Set(plan.ahead.map(t=>t.key));
       for(const track of plan.tracks.values()){
@@ -338,12 +362,13 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         if(url)played.add(url);
         if(songs===10000&&!ahead.has(track.key))behind.push([track,url]);
       }
-      for(const track of plan.ahead.slice(0,songs)){
+      for(const track of plan.ahead){
+        if(candidates.size>=songs)break;
         const url=choose(track);
         if(url)candidates.set(url,track.key);
         else {
           needLookup(track);
-          if(!barrier && recording(track) && !(r.lookup.get(track.key)?.after>now()))
+          if(!barrier && recording(track) && !excluded(r,track.key).length && !(r.lookup.get(track.key)?.after>now()))
             barrier={key:track.key,index:candidates.size};
         }
       }
@@ -357,6 +382,7 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     });
     if(!settings){stop(r);return}
     const wanted=[...candidates.keys()].slice(0,songs);
+    r.worker.setQueueOrder?.(wanted);
     if(!r.id)prioritize(wanted);
     for(const url of r.released)if(!played.has(url)||candidates.has(url)){
       if(candidates.has(url))r.worker.hold?.(url);
@@ -399,15 +425,16 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     if(!barrier)r.waiting=null;
     else if(r.waiting?.key!==barrier.key)r.waiting={key:barrier.key,until:now()+4000};
     const admitCount=barrier && now()<r.waiting.until ? barrier.index : wanted.length;
-    let attempts=0;
+    let attempts=0,runningElsewhere=0;
     for(const url of wanted.slice(0,admitCount)){
-      if(r.jobs.size>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
+      if(r.jobs.size+runningElsewhere>=parallel||attempts>=parallel*2||network.gate[0]||scopes.get(r.id)!==r)break;
       if(localOnly.has(url)||r.held(url)||r.jobs.has(url)||r.retry.get(url)>now())continue;
       if(!automatic())break;
       try{
         const row=await r.worker.handle({op:'local',url});
         if(scopes.get(r.id)!==r)return;
-        if(row.running||row.file)continue;
+        if(row.running){runningElsewhere++;continue}
+        if(row.file)continue;
         attempts++;
         const answer=await r.worker.handle({op:'start',url,cache:true,tool:'yt-dlp',background:true,format:'original'});
         if(scopes.get(r.id)!==r){
@@ -420,15 +447,10 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         // A different client already tried this source. No slot was used.
         if(error.retryAt)attempts--;
         // A single rejected provider URL must not block every later queue row.
-        const until=error.retryAt||now()+60000,key=candidates.get(url);
-        r.retry.set(url,until);
-        if(key){
-          r.failed.set(key,{urls:[...excluded(r,key),url].slice(-8),until});
-          r.resolved.delete(key);
-        }
+        defer(r,candidates.get(url),url,error.retryAt||now()+60000);
       }
     }
-    for(const map of [r.failed,r.resolved,r.retry,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);
+    for(const map of [r.resolved,r.lookup])while(map.size>10000)map.delete(map.keys().next().value);
   }
   async function tick(){
     if(!automatic()){stop();return}

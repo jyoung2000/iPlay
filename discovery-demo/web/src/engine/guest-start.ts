@@ -12,7 +12,7 @@ import type { Store } from './store';
 export type GuestSelection = {queue:Track[]; quick:Track[]; artists:Track[]};
 type Starter = GuestSelection & {sources:[string,string][]};
 const visited = 'guest_start_seen';
-const guest = () => typeof window !== 'undefined' && window.AirwaveNative?.docker &&
+export const guest = () => typeof window !== 'undefined' && window.AirwaveNative?.docker &&
   !window.AirwaveNative.linked && window.AirwaveNative.hubMode === 'guest';
 
 // An unavailable private database should not block an authorized guest
@@ -46,28 +46,51 @@ type Grids = Pick<GuestSelection,'quick'|'artists'>;
 let grids:Grids | undefined;
 let guestStore:Store | undefined;
 export function guestPicks() { return guest() ? grids : undefined; }
-export function refreshGuestPicks(side:keyof Grids) {
-  if (!grids) return;
-  grids[side]=[];
-  const kept=guestStore?.peek<Partial<Record<keyof Grids,string[]>>>('guest_start_grids');
-  if (kept) void guestStore?.put('guest_start_grids',{...kept,[side]:null});
+// Confirmations belong to this page's cookie and expire on a new offer.
+// A persisted URL or a song with just a preview cannot suppress initial discovery.
+let confirmedQueue=new Map<string,string>();
+export function guestQueueReady() {
+  if (!guest() || !confirmedQueue.size) return false;
+  return !!guestStore?.peek<RecResult>('last_result')?.items.some(({track})=>{
+    const url=confirmedQueue.get(track.key);
+    return url && localLibrary.verified(url);
+  });
+}
+export function rememberGuestPicks(next:Grids) {
+  if (!guest()) return;
+  grids=next;
+  if (guestStore?.peek('guest_start_grids')) void guestStore.put('guest_start_grids',{
+    quick:next.quick.map(t=>t.key),artists:next.artists.map(t=>t.key),
+  });
 }
 
 // When a tile was evicted since publication, fill only from other confirmed
 // files. Divide a small pool fairly and never use a song on both grids.
-function readyGrids({queue,quick,artists}:GuestSelection):Grids {
-  const pair = {quick:quick.slice(0,9), artists:artists.filter(outsideGrid(quick)).slice(0,9)};
+export function readyGrids({queue,quick,artists}:GuestSelection, eligible:(t:Track)=>boolean=()=>true):Grids {
+  const pair:Grids={quick:[],artists:[]};
+  for(const side of ['quick','artists'] as const) {
+    for(const t of side==='quick'?quick:artists) {
+      if (pair[side].length===9) break;
+      if (eligible(t) && outsideGrid([...pair.quick,...pair.artists])(t)) pair[side].push(t);
+    }
+  }
   for (const song of queue) {
     if (pair.quick.length===9 && pair.artists.length===9) break;
-    if (!outsideGrid([...pair.quick,...pair.artists])(song)) continue;
+    if (!eligible(song) || !outsideGrid([...pair.quick,...pair.artists])(song)) continue;
     (pair.quick.length<=pair.artists.length ? pair.quick : pair.artists).push(song);
   }
+  // A publisher may have shared just one shelf, or one shelf may
+  // survive an eviction. Split it without inventing a catalog result.
+  const large=pair.quick.length>pair.artists.length ? pair.quick : pair.artists;
+  const small=large===pair.quick ? pair.artists : pair.quick;
+  if (!small.length && large.length>1) small.push(...large.splice(Math.ceil(large.length/2)));
   return pair;
 }
 
 export async function installGuestStart(store:Store, offer?:Starter) {
   if (!guest()) return;
   grids=undefined;
+  confirmedQueue=new Map();
   guestStore=store;
   const seen = store.peek<boolean | 'kept' | 'cleared' | 'installed'>(visited);
   const sources = new Map((offer?.sources ?? []).filter(([key,url])=>key && shareable(url)));
@@ -116,6 +139,7 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   }
   if (!sources.size || !guest()) return;
   const keys=new Set((store.peek<RecResult>('last_result')?.items??[]).map(row=>row.track.key));
+  confirmedQueue=new Map([...sources].filter(([key])=>keys.has(key)));
   if (!grids && offer && keys.size) {
     const kept=store.peek<Record<keyof Grids,string[] | null>>('guest_start_grids');
     if (kept) {

@@ -23,6 +23,35 @@ const api = (overrides: Partial<LocalApi> = {}): LocalApi & { started: string[] 
 };
 
 describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-001)', () => {
+  it('rechecks Docker hints, even for linked accounts', async () => {
+    const memo = new ReadyMemo();
+    memo.remember('url');
+    const lib = new LocalLibrary(api(),memo,true);
+    expect(lib.status('url')).toBe('unknown');
+    await lib.refresh('url');
+    expect(lib.status('url')).toBe('missing');
+  });
+
+  it('shares a Docker deferral across rows without blocking a manual try or a completed file', async () => {
+    let held = false;
+    const start = vi.fn(async () => {
+      throw Object.assign(new Error('Background retry deferred.'),{retryAt: Date.now()+900000});
+    });
+    const lib = new LocalLibrary(api({start,local: async () => ({
+      file:held ? {name:'fixture',bytes:100} : null, running:false
+    })}),new ReadyMemo(),true);
+    await lib.ensure('url','first',true,true);
+    await lib.ensure('url','second',true,true);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(lib.error('url')).toBe('Background retry deferred.');
+    await lib.ensure('url','manual',true,false);
+    expect(start).toHaveBeenCalledTimes(2);
+    held = true;
+    await lib.ensure('url','another row',true,true);
+    expect(lib.verified('url')).toBe(true);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('names the file by its source link, at the app origin, so Web Audio may route it', () => {
     // Same origin: no CORS opt-in, no silence. The source link is the key both shells index on.
     expect(sourceUrlFor('dQw4w9WgXcQ')).toBe('https://music.youtube.com/watch?v=dQw4w9WgXcQ');

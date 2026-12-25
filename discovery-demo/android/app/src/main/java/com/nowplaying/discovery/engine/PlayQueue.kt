@@ -7,7 +7,7 @@ import java.text.Normalizer
  * The service's queue: the songs it was asked to play, which one is current, and what comes next
  * under repeat and shuffle. Pure Kotlin so the rules are tested on the JVM.
  *
- * Automatic choices only use [isPlayable] songs (their complete audio is on the phone), except in order:
+ * Automatic choices prefer [isPlayable] songs (held on the phone or the linked server). In order,
  * PLAY-IN-ORDER-001 (owner, 2026-12-05: "let the song play in order while it downloads from the selected
  * platform") also takes a [canStream] song in its turn, which the service streams while its file downloads.
  * Explicit selection can choose an unready song, which the service waits for.
@@ -564,6 +564,18 @@ class PlayQueue<T>(
   /** The listener pressed Next: always moves on, including under song repeat. */
   fun peekNextPressed(): Int? = trailForward()?.first ?: findNext(wrap = true, manual = true)?.first
 
+  /** Only the standalone service owns a stalled automatic transition. It can
+   * move on early if its actual successor is held. Never jump over an earlier
+   * streamable row, wrap a stalled queue, or consume a user-selected repeat. */
+  internal fun advancePastStall(
+    waitedMs: Long, automatic: Boolean, playing: Boolean, pageLive: Boolean,
+  ): Boolean {
+    if (!automatic || !playing || pageLive || staged || repeat != Repeat.OFF || waitedMs < 15_000L) return false
+    val next = peekAfterEnd() ?: return false
+    if (next == index || (!isPlayable(items[next]) && waitedMs < FILE_WAIT_LIMIT_MS)) return false
+    return advance(pressed = false) != null
+  }
+
   /** PLAY-IN-ORDER-001: in order, a song that can stream takes its turn too; shuffle keeps to songs on the phone. */
   private fun inOrderPlayable(i: Int): Boolean = isPlayable(items[i]) || (!shuffle && canStream(items[i]))
 
@@ -827,6 +839,7 @@ class PlayQueue<T>(
   }
 
   companion object {
+    internal const val FILE_WAIT_LIMIT_MS = 120_000L
     /** ARTIST-RUN-001: no more songs than this in a row by one artist (the now playing queue's shuffle). */
     const val MAX_ARTIST_RUN = 4
 

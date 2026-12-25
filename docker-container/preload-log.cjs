@@ -11,9 +11,9 @@ function failure(error){
   if(/ENOSPC|no space left|disk full/i.test(text))return 'Disk full';
   if(/EACCES|EPERM|EROFS|permission denied/i.test(text))return 'Storage permission denied';
   if(/cache limit|larger than|exceed.*limit/i.test(text))return 'Cache limit reached';
-  if(/429|rate limit/i.test(text))return 'Source rate limit';
+  if(/\b429\b|rate limit|too many requests/i.test(text))return 'Source rate limit';
   if(/timeout|timed out|ETIMEDOUT/i.test(text))return 'Network timeout';
-  if(/403|401|sign in|forbidden/i.test(text))return 'Source denied access';
+  if(/\b(?:403|401)\b|sign in|forbidden/i.test(text))return 'Source denied access';
   if(/ffmpeg|not available in this build/i.test(text))return 'Media tool error';
   return 'Source unavailable';
 }
@@ -30,32 +30,43 @@ function createPreloadLog(db,onEvent){
   // A browser, phone and server fill pass can request the same cache entry.
   // Remember recent source failures across all three, even after the worker's
   // 50-job history rolls over. Reuse only the existing anonymized log IDs.
-  const delays=new Map(), maximum=15*60000;
+  // An expired deadline is still useful history. A broken link used to be
+  // retried by the next device every two minutes, for the whole day. Keep
+  // the last day's consecutive misses, bounded just like the replay query.
+  // Network timeouts recover faster than an unavailable or denied source.
+  const delays=new Map(), sourceMinutes=[15,60,360], networkMinutes=[2,8,30];
+  function trackId(scope,url){
+    // Explicit public watch links may differ only by the host preferred
+    // by a device. Never collapse signed links, playlists or private URLs.
+    const source=url.replace(/^https:\/\/(?:www\.)?youtube\.com\/watch\?v=([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
+    return label(scope+'\n'+source,8);
+  }
   function remember(at,action,scope,track,reason){
     if(!track||(action!=='failed'&&action!=='cached'))return;
     const id=scope+'\n'+track;
+    if(action==='cached'){delays.delete(id);return}
+    const minutes=reason==='Network timeout'?networkMinutes:
+      ['Source denied access','Source rate limit','Source unavailable'].includes(reason)?sourceMinutes:null;
+    if(!minutes)return;
+    const prior=delays.get(id);
+    const attempt=prior&&prior.at>at-day&&prior.minutes===minutes?Math.min(prior.attempt+1,minutes.length-1):0;
+    const until=Math.max(at+minutes[attempt]*60000,prior?.until||0);
     delays.delete(id);
-    if(action==='cached')return;
-    const ms=reason==='Source denied access'||reason==='Source rate limit'?maximum:
-      reason==='Source unavailable'||reason==='Network timeout'?120000:0;
-    if(ms)delays.set(id,at+ms);
+    delays.set(id,{at,minutes,attempt,until});
     if(delays.size>10000)delays.delete(delays.keys().next().value);
   }
   const recent=db.prepare("SELECT at,action,scope,track,reason FROM preload_events WHERE at>? AND action IN ('failed','cached') ORDER BY id DESC LIMIT 10000");
-  for(const row of recent.all(Date.now()-maximum).reverse())remember(row.at,row.action,row.scope,row.track,row.reason);
+  for(const row of recent.all(Date.now()-day).reverse())remember(row.at,row.action,row.scope,row.track,row.reason);
   function retryAt(scope,url){
     if(!delays.size)return 0;
-    const id=scope+'\n'+label(scope+'\n'+url,8);
-    const until=delays.get(id);
-    if(until>Date.now())return until;
-    if(until)delays.delete(id);
-    return 0;
+    const until=delays.get(scope+'\n'+trackId(scope,url))?.until;
+    return until>Date.now()?until:0;
   }
   let lastTrim=0;
   function event(action,scope,details={}){
     if(!actions.has(action)||!/^(Shared|Discovery pool|(?:Guest|Account) [a-f0-9]{6})$/.test(scope))return;
     try{
-      const track=details.url?label(scope+'\n'+details.url,8):null;
+      const track=details.url?trackId(scope,details.url):null;
       const reason=action==='failed'?failure(details.error):reasons.has(details.reason)?details.reason:null;
       const bytes=Number.isSafeInteger(details.bytes)&&details.bytes>=0?details.bytes:null;
       const now=Date.now();

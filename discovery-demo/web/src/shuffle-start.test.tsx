@@ -167,24 +167,24 @@ describe('Docker Discover queue start', () => {
     await update('a','b','d');
     expect(order()).toBe('abcd');
   });
-  it('moves only the first cached track to the front as files arrive and pins that start during playback',async()=>{
+  it('keeps the queue stable through out-of-order arrivals and continues forward from a cached start',async()=>{
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
     expect(order()).toBe('abcd');
     await update('c','d');
-    await waitFor(()=>expect(order()).toBe('cabd'));
+    await waitFor(()=>expect(order()).toBe('abcd'));
     await update('b','c','d');
-    await waitFor(()=>expect(order()).toBe('bacd'));
+    await waitFor(()=>expect(order()).toBe('abcd'));
     const look=vi.fn();
     shell.look=look;
     click('Play now playing queue');
     expect(current()).toBe('b');
     expect(look).not.toHaveBeenCalled();
     await update('a','b','c','d');
-    expect(order()).toBe('bacd');
+    expect(order()).toBe('abcd');
     click('Fixture Next');
-    expect(current()).toBe('a');
-    expect(order()).toBe('bacd');
+    expect(current()).toBe('c');
+    expect(order()).toBe('abcd');
   });
   it.each(['Play first ready song','Play now playing queue'])('offers a cached start through %s after a failed selection without autoplay',async name=>{
     render(<App />);
@@ -193,11 +193,11 @@ describe('Docker Discover queue start', () => {
     expect(current()).toBe('a');
     click('Fixture failed');
     await update('b','d');
-    await waitFor(()=>expect(order()).toBe('bacd'));
+    await waitFor(()=>expect(order()).toBe('abcd'));
     expect(current()).toBe('a');
     click(name);
     expect(current()).toBe('b');
-    expect(order()).toBe('bacd');
+    expect(order()).toBe('abcd');
   });
   it('rechecks a cold queue before starting without shuffle',async()=>{
     shell.look=async()=>{shell.ready.add('d');};
@@ -205,7 +205,7 @@ describe('Docker Discover queue start', () => {
     await screen.findByRole('button',{name:'Queue a'});
     click('Play now playing queue');
     await waitFor(()=>expect(current()).toBe('d'));
-    expect(order()).toBe('dabc');
+    expect(order()).toBe('abcd');
   });
   it('starts on the first shown cached song without a second random draw when shuffle is on',async()=>{
     localStorage.setItem('airwave.shuffle', 'on');
@@ -214,16 +214,16 @@ describe('Docker Discover queue start', () => {
     shell.ready.add('d');
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
-    expect(order()).toBe('bacd');
+    expect(order()).toBe('abcd');
     click('Play now playing queue');
     expect(current()).toBe('b');
-    expect(order()).toBe('bacd');
+    expect(order()).toBe('abcd');
   });
-  it('recovers the original order when row one becomes available before Play',async()=>{
+  it('uses row one when it becomes available before Play',async()=>{
     shell.ready.add('b');
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
-    expect(order()).toBe('bacd');
+    expect(order()).toBe('abcd');
     await update('a','b');
     await waitFor(()=>expect(order()).toBe('abcd'));
     click('Play now playing queue');

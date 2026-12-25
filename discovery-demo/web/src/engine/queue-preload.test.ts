@@ -969,6 +969,7 @@ it('look() stops asking when its time is up and answers with what it has, so a l
   void r.loader.look(list).then(() => { done = true; });
   await vi.advanceTimersByTimeAsync(LOOK_BUDGET_MS + 150);
   expect(done).toBe(true);
+  expect(r.asked.slice(0, 4)).toEqual(['url:t0','url:t1','url:t2','url:t3']);
   expect(r.asked.length).toBeGreaterThan(8);
   expect(r.asked.length).toBeLessThan(60);
   // What it did learn is usable, and the next look carries on with the rest.

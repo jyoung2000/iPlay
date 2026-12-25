@@ -69,6 +69,30 @@ test('background retry deadlines survive restarts and stay scoped to the failed 
   assert.equal(last.retryAt(scope,other),0);
 });
 
+test('unavailable URLs back off across devices, host aliases and restarts, then reset after a verified cache fill',t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const db=setup(t),scope=db.log.accountScope('one'),other=db.log.accountScope('two');
+  const url='https://music.youtube.com/watch?v=fixture0001';
+  const alias=url.replace('music.','www.');
+  let log=db.log;
+  for(const minutes of [15,60,360,360]){
+    log.event('failed',scope,{url,error:'unavailable'});
+    log=db.restart();
+    assert.equal(log.retryAt(scope,alias),now+minutes*60000);
+    assert.equal(log.retryAt(other,url),0);
+    assert.equal(log.retryAt(scope,url+'&list=other'),0);
+    now+=minutes*60000;
+    assert.equal(log.retryAt(scope,url),0);
+  }
+  log.event('cached',scope,{url:alias,bytes:10});
+  log=db.restart();
+  log.event('failed',scope,{url,error:'unavailable'});
+  assert.equal(log.retryAt(scope,url),now+15*60000);
+  log.event('cached',scope,{url:alias,bytes:15});
+  assert.equal(db.restart().retryAt(scope,url),0);
+});
+
 test('worker defers duplicate background fill but allows manual Play and joining that job',t=>{
   const {dir,log}=setup(t);
   const url='https://music.youtube.com/watch?v=fixture0001';

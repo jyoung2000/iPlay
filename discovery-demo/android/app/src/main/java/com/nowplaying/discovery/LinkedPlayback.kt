@@ -26,8 +26,7 @@ internal class LinkedPlayback(
   private var last:HubLink.Session?=null
   private var lease=HubLease()
   private var pending:HubPoint?=null
-  private var lastPriority:Pair<String?,String?>?=null
-  private var priorityAt=0L
+  private var priority=LinkedPreloadPlan()
   private var retryAt=0L
   @Volatile private var closed=false
   @Volatile private var preparing=false
@@ -37,20 +36,17 @@ internal class LinkedPlayback(
   private fun prioritize(link:HubLink.Session, now:Long) {
     if (!link.preload || preparing) return
     val (song,next)=player.linkedSources()
-    if (song==null) { lastPriority=null; return }
-    val held=next?.takeUnless { it.ready }?.let { HubLink.cachedSource(it.id) }
-    val urls=listOfNotNull(song,next).filter { !it.ready && HubLink.cachedSource(it.id)==null }
-      .mapNotNull { it.source }.filter(Downloads::urlAllowed).distinct()
-    val priority=urls.joinToString("|") to held
-    if ((held==null && urls.isEmpty()) || (priority==lastPriority && now-priorityAt < 90000)) return
-    lastPriority=priority
-    priorityAt=now
+    val (urls,held)=priority.take(now,song,next,HubLink::cachedSource) ?: return
     preparing=true
     preparation.execute {
       try {
         if (closed || link!=HubLink.session(context)) return@execute
-        if (held!=null) HubLink.warm(context,held)
-        if (urls.isNotEmpty() && !closed) HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls)))
+        // Give a missing current song first claim on the server. A failed
+        // request must not prevent the already held next file from warming.
+        if (urls.isNotEmpty()) runCatching {
+          HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls)))
+        }
+        if (held!=null && !closed && link==HubLink.session(context)) HubLink.warm(context,held)
       } catch (_:Exception) { /* A cache miss never blocks a transport action. */ }
       finally { preparing=false }
     }
@@ -128,7 +124,7 @@ internal class LinkedPlayback(
       lease=HubLease()
       cursor=QueueWatchCursor()
       watchAfter=0L
-      lastPriority=null
+      priority=LinkedPreloadPlan()
       retryAt=0L
     }
     last=link

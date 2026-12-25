@@ -183,6 +183,14 @@ function createDownloads(cfg) {
   let protectedUrls = new Set();
   /** url -> position in the listening order the page asked for. Rank 0 plays soonest. */
   let wantedRank = new Map();
+  // Docker's committed queue is shared by linked tabs and Android. Keep
+  // its dispatch priority separate from each tab's cache retention plan.
+  const queueRank = new Map();
+  function setQueueOrder(urls) {
+    queueRank.clear();
+    for (const url of urls) if (!queueRank.has(url)) queueRank.set(url, queueRank.size);
+  }
+  const priority = job => queueRank.get(job.url) ?? (queueRank.size + (wantedRank.get(job.url) ?? 10000));
   let backgroundParallel = PARALLEL_DEFAULT;
   let manualOnly = false;
   // WIN-MAIN-001: validate the index once at startup. A maintenance beat does no disk scan.
@@ -295,7 +303,12 @@ function createDownloads(cfg) {
   function pump() {
     for (const lane of ['foreground', 'background']) {
       // Background songs go in listening order; the listener's own taps newest first.
-      const candidates = lane === 'background' ? [...jobs.values()] : [...jobs.values()].reverse();
+      const candidates = [...jobs.values()].filter(j => j.state === 'queued' && !j.cancelled && !j.dispatched &&
+        (j.background ? 'background' : 'foreground') === lane);
+      // A late resolver reply, queue edit, or change of device can alter
+      // the next song while all slots are busy. Re-read priority on release.
+      if (lane === 'background') candidates.sort((a, b) => priority(a) - priority(b));
+      else candidates.reverse();
       for (const j of candidates) {
         // Read the limit per candidate: lowering it mid-flight stops new starts without touching
         // the processes already running, and raising it takes effect on this same pass.
@@ -1041,7 +1054,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
     const entry = cached.get(url);
     if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }
   }
-  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold };
+  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold, setQueueOrder };
 }
 
 module.exports = { createDownloads, buildArgs, urlAllowedFor, safeName, YTDLP_HOSTS, YTDLP_SUFFIXES, SPOTDL_HOSTS, FORMATS };

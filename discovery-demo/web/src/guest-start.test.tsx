@@ -3,7 +3,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import type {RecResult,Track} from './api';
 import {QuickPicks} from './QuickPicks';
-import {guestOffer,guestPicks,installGuestStart,temporaryGuest} from './engine/guest-start';
+import {guestOffer,guestPicks,guestQueueReady,installGuestStart,temporaryGuest} from './engine/guest-start';
 import * as idb from './engine/idb';
 import { openLocalStore } from './engine/runtime';
 import { LocalApi } from './engine/local-api';
@@ -11,7 +11,7 @@ import {MemoryBackend,Store} from './engine/store';
 import {queueAudio} from './engine/queue-audio';
 import {requestSources} from './engine/hub-sources';
 import {readyMemo} from './engine/ready-memo';
-import {LocalLibrary} from './engine/local-audio';
+import {localLibrary,LocalLibrary} from './engine/local-audio';
 import {ReadyMemo} from './engine/ready-memo';
 import {favArtistsStore} from './fav-artists-store';
 
@@ -49,6 +49,50 @@ it('starts both grids and the queue with server-verified songs before a tap, wit
   fireEvent.click(quick.getAllByRole('button',{name:/^Play /})[0]!);
   fireEvent.click(artists.getAllByRole('button',{name:/^Play /})[0]!);
   expect(onPick.mock.calls).toEqual([[data.quick[0]],[data.artists[0]]]);
+});
+
+it('keeps a sparse guest on confirmed music without asking the catalog to fill the gaps',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  const quick=songs(400,5);
+  await installGuestStart(store,{queue:[],quick,artists:[],sources:quick.map(t=>[t.key,source(t)])});
+  const queue=store.get<RecResult>('last_result')!.items;
+  expect(queue.map(r=>r.track.key)).toEqual(quick.map(t=>t.key));
+  expect(guestQueueReady()).toBe(true);
+  expect(guestPicks()?.quick).toHaveLength(3);
+  expect(guestPicks()?.artists).toHaveLength(2);
+  const onPick=vi.fn();
+  const artist=vi.spyOn((await import('./api')).api,'artist');
+  const unknown={...queue[0]!,track:song(8001)};
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={[unknown,...queue]}
+    heard={new Set()} blocked={new Set(['dz:402'])} onPick={onPick} playingKey={null}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Refresh Quick picks'}));
+  fireEvent.click(screen.getByRole('button',{name:'Refresh New from favorite artists'}));
+  const buttons=screen.getAllByRole('button',{name:/^Play /});
+  expect(buttons).toHaveLength(4);
+  for(const b of buttons)fireEvent.click(b);
+  expect(new Set(onPick.mock.calls.map(([t])=>t.key))).toEqual(new Set(['dz:400','dz:401','dz:403','dz:404']));
+  expect(artist).not.toHaveBeenCalled();
+  vi.spyOn(localLibrary,'verified').mockReturnValue(false);
+  expect(guestQueueReady()).toBe(false);
+  await installGuestStart(store);
+  expect(guestQueueReady()).toBe(false);
+});
+
+it('rotates verified guest picks without changing the other shelf or the Discover queue',async()=>{
+  const db=new MemoryBackend(),store=await Store.open(db),data=offer(24);
+  await installGuestStart(store,data);
+  const queue=store.get<RecResult>('last_result')!.items;
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={queue}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Refresh Quick picks'}));
+  expect(guestPicks()?.quick).toEqual(data.queue.slice(0,9));
+  expect(guestPicks()?.artists).toEqual(data.artists);
+  await store.flush();
+  const reopened=await Store.open(db);
+  await installGuestStart(reopened,data);
+  expect(guestPicks()?.quick).toEqual(data.queue.slice(0,9));
+  expect(guestPicks()?.artists).toEqual(data.artists);
+  expect(reopened.peek<RecResult>('last_result')?.items).toEqual(queue);
 });
 
 it('fills missing tiles from ready queue rows and excludes invalid or unconfirmed sources',async()=>{

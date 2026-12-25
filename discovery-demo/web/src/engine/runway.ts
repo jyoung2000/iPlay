@@ -53,7 +53,19 @@ export function runwayLowWater(preloadCount: number, queueSize: number = Number.
  * player will actually step through), then the heard ones. The preloader takes the first `preload_count` of what it
  * is given, so this is what makes the window follow the listener instead of the list's top.
  */
-export function preloadOrder<T>(rows: readonly T[], keyOf: (row: T) => string, o: { currentKey: string | null; heard: ReadonlySet<string>; visibleHead?: boolean }): T[] {
+export function preloadOrder<T>(rows: readonly T[], keyOf: (row: T) => string, o: { currentKey: string | null; heard: ReadonlySet<string>; visibleHead?: boolean; sequential?: boolean }): T[] {
+  // Sequential playback walks the suffix even when history says a later
+  // song has played before. Only shuffle prioritizes unheard rows globally.
+  if (o.sequential) {
+    const byKey = new Map<string,T>();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (!byKey.has(key)) byKey.set(key,row);
+    }
+    const order = [...byKey.values()];
+    const at = o.currentKey === null ? -1 : order.findIndex(row => keyOf(row) === o.currentKey);
+    return at > 0 ? [...order.slice(at), ...order.slice(0,at)] : order;
+  }
   const current: T[] = [];
   const ahead: T[] = [];
   const behind: T[] = [];

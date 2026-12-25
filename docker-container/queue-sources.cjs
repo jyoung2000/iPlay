@@ -29,6 +29,22 @@ function queueTracks(queue){
   for(const row of rows.slice(head))add(row?.track);
   return tracks;
 }
+// Both download dispatch and the bounded source reply must follow the same
+// playhead. In sequential mode a jump to row 80 makes row 81 next, including
+// a replay. In shuffle mode the unplayed deal keeps its original order.
+function queueKeys(tracks,order,heard,{current,first,sequential,skip}={}){
+  const visible=[...new Set([...order,...tracks.keys()])].filter(k=>tracks.has(k));
+  const keys=new Set();
+  if(tracks.has(first))keys.add(first);
+  if(tracks.has(current))keys.add(current);
+  if(sequential&&tracks.has(current)){
+    for(let i=visible.indexOf(current)+1;i<visible.length;i++){
+      if(!skip?.(visible[i]))keys.add(visible[i]);
+    }
+  }
+  for(const key of visible)if(!heard.has(key))keys.add(key);
+  return keys;
+}
 function directSources(track){
   const yt=id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
   return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
@@ -153,8 +169,9 @@ function queueSources(state,request,reply,held,matched=[]) {
     const shared=parse(db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'null',null);
     const order=shared ? (shared.keys.length ? shared.keys.filter(k=>tracks.has(k)) : [...tracks.keys()]) :
       Array.isArray(head?.order)?head.order:[];
-    const keys=new Set([head?.key,...order.filter(k=>!heard.has(k)),...[...tracks.keys()].filter(k=>!heard.has(k)),
-      ...tracks.keys(),...cache.keys(),...matches.keys()]);
+    const sequential=head?.playing&&!head.shuffle&&Date.now()-head.updatedAt<=25000;
+    const ahead=queueKeys(tracks,order,heard,{current:head?.key,sequential});
+    const keys=new Set([head?.key,...ahead,...tracks.keys(),...cache.keys(),...matches.keys()]);
     for(const key of keys){
       if(ready.size===MAX_HINTS)break;
       const t=tracks.get(key);
@@ -176,4 +193,4 @@ function queueSources(state,request,reply,held,matched=[]) {
   }
   return reply;
 }
-module.exports={queueSources,queueTracks,directSources,libraryAlternates};
+module.exports={queueSources,queueTracks,queueKeys,directSources,libraryAlternates};

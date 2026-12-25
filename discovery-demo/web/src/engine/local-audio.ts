@@ -66,6 +66,9 @@ export class LocalLibrary {
   private readonly entries = new Map<string, { status: LocalStatus; error: string | null }>();
   private readonly listeners = new Set<() => void>();
   private readonly inFlight = new Map<string, Promise<void>>();
+  // A deferral belongs to the URL, not a particular recommendation key.
+  // Other rows can still find alternate copies or observe a completed file.
+  private readonly deferred = new Map<string, number>();
   private readonly starting = new Map<string, Promise<void>>();
   private protectedUrls = new Set<string>();
   /** Source link to Blob URL, oldest first (a Map keeps insertion order), capped at BLOB_CACHE. */
@@ -95,13 +98,12 @@ export class LocalLibrary {
     // first asks can be built before storage is up), and seeding then would freeze an empty picture for the session.
     if (!this.memo.size()) return;
     this.seeded = true;
-    // A Docker guest cookie can expire while the browser keeps its hints.
-    // Verify old files again before presenting them as playable.
-    const guest = this.dockerWatch && typeof window !== 'undefined' && window.AirwaveNative?.hubMode === 'guest';
+    // A cookie or linked library can change independently of browser storage.
+    // Docker checks the current session's files before lighting a play button.
     for (const url of this.memo.keys()) {
       // Anything this session already has an answer for keeps it: the shell's word beats the memory.
       if (this.entries.has(url)) continue;
-      this.entries.set(url, { status: guest ? 'unknown' : 'ready', error: null });
+      this.entries.set(url, { status: this.dockerWatch ? 'unknown' : 'ready', error: null });
       this.unverified.add(url);
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
     }
@@ -159,7 +161,7 @@ export class LocalLibrary {
         if (this.unverified.delete(url) && here) changed = true;
         if (this.entries.get(url)?.status === (here ? 'ready' : 'missing')) continue;
         this.entries.set(url, { status: here ? 'ready' : 'missing', error: null });
-        if (here) this.memo.remember(url); else this.memo.forget(url);
+        if (here) { this.deferred.delete(url); this.memo.remember(url); } else this.memo.forget(url);
         changed = true;
       }
       // One publication per batch, not 100 full-queue recalculations.
@@ -262,6 +264,7 @@ export class LocalLibrary {
     this.seed();
     let changed=false;
     for (const url of urls) {
+      this.deferred.delete(url);
       this.unverified.delete(url);
       this.unhydrated.delete(url);
       if (this.entries.get(url)?.status==='ready') continue;
@@ -413,6 +416,11 @@ export class LocalLibrary {
         return;
       }
       if (this.status(url) !== 'missing' || (this.error(url) && !retry)) return;
+      if (background && (this.deferred.get(url) ?? 0) > Date.now()) {
+        this.set(url,'missing','Background retry deferred.');
+        return;
+      }
+      this.deferred.delete(url);
       try {
         if (background) this.backgroundJobs.add(url);
         const reply = offline ? await this.api.start(url,label,background,true)
@@ -431,6 +439,11 @@ export class LocalLibrary {
         this.set(url, 'running');
       } catch (e) {
         if (this.dockerWatch && this.verified(url)) return;
+        const retryAt=(e as {retryAt?:number} | null)?.retryAt;
+        if (this.dockerWatch && typeof retryAt==='number' && Number.isSafeInteger(retryAt) && retryAt>Date.now()) {
+          this.deferred.set(url,Math.min(retryAt,Date.now()+6*3600_000));
+          if(this.deferred.size>2048) this.deferred.delete(this.deferred.keys().next().value!);
+        }
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       }
     })().finally(() => this.starting.delete(url));
@@ -447,6 +460,7 @@ export class LocalLibrary {
   }
 
   private set(url: string, status: LocalStatus, error: string | null = null): void {
+    if(status==='ready')this.deferred.delete(url);
     const before = this.entries.get(url);
     if (before?.status === status && before.error === error) return;
     this.entries.set(url, { status, error });

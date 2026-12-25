@@ -98,6 +98,42 @@ test('an owned full recording satisfies the first missing provider key before la
   assert.equal(resolvers[0].input.resolveTracks[0].track.key,first.track.key);
 });
 
+test('a failed source on another client uses its alternate before a later row without a wasted pass',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
+  const first=song(1),second=song(2),third=song(3);
+  const alternate='https://soundcloud.com/fixture/alternate';
+  first.track.links={soundcloud:{url:alternate}};
+  second.track.links={soundcloud:{url:'https://soundcloud.com/fixture/held'}};
+  a.dl.local.add(second.track.links.soundcloud.url);
+  a.dl.cacheRetryAt=url=>url===media(1)||url===media(2)?opts.now+900000:0;
+  a.library(s=>write(s,{queue:from([first,second,third]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[alternate,media(3)]);
+  assert.equal(resolvers.length,0);
+});
+
+test('an active sequential queue sends the current song and its successors before prior rows, including replay',async t=>{
+  const {state,dl,open,opts}=setup(t);
+  const {secret}=state.pair(state.code(),'android','test',token());
+  const queue=from([1,2,3,4,5].map(song));
+  write(state,{queue,preferences:{discover_while_listening:false}});
+  const order=queue.result.items.map(item=>item.track.key);
+  playhead(state,secret,{action:'claim',client:'test-order',library:state.library,point:{
+    key:'test-3',session:'test',playing:true,shuffle:false,positionMs:1000,durationMs:100000,order,heard:['test-4']}},opts.now);
+  const expected=[3,4,5,1,2].map(media);
+  let priority;
+  dl.setQueueOrder=urls=>{priority=urls};
+  const engine=open();
+  await engine.tick();
+  assert.deepEqual(dl.starts,expected.slice(0,3));
+  assert.deepEqual(priority,expected);
+  await engine.tick();
+  assert.deepEqual(dl.starts,expected);
+  const reply=queueSources(state,{wantSources:true},{conflicts:[]},dl.hasLocal);
+  assert.deepEqual(reply.cachedSources.map(([_,url])=>url),expected);
+});
+
 test('a prefix on cooldown from another client does not consume this pass or its download slots',async t=>{
   const {phone,open,opts}=setup(t),a=phone();
   a.library(s=>write(s,{queue:from(Array.from({length:10},(_,i)=>song(i))),preferences:{discover_while_listening:false}}));
@@ -342,6 +378,25 @@ test('starts an earlier catalog match before a direct URL but bounds the wait on
   opts.now+=4001;
   await service.tick();
   assert.deepEqual(a.dl.starts,[media(1),media(2),media(4)]);
+});
+
+test('reverse resolver completion and a phone already fetching the second row preserve the three-song window',async t=>{
+  const {phone,open,resolvers,opts}=setup(t),a=phone(),service=open();
+  const rows=[1,2,3,4].map(n=>({track:{key:'row-'+n,provider:'deezer',artist:'Artist',title:'Recording '+n}}));
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  const handle=a.dl.handle;
+  a.dl.handle=p=>p.op==='local'&&p.url===media(2)&&!a.dl.local.has(p.url)?{running:true}:handle(p);
+  await service.tick();
+  for(const i of [4,3,2,1]){
+    opts.now+=100;
+    resolvers[0].task.emit('message',{key:'row-'+i,url:media(i)});
+    await service.tick();
+    assert.deepEqual(a.dl.starts,i===1?[media(1),media(3)]:[]);
+  }
+  a.dl.local.add(media(2));
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1),media(3),media(4)]);
 });
 
 test('an unanswered metadata-only first row gets a due retry while untouched rows keep advancing',async t=>{
@@ -735,6 +790,7 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   assert.equal(sync.records.queue.result.items[0].track.title,'Fixture 1','the original queue is preserved');
   assert.deepEqual(sync.cachedSources,[['test-2',media(2)]]);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click({timeout:5000});
+  await page.locator('.listen-log + .ytm-entry + [aria-label="Listening history import"]').waitFor({state:'attached',timeout:5000});
   await page.getByRole('button',{name:'Import from YouTube Music',exact:true}).click({timeout:5000});
   const dialog=page.getByRole('dialog',{name:'Import from YouTube Music'});
   await dialog.getByRole('button',{name:'Close import'}).click({timeout:5000});

@@ -54,6 +54,23 @@ it.each(['Source unavailable.', 'Source denied access (403).', 'Background retry
   r.loader.dispose();
 });
 
+it('does not re-admit a rejected match and recovers it in place when the library receives it', async () => {
+  const r = rig();
+  const rows = tracks(1);
+  r.loader.update(rows);
+  await tick();
+  r.fail('url:t0','Source unavailable.');
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(r.started).toEqual(['url:t0']);
+  expect(r.loader.isReady(rows[0]!)).toBe(false);
+  r.finish('url:t0');
+  await tick();
+  expect(r.loader.readyUrl(rows[0]!)).toBe('url:t0');
+  expect(r.loader.snapshotFor(rows).ready).toBe(1);
+  expect(r.started).toEqual(['url:t0']);
+  r.loader.dispose();
+});
+
 it('keeps a failed song in its place in the queue, ahead of the songs after it (PRELOAD-ORDER-001)', async () => {
   const r = rig();
   await r.loader.limits({ parallel: 1 });

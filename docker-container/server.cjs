@@ -63,6 +63,7 @@ function downloader(dir,scope='Shared',onEvent){
     tempRoot:path.join(dir,'Work'),cacheDir:storage.cacheFor(dir),spawnImpl:spawnTool,
   };
   const worker=createDownloads(options);
+  worker.cacheRetryAt=options.cacheRetryAt;
   worker.setCacheScope=next=>{options.cacheScope=next};
   return savedAudio.attach(worker,dir);
 }
@@ -319,7 +320,7 @@ async function downloads(p,worker=dl,user=null,starter=null){
   try{answer=await worker.handle(p)}catch(error){
     // Report this like a failed job, not an HTTP session conflict (which
     // reloads the browser). A phone batch can continue with the next URL.
-    if(error.retryAt)return {job:null,error:'Background retry deferred.'};
+    if(error.retryAt)return {job:null,error:'Background retry deferred.',retryAt:error.retryAt};
     if(p.op==='start' && /too many downloads/i.test(error.message))fail(429);
     if(p.op==='start' && /queue cache limit/i.test(error.message))
       throw Object.assign(Error('Queue cache limit reached.'),{code:507});
@@ -402,7 +403,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.149',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.150',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -940,10 +941,14 @@ const server=http.createServer(async(req,res)=>{
     if(device==='phone'){
       if(route==='/hub/preload'){
         const worker=libraryWorker();
-        const urls=[...new Set(Array.isArray(p.urls)?p.urls.filter(allowed):[])].slice(0,background.plan().parallel);
+        const limit=background.plan().parallel;
+        // An Android window can begin with held or deferred rows. Only new
+        // work consumes the limit. Bound probes even on a full-library sync.
+        const urls=new Set(Array.isArray(p.urls)?p.urls.slice(0,500).filter(allowed):[]);
         let count=0;
         for(const url of urls){
-          if(network.gate[0]||worker.localFile(url))continue;
+          if(count>=limit||network.gate[0])break;
+          if(worker.hasLocal(url))continue;
           if((await worker.handle({op:'local',url})).running)continue;
           const result=await downloads({op:'start',url,tool:'yt-dlp',background:true},worker,user);
           if(result.job)count++;
@@ -1057,6 +1062,14 @@ const server=http.createServer(async(req,res)=>{
       !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);
     if(route==='/hub/downloads'){
       res.jplayOperation=ops.has(p.op)?p.op:'unsupported';
+      // Older linked clients ask about device-only identifiers and catalogue
+      // pages. Match local-batch: these cannot exist in this Docker library.
+      // This is a read only. Never pass such identifiers to a worker or start.
+      if(p.op==='local'){
+        if(typeof p.url!=='string'||!p.url||p.url.length>2048)fail();
+        if(!allowed(p.url)&&!(urlAllowedFor('spotdl',p.url)&&!new URL(p.url).port))
+          return json(res,{file:null,cached:false,kept:false,running:false});
+      }
       if(!personal&&!savedAudio.allowed()&&!admin.has(secret)){
         if(['save-list','open-list','keep'].includes(p.op))fail(403);
         if(p.op==='start')p.cache=true;

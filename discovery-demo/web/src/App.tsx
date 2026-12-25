@@ -9,12 +9,12 @@ import { speakerSilentStore } from './speaker-silent-store';
 import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
-import { temporaryGuest } from './engine/guest-start';
+import { guestQueueReady, temporaryGuest } from './engine/guest-start';
 import { AccountMenu, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
 import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
-import { cachedStart, requestedRun, withQueueStart, withRequestedNext } from './engine/queue-context';
+import { cachedStart, requestedRun, withRequestedNext } from './engine/queue-context';
 import { DEFAULT_DIALS, pendingDials, recoverDials, rememberDials } from './engine/dial-recovery';
 import { forgetShuffleNext } from './util';
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -704,6 +704,9 @@ export function App() {
    */
   const checkingDiscovery = useRef(false);
   const openFill = () => {
+    // A sparse shared queue is complete for a guest. Find new music and
+    // listening-based recommendations remain available on request.
+    if (guestQueueReady()) return;
     if (autoClear && (window.AirwaveNative?.sessionDue?.() || refreshDue.current || refreshingIdle.current ||
         (!nativeClock && isNewSession(readStoppedAt(localStorage), Date.now())))) return;
     if (checkingDiscovery.current || finding() || result?.sample || queueList) return;
@@ -1335,18 +1338,17 @@ export function App() {
   const queueOrder = useMemo(() => linkedQueue ? linkedRows(queueBase,sharedOrder.keys) :
     withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
     [linkedQueue,sharedOrder,queueBase, shuffle, playOrder, playingKey, requested]);
-  // A provider link is not proof that the song will play. While idle, show the
-  // first verified Docker file. Keep the missed rows next in line for preloading
-  // and freeze the start once playback begins, even as the cache fills.
+  // Readiness selects a starting point. It must never rewrite the order:
+  // a slower device may have a completely different set of cached files.
   const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase;
   // Shared order includes the history at the head. A queue-level Play must
   // skip it on both devices, while a tap on a specific row remains explicit.
   const startRows = () => {
-    if (!discoverShuffle) return visibleOrder;
+    if (!discoverShuffle) return queueOrder;
     const heard = heardNow();
-    return visibleOrder.filter(row => row.track.key !== playingKey && !heard.has(row.track.key));
+    return queueOrder.filter(row => row.track.key !== playingKey && !heard.has(row.track.key));
   };
   const firstHeld = () => cachedStart(startRows(), t => queueAudio.isReady(t));
   // Selecting a row sets playingKey before a source is known. A failed
@@ -1355,19 +1357,10 @@ export function App() {
   const blocked = !!playing && playing === unavailableSelection && playingContext === null;
   const canStartQueue = !playingKey || blocked || (!!playing?.restored && !songPlaying);
   const idleStart = useSyncExternalStore(subscribeQueue, () => dockerStart && canStartQueue ? firstHeld() : null);
-  const [startedHead, setStartedHead] = useState<string | null>(null);
-  useEffect(() => {
-    if (!playingKey || !dockerStart || playingContext !== null) setStartedHead(null);
-  }, [playingKey, dockerStart, playingContext]);
-  const startKey = dockerStart && !linkedQueue ? (canStartQueue ? idleStart : startedHead) : null;
-  const queuePlayRows = useMemo(() => withQueueStart(queueOrder, startKey), [queueOrder, startKey]);
-  const visibleQueue = useMemo(() => visibleOrder === queueOrder ? queuePlayRows : withQueueStart(visibleOrder, startKey),
-    [visibleOrder, queueOrder, queuePlayRows, startKey]);
+  const queuePlayRows = queueOrder;
+  const visibleQueue = visibleOrder;
   const queueIdentity = useMemo(() => visibleQueue.map(row => row.track.key).join('\n'), [visibleQueue]);
-  const playRow = (it: RecItem) => {
-    if (canStartQueue) setStartedHead(it.track.key === idleStart ? idleStart : null);
-    play(it);
-  };
+  const playRow = (it: RecItem) => play(it);
   const playQueue = () => {
     const select = (t: Track) => {
       const it = queueRows.find((x) => x.track.key === t.key);
@@ -1390,7 +1383,6 @@ export function App() {
       const held = firstHeld();
       const row = visibleOrder.find(x => x.track.key === held) ?? startRows()[0];
       if (!row) return;
-      setStartedHead(held);
       select(row.track);
     };
     // A cold tab may not yet have checked the server's file index. Never
@@ -1497,19 +1489,15 @@ export function App() {
   // `ready` is a fresh closure every render but asks the preloader live, so only whether it exists matters here.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const orderReady = useMemo(() => inOrderReady(ready, activeItems, (t) => (queueAudio as { sourceHint?: (x: Track) => string | null }).sourceHint?.(t) ?? null), [ready !== undefined, activeItems]);
-  // A source hint alone can't keep the browser playback session alive while a
-  // new file is prepared. Prefer the next verified file on automatic advance.
-  // Explicit picks, searches and the order of the visible queue stay intact.
-  const heldFirst = !!window.AirwaveNative?.docker && playingContext === null && !queueList;
-  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle || heldFirst, ready, orderReady);
-  /**
-   * QUEUE-PLAY-ALL-001 (owner, 2026-12-08): "all songs aren't being played in queue before running out songs and
-   * needing to wait to find more songs". Shuffle steps between held files (SHUFFLE-START-001), but once no held song
-   * is left unplayed it took the round to be over and the queue asked for more while unplayed songs sat in it. This is
-   * the looser test it falls back to then — the same one in-order playback uses, so the song streams while it
-   * downloads. Held songs still go first, so nothing changes while the downloads keep up.
-   */
-  const laterReady = stepReady && (shuffle || heldFirst) ? orderReady : undefined;
+  // Ordered playback takes a live stream in its actual slot. A failed
+  // source is never a reason to reopen the same URL on every advance.
+  const availableInOrder = useMemo(() => orderReady && ((t: Track) => {
+    if (ready?.(t)) return true;
+    const state = queueAudio.cardOf?.(t.key, {kept:false,percent:null})?.state;
+    return state !== 'failed' && state !== 'blocked' && orderReady(t);
+  }), [orderReady, readySignature]);
+  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, availableInOrder);
+  const laterReady = stepReady && shuffle ? availableInOrder : undefined;
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
   // SHUFFLE-ORDER-001: in the Discover queue playback walks a separate shuffle order.
@@ -1652,7 +1640,6 @@ export function App() {
       dealing.current = on;
       if (!on) editOrder(linkedLibrary,[]);
     }
-    setStartedHead(null);
     setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
     forgetShuffleNext();
@@ -1806,7 +1793,7 @@ export function App() {
     const rest = shuffle ? activeItems.filter((x) => x.track.key !== playingKey && (!heard.has(x.track.key) || x.track.key === nextKey) && !hidden.has(x.track.key)) : activeItems.slice(i + 1).filter(x => !hidden.has(x.track.key));
     const ordered = nextKey ? [...rest.filter((x) => x.track.key === nextKey), ...rest.filter((x) => x.track.key !== nextKey)] : rest;
     // PLAY-IN-ORDER-001: the same test as Next, so the cued and blended song is the list's own next song.
-    const follow = followReady(shuffle || heldFirst, ready, orderReady);
+    const follow = stepReady;
     /**
      * QUEUE-PLAY-ALL-001: the same two tiers the Next step uses (stepQueue), so the queue never promises a song the
      * button will not play (QUEUE-NEXT-001). Held songs are cued first; a song that can stream while it downloads is
@@ -1820,15 +1807,9 @@ export function App() {
       .filter(x => playable(x) && (priority.has(x.track.key) || tier(x) < 2))
       .slice(0, window.AirwaveNative?.docker && appleTouch() ? 23 : 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, requested, readySignature, heardOnRecord, orderReady, laterReady, nativeRoundRevision]);
+  }, [activeItems, inQueue, playingKey, shuffle, hidden, nextKey, requested, readySignature, heardOnRecord, stepReady, laterReady, nativeRoundRevision]);
   const upNext = useMemo(() => projectedNext.slice(0,4), [projectedNext]);
-  // The four visible Up Next rows are NOT the download queue. Prepare every entry, even before Play.
-  // Match Results: a seed already represented by a queue row stays at that
-  // position. Neither the current track nor the shuffle deal moves the window.
-  // QUEUE-RUNWAY-001: the preloader takes the first `preload_count` of this list, so the list is the PLAY order (the
-  // song playing, then the unheard rows as the player will step through them, then the heard rows), not the result's
-  // order with heard rows still in front. Measured before this: rows a top-up appended past the count were never
-  // downloaded while the app was open, and the listener waited on a download when the queue reached them.
+  // Preload from the current position. Cache hits never change the visible order.
   // While idle, check the actual first row even if the UI can already
   // offer a playable fallback or another device restored a paused song.
   const prepareHead = !!window.AirwaveNative?.docker && canStartQueue;
@@ -1842,10 +1823,10 @@ export function App() {
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [catalogHead]);
-  const queueTracks = useMemo(() => preloadOrder((prepareHead ? queueOrder : queuePlayRows).map(row => row.track),
-    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null, heard: heardNow(), visibleHead:!discoverShuffle }),
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- heardNow() reads a ref that moves with playingKey.
-  [queuePlayRows, queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, nativeRoundRevision]);
+  const queueTracks = useMemo(() => preloadOrder(queueOrder.map(row => row.track),
+    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null,
+      heard: heardNow(), sequential: !discoverShuffle }),
+  [queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, nativeRoundRevision]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
   // Matching a grid to hundreds of catalog entries can be expensive. Changing
@@ -1860,12 +1841,15 @@ export function App() {
     ? withGridPreloads(queueTracks,gridMatches.quick,gridMatches.artists,true) : queueTracks,
     [queueTracks,gridMatches]);
   const savedPlan=useDockerSaved(saved,lists,admin,loaded&&autoPreload&&!result?.sample);
-  const listedTracks = useMemo(() => preparationTracks(null, [],
+  const contextTracks = useMemo(() => playingContext === null ? [] :
+    preloadOrder(activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
+      t => t.key, { currentKey: playingKey, heard: heardNow(), sequential: !shuffle }),
+    [playingContext, activeItems, hidden, playingKey, heardOnRecord, shuffle, nativeRoundRevision]);
+  const listedTracks = useMemo(() => preparationTracks(null, [], contextTracks,
     ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(8,Math.max(0,(dockerPreload?.songs??500)-1))),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
     warmTracks,
-    playingContext === null ? [] : activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
     tab === 'saved' && (!window.AirwaveNative?.docker||savedPlan.enabled) ? savedTracks(saved, lists, visibleSavedList) : []),
-    [playingContext, activeItems, hidden, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
+    [contextTracks, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
   // A skip within the existing list does not change its cache membership.
   const cacheTracks = useMemo(() => playing && !listedTracks.some(t => t.key === playing.track.key)
     ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
@@ -2742,7 +2726,7 @@ export function App() {
     return ()=>clearTimeout(timer);
   },[linkedLibrary,playing,songPlaying,radioStation]);
   const showStop = running || startingDiscovery || similarBusy || (customStatus.running && !customOpen);
-  useEffect(() => { if (result) logEvent('queue', 'ready', result.items.length); }, [result?.items.length]);
+  useEffect(() => { if (result) logEvent('queue', 'done', result.items.length); }, [result?.items.length]);
   // GENRE-LOAD-001: the rows with no genre are looked up a few at a time, once no run is going.
   useQueueGenres(result, running, setResult);
   // ALLOWANCE-SEEN-001: every source the last discovery asked was refused for the day's allowance.

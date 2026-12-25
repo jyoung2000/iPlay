@@ -3,6 +3,7 @@ import { CardCacheContext } from './card-cache-context';
 import { useListProgress } from './RowPlay';
 import type { Track } from './api';
 import { dl, downloadsAvailable } from './engine/downloads';
+import { logEvent } from './engine/diagnostics';
 import { queueAudio } from './engine/queue-audio';
 import { ListAvailability } from './ListAvailability';
 import { Glyph } from '@now-playing/aqua-ui/icons';
@@ -53,13 +54,24 @@ export function ListLoadedNote({ tracks }: { tracks: Track[] }) {
   return cache ? <MeasuredNote tracks={tracks} cache={cache} /> : <SnapshotNote tracks={tracks} />;
 }
 
+// Log the same snapshot as the visible count. Debounce a burst of cache replies.
+function useLoadedCount(ready: number, total: number) {
+  useEffect(() => {
+    if (!total) return;
+    const timer = setTimeout(() => logEvent('queue', 'ready', ready, total), 1200);
+    return () => clearTimeout(timer);
+  }, [ready, total]);
+}
+
 function MeasuredNote({ tracks, cache }: { tracks: Track[]; cache: Parameters<typeof useListProgress>[1] }) {
   const { done, total } = useListProgress(tracks, cache);
+  useLoadedCount(done, total);
   return <p className="queue__loaded" role="status">{done} of {total} songs loaded</p>;
 }
 
 function SnapshotNote({ tracks }: { tracks: Track[] }) {
   const status = useListStatus(tracks);
+  useLoadedCount(status.ready, status.total);
   if (!downloadsAvailable() || !tracks.length || !status.total) return null;
   return <p className="queue__loaded" role="status">{status.ready} of {status.total} songs loaded</p>;
 }

@@ -256,35 +256,44 @@ export class QueuePreloader {
    * SHUFFLE-START-001: find out which of these songs the shell already holds. A list the loader was
    * never given reads as "nothing held" until someone asks, so a shuffled start fell on a song still
    * to be loaded while finished files waited. This only asks: it downloads nothing, queues nothing
-   * and leaves the wanted set alone. It asks about links already known for a song and not answered
-   * for yet, a few at a time, so asking again is free. It stops asking after LOOK_BUDGET_MS and
-   * starts somewhere different each time, so a long list is learned over a few looks, not only its top.
+   * and leaves the wanted set alone. Check known URLs in order, using one batch per 100
+   * rows when supported. Each look resumes at the first unknown link.
    */
   async look(tracks: readonly Track[]): Promise<void> {
     const library = this.backend.library;
-    if (typeof library.refresh !== 'function') return;
-    // Keep the first song ahead of the rotating scan, including a previously
-    // failed answer. Only check the current library, never fetch from a hint.
-    if (this.backend.aliases && library.checkHeld && tracks[0]) {
-      const first = tracks[0];
-      const urls = new Set(this.backend.aliases(first));
-      const hint = this.sourceHint(first);
-      if (hint) urls.add(hint);
-      if (urls.size && !this.isReady(first)) {
-        await library.checkHeld([...urls]);
-        if (this.isReady(first)) { this.emit(); return; }
-      }
-    }
-    const unknown = [...new Set(tracks.map(t => this.sourceHint(t)).filter((u): u is string => Boolean(u) && library.status(u!) === 'unknown'))];
-    if (!unknown.length) return;
-    const from = Math.floor(Math.random() * unknown.length);
-    const urls = [...unknown.slice(from), ...unknown.slice(0, from)];
+    if (!library.refresh && !library.checkHeld) return;
     const until = Date.now() + LOOK_BUDGET_MS;
+    const urls = new Set<string>();
+    for (const track of tracks) {
+      const hint = this.sourceHint(track);
+      const first = track === tracks[0] && this.backend.aliases && !this.isReady(track);
+      if (hint && (first || library.status(hint) === 'unknown')) urls.add(hint);
+      if (first) for (const alias of this.backend.aliases!(track)) urls.add(alias);
+    }
+    if (!urls.size) return;
+    const links = [...urls];
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
-      while (next < urls.length && Date.now() < until) await library.refresh!(urls[next++]!).catch(() => undefined);
-    }));
-    this.emit();
+    const scan = async () => {
+      if (library.checkHeld) {
+        while (next < links.length && Date.now() < until) {
+          const batch = links.slice(next, next + 100);
+          await library.checkHeld(batch);
+          // A legacy bridge without batch support leaves the links unknown.
+          if (batch.every(url => library.status(url) === 'unknown')) break;
+          next += batch.length;
+        }
+      }
+      if (library.refresh) await Promise.all(Array.from({ length: Math.min(4, links.length - next) }, async () => {
+        while (next < links.length && Date.now() < until) await library.refresh!(links[next++]!).catch(() => undefined);
+      }));
+    };
+    let timer: (() => void) | undefined;
+    try {
+      await Promise.race([scan(), new Promise<void>(resolve => { timer = phoneTimer(resolve, LOOK_BUDGET_MS); })]);
+    } finally {
+      timer?.();
+      this.emit();
+    }
   }
   /** Songs no source could supply within GIVE_UP_AFTER; the list drops these silently. */
   expiredKeys(): ReadonlySet<string> { return this.expired; }
@@ -349,7 +358,7 @@ export class QueuePreloader {
       }
       if (!forPlayback || !this.manualKeys.has(track.key)) this.manualKeys.set(track.key,forPlayback?'play':'offline');
       // An explicit request is a new instruction: a song the list gave up on gets another go.
-      if (e.phase === 'expired') { e.phase = 'waiting'; e.attempts = 0; e.after = 0; e.firstTry = undefined; }
+      if (e.phase === 'expired') { e.dead = undefined; e.phase = 'waiting'; e.attempts = 0; e.after = 0; e.firstTry = undefined; }
       this.setExpired(track.key, false);
       if (e.phase === 'waiting' || (e.phase === 'ready' && e.url && this.backend.library.status(e.url) !== 'ready')) {
         e.phase = 'waiting'; e.after = 0; e.attempts = 0;
@@ -579,7 +588,7 @@ export class QueuePreloader {
       // Remember the failed link so the resolver actually tries a different upload/source.
       const terminalAge = e.url ? youtubeAgeRefusal(e.url, error) : false;
       if (e.url && (rejectedLink(error) || e.attempts >= SWAP_SOURCE_AFTER)) {
-        (e.dead ??= []).push(e.url);
+        if (!e.dead?.includes(e.url)) (e.dead ??= []).push(e.url);
         this.resolvedUrls.delete(e.track.key);
         e.url = undefined;
       }
@@ -622,6 +631,16 @@ export class QueuePreloader {
   }
   private pump(): void {
     if (this.stopped) return;
+    // A refused download says nothing about a copy later supplied by another
+    // device. Replace the entry to invalidate any unresolved alternate lookup.
+    for (const [key, e] of this.entries) {
+      if (!e.dead?.length || e.phase === 'downloading' || e.phase === 'ready') continue;
+      const url = e.dead.find(link => this.backend.library.status(link) === 'ready');
+      if (!url) continue;
+      this.entries.set(key, { ...e, url, phase: 'ready', dead: e.dead.filter(link => link !== url),
+        resolvingUntil: undefined });
+      this.resolvedUrls.set(key, url);
+    }
     if (this.backend.heldCopy) for (const [key,e] of this.entries) {
       if (!this.backend.heldCopy(e.track)) continue;
       this.manualKeys.delete(key);
@@ -736,6 +755,12 @@ export class QueuePreloader {
       })]);
       if (!live()) return;
       if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
+      // The backend can return the same stale match from a second catalog.
+      if (resolved && e.dead?.includes(resolved) && rejectedLink(this.backend.library.error(resolved)) &&
+          this.backend.library.status(resolved) !== 'ready') {
+        this.fail(e, null);
+        return;
+      }
       e.url = resolved ?? e.url;
       if (!e.url) { this.fail(e, null); return; }
       this.resolvedUrls.set(e.track.key, e.url);

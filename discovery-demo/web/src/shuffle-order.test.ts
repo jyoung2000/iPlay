@@ -127,7 +127,8 @@ describe('the Discover queue uses it', () => {
     expect(app).toContain('const keys = r.items.map(x => x.track.key)');
     expect(app).toContain('setPlayOrder(prev =>');
     expect(app).toContain('const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase');
-    expect(app).toContain('const startKey = dockerStart && !linkedQueue');
+    expect(app).toContain('const queuePlayRows = queueOrder;');
+    expect(app).toContain('const visibleQueue = visibleOrder;');
     expect(app).toContain('items={visibleQueue === queueBase ? items : visibleQueue}');
   });
   it('turning shuffle off restores playback order, playing elsewhere preserves the deal', () => {

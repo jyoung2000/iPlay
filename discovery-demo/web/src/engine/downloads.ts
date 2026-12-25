@@ -133,8 +133,8 @@ function install(): void {
     waiting.delete(id);
     clearTimeout(w.timer);
     try {
-      const out = JSON.parse(json) as { error?: string };
-      if (out.error) w.no(new Error(out.error));
+      const out = JSON.parse(json) as { error?: string; retryAt?: number };
+      if (out.error) w.no(Object.assign(new Error(out.error), Number.isSafeInteger(out.retryAt) ? { retryAt: out.retryAt } : {}));
       else w.ok(out);
     } catch (e) {
       w.no(e as Error);
@@ -158,9 +158,21 @@ function call<T>(payload: Record<string, unknown>, waitMs = 30_000): Promise<T> 
         if (Array.isArray(list)) payload[field]=list.filter(valid).slice(0,field==='wanted'?10000:3);
       }
     }
-    if (payload.op==='local' && !valid(payload.url) &&
-        !(typeof payload.url==='string' && urlAllowedFor('spotdl',payload.url)))
+    const readable = (url:unknown) => valid(url) ||
+      (typeof url==='string' && urlAllowedFor('spotdl',url) && !new URL(url).port);
+    if (payload.op==='local' && !readable(payload.url))
       return Promise.resolve({file:null,running:false,cached:false,kept:false} as T);
+    if (payload.op==='local-batch' && Array.isArray(payload.urls)) {
+      const urls = payload.urls as string[];
+      const missing = urls.filter(url=>!readable(url));
+      if (missing.length) {
+        const items = Object.fromEntries(missing.map(url=>[url,{cached:false,kept:false}]));
+        const send = urls.filter(readable);
+        if (!send.length) return Promise.resolve({items} as T);
+        return call<{items:Record<string,unknown>}>({op:'local-batch',urls:send},waitMs)
+          .then(reply=>({items:{...items,...reply.items}} as T));
+      }
+    }
     if (payload.op==='start' && (payload.tool!=='yt-dlp' || !valid(payload.url)))
       return Promise.reject(new Error('Source unavailable.'));
   }

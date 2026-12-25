@@ -22,12 +22,26 @@
   // Leave room below the server's 600/minute limit. Pace metadata bursts
   // without queuing controls, sync or media requests behind searches.
   let nextRead=-Infinity;
+  // Tabs with the same session spend one server allowance. Exchange only
+  // reservations and deadlines, never catalog data or credentials.
+  let pace;
+  function share(value){try{pace?.postMessage(value)}catch{}}
+  if(stamp && typeof window.BroadcastChannel==='function')try{
+    pace=new window.BroadcastChannel('jplay-catalog-'+stamp);
+    pace.onmessage=({data})=>{
+      if(!stamp)return;
+      const now=Date.now();
+      if(data==='slot')nextRead=Math.min(now+4125,Math.max(now-4000,nextRead)+125);
+      else if(Number.isFinite(data)&&data>now)catalogUntil=Math.max(catalogUntil,Math.min(data,now+60000));
+    };
+  }catch{}
   async function catalogRequest(body){
     const now=Date.now(), started=mode, session=stamp;
     const slot=Math.max(now-4000,nextRead);
     const delay=slot-now;
     if(delay>4000)return {status:429,error:'Catalog is busy. Try again shortly.'};
     nextRead=slot+125;
+    share('slot');
     if(delay>0){
       await new Promise(resolve=>setTimeout(resolve,delay));
       if(started!==mode||session!==stamp)return {error:'Session changed'};
@@ -84,7 +98,10 @@
         if(route==='request'&&result.status===429){
           const seconds=Number(result.headers.get('Retry-After'));
           const wait=seconds>0&&Number.isFinite(seconds)?Math.min(60,seconds):5;
-          if(started===mode)catalogUntil=Math.max(catalogUntil,Date.now()+wait*1000);
+          if(started===mode&&options.headers['X-jPlay-Page']===stamp){
+            catalogUntil=Math.max(catalogUntil,Date.now()+wait*1000);
+            share(catalogUntil);
+          }
           const data=await result.json().catch(()=>null);
           return {status:429,error:data?.error||'Catalog is busy. Try again shortly.'};
         }
@@ -95,6 +112,8 @@
           // Registration may still be importing the guest queue. Don't refresh
           // this tab during that handoff. Other tabs must recheck their cookies.
           stamp=undefined;
+          pace?.close();
+          pace=undefined;
           changed=true;
           try{
             const channel=new BroadcastChannel('jplay-session');
@@ -126,7 +145,7 @@
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.149',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.150',
     request(id,json){send(id,'__awHttp',catalog(json))},
     downloads(id,json){
       const p=JSON.parse(json);

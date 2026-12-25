@@ -280,7 +280,6 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <SettingsNav />
-        <YouTubeMusicImport onImported={onMusicImported}/>
         <HubSettings preloadLabel={preloadLabel} />
         {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
         {!window.AirwaveNative?.docker && <UpdateSettings />}
@@ -542,6 +541,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
           In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
         </p>}
         <ListeningHistory />
+        <YouTubeMusicImport onImported={onMusicImported}/>
         <div className="pref" aria-label="Listening history import">
           <span className="k">Import listening history (optional)</span>
           <p className="note">

@@ -6,12 +6,12 @@ const script=fs.readFileSync(path.join(__dirname,'hub.js'),'utf8');
 const item={url:'https://example.invalid/song',method:'GET',headers:{accept:'application/json'}};
 const answer={status:200,body:'e30=',wire:2,headers:{}};
 
-function fixture(){
+function fixture(session, BroadcastChannel){
   let time=2000, next=0;
-  const window={}, calls=[], callbacks=new Map();
+  const window={BroadcastChannel}, calls=[], callbacks=new Map();
   vm.runInNewContext(script,{
     window, AbortSignal, setTimeout, Date:{now:()=>time},
-    document:{currentScript:{dataset:{mode:'guest'}},documentElement:{classList:{add(){}}}},
+    document:{currentScript:{dataset:{mode:'guest',session}},documentElement:{classList:{add(){}}}},
     fetch:(route,opts)=>new Promise(resolve=>calls.push({
       route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
     })),
@@ -64,6 +64,28 @@ test('only the outer catalogue 429 pauses calls, without delaying controls, retr
   assert.equal(calls.length,5);
   calls[4].finish();
   assert.deepEqual(await again,answer);
+});
+
+test('tabs share catalog slots and backoff only within the same page session',async()=>{
+  const channels=new Set();
+  class Channel{
+    constructor(name){this.name=name;channels.add(this)}
+    postMessage(data){for(const other of channels)if(other!==this&&other.name===this.name)other.onmessage({data})}
+    close(){channels.delete(this)}
+  }
+  const a=fixture('one',Channel), b=fixture('one',Channel), c=fixture('other',Channel);
+  const batch=Array.from({length:33},(_,i)=>a.send({...item,url:item.url+i}));
+  const waiting=b.send();
+  assert.equal(b.calls.length,0);
+  a.calls[0].finish({error:'Busy'},{status:429,headers:{'Retry-After':'10'}});
+  a.calls.slice(1).forEach(call=>call.finish());
+  await Promise.all(batch);
+  assert.equal((await waiting).status,429);
+  assert.equal((await b.send()).status,429);
+  assert.equal(b.calls.length,0);
+  const other=c.send();
+  c.calls[0].finish();
+  assert.deepEqual(await other,answer);
 });
 
 test('paces bursts before the server quota without delaying audio status',async()=>{

@@ -142,6 +142,25 @@ test('latest configuration cancels obsolete QUEUED jobs, lets a running one fini
 const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
 const keepAll = (dl, parallel, ...ids) => dl.handle({ op: 'cache-config', limitGb: 0.25, protected: [], wanted: ids.map(url), ...(parallel === undefined ? {} : { parallel }) });
 
+test('releases the next slot in current queue order after a reorder or an out-of-order lookup', async t => {
+  const { dl, active } = controlled(t);
+  keepAll(dl, 1, 'first', 'last', 'middle', 'second');
+  for (const id of ['first', 'last', 'middle', 'second']) start(dl, id);
+  await settle();
+  assert.deepEqual(active.map(j => j.url), [url('first')]);
+  keepAll(dl, 1, 'first', 'second', 'last', 'middle');
+  active[0].finish(); await settle();
+  assert.equal(active[1].url, url('second'));
+  // A linked device changed the committed queue while a tab still listed
+  // the previous order. Dispatch follows the committed queue first.
+  dl.setQueueOrder([url('middle'), url('last')]);
+  active[1].finish(); await settle();
+  assert.equal(active[2].url, url('middle'));
+  active[2].finish(); await settle();
+  assert.equal(active[3].url, url('last'));
+  active[3].finish(); await settle();
+});
+
 test('raising parallel starts more queued downloads at once, without waiting for one to finish', async t => {
   const { dl, active } = controlled(t);
   for (const id of ['a', 'b', 'c', 'd', 'e']) start(dl, id);

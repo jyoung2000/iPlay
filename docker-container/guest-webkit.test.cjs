@@ -49,6 +49,7 @@ test('WebKit guest advances three tracks on one iPad tap and supports manual swi
  page.on('request',req=>{if(req.url().endsWith('/hub/apple-queue'))registrations.push(req.method())});
  page.on('pageerror',e=>errors.push(e.message.slice(0,130)));
  await page.goto(base,{waitUntil:'domcontentloaded'});
+ await page.getByText('Guest picks · Ready to play',{exact:true}).nth(1).waitFor({state:'attached'});
  for(const i of [0,1,2]){
    const row=page.locator('.queue .rec__art').nth(i);
    if(i===0||!name.startsWith('iPad'))await row.click();

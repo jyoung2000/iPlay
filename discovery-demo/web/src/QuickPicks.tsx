@@ -5,7 +5,9 @@ import { Art } from './Art';
 import { RadioRefreshGlyph } from './RadioGlyphs';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
-import { guestPicks, refreshGuestPicks } from './engine/guest-start';
+import { guest, guestPicks, readyGrids, rememberGuestPicks } from './engine/guest-start';
+import { queueAudio } from './engine/queue-audio';
+import { localLibrary } from './engine/local-audio';
 import { outsideGrid, releaseArtists, artistGrid, type ArtistGrid, artistReleases, discoveryPool, moodPicks, selectPicks, fillPicks, pickLibrary, searchChoices, gridAlternatives, pairReady, pickYear } from './engine/quick-picks';
 import './quick-picks.css';
 
@@ -71,8 +73,7 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
     [discoveries, saved, heard, blocked]);
   const reserve=useMemo(()=>(discoveries??[]).map(row=>row.track).filter(t=>!blocked.has(t.key)),[discoveries,blocked]);
   const freshKeys = useMemo(() => new Set([...fresh,...extras].map(t => t.key)), [fresh, extras]);
-  const starter = guestPicks()?.quick;
-  const [rows, setRows] = useState<Track[]>(()=>starter??[]);
+  const [rows, setRows] = useState<Track[]>([]);
   const [round, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -83,7 +84,6 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
   liveInputs.current = { pool, fresh, reserve, manual, blocked };
   const ready = rows.length > 0 || pool.length > 0 || fresh.length > 0 || reserve.length > 0 || manual.length > 0;
   useEffect(() => {
-    if (!round && starter?.length) return;
     if (round === 0 && !ready) return;
     const { pool, fresh, reserve, manual, blocked } = liveInputs.current;
     let live = true;
@@ -100,14 +100,13 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
     // Start scoring alongside the artist lookup. Ignore results from older requests.
     score();
     return () => { live = false; };
-  }, [ready, round, starter]);
+  }, [ready, round]);
   // Give real artist releases first choice. Fill holes from the remaining
   // library and discoveries before publishing either rows or preloads.
   const displayed=useRef(-1);
   const visible=useMemo(()=>{
     if(!reveal)return [];
     const available=outsideGrid(other);
-    if (!round && starter?.length) return starter.filter(t=>!blocked.has(t.key)&&available(t));
     if(displayed.current===round && current.current.length===9 &&
         current.current.every(t=>available(t)&&!blocked.has(t.key)))return current.current;
     const kept = displayed.current === round ? current.current.filter(t=>!blocked.has(t.key)&&available(t)) : [];
@@ -115,19 +114,18 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
     if(picks.length===9)return picks;
     return fillPicks(picks,pool.filter(available),[...reserve,...extras].filter(available),
       current.current,round,manual);
-  },[rows,other,blocked,pool,reserve,current,round,manual,reveal,extras,starter]);
+  },[rows,other,blocked,pool,reserve,current,round,manual,reveal,extras]);
   useEffect(()=>{current.current=visible;displayed.current=last.current.round},[current,visible,round]);
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
   const source = manual.length?'Your choices & discoveries':visible.some(t => freshKeys.has(t.key)) ? (pool.length ? 'Playlists & discoveries' : 'Discoveries') : 'Your playlists';
   return <Grid {...player} title="Quick picks" rows={visible} newSongs={freshKeys} busy={busy || (!reveal && ready)}
-    refresh={() => {refreshGuestPicks('quick');refresh(n => n + 1)}}
-    detail={starter?.length ? 'Guest picks · Ready to play' : moodLabel ? source + ' · ' + moodLabel : source}
+    refresh={() => refresh(n => n + 1)}
+    detail={moodLabel ? source + ' · ' + moodLabel : source}
     empty="Save a playlist or listen to music to get quick picks." />;
 }
 
 function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved, discoveries=[], playingKey, onPick, enqueue }: Props, quick:{current:Track[]}) {
-  const starter = guestPicks()?.artists;
   const stars = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
   const status = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.status);
   const retried = useRef(false);
@@ -158,9 +156,6 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
   const request = JSON.stringify([round, source, stars.map(a=>[a.name,a.pageId,a.deezerId])]);
   const result = catalog?.request === request ? catalog : undefined;
   const selection = useMemo(()=>{
-    if (!round && starter?.length) return {
-      grid:{rows:starter,suggestions:new Set<string>()},show:true,extras:[],needsCatalog:false,
-    };
     const last = published.current;
     const refreshing = round !== last.round;
     const held = refreshing ? undefined : last.grid;
@@ -175,7 +170,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     const show = done || (!refreshing && (graceElapsed || immediate));
     const grid = show ? candidate : last.grid;
     return {grid, show, extras, needsCatalog: !done && artists.length>0 && status!=='loading' && (!show || !complete)};
-  },[round, result, quick, graceElapsed, artists, source, status, heard, blocked, discoveries, library, manual,starter]);
+  },[round, result, quick, graceElapsed, artists, source, status, heard, blocked, discoveries, library, manual]);
   useEffect(()=>{
     if(selection.show) published.current = {round,grid:selection.grid};
   },[selection,round]);
@@ -228,7 +223,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     return year ? {...t,release:{date:year,precision:'year' as const,kind:'track',source:t.provider}} : t;
   }),[rows,blocked,discoveries]);
   useGridPreload(visible,onArtistRows);
-  const detail = starter?.length ? 'Guest picks · Ready to play' : suggestions.size ? 'New to you · Includes unheard picks'
+  const detail = suggestions.size ? 'New to you · Includes unheard picks'
     : status === 'error' ? 'Couldn’t load favorites. Tap refresh to retry.'
     : result?.failed && !rows.length ? 'Couldn’t check releases. Try refreshing.'
     : source === 'favorites' ? 'Latest releases you haven’t played'
@@ -236,12 +231,62 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     : artists.length ? 'Artists in your queue until you choose favorites' : 'Latest releases you haven’t played';
   return {visible,extras:selection.extras,reveal:selection.show||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title="New from favorite artists"
     releases rows={visible} busy={busy || (!visible.length && status === 'loading')}
-    refresh={() => { refreshGuestPicks('artists');if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
+    refresh={() => { if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
     detail={visible.length && visible.length < 9 ? visible.length+' of 9 · '+detail : detail}
     empty={artists.length ? 'No unheard releases found. Try refreshing.' : 'Favorite an artist or save a song to get started.'} />};
 }
 
-export function QuickPicks({ heard, ...props }: Props) {
+// Guests use only session-verified files, including any of their own
+// discoveries that finished since startup. Never fill an empty tile with
+// an unverified catalog recommendation or request one on Refresh.
+function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKey, onPick, enqueue }: Props) {
+  const [selected,setSelected]=useState(()=>guestPicks()??{quick:[],artists:[]});
+  const [revision,update]=useState(0);
+  useEffect(()=>{
+    const refresh=()=>update(n=>n+1);
+    const off=queueAudio.subscribe(refresh);
+    const unsubscribe=localLibrary.subscribe(refresh);
+    refresh();
+    return ()=>{off();unsubscribe();};
+  },[]);
+  const queue=useMemo(()=>(discoveries??[]).map(r=>r.track),[discoveries]);
+  const playable=(t:Track)=>{
+    if (blocked.has(t.key)) return false;
+    const url=queueAudio.readyUrl(t);
+    return !!url && localLibrary.verified(url);
+  };
+  // A full pair only needs the eighteen visible file checks. Probe the
+  // remaining queue lazily when a tile goes missing or Refresh is tapped.
+  const pair=useMemo(()=>readyGrids({...selected,queue},playable),[selected,queue,blocked,revision]);
+  useGridPreload(pair.quick,onQuickRows);
+  useGridPreload(pair.artists,onArtistRows);
+  const rotate=(side:keyof typeof pair)=>{
+    const other=side==='quick'?'artists':'quick';
+    const previous=pair[side];
+    const fresh=outsideGrid([...previous,...pair[other]]);
+    const rows:Track[]=[];
+    for (const t of queue) {
+      if (rows.length===9) break;
+      if (fresh(t) && playable(t) && outsideGrid(rows)(t)) rows.push(t);
+    }
+    rows.push(...[...previous.slice(1),...previous.slice(0,1)].slice(0,9-rows.length));
+    const next={...pair,[side]:rows};
+    rememberGuestPicks(next);
+    setSelected(next);
+  };
+  const common={playingKey,onPick,enqueue,busy:false,empty:'Songs will appear here as they finish loading.'};
+  const detail=(rows:Track[])=>rows.length ? 'Guest picks · Ready to play' : 'Guest picks';
+  return <div className="discover-picks">
+    <Grid {...common} title="Quick picks" rows={pair.quick} detail={detail(pair.quick)} refresh={()=>rotate('quick')} />
+    <Grid {...common} title="New from favorite artists" releases rows={pair.artists} detail={detail(pair.artists)} refresh={()=>rotate('artists')} />
+  </div>;
+}
+
+export function QuickPicks(props:Props) {
+  return guest() ? <GuestPicks {...props} /> : <PersonalPicks {...props} />;
+}
+
+function PersonalPicks({ heard, ...props }: Props) {
   const choices=useSyncExternalStore(searchChoices.subscribe,searchChoices.get);
   const manual=useMemo(()=>[...choices,...(props.manual??[])].filter(t=>!props.blocked.has(t.key)),[choices,props.manual,props.blocked]);
   const quick=useRef<Track[]>([]);

@@ -1,3 +1,14 @@
+# jPlay 0.20.150 for Android and Docker
+
+- Now playing keeps its order as songs load. The player prepares upcoming songs from the current position and skips unavailable sources without moving the rows.
+- Android and Docker recognize files supplied by the other device. Docker spaces out failed background requests and browser tabs share the catalog allowance.
+- Guest Quick picks, New from favorite artists and Discover start from shared files that Docker confirms are available.
+- In Settings, Import from YouTube Music sits between Listening history and Import listening history. Choose the saved playlists and likes to add.
+
+Android version code 209. Choose ARM64 for a 64-bit ARM phone or universal for ARM64 and x86_64. Windows remains on 0.20.146.
+
+For Docker, extract the Docker ZIP and follow the included README. The package contains the image archive and Unraid installer. Keep Safari open during automatic playback on iPad.
+
 # jPlay 0.20.148 for Android and Docker
 
 - Linked devices keep the phone's queue order while Docker preloads upcoming songs. Library, profile and cache changes can sync even when the queue stays the same.

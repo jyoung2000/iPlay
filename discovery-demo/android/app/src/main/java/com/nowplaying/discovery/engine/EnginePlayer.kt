@@ -34,6 +34,7 @@ import com.nowplaying.discovery.ListeningIdle
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.HubPoint
 import com.nowplaying.discovery.HubLink
+import com.nowplaying.discovery.heldForPlayback
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
 import com.nowplaying.discovery.ScHls
@@ -200,10 +201,10 @@ class EnginePlayer(
   private val playedWindow = PlayedWindow().apply { restore(loadPlayedWindow()) }
 
   private val queue = PlayQueue<Entry>(
-    keyOf = { it.mediaId }, isPlayable = { it.song.source != null && it.song.ready }, heardBefore = { it.song.heard },
+    keyOf = { it.mediaId }, isPlayable = { it.song.heldForPlayback(hubSource) }, heardBefore = { it.song.heard },
     artistOf = { it.song.artist }, identityOf = { it.song.id },
     // PLAY-IN-ORDER-001: in order, a song still downloading plays in its turn, streamed from its platform.
-    canStream = { Streams.streamable(it.song.source) || hubSource(it.song.id) != null },
+    canStream = { Streams.streamable(it.song.source) },
     // SHUFFLE-WINDOW-001: what played under shuffle in the last twenty-five minutes, and where that is recorded.
     shuffledAt = { playedWindow.lastAt(it.song.id) },
     onShuffled = { playedWindow.mark(it.song.id); savePlayedWindow() },
@@ -354,7 +355,9 @@ class EnginePlayer(
       // no loaded file, and the completed download (or a replacement link) must revive this song.
       val needFile = song.source != null && (waitingFor == song.id || error != null || loadedKey == null)
       if (needFile && !(openingGeneration == loadGeneration && waitingSource == song.source)) {
-        if (waitingSource != song.source || waitingFor != song.id || error != null) {
+        // A server alias may differ from the page's original URL. An echo of
+        // that URL must not restart the same network request on every sync.
+        if (waitingSource != song.withLinkedSource().source || waitingFor != song.id || error != null) {
           playWhenReady = play
           loadCurrent(pendingStartMs, chosen = true)
         } else checkWaitingFile() // metadata/ready echoes do not cancel the stream or reset a seek
@@ -471,14 +474,16 @@ class EnginePlayer(
       // AA-TOPUP-FETCH-001: a Next press (or a song's end) still owed an answer moves on once a found song can play.
       if (answerOwed()) return
     }
-    // A fresh Docker heard mark can invalidate audio already queued for a blend.
-    if (preparedNextKey?.let(queue::alreadyPlayed) == true) prepareNext()
+    // An earlier row becoming ready can change the next song even if the
+    // previously prepared track has not been heard. Drop that stale deck.
+    if (preparedNextKey != null || !pageLive) prepareNext()
     val waiting = waitingFor ?: return
     val fresh = lookup(waiting) ?: return
-    if (fresh.source == null) return
-    val changedSource = waitingSource != fresh.source
+    // A metadata-only car row may have gained a Docker file since selection.
+    val playableSource = fresh.withLinkedSource().source ?: return
+    val changedSource = waitingSource != playableSource
     queue.current?.let { replaceCurrent(Entry(fresh, it.mediaId)) }
-    if (changedSource) loadCurrent(pendingStartMs, chosen = true) else checkWaitingFile()
+    if (changedSource) loadCurrent(pendingStartMs, chosen = true, automatic = automaticWait) else checkWaitingFile()
   }
 
   /** Wire modes: 0 off, 1 infinite, 3 one extra, 4 two extra. 2 was repeat-list (retired). */
@@ -1309,7 +1314,7 @@ class EnginePlayer(
     Log.i(TAG, "${if (forward) "next" else "prev"}: ${from?.take(60)} -> ${queue.current?.song?.id?.take(60)} at ${queue.index} (shuffle=${queue.shuffle}, mediaIndex=$lastSeekIndex)")
     nativeChange()
     log(if (forward) "next" else "prev", heard)
-    loadCurrent(0, chosen = fetching || requested != null)
+    loadCurrent(0, chosen = fetching || requested != null, automatic = forward && requested == null)
   }
 
   /**
@@ -1432,7 +1437,7 @@ class EnginePlayer(
    * Open the current song (off the main thread) and hand it to the engine. [chosen]: the listener
    * picked this song, so if its file is not here yet it waits; otherwise it is skipped.
    */
-  private fun loadCurrent(startMs: Long, chosen: Boolean) {
+  private fun loadCurrent(startMs: Long, chosen: Boolean, automatic: Boolean = !chosen) {
     if (playWhenReady && !radioLive) tookControl()
     if (queue.staged) queue.select(queue.index)
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
@@ -1443,6 +1448,7 @@ class EnginePlayer(
     openingGeneration = gen
     previousPress.clear()
     waitingSource = song.source
+    automaticWait = automatic
     restored = false
     loadedKey = null
     waitingFor = null
@@ -1701,7 +1707,7 @@ class EnginePlayer(
     }
     nativeChange()
     log("end", heard)
-    loadCurrent(0, chosen = fetching || requested)
+    loadCurrent(0, chosen = fetching || requested, automatic = !requested)
   }
 
   private fun blendPromoted(key: String, outgoing: AudioEngine.Heard) {
@@ -1770,6 +1776,18 @@ class EnginePlayer(
    */
   /** When the current chosen song started waiting for its file (SystemClock ms). */
   private var waitedSince = 0L
+  private var automaticWait = false
+
+  /** Called on the main thread only after checking whether the awaited file
+   * landed. Bumping loadGeneration in loadCurrent also discards late streams. */
+  private fun continueWaiting(song: MediaHub.Song) {
+    val elapsed = SystemClock.elapsedRealtime() - waitedSince
+    if (queue.advancePastStall(elapsed, automaticWait, playWhenReady, pageLive)) {
+      nativeChange()
+      loadCurrent(0, chosen = false)
+    } else if (elapsed >= PlayQueue.FILE_WAIT_LIMIT_MS) giveUpWaiting(song)
+    else main.postDelayed(fileWatch, FILE_WATCH_MS)
+  }
 
   /** A chosen song that never got a file or a playable source: stop waiting and say so, so the queue moves on. */
   private fun giveUpWaiting(song: MediaHub.Song) {
@@ -1784,12 +1802,10 @@ class EnginePlayer(
       val id = waitingFor ?: return
       if (fileProbeBusy) { main.postDelayed(this, FILE_WATCH_MS); return }
       // SEARCH-DL-001: a chosen song with no file yet keeps being watched; the page's download fills in its source.
-      // After FILE_WAIT_GIVE_UP_MS with no source it stops waiting and says so, instead of waiting forever.
+      // A linked cache hit may have a URL even when the local row does not.
       val current = queue.current?.takeIf { it.song.id == id } ?: return
-      val waitedTooLong = android.os.SystemClock.elapsedRealtime() - waitedSince >= FILE_WAIT_GIVE_UP_MS
       if (current.song.source == null) {
-        if (!waitedTooLong) { main.postDelayed(this, FILE_WATCH_MS); return }
-        giveUpWaiting(current.song)
+        continueWaiting(current.song)
         return
       }
       val entry = current
@@ -1802,9 +1818,7 @@ class EnginePlayer(
           if (gen != loadGeneration || waitingFor != id) return@post
           when {
             landed -> loadCurrent(pendingStartMs, chosen = true)
-            // A linked song that never resolves (e.g. age-restricted) must not hold the queue forever.
-            waitedTooLong -> giveUpWaiting(entry.song)
-            else -> main.postDelayed(this, FILE_WATCH_MS)
+            else -> continueWaiting(entry.song)
           }
         }
       }
@@ -2057,7 +2071,6 @@ class EnginePlayer(
     private const val SAMPLE_RATE = 48000L
     private const val TICK_MS = 250L
     private const val FILE_WATCH_MS = 5000L
-    private const val FILE_WAIT_GIVE_UP_MS = 120_000L
     private const val MAX_LOG = 64
     /** Renewed on every play; a safety net, not a playback limit. */
     private const val WAKE_TIMEOUT_MS = 6 * 60 * 60 * 1000L
