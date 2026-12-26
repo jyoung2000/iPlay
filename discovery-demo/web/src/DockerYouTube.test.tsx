@@ -33,7 +33,7 @@ async function openManualSetup() {
 }
 
 const catalogView = (over: Record<string, unknown> = {}) => ({
-  rev: 1, accounts: [], activeId: null, autoSwitch: true, oauth: true, publicCatalog: false, ...over,
+  rev: 1, accounts: [], activeId: null, autoSwitch: true, spread: false, oauth: true, publicCatalog: false, ...over,
 });
 
 it('uses masked write-only fields, accepts keys independently and never sends empty fields on save', async () => {
@@ -290,4 +290,37 @@ it('updates an open profile after saving OAuth credentials and never redisplays 
   await screen.findByText(/OAuth client saved/);
   expect((screen.getByLabelText('Client secret') as HTMLInputElement).value).toBe('');
   expect(document.body.innerHTML).not.toContain('fixture-only');
+});
+
+it('lets an admin split public searches across signed-in accounts', async () => {
+  let snap = catalogView({
+    rev: 4,
+    activeId: 'acct-1',
+    publicCatalog: true,
+    accounts: [
+      { id: 'acct-1', label: 'First Google', connected: true, health: { docker: { state: 'working' } } },
+      { id: 'acct-2', label: 'Second Google', connected: true, health: { docker: { state: 'working' } } },
+    ],
+  });
+  hubRequest.mockImplementation(async (route: string, body: Record<string, unknown>) => {
+    if (route === 'admin' && body?.action === 'youtube') return { key: false, oauth: true, publicCatalog: true };
+    if (route === 'admin' && body?.action === 'youtube-accounts') {
+      if (body.operation === 'spread') snap = { ...snap, rev: snap.rev + 1, spread: !!body.enabled };
+      return snap;
+    }
+    return {};
+  });
+  await openCredentials();
+  expect(await screen.findByText('2 of 2 signed in')).toBeTruthy();
+  const split = screen.getByRole('switch', { name: 'Split searches across accounts' }) as HTMLInputElement;
+  expect(split.checked).toBe(false);
+  expect(screen.queryByText('In rotation')).toBeNull();
+  fireEvent.click(split);
+  await waitFor(() => expect(hubRequest).toHaveBeenCalledWith('admin', { action: 'youtube-accounts', operation: 'spread', rev: 4, enabled: true }));
+  expect(await screen.findByText(/searches split across 2 accounts/)).toBeTruthy();
+  expect(screen.getAllByText('In rotation')).toHaveLength(2);
+  fireEvent.click(split);
+  await waitFor(() => expect(hubRequest).toHaveBeenLastCalledWith('admin', { action: 'youtube-accounts', operation: 'spread', rev: 5, enabled: false }));
+  expect(await screen.findByText('2 of 2 signed in')).toBeTruthy();
+  expect(screen.queryByText(/searches split across/)).toBeNull();
 });

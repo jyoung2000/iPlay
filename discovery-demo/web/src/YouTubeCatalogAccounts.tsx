@@ -14,6 +14,7 @@ type CatalogSnapshot = {
   accounts: CatalogAccount[];
   activeId: string | null;
   autoSwitch: boolean;
+  spread: boolean;
   lastAutoSwitch?: { from: string; to: string; reason?: string; platform?: string } | null;
   oauth?: boolean;
   publicCatalog?: boolean;
@@ -174,16 +175,21 @@ export function YouTubeCatalogAccounts({ onConnection }: {
 
   const accounts = Array.isArray(snap?.accounts) ? snap.accounts : [];
   const connected = accounts.some(a => a.connected);
+  const connectedCount = accounts.filter(a => a.connected).length;
   const active = accounts.find(a => a.id === snap?.activeId);
+  const accountName = (accountId: string) => accounts.find(a => a.id === accountId)?.label ?? 'Removed account';
   const stateText = connected ? 'Public search ready' : snap?.oauth ? 'No signed-in account' : 'OAuth setup needed';
 
   return <section className="yta yta--catalog" aria-labelledby={id}>
     <header className="yta__head">
       <div>
-        <h4 id={id}>YouTube accounts for everyone</h4>
-        <p>Connect one or more Google accounts for public YouTube searches. jPlay keeps read-only access and shows listeners only public results.</p>
+        <div className="yta__title">
+          <h4 id={id}>YouTube accounts for everyone</h4>
+          <span className="yta__state" data-on={connected}>{stateText}</span>
+        </div>
+        <p>Connect as many Google accounts as you want for public YouTube searches. jPlay keeps read-only access, keeps each sign-in separate, and shows listeners only public results.</p>
+        {accounts.length > 0 && <p className="yta__summary">{connectedCount} of {accounts.length} signed in{snap?.spread && connectedCount > 1 ? ` · searches split across ${connectedCount} accounts` : ''}</p>}
       </div>
-      <span className="yta__state" data-on={connected}>{stateText}</span>
     </header>
 
     {snap?.oauth ? <form className="yta__add" onSubmit={e => void addAndSignIn(e)}>
@@ -195,15 +201,25 @@ export function YouTubeCatalogAccounts({ onConnection }: {
       </div>
     </form> : <p className="yta__empty">Import a Google OAuth client JSON under Google sign-in setup to connect accounts.</p>}
 
-    {snap && <label className="yta__auto">
-      <input type="checkbox" role="switch" aria-label="Automatic account switching"
-        checked={snap.autoSwitch} disabled={busy} onChange={() => void mutate('auto-switch', { enabled: !snap.autoSwitch })}/>
-      <span>
-        <strong>Automatic account switching</strong>
-        <small>Use the next signed-in account once if the active one is rate-limited or unavailable. It does not probe accounts in parallel.</small>
-      </span>
-    </label>}
-    {snap?.lastAutoSwitch && <p className="yta__empty">Last automatic switch: {snap.lastAutoSwitch.from} → {snap.lastAutoSwitch.to}{snap.lastAutoSwitch.reason ? ` (${snap.lastAutoSwitch.reason})` : ''}.</p>}
+    {snap && <div className="yta__toggles">
+      <label className="yta__toggle">
+        <input type="checkbox" role="switch" aria-label="Automatic account switching"
+          checked={snap.autoSwitch} disabled={busy} onChange={() => void mutate('auto-switch', { enabled: !snap.autoSwitch })}/>
+        <span>
+          <strong>Automatic account switching</strong>
+          <small>If the selected account is rate-limited or unavailable, retry that search once with the next signed-in account. No parallel probing.</small>
+        </span>
+      </label>
+      <label className="yta__toggle">
+        <input type="checkbox" role="switch" aria-label="Split searches across accounts"
+          checked={!!snap.spread} disabled={busy} onChange={() => void mutate('spread', { enabled: !snap.spread })}/>
+        <span>
+          <strong>Split searches across accounts</strong>
+          <small>Start each new public search on the next signed-in account in turn. Each search uses one account and honors its own rate limit.{connectedCount < 2 ? ' Connect at least two accounts to split searches.' : ''}</small>
+        </span>
+      </label>
+    </div>}
+    {snap?.lastAutoSwitch && <p className="yta__empty">Last automatic switch: {accountName(snap.lastAutoSwitch.from)} → {accountName(snap.lastAutoSwitch.to)}{snap.lastAutoSwitch.reason ? ` (${snap.lastAutoSwitch.reason.replaceAll('-', ' ')})` : ''}.</p>}
 
     {accounts.length ? <div className="yta__list">
       {accounts.map(account => {
@@ -211,9 +227,10 @@ export function YouTubeCatalogAccounts({ onConnection }: {
         const health = account.health?.docker;
         return <article key={account.id} className="yta__card" data-active={isActive}>
           <header>
-            <div>
+            <div className="yta__name">
               <h3>{account.label}</h3>
               {isActive && <span className="yta__active">Active</span>}
+              {snap?.spread && account.connected && <span className="yta__rotation">In rotation</span>}
             </div>
             <span className="yta__badge" data-on={account.connected}>{account.connected ? 'Connected' : 'Not signed in'}</span>
           </header>

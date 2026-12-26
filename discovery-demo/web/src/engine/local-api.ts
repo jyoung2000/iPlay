@@ -832,6 +832,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/queue/add') return await this.queueAdd(body ?? {});
       if (m === 'POST' && path === '/api/queue/genres') return await this.queueGenres(body ?? {});
       if (m === 'GET' && path === '/api/playlists/mix') return this.playlistMixRoute(q.get('id') ?? '');
+      if (m === 'GET' && path === '/api/queue/mix') return this.queueMixRoute();
       if (m === 'POST' && path === '/api/model/install') return await this.installModel();
       if (m === 'POST' && path === '/api/model/selftest') return await this.selftest();
       if (m === 'POST' && path === '/api/rerank') return await this.rerank(body ?? {});
@@ -1953,6 +1954,25 @@ export class LocalApi {
     const genresOf = (t: Dict): Tag[] => (t['provider'] === 'imported' ? statedTags(t) : ownGenres(t));
     // A song the engine holds no copy of still counts as one of the list's songs, just not placed.
     return ok({ id: list.id, name: list.name, ...playlistMix(tracks, genresOf, unixNow()), songs: list.entries.length });
+  }
+
+  /** MIX-QUEUE-001: the Sound card's mix for what is loaded now: starting songs plus the queue rows. */
+  private queueMixRoute(): LocalResponse {
+    const known = this.knownTracks();
+    const seen = new Set<string>();
+    const tracks: Dict[] = [];
+    const add = (t: Dict | undefined | null) => {
+      const key = t && String(t['key'] ?? '');
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      tracks.push(known.get(key) ?? t!);
+    };
+    for (const seed of this.store.seeds() as Dict[]) add(seed);
+    const items = ((this.store.get<Dict>('last_result')?.['items'] ?? []) as { track?: Dict }[]);
+    for (const item of items) add(item.track);
+    const ownGenres = this.genresOfTrack();
+    const genresOf = (t: Dict): Tag[] => (t['provider'] === 'imported' ? statedTags(t) : ownGenres(t));
+    return ok({ id: 'queue', name: 'Now playing queue', ...playlistMix(tracks, genresOf, unixNow()), songs: tracks.length });
   }
 
   private async putSettings(body: Dict): Promise<LocalResponse> {
@@ -4295,7 +4315,14 @@ export class LocalApi {
         : (replaces ? this.store.replaceFeedback(replaces, { ...same, kind: 'qualified' }) : null);
       heardAt = earlier?.ts;
     }
-    const stored = t['album'] ? cleanTrack(t) : cleanTrack(withAlbumOf(t, this.knownTracks().get(String(key))));
+    const known = this.knownTracks().get(String(key));
+    const stored = cleanTrack(t['album'] ? t : withAlbumOf(t, known));
+    // Sync carries this row to other devices, so keep the genres and tempo the app already knows
+    // about the song with it; a linked browser starts with an empty memory store and cannot fill
+    // them from local catalogue state like the device that recorded the play can.
+    if (known && !statedTags(stored).length && Array.isArray(known['tags'])) stored['tags'] = known['tags'];
+    if (known && (stored['bpm'] === null || stored['bpm'] === undefined) && known['bpm'] !== null && known['bpm'] !== undefined) stored['bpm'] = known['bpm'];
+    if (known && !stored['release'] && known['release']) stored['release'] = known['release'];
     const added = await this.store.addFeedback(eventId, key, kind, artist, stored, listened === null ? null : Number(listened), heardAt, hasMeta ? meta : undefined);
     // REMOVE-FOREVER-001: a removed song leaves the saved queue too, so it is not there after a restart.
     if (kind === 'hide' || kind === 'dislike') {

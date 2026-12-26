@@ -793,7 +793,7 @@ const server=http.createServer(async(req,res)=>{
         if(input.action==='youtube-accounts'){
           if(input.operation==='list')return json(res,accounts.youtubeCatalogView?accounts.youtubeCatalogView():youtube.catalogAccountsView());
           const operation=input.operation;
-          if(!['add','rename','select','auto-switch','switch','health','remove'].includes(operation))fail();
+          if(!['add','rename','select','auto-switch','spread','switch','health','remove'].includes(operation))fail();
           try{
             const result=accounts.youtubeAccounts.mutate('catalog',input.rev,operation,input);
             if(operation==='remove'){

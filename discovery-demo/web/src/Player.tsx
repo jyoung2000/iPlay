@@ -2142,9 +2142,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       ))}
       {!playing ? (
         <div className="np__idle">
-          <span className="np__idleart" aria-hidden="true">
-            <Glyph name="note" size={docked ? 16 : 28} />
-          </span>
+          <button className="tbtn tbtn--main np__idleplay" type="button" onClick={onPlayReady} disabled={!onPlayReady}
+            aria-label="Play" title={onPlayReady ? 'Play the first ready song in your queue' : 'Nothing ready to play yet'}>
+            <Glyph name="play" size={docked ? 18 : 20} />
+          </button>
           <span>Nothing playing. Press play on any song.</span>
         </div>
       ) : (

@@ -24,7 +24,7 @@ class YoutubeAccountsError extends Error {
 }
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
-const blank = () => ({ rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, lastAutoSwitch: null });
+const blank = () => ({ rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, spread: false, lastAutoSwitch: null });
 
 function cleanLabel(value) {
   if (typeof value !== 'string') throw new YoutubeAccountsError('Enter an account label.');
@@ -60,6 +60,7 @@ function normalize(raw) {
   if (raw.activeId === null || (typeof raw.activeId === 'string' && ID.test(raw.activeId))) data.activeId = raw.activeId;
   if (data.activeId && !data.accounts.some((a) => a.id === data.activeId)) data.activeId = data.accounts[0]?.id || null;
   if (typeof raw.autoSwitch === 'boolean') data.autoSwitch = raw.autoSwitch;
+  if (typeof raw.spread === 'boolean') data.spread = raw.spread;
   if (raw.lastAutoSwitch && typeof raw.lastAutoSwitch === 'object') data.lastAutoSwitch = raw.lastAutoSwitch;
   return data;
 }
@@ -126,6 +127,11 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
         case 'auto-switch': {
           if (typeof input.enabled !== 'boolean') throw new YoutubeAccountsError('Choose whether automatic switching is enabled.');
           next.autoSwitch = input.enabled;
+          break;
+        }
+        case 'spread': {
+          if (typeof input.enabled !== 'boolean') throw new YoutubeAccountsError('Choose whether searches are split across accounts.');
+          next.spread = input.enabled;
           break;
         }
         case 'health': {

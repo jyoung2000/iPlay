@@ -25,7 +25,7 @@ test('profile YouTube accounts route persists unlimited accounts, revisions, sel
   const { base, post } = await profile(t);
   const list = await post('/hub/youtube-accounts', { action: 'list' });
   assert.equal(list.status, 200);
-  assert.deepEqual(await list.json(), { rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, lastAutoSwitch: null });
+  assert.deepEqual(await list.json(), { rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, spread: false, lastAutoSwitch: null });
 
   let snap = await (await post('/hub/youtube-accounts', { action: 'add', rev: 0, label: 'First' })).json();
   assert.equal(snap.rev, 1);
@@ -52,7 +52,11 @@ test('profile YouTube accounts route persists unlimited accounts, revisions, sel
   const blocked = await post('/hub/youtube-accounts', { action: 'switch', rev: off.rev, fromAccountId: ids[4], toAccountId: ids[5] });
   assert.equal(blocked.status, 400);
   const on = await (await post('/hub/youtube-accounts', { action: 'auto-switch', rev: off.rev, enabled: true })).json();
-  const switched = await (await post('/hub/youtube-accounts', { action: 'switch', rev: on.rev, fromAccountId: ids[4], toAccountId: ids[5], platform: 'android', reason: 'rate-limited' })).json();
+  const split = await (await post('/hub/youtube-accounts', { action: 'spread', rev: on.rev, enabled: true })).json();
+  assert.equal(split.spread, true);
+  const noSplit = await (await post('/hub/youtube-accounts', { action: 'spread', rev: split.rev, enabled: false })).json();
+  assert.equal(noSplit.spread, false);
+  const switched = await (await post('/hub/youtube-accounts', { action: 'switch', rev: noSplit.rev, fromAccountId: ids[4], toAccountId: ids[5], platform: 'android', reason: 'rate-limited' })).json();
   assert.equal(switched.activeId, ids[5]);
   assert.equal(switched.lastAutoSwitch.from, ids[4]);
   assert.equal(switched.lastAutoSwitch.to, ids[5]);
@@ -154,4 +158,80 @@ test('admin YouTube accounts can connect several Google logins and automatically
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'remove', rev: snap.rev, accountId: second })).reply;
   assert.equal(snap.accounts.length, 1);
   assert.equal(snap.activeId, first);
+});
+
+test('split searches rotate the starting Google account across signed-in accounts', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const log = path.join(os.tmpdir(), 'jplay-spread-' + randomBytes(8).toString('hex') + '.log');
+  t.after(() => fs.rmSync(log, { force: true }));
+  const source = `async (address, options) => {
+    const url = new URL(address);
+    if (url.hostname === 'oauth2.googleapis.com') {
+      if (options.body.get('grant_type') === 'authorization_code') {
+        const n = String(options.body.get('code')).includes('two') ? 2 : 1;
+        return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'spread-' + n, refresh_token: 'spread-refresh-' + n, expires_in: 3600 });
+      }
+      const n = String(options.body.get('refresh_token') || '').endsWith('-2') ? 2 : 1;
+      return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'spread-' + n, expires_in: 3600 });
+    }
+    const auth = options.headers.Authorization;
+    if (auth !== 'Bearer spread-1' && auth !== 'Bearer spread-2') throw Error('Unexpected YouTube credential');
+    const n = auth.endsWith('1') ? '1' : '2';
+    if (url.pathname.endsWith('/search')) {
+      require('node:fs').appendFileSync(LOG, n + String.fromCharCode(10));
+      return Response.json({ items: [{ id: { videoId: 'spread0000' + n } }] });
+    }
+    const id = url.searchParams.get('id')?.split(',')[0] || 'spread0000' + n;
+    return Response.json({ items: [{ id, status: { privacyStatus: 'public', uploadStatus: 'processed' },
+      snippet: { title: 'Split', channelTitle: 'Studio', channelId: 'UC' + '1'.repeat(22) }, contentDetails: { duration: 'PT2M' } }] });
+  }`.replaceAll('LOG', JSON.stringify(log));
+  const youtube = async () => { throw Error('injected mock'); };
+  Object.defineProperty(youtube, 'toString', { value: () => source });
+  const lifecycle = { admin: randomBytes(18).toString('base64url'), youtube };
+  const base = await fixture(t, null, lifecycle);
+  const guest = await fetch(base);
+  const cookie = cookieOf(guest);
+  const headers = { 'X-JPlay': 'guest', Origin: base, 'Content-Type': 'application/json', Cookie: cookie };
+  const adminPost = async (body) => {
+    const response = await fetch(base + '/hub/admin', { method: 'POST', headers, body: JSON.stringify(body) });
+    assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+    return { reply: await response.json(), cookie: cookieOf(response) };
+  };
+  const used = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split(String.fromCharCode(10)).filter(Boolean) : [];
+  await adminPost({ action: 'unlock', password: lifecycle.admin });
+  await adminPost({ action: 'youtube', clientId: 'spread.apps.googleusercontent.com', clientSecret: randomBytes(18).toString('base64url') });
+  let snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
+  assert.equal(snap.spread, false);
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'add', rev: snap.rev, label: 'First Google' })).reply;
+  const first = snap.added.id;
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'add', rev: snap.rev, label: 'Second Google' })).reply;
+  const second = snap.added.id;
+  const connect = async (accountId, code) => {
+    const connected = await adminPost({ action: 'youtube-signin', operation: 'connect', accountId });
+    const state = new URL(connected.reply.url).searchParams.get('state');
+    const callback = await fetch(base + '/hub/youtube/return?code=' + code + '&state=' + state, { headers: { Cookie: connected.cookie } });
+    assert.equal(callback.status, 200);
+  };
+  await connect(first, 'code-one');
+  await connect(second, 'code-two');
+  const search = async (query) => {
+    const response = await fetch(base + '/hub/youtube-public', { method: 'POST', headers, body: JSON.stringify({ query, limit: 10 }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await search('plain one');
+  assert.deepEqual(used(), ['1'], 'with splitting off, every search starts on the active account');
+  fs.writeFileSync(log, '');
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'spread', rev: snap.rev, enabled: true })).reply;
+  assert.equal(snap.spread, true);
+  for (const query of ['split one', 'split two', 'split three', 'split four']) {
+    const result = await search(query);
+    assert.equal(result.items.length, 1);
+  }
+  assert.deepEqual(used(), ['1', '2', '1', '2'], 'splitting starts each search on the next signed-in account');
+  snap = (await adminPost({ action: 'youtube-accounts', operation: 'spread', rev: snap.rev, enabled: false })).reply;
+  assert.equal(snap.spread, false);
+  fs.writeFileSync(log, '');
+  await search('plain two');
+  assert.deepEqual(used(), ['1'], 'turning splitting off returns to the active account');
 });

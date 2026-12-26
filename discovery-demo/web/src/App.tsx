@@ -32,7 +32,7 @@ import type { MoodPatchBody } from './MoodPanel';
 import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery';
 import { Player, type ListenTelemetry, type Playing } from './Player';
 import { appleTouch } from './engine/apple-touch';
-import { mediaAction } from './engine/mobile-browser';
+import { mediaAction, playbackSession } from './engine/mobile-browser';
 import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
 import { exportQueueAudio } from './engine/queue-export';
@@ -339,7 +339,11 @@ export function App() {
     if (navigator.userActivation?.isActive === false) setPlaying(choice);
     else {
       readyTap.current?.(choice.track);
-      mediaAction(() => setPlaying(choice));
+      playbackSession();
+      // A tap already has the browser's user activation and readyTap has started the
+      // stream; forcing a synchronous full-page render here made every mobile tap wait
+      // for all queue rows before the button responded.
+      setPlaying(choice);
     }
   };
   const [songPlaying, setSongPlaying] = useState(false);
@@ -493,6 +497,7 @@ export function App() {
   const [canRestore, setCanRestore] = useState(false);
   // PLAYLIST-MIX-001: that list's own listening mix.
   const [listMix, setListMix] = useState<PlaylistMix | null>(null);
+  const [queueMix, setQueueMix] = useState<PlaylistMix | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const [carCatalog] = useState(() => new CarCatalog(
     api.search, track => queueAudio.isReady(track), api.searchLyrics, api.searchAlbums, (id) => api.album({ id }),
@@ -1082,6 +1087,15 @@ export function App() {
 
   // Only the mix of the list now in the queue, never a stale one from the list before it.
   const shownMix = queueList && listMix?.id === queueList.id ? listMix : null;
+  // MIX-QUEUE-001: read the mix of the songs loaded in the queue and starting list, not a stale
+  // browser-local history, so Docker matches Android after a linked sync too.
+  useEffect(() => {
+    let live = true;
+    const load = (api as { queueMix?: typeof api.queueMix }).queueMix;
+    if (!load) { setQueueMix(null); return; }
+    void load().then((m) => live && setQueueMix(m), () => live && setQueueMix(null));
+    return () => { live = false };
+  }, [result, seeds, job?.done, queueList]);
 
   const loadSample = () => {
     if (blockReplacement()) return;
@@ -1160,7 +1174,7 @@ export function App() {
     // SHUFFLE-ONCE-001: a song started in the now playing queue is heard for good, even if the app closes mid-way.
     if ((!o?.keepList || playingContext === null) && !result?.sample) {
       rememberStarted(it.track.key);
-      if (!heardOnRecord.has(it.track.key)) setHeardOnRecord((h) => new Set(h).add(it.track.key));
+      if (!heardOnRecord.has(it.track.key)) startTransition(() => setHeardOnRecord((h) => new Set(h).add(it.track.key)));
     }
     // FORWARD-HISTORY-001: a Back or a Forward press is a walk along the trail, not a new song in it; `at` is where
     // the walked-to song sits. Anything else is a fresh pick, which drops whatever the listener had walked back past.
@@ -1970,7 +1984,14 @@ export function App() {
     };
     if (readStoppedAt(localStorage) === null) writeStoppedAt(localStorage, Date.now());
     check();
-    window.addEventListener('pointerdown', touch);
+    let lastTouch = 0;
+    const tapped = () => {
+      const now = Date.now();
+      if (now - lastTouch < 400) return;
+      lastTouch = now;
+      touch();
+    };
+    window.addEventListener('pointerdown', tapped, { passive: true });
     window.addEventListener('keydown', touch);
     window.addEventListener('wheel', touch);
     window.addEventListener('online', check);
@@ -1978,7 +1999,7 @@ export function App() {
     return () => {
       disposed = true;
       clearTimeout(timer);
-      window.removeEventListener('pointerdown', touch);
+      window.removeEventListener('pointerdown', tapped);
       window.removeEventListener('keydown', touch);
       window.removeEventListener('wheel', touch);
       window.removeEventListener('online', check);
@@ -3113,7 +3134,7 @@ export function App() {
               </div>
             </section>
 
-            <SoundCard taste={taste} listening={Boolean(playing)} />
+            <SoundCard taste={(queueMix?.taste as TasteSummary | null) ?? taste} listening={Boolean(playing)} />
             {queueList && (
               <SoundCard
                 key={queueList.id}
@@ -3427,7 +3448,7 @@ export function App() {
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
           onUnavailableChange={dockerStart ? setUnavailableSelection : undefined}
-          onPlayReady={blocked && idleStart && idleStart !== playingKey ? playQueue : undefined}
+          onPlayReady={idleStart && idleStart !== playingKey ? playQueue : undefined}
           playing={playing}
           upNext={upNext}
           continuousNext={projectedNext}

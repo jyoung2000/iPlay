@@ -82,6 +82,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
   }
   const catalogAccounts=createYoutubeAccounts(db);
   const attempts=new Map(),access=new Map(),refreshing=new Map();
+  let spreadCursor=0;
   let settings;
   // A damaged or missing secrets file must never prevent the music server starting.
   try{settings=get('server')||{}}catch{settings={}}
@@ -93,6 +94,23 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       ?[snap.activeId,...connected.filter(a=>a.id!==snap.activeId).map(a=>a.id)]
       :connected.map(a=>a.id);
     return {snap,ordered:ordered.map(catalogGrantId),legacy:!!read.get(catalogId)&&!ordered.length};
+  }
+  function catalogCandidates(grants){
+    const ordered=grants.ordered.length?grants.ordered:[catalogId];
+    if(!grants.snap.spread||ordered.length<2)return ordered;
+    // Split searches only across signed-in accounts that are not known to be
+    // cooling down or needing a fresh sign-in. Each search still uses one
+    // account for its token refresh and both YouTube requests.
+    const healthy=ordered.filter(id=>{
+      if(id===catalogId)return true;
+      const health=grants.snap.accounts.find(a=>a.id===id.slice(6))?.health?.docker;
+      if(!health)return true;
+      if(health.cooldownUntil&&health.cooldownUntil>now())return false;
+      return health.state!=='needs_sign_in'&&health.state!=='expired';
+    });
+    const pool=healthy.length?healthy:ordered;
+    const start=spreadCursor++%pool.length;
+    return [...pool.slice(start),...pool.slice(0,start)];
   }
   const catalogConnected=()=>!!settings.clientId&&(!!read.get(catalogId)||catalogGrantList().ordered.length>0);
   const publicEnabled=()=>settings.publicCatalog===true&&(!!settings.apiKey||catalogConnected());
@@ -110,7 +128,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     if(!reserve.run(time,day,time-60000,day).changes)return [];
     const catalog=catalogConnected();
     const grants=catalog?catalogGrantList():null;
-    const candidates=grants?(grants.ordered.length?grants.ordered:[catalogId]):[];
+    const candidates=grants?catalogCandidates(grants):[];
     if(!catalog&&!config.apiKey)return [];
     if(config!==settings)return [];
     async function page(resource,params,headers){
@@ -160,7 +178,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         }
         const latest=catalogAccounts.snapshot(CATALOG_SCOPE);
         if(!latest.autoSwitch)throw error;
-        if(id!==catalogId&&candidates[i+1].startsWith('ytcat:')){
+        if(id!==catalogId&&latest.activeId===id.slice(6)&&candidates[i+1].startsWith('ytcat:')){
           try{catalogAccounts.mutate(CATALOG_SCOPE,latest.rev,'switch',{fromAccountId:id.slice(6),
             toAccountId:candidates[i+1].slice(6),reason:error.reason||'rate-limited',platform:'docker'});}catch{}
         }

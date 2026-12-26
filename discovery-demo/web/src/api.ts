@@ -863,6 +863,7 @@ export const api = {
   restoreQueue: () => call<SeedsView>('/api/queue/restore', { method: 'POST', body: json({}) }),
   /** PLAYLIST-MIX-001: a saved list's own listening mix, in the shape the Sound card draws. */
   playlistMix: (id: string) => call<PlaylistMix>(`/api/playlists/mix?id=${encodeURIComponent(id)}`),
+  queueMix: () => call<PlaylistMix>('/api/queue/mix'),
   putSeeds: (seeds: Track[]) => call<{ seeds: Track[] }>('/api/seeds', { method: 'PUT', body: json({ seeds }) }),
   settings: () => call<Settings>('/api/settings'),
   hubSync: async (resolve?: 'server' | 'local', queueProbe?:{count:number;order:string}) => {

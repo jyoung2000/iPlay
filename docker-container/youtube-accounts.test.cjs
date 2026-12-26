@@ -16,7 +16,7 @@ function setup(t) {
 
 test('profile account registry starts empty and uses optimistic revisions', (t) => {
   const registry = setup(t);
-  assert.deepEqual(registry.snapshot('profile-a'), { rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, lastAutoSwitch: null });
+  assert.deepEqual(registry.snapshot('profile-a'), { rev: 0, accounts: [], tombstones: [], activeId: null, autoSwitch: true, spread: false, lastAutoSwitch: null });
   const one = registry.mutate('profile-a', 0, 'add', { label: '  Main   account ' });
   assert.equal(one.snapshot.rev, 1);
   assert.equal(one.added.label, 'Main account');
@@ -44,6 +44,10 @@ test('adds as many labeled accounts as the listener wants and supports rename, s
   assert.equal(snap.accounts.find((a) => a.id === ids[3]).label, 'Listening');
   snap = registry.mutate('profile', snap.rev, 'auto-switch', { enabled: false }).snapshot;
   assert.equal(snap.autoSwitch, false);
+  snap = registry.mutate('profile', snap.rev, 'spread', { enabled: true }).snapshot;
+  assert.equal(snap.spread, true);
+  snap = registry.mutate('profile', snap.rev, 'spread', { enabled: false }).snapshot;
+  assert.equal(snap.spread, false);
 });
 
 test('health observations are bounded and never contain cookie material', (t) => {

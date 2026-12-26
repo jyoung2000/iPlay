@@ -26,15 +26,26 @@
 .yta-health__cool small { position:relative; display:block; padding:2px 6px; font-size:11px; color:var(--ink-2); }
 @media (pointer:coarse) { .yta__actions button, .yta__card header button { min-height:44px; } }
 .yta--catalog { margin:12px 0 18px; padding:16px; border:1px solid var(--hair); border-radius:14px; background:var(--panel); }
+.yta--catalog .yta__title { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; }
 .yta--catalog .yta__head h4 { margin:0 0 4px; font-size:16px; }
+.yta__summary { margin-top:6px!important; color:var(--accent)!important; font-weight:600; }
 .yta__state { flex:none; align-self:flex-start; padding:4px 10px; border-radius:999px; background:var(--hair); color:var(--ink-2); font-size:12px; font-weight:600; white-space:nowrap; }
 .yta__state[data-on=true] { background:var(--accent-soft); color:var(--accent); }
 .yta__badge { font-size:12px; color:var(--ink-2); }
 .yta__badge[data-on=true] { color:var(--success,#278355); font-weight:600; }
-.yta--catalog .yta__auto { display:flex; align-items:flex-start; gap:10px; max-width:none; margin:0; padding:12px; border:1px solid var(--hair); border-radius:12px; background:var(--card,var(--panel)); cursor:pointer; }
-.yta--catalog .yta__auto input { margin-top:3px; flex:none; }
-.yta--catalog .yta__auto span { display:grid; gap:2px; }
-.yta--catalog .yta__auto strong { font-size:13px; font-weight:600; }
-.yta--catalog .yta__auto small { color:var(--ink-2); font-size:12px; line-height:1.4; }
+.yta__name { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.yta__toggles { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); }
+.yta__toggle { display:flex; align-items:flex-start; gap:10px; min-height:76px; margin:0; padding:12px; border:1px solid var(--hair); border-radius:12px; background:var(--card,var(--panel)); cursor:pointer; }
+.yta__toggle:has(input:checked) { border-color:var(--accent); }
+.yta__toggle input[role=switch] { appearance:none; -webkit-appearance:none; position:relative; flex:none; width:34px; height:20px; margin:2px 0 0; border-radius:999px; background:var(--hair); cursor:pointer; transition:background .15s ease; }
+.yta__toggle input[role=switch]::after { content:''; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:var(--panel); box-shadow:0 1px 2px #0004; transition:transform .15s ease; }
+.yta__toggle input[role=switch]:checked { background:var(--accent); }
+.yta__toggle input[role=switch]:checked::after { transform:translateX(14px); }
+.yta__toggle input[role=switch]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.yta__toggle input[role=switch]:disabled { opacity:.5; cursor:default; }
+.yta__toggle span { display:grid; gap:2px; }
+.yta__toggle strong { font-size:13px; font-weight:600; }
+.yta__toggle small { color:var(--ink-2); font-size:12px; line-height:1.4; }
+.yta__rotation { padding:2px 8px; border:1px solid var(--accent); border-radius:999px; color:var(--accent); font-size:11px; font-weight:600; }
 .yta--catalog .yta__card { background:var(--card,var(--panel)); }
 .yta--catalog .yta__actions { align-items:center; }
