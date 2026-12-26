@@ -54,13 +54,14 @@ if docker container inspect jplay >/dev/null 2>&1; then
   current=$(docker inspect -f '{{.Config.Image}}' jplay)
   check_storage
   if [ "$current" = "$image" ]; then
-    test "$(docker inspect -f '{{.Image}}' jplay)" = "$(docker image inspect -f '{{.Id}}' "$image")"
-    docker start jplay
-    wait_ready
-    exit 0
+    if [ "$(docker inspect -f '{{.Image}}' jplay)" = "$(docker image inspect -f '{{.Id}}' "$image")" ]; then
+      docker start jplay
+      wait_ready
+      exit 0
+    fi
   fi
   case "$current" in
-    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.13[0-9]|jplay:0.20.14[0-9]|jplay:0.20.15[0-3]) ;;
+    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.13[0-9]|jplay:0.20.14[0-9]|jplay:0.20.15[0-9]) ;;
     *) echo "Unexpected current image $current"; exit 1 ;;
   esac
   if docker container inspect "$backup" >/dev/null 2>&1; then echo 'Backup already present.'; exit 1; fi
