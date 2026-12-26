@@ -445,8 +445,6 @@ const QueueRow = memo(function QueueRow({
   // One coloured bubble per genre or subgenre, no separators. The Taste Picker colour sits on the family/subgenre bubble.
   const bubbles = songTagBubbles(it.characteristics, t.tags);
   const toneFact = toneLabel(it.characteristics);
-  // SEED-DUPE-001: this queue row is also the starting song, so it keeps its controls.
-  const reason = it.reasons[0];
   const seedStrong = (seed?.emphasis ?? 1) > 1;
   const removeRow = () => {
     // The queue can display a starting song as a recommendation too. Removing that row
@@ -525,8 +523,6 @@ const QueueRow = memo(function QueueRow({
         <SongCredits track={t} onOpenAlbum={onOpenAlbum} onOpenArtist={onOpenArtist} artistClassName="rec__artist" />
       </div>
       <div className="rec__sub">
-        {reason?.text && reason.factor !== 'mood' && reason.factor !== 'taste' &&
-          <span className="rec__why1">{reason.text}</span>}
         {/* SOURCE-LABEL-001: every row says where the song comes from, with the same mark and name as Search,
             so a youtube.com upload reads "YouTube" and a catalogue song "YouTube Music". */}
         <TagStrip className="rec__facts">

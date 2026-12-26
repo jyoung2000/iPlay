@@ -48,12 +48,12 @@ describe('one song, one row (SEED-DUPE-001)', () => {
     expect(rowsFor('tell me what you want')).toHaveLength(1);
   });
 
-  it('keeps the queue row, with its rank and reason', () => {
+  it('keeps the queue row, with its rank and without reason text under the artist', () => {
     const t = track();
     draw([t], [item(t)]);
     const [row] = rowsFor('tell me what you want');
     expect(row!.className).not.toContain('rec--seed');
-    expect(within(row!).getByText('You added it to the queue.')).toBeTruthy();
+    expect(within(row!).queryByText('You added it to the queue.')).toBeNull();
   });
 
   it.each(['mood', 'taste'])('keeps the controls without starting song and %s labels', factor => {
