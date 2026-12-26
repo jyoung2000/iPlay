@@ -13,6 +13,8 @@
 .yta__card header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .yta__card h3 { display:inline; margin:0; font-size:15px; }
 .yta__card p { margin:4px 0 0; color:var(--ink-2); font-size:13px; }
+.yta__email { overflow-wrap:anywhere; color:var(--ink-3,#6b6b6b)!important; font-size:12px!important; }
+.yta__edit { padding-top:4px; }
 .yta__active { display:inline-block; margin-left:8px; padding:2px 8px; border-radius:999px; background:var(--accent); color:#fff; font-size:11px; font-weight:700; vertical-align:2px; }
 .yta__actions { display:flex; gap:8px; flex-wrap:wrap; }
 .yta__delete { margin-left:auto; color:var(--danger); }

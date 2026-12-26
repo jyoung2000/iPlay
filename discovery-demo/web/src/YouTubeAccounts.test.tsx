@@ -12,7 +12,7 @@ vi.mock('./engine/downloads', async (orig) => ({
 }));
 vi.mock('./engine/yt-sign-in', () => ({ ytSignInChanged: vi.fn() }));
 
-type Account = { id: string; label: string; connected: boolean };
+type Account = { id: string; label: string; email?: string; connected: boolean };
 let snapshot: { rev: number; accounts: Account[]; activeId: string | null; autoSwitch: boolean };
 beforeEach(() => {
   vi.stubGlobal('AirwaveNative', { docker: true });
@@ -22,7 +22,15 @@ beforeEach(() => {
     if (req.rev !== snapshot.rev) throw new Error('YouTube accounts changed on another device.');
     if (req.action === 'add') {
       const id = `account-${snapshot.accounts.length + 1}`;
-      snapshot = { ...snapshot, rev: snapshot.rev + 1, accounts: [...snapshot.accounts, { id, label: String(req.label), connected: false }], activeId: snapshot.activeId ?? id };
+      snapshot = { ...snapshot, rev: snapshot.rev + 1, accounts: [...snapshot.accounts, {
+        id, label: String(req.label), ...(req.email ? { email: String(req.email) } : {}), connected: false,
+      }], activeId: snapshot.activeId ?? id };
+      return structuredClone(snapshot);
+    }
+    if (req.action === 'rename') {
+      snapshot = { ...snapshot, rev: snapshot.rev + 1, accounts: snapshot.accounts.map(a => a.id === req.accountId ? {
+        ...a, label: String(req.label), ...(req.email ? { email: String(req.email) } : { email: undefined }),
+      } : a) };
       return structuredClone(snapshot);
     }
     if (req.action === 'auto-switch') {
@@ -60,4 +68,18 @@ it('adds many YouTube accounts, toggles auto-switch, and removes one without tou
   await vi.waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete account' }).length).toBe(7));
   expect(screen.queryByText('Creator 1')).toBeNull();
   expect(screen.getByText('Creator 8')).toBeTruthy();
+});
+
+it('lets a listener show an account email and edit the label and email later', async () => {
+  await act(async () => { render(<YouTubeAccounts/>) });
+  fireEvent.change(screen.getByLabelText('New account label'), { target: { value: 'Creator' } });
+  fireEvent.change(screen.getByLabelText('Email (optional)'), { target: { value: 'creator@example.com' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Add account' })) });
+  expect(await screen.findByText('creator@example.com')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Edit label' })) });
+  fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'Creator main' } });
+  fireEvent.change(screen.getAllByLabelText('Email (optional)').at(-1)!, { target: { value: 'main@example.com' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save label' })) });
+  expect(await screen.findByText('Creator main')).toBeTruthy();
+  expect(screen.getByText('main@example.com')).toBeTruthy();
 });

@@ -42,6 +42,15 @@ test('adds as many labeled accounts as the listener wants and supports rename, s
   assert.equal(snap.activeId, ids[3]);
   snap = registry.mutate('profile', snap.rev, 'rename', { accountId: ids[3], label: 'Listening' }).snapshot;
   assert.equal(snap.accounts.find((a) => a.id === ids[3]).label, 'Listening');
+  snap = registry.mutate('profile', snap.rev, 'rename', { accountId: ids[3], label: 'Listening', email: 'listener@example.com' }).snapshot;
+  assert.equal(snap.accounts.find((a) => a.id === ids[3]).email, 'listener@example.com');
+  assert.equal(snap.accounts.find((a) => a.id === ids[0]).email, undefined);
+  snap = registry.mutate('profile', snap.rev, 'email', { accountId: ids[0], email: 'second@example.com' }).snapshot;
+  assert.equal(snap.accounts.find((a) => a.id === ids[0]).email, 'second@example.com');
+  assert.throws(() => registry.mutate('profile', snap.rev, 'email', { accountId: ids[0], email: 'not-an-email' }), /valid email/);
+  assert.equal(snap.accounts.find((a) => a.id === ids[0]).email, 'second@example.com');
+  snap = registry.mutate('profile', snap.rev, 'email', { accountId: ids[0], email: '' }).snapshot;
+  assert.equal(snap.accounts.find((a) => a.id === ids[0]).email, undefined);
   snap = registry.mutate('profile', snap.rev, 'auto-switch', { enabled: false }).snapshot;
   assert.equal(snap.autoSwitch, false);
   snap = registry.mutate('profile', snap.rev, 'spread', { enabled: true }).snapshot;

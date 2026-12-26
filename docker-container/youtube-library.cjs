@@ -11,6 +11,7 @@ const {youtubeAccounts:createYoutubeAccounts}=require('./youtube-accounts.cjs');
 // Cold searches can require an OAuth refresh followed by two separate Google requests.
 const tokenMs=10000,pageMs=8000,catalogWaitMs=tokenMs+2*pageMs+1000;
 const scope='https://www.googleapis.com/auth/youtube.readonly';
+const consentScope='openid email '+scope;
 // Separate from the credentials for any listener or linked library. Only an
 // explicit admin connection can enable this public metadata provider.
 const catalogId='oauth:public-catalog';
@@ -288,7 +289,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const attempt={binding,id,session,verifier,redirect,until:now()+600000};
     attempts.set(state,attempt);
     const query=new URLSearchParams({client_id:settings.clientId,redirect_uri:redirect,response_type:'code',
-      access_type:'offline',prompt:'select_account consent',scope,state,code_challenge_method:'S256',
+      access_type:'offline',prompt:'select_account consent',scope:consentScope,state,code_challenge_method:'S256',
       code_challenge:createHash('sha256').update(verifier).digest('base64url')});
     const url='https://accounts.google.com/o/oauth2/v2/auth?'+query;
     if(id.startsWith('phone:')||id.startsWith('ytphone:')){
@@ -336,7 +337,24 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }else{put(id,answer.refresh_token);matching.clear(id)}
     refreshing.delete(id);
     access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
-    return {phone:id.startsWith('phone:')};
+    // Only tokens issued after the email scope was added can read the account's address;
+    // older connections keep working and show an email prompt after reconnecting.
+    let email=null;
+    if(/\bemail\b/.test(String(answer.scope||''))) {
+      try{
+        const info=await google('identity','https://openidconnect.googleapis.com/v1/userinfo',
+          {headers:{Authorization:'Bearer '+answer.access_token}},tokenMs);
+        const value=typeof info.email==='string'?info.email.trim():'';
+        if(value&&value.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) email=value;
+      }catch{}
+    }
+    if(email&&isCatalogGrant(id)&&id.startsWith('ytcat:')){
+      try{
+        const snap=catalogAccounts.snapshot(CATALOG_SCOPE), accountId=id.slice(6);
+        if(snap.accounts.some(a=>a.id===accountId))catalogAccounts.mutate(CATALOG_SCOPE,snap.rev,'email',{accountId,email});
+      }catch{}
+    }
+    return {phone:id.startsWith('phone:'),...(email?{email,grant:id}:{})};
   }
   async function accessToken(id){
     const refresh=get(id);

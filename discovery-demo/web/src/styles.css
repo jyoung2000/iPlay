@@ -317,6 +317,8 @@ body {
   flex-shrink: 0;
 }
 .queue__actions > .queue__play { margin: 0; border-radius: 50%; }
+/* The play triangle's visual mass sits left of its bounding box; nudge the glyph one pixel right so it is centred in the button. */
+.queue__actions > .queue__play:not([aria-pressed='true']) > svg { display: block; transform: translateX(1px); }
 @media (max-width: 360px) {
   /* Keep all six 44px targets together on a 320px phone. */
   .queue__actions { gap: clamp(1px, calc((100vw - 314px) / 5), 8px); }
@@ -1548,6 +1550,7 @@ a.push {
   min-width: 0;
   display: grid;
   gap: 4px;
+  margin-top: 4px;
 }
 .rec__why1 {
   overflow: hidden;

@@ -6,7 +6,7 @@ import './youtube-accounts.css';
 
 type Observation = { state?: string; scope?: string; cooldownUntil?: number; checkedAt?: number; seenAt?: number };
 type Account = {
-  id: string; label: string; createdAt?: number; connected?: boolean; oauthEnabled?: boolean;
+  id: string; label: string; email?: string; createdAt?: number; connected?: boolean; oauthEnabled?: boolean;
   /** Only the server's Docker-side OAuth grant; never a credential. */
   health?: Record<string, Observation>;
 };
@@ -61,6 +61,10 @@ export function YouTubeAccounts() {
   const [local, setLocal] = useState<YtAccounts | null>(null);
   const [linkError, setLinkError] = useState(false);
   const [label, setLabel] = useState('');
+  const [email, setEmail] = useState('');
+  const [editing, setEditing] = useState('');
+  const [editLabel, setEditLabel] = useState('');
+  const [editEmail, setEditEmail] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -127,8 +131,23 @@ export function YouTubeAccounts() {
   const add = async () => {
     const name = label.trim();
     if (!name) { setError('Enter a label for the account.'); return; }
-    const out = await mutate('add', { label: name });
-    if (out) setLabel('');
+    const address = email.trim();
+    const out = await mutate('add', { label: name, ...(address ? { email: address } : {}) });
+    if (out) { setLabel(''); setEmail(''); }
+  };
+
+  const startEdit = (account: Account) => {
+    setEditing(account.id);
+    setEditLabel(account.label);
+    setEditEmail(account.email ?? '');
+    setError(''); setMessage('');
+  };
+
+  const saveEdit = async (account: Account) => {
+    const name = editLabel.trim();
+    if (!name) { setError('Enter a label for the account.'); return; }
+    const out = await mutate('rename', { accountId: account.id, label: name, email: editEmail.trim() });
+    if (out) setEditing('');
   };
 
   const remove = async (account: Account) => {
@@ -250,6 +269,11 @@ export function YouTubeAccounts() {
           onChange={e => setLabel(e.target.value)} disabled={!!busy}/>
         <button type="submit" className="btn--primary" disabled={!!busy || !label.trim()}>Add account</button>
       </div>
+      <label htmlFor={`${heading}-email`}>Email (optional)</label>
+      <div>
+        <input id={`${heading}-email`} type="email" value={email} maxLength={254} placeholder="you@gmail.com"
+          autoComplete="email" onChange={e => setEmail(e.target.value)} disabled={!!busy}/>
+      </div>
     </form>
     {!snap.accounts.length && <p className="yta__empty">No YouTube accounts saved yet.</p>}
     <div className="yta__list">
@@ -260,16 +284,37 @@ export function YouTubeAccounts() {
         const observations = Object.entries(account.health ?? {}).filter(([, h]) => h?.state && h.state !== 'available' || h?.cooldownUntil);
         return <article key={account.id} className="yta__card" data-active={active || undefined}>
           <header>
-            <div><h3>{account.label}</h3>{active && <span className="yta__active">Active</span>}<p>{ownLabel}</p></div>
+            <div>
+              <h3>{account.label}</h3>{active && <span className="yta__active">Active</span>}
+              <p className="yta__email">{account.email || 'No email saved yet'}</p>
+              <p>{ownLabel}</p>
+            </div>
             <button type="button" className="push" disabled={!!busy || active} onClick={() => void mutate('select', { accountId: account.id })}>
               {active ? 'In use' : 'Use this account'}
             </button>
           </header>
+          {editing === account.id && <form className="yta__add yta__edit" onSubmit={e => { e.preventDefault(); void saveEdit(account); }}>
+            <label htmlFor={`${heading}-edit-label-${account.id}`}>Label</label>
+            <div>
+              <input id={`${heading}-edit-label-${account.id}`} value={editLabel} maxLength={40} disabled={!!busy}
+                onChange={e => setEditLabel(e.target.value)}/>
+            </div>
+            <label htmlFor={`${heading}-edit-email-${account.id}`}>Email (optional)</label>
+            <div>
+              <input id={`${heading}-edit-email-${account.id}`} type="email" value={editEmail} maxLength={254} disabled={!!busy}
+                placeholder="you@gmail.com" autoComplete="email" onChange={e => setEditEmail(e.target.value)}/>
+            </div>
+            <div>
+              <button type="submit" className="btn--primary" disabled={!!busy || !editLabel.trim()}>Save label</button>
+              <button type="button" className="push" disabled={!!busy} onClick={() => setEditing('')}>Cancel</button>
+            </div>
+          </form>}
           {observations.map(([who, h]) => <div className="yta-health" key={who} data-state={h.state}>
             <span>{who}: {stateLabel[h.state ?? 'unknown'] ?? h.state ?? 'Unknown'}</span>
             <CooldownBar until={h.cooldownUntil}/>
           </div>)}
           <div className="yta__actions">
+            <button type="button" className="push" disabled={!!busy} onClick={() => startEdit(account)}>Edit label</button>
             {native ? <>
               <button type="button" className="push" disabled={!!busy} onClick={() => void nativeSignIn(account.id)}>{own?.saved ? 'Sign in again' : 'Sign in on this device'}</button>
               <button type="button" className="push" disabled={!!busy || !own?.saved} onClick={() => void test(account.id)}>

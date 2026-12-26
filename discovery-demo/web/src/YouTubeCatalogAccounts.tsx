@@ -5,6 +5,7 @@ import './youtube-accounts.css';
 type CatalogAccount = {
   id: string;
   label: string;
+  email?: string;
   connected: boolean;
   oauthEnabled?: boolean;
   health?: Record<string, { state?: string; cooldownUntil?: number }>;
@@ -53,6 +54,9 @@ export function YouTubeCatalogAccounts({ onConnection }: {
   const id = useId();
   const [snap, setSnap] = useState<CatalogSnapshot>();
   const [label, setLabel] = useState('');
+  const [editing, setEditing] = useState('');
+  const [editLabel, setEditLabel] = useState('');
+  const [editEmail, setEditEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -86,7 +90,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
         if (!account || account.connected) {
           setPending(null);
           closePopup();
-          setNotice(account ? `Signed in as ${account.label}.` : 'Account removed.');
+          setNotice(account ? `Signed in as ${account.label}${account.email ? ` (${account.email})` : ''}.` : 'Account removed.');
           window.dispatchEvent(new Event(changed));
         }
       } catch { /* Keep checking until the server's authorization window expires. */ }
@@ -173,6 +177,20 @@ export function YouTubeCatalogAccounts({ onConnection }: {
     window.dispatchEvent(new Event(changed));
   }
 
+  function startEdit(account: CatalogAccount) {
+    setEditing(account.id);
+    setEditLabel(account.label);
+    setEditEmail(account.email ?? '');
+    setError(''); setNotice('');
+  }
+
+  async function saveEdit(account: CatalogAccount) {
+    const name = editLabel.trim();
+    if (!name) return setError('Enter an account label.');
+    const next = await mutate('rename', { accountId: account.id, label: name, email: editEmail.trim() });
+    if (next) setEditing('');
+  }
+
   const accounts = Array.isArray(snap?.accounts) ? snap.accounts : [];
   const connected = accounts.some(a => a.connected);
   const connectedCount = accounts.filter(a => a.connected).length;
@@ -227,16 +245,36 @@ export function YouTubeCatalogAccounts({ onConnection }: {
         const health = account.health?.docker;
         return <article key={account.id} className="yta__card" data-active={isActive}>
           <header>
-            <div className="yta__name">
-              <h3>{account.label}</h3>
-              {isActive && <span className="yta__active">Active</span>}
-              {snap?.spread && account.connected && <span className="yta__rotation">In rotation</span>}
+            <div>
+              <div className="yta__name">
+                <h3>{account.label}</h3>
+                {isActive && <span className="yta__active">Active</span>}
+                {snap?.spread && account.connected && <span className="yta__rotation">In rotation</span>}
+              </div>
+              <p className="yta__email">{account.email || (account.connected ? 'Reconnect Google to show this account’s email.' : 'No email saved yet')}</p>
             </div>
             <span className="yta__badge" data-on={account.connected}>{account.connected ? 'Connected' : 'Not signed in'}</span>
           </header>
+          {editing === account.id && <form className="yta__add yta__edit" onSubmit={e => { e.preventDefault(); void saveEdit(account); }}>
+            <label htmlFor={`${id}-edit-label-${account.id}`}>Label</label>
+            <div>
+              <input id={`${id}-edit-label-${account.id}`} value={editLabel} maxLength={40} disabled={busy || !!pending}
+                onChange={e => setEditLabel(e.target.value)}/>
+            </div>
+            <label htmlFor={`${id}-edit-email-${account.id}`}>Email (optional)</label>
+            <div>
+              <input id={`${id}-edit-email-${account.id}`} type="email" value={editEmail} maxLength={254} disabled={busy || !!pending}
+                placeholder="you@gmail.com" autoComplete="email" onChange={e => setEditEmail(e.target.value)}/>
+            </div>
+            <div>
+              <button type="submit" className="push" disabled={busy || !!pending || !editLabel.trim()}>Save label</button>
+              <button type="button" className="push" disabled={busy || !!pending} onClick={() => setEditing('')}>Cancel</button>
+            </div>
+          </form>}
           <p>{account.connected ? 'Google is signed in for public searches on this server.' : 'Sign in with Google to use this account for public searches.'}</p>
           {health && <div className="yta-health" data-state={health.state}>{health.state?.replaceAll('_', ' ') || 'observed'}</div>}
           <div className="yta__actions">
+            <button className="push" type="button" disabled={busy || !!pending} onClick={() => startEdit(account)}>Edit label</button>
             <button className="push" type="button" disabled={busy || !!pending} onClick={() => void signIn(account)}>
               {account.connected ? 'Reconnect Google' : 'Sign in with Google'}
             </button>

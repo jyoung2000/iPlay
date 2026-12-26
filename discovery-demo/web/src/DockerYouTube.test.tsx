@@ -190,7 +190,7 @@ it('imports only Google web client fields, opens the server picker synchronously
   const open=vi.spyOn(window,'open').mockReturnValue(popup as unknown as Window);
   const url='https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
   let oauth = false;
-  let accounts: Array<{id:string;label:string;connected:boolean}> = [];
+  let accounts: Array<{id:string;label:string;email?:string;connected:boolean}> = [];
   const view = () => catalogView({oauth,accounts,activeId:null,publicCatalog:accounts.some(a=>a.connected)});
   hubRequest.mockImplementation(async (route: string, body: Record<string, unknown>) => {
     if (route === 'admin' && body?.action === 'youtube') {
@@ -205,6 +205,10 @@ it('imports only Google web client fields, opens the server picker synchronously
       }
       if (body.operation === 'remove') {
         accounts = accounts.filter(a => a.id !== body.accountId);
+        return view();
+      }
+      if (body.operation === 'rename') {
+        accounts = accounts.map(a => a.id === body.accountId ? { ...a, label: String(body.label), email: body.email ? String(body.email) : undefined } : a);
         return view();
       }
       return view();
@@ -236,8 +240,15 @@ it('imports only Google web client fields, opens the server picker synchronously
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'youtube-signin',operation:'connect',accountId:'acct-1'});
   expect(popup.location.replace).toHaveBeenCalledWith(url);
   accounts[0]!.connected = true;
+  accounts[0]!.email = 'owner@example.com';
   await act(async()=>{window.dispatchEvent(new Event('focus'))});
   await screen.findByText(/Public YouTube search is on/);
+  expect(screen.getByText('owner@example.com')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Edit label'}));
+  fireEvent.change(screen.getByLabelText('Label'),{target:{value:'Main'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save label'}));
+  await screen.findByText('Main');
+  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'youtube-accounts',operation:'rename',rev:1,accountId:'acct-1',label:'Main',email:'owner@example.com'});
   expect(popup.close).toHaveBeenCalledOnce();
   vi.stubGlobal('confirm',vi.fn(()=>true));
   fireEvent.click(screen.getByRole('button',{name:'Remove'}));

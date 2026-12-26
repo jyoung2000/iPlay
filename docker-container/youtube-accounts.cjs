@@ -2,17 +2,19 @@
 /**
  * Profile-scoped YouTube account metadata. Credentials stay on the platform
  * that collected them; this registry only stores opaque account ids, labels,
- * the shared selection, the auto-switch setting, safe health observations and
- * tombstones.
+ * optional account emails, the shared selection, the auto-switch setting,
+ * safe health observations and tombstones.
  */
 const { randomBytes } = require('node:crypto');
 
 const MAX_ACCOUNTS = Number.POSITIVE_INFINITY;
 const MAX_LABEL = 40;
+const MAX_EMAIL = 254;
 const STATES = new Set(['connected', 'needs_sign_in', 'expired', 'checking', 'available', 'temporarily_unavailable', 'unknown']);
 const SCOPES = new Set(['account', 'project', 'network', 'unknown']);
 const PLATFORMS = new Set(['android', 'windows', 'docker', 'web']);
 const ID = /^[A-Za-z0-9_-]{8,64}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 class YoutubeAccountsError extends Error {
   constructor(message, code = 'invalid', snapshot = null) {
@@ -40,6 +42,17 @@ function cleanId(value) {
   return value;
 }
 
+function cleanEmail(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string') throw new YoutubeAccountsError('Enter a valid email address.');
+  const email = value.trim();
+  if (!email) return null;
+  if (email.length > MAX_EMAIL || /[\x00-\x1f\x7f]/.test(email) || !EMAIL.test(email)) {
+    throw new YoutubeAccountsError('Enter a valid email address up to 254 characters.');
+  }
+  return email;
+}
+
 function cleanReason(value) {
   if (typeof value !== 'string') return 'unavailable';
   const reason = value.trim().slice(0, 80);
@@ -53,10 +66,15 @@ function normalize(raw) {
   if (Array.isArray(raw.accounts)) data.accounts = raw.accounts.filter((a) => a && ID.test(a.id) && typeof a.label === 'string').map((a) => ({
     id: a.id,
     label: a.label.slice(0, MAX_LABEL),
+    ...(typeof a.email === 'string' && a.email.trim() && EMAIL.test(a.email.trim()) ? { email: a.email.trim().slice(0, MAX_EMAIL) } : {}),
     createdAt: Number.isFinite(a.createdAt) ? a.createdAt : 0,
     ...(a.health && typeof a.health === 'object' ? { health: a.health } : {}),
   }));
-  if (Array.isArray(raw.tombstones)) data.tombstones = raw.tombstones.filter((a) => a && ID.test(a.id) && typeof a.label === 'string');
+  if (Array.isArray(raw.tombstones)) data.tombstones = raw.tombstones.filter((a) => a && ID.test(a.id) && typeof a.label === 'string').map((a) => ({
+    id: a.id,
+    label: a.label.slice(0, MAX_LABEL),
+    ...(typeof a.email === 'string' && a.email.trim() && EMAIL.test(a.email.trim()) ? { email: a.email.trim().slice(0, MAX_EMAIL) } : {}),
+  }));
   if (raw.activeId === null || (typeof raw.activeId === 'string' && ID.test(raw.activeId))) data.activeId = raw.activeId;
   if (data.activeId && !data.accounts.some((a) => a.id === data.activeId)) data.activeId = data.accounts[0]?.id || null;
   if (typeof raw.autoSwitch === 'boolean') data.autoSwitch = raw.autoSwitch;
@@ -71,7 +89,7 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
   const saveStmt = db.prepare('INSERT OR REPLACE INTO youtube_account_registry VALUES(?,?,?)');
 
   function read(profile) {
-    // Internal profile ids are opaque. The registry never accepts labels or emails here.
+    // Internal profile ids are opaque; labels and emails live inside the stored snapshot, never in the key.
     const row = typeof profile === 'string' && profile ? readStmt.get(profile) : null;
     if (!row) return blank();
     try {
@@ -107,7 +125,8 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
         case 'add': {
           let id;
           do id = randomBytes(12).toString('base64url'); while (next.accounts.some((a) => a.id === id) || next.tombstones.some((a) => a.id === id));
-          added = { id, label: cleanLabel(input.label), createdAt: now() };
+          const email = cleanEmail(input.email);
+          added = { id, label: cleanLabel(input.label), ...(email ? { email } : {}), createdAt: now() };
           next.accounts.push(added);
           if (!next.activeId) next.activeId = id;
           break;
@@ -116,6 +135,19 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
           const account = existing(cleanId(input.accountId));
           if (!account) throw new YoutubeAccountsError('Unknown YouTube account.');
           account.label = cleanLabel(input.label);
+          if (input.email !== undefined) {
+            const email = cleanEmail(input.email);
+            if (email) account.email = email;
+            else delete account.email;
+          }
+          break;
+        }
+        case 'email': {
+          const account = existing(cleanId(input.accountId));
+          if (!account) throw new YoutubeAccountsError('Unknown YouTube account.');
+          const email = cleanEmail(input.email);
+          if (email) account.email = email;
+          else delete account.email;
           break;
         }
         case 'select': {
@@ -170,7 +202,7 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
           const account = existing(id);
           if (!account) throw new YoutubeAccountsError('Unknown YouTube account.');
           next.accounts = next.accounts.filter((a) => a.id !== id);
-          next.tombstones = [...next.tombstones.filter((a) => a.id !== id), { id, label: account.label, removedAt: now() }].slice(-50);
+          next.tombstones = [...next.tombstones.filter((a) => a.id !== id), { id, label: account.label, ...(account.email ? { email: account.email } : {}), removedAt: now() }].slice(-50);
           if (next.activeId === id) next.activeId = next.accounts[0]?.id || null;
           break;
         }
@@ -187,7 +219,7 @@ function youtubeAccounts(db, { now = Date.now } = {}) {
     }
   }
 
-  return { snapshot, mutate, MAX_ACCOUNTS: Number.POSITIVE_INFINITY, MAX_LABEL };
+  return { snapshot, mutate, MAX_ACCOUNTS: Number.POSITIVE_INFINITY, MAX_LABEL, MAX_EMAIL };
 }
 
-module.exports = { youtubeAccounts, YoutubeAccountsError, MAX_ACCOUNTS, MAX_LABEL, STATES, SCOPES, PLATFORMS };
+module.exports = { youtubeAccounts, YoutubeAccountsError, MAX_ACCOUNTS, MAX_LABEL, MAX_EMAIL, STATES, SCOPES, PLATFORMS };

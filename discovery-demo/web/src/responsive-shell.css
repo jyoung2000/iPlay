@@ -67,10 +67,6 @@
     flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--hair);
   }
   .discover-pane .queue__actions { flex-wrap:wrap; }
-  /* Keep the queue's main Play button at the top centre of the queue, with the other
-     actions staying on the right, so it reads as the queue's primary control instead of
-     being pushed toward the right edge with the tools. */
-  .discover-pane .queue__play { position:absolute; left:50%; top:14px; transform:translateX(-50%); }
   .discover-pane .queue__loaded { margin-top:12px; }
   .discover-pane .queue__meta { flex:1 0 100%; }
   .discover-pane .rec { grid-template-columns:22px 52px minmax(0,1fr) auto auto; gap:4px 8px; padding:11px 10px; }

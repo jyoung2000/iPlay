@@ -578,6 +578,15 @@ const server=http.createServer(async(req,res)=>{
       // cookie binds Google's return to the browser that initiated consent.
       const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
       const consent=await youtube.callback(url.searchParams,binding,req.headers.host,validYoutubeSession);
+      if(consent.email&&typeof consent.grant==='string'){
+        const match=/^(?:yt|ytphone):([A-Za-z0-9_-]{43}):([A-Za-z0-9_-]{8,64})$/.exec(consent.grant);
+        if(match){
+          try{
+            const snap=accounts.youtubeAccounts.snapshot(match[1]);
+            if(snap.accounts.some(a=>a.id===match[2]))accounts.youtubeAccounts.mutate(match[1],snap.rev,'email',{accountId:match[2],email:consent.email});
+          }catch{}
+        }
+      }
       googleCookie(res,'',secure);
       res.setHeader('Content-Type','text/html; charset=utf-8');
       if(consent.phone)return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connected to jPlay</title><h1>YouTube Music connected</h1><p>Return to the jPlay app to choose what to import.</p>');
@@ -793,7 +802,7 @@ const server=http.createServer(async(req,res)=>{
         if(input.action==='youtube-accounts'){
           if(input.operation==='list')return json(res,accounts.youtubeCatalogView?accounts.youtubeCatalogView():youtube.catalogAccountsView());
           const operation=input.operation;
-          if(!['add','rename','select','auto-switch','spread','switch','health','remove'].includes(operation))fail();
+          if(!['add','rename','email','select','auto-switch','spread','switch','health','remove'].includes(operation))fail();
           try{
             const result=accounts.youtubeAccounts.mutate('catalog',input.rev,operation,input);
             if(operation==='remove'){

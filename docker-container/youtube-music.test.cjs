@@ -12,7 +12,7 @@ const {youtubeLibrary}=require('./youtube-library.cjs');
 const {readMusicPage}=require('./youtube-music.cjs');
 const key=()=>randomBytes(32).toString('base64url');
 const cfg={action:'youtube',clientId:'fixture.apps.googleusercontent.com',clientSecret:key()};
-const scope='https://www.googleapis.com/auth/youtube.readonly';
+const scope='openid email https://www.googleapis.com/auth/youtube.readonly';
 
 test('selected playlists keep the source order and unavailable rows cannot erase page cursors',async()=>{
   const seen=[];
@@ -45,6 +45,7 @@ test('a late page cannot escape a disconnect, grant switch or cancelled phone li
   const queued=new Promise(resolve=>started=resolve);
   const service=youtubeLibrary(db,root,async url=>{
     if(url==='https://oauth2.googleapis.com/token')return Response.json({scope,access_token:key(),refresh_token:key(),expires_in:3600});
+    if(url==='https://openidconnect.googleapis.com/v1/userinfo')return Response.json({email:'listener@example.test'});
     started();
     return new Promise(resolve=>{finish=()=>resolve(Response.json({items:[]}))});
   },()=>time);

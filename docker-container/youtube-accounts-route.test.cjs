@@ -56,7 +56,10 @@ test('profile YouTube accounts route persists unlimited accounts, revisions, sel
   assert.equal(split.spread, true);
   const noSplit = await (await post('/hub/youtube-accounts', { action: 'spread', rev: split.rev, enabled: false })).json();
   assert.equal(noSplit.spread, false);
-  const switched = await (await post('/hub/youtube-accounts', { action: 'switch', rev: noSplit.rev, fromAccountId: ids[4], toAccountId: ids[5], platform: 'android', reason: 'rate-limited' })).json();
+  const labelled = await (await post('/hub/youtube-accounts', { action: 'rename', rev: noSplit.rev, accountId: ids[4], label: 'Main', email: 'main@example.com' })).json();
+  assert.equal(labelled.accounts.find((a) => a.id === ids[4]).label, 'Main');
+  assert.equal(labelled.accounts.find((a) => a.id === ids[4]).email, 'main@example.com');
+  const switched = await (await post('/hub/youtube-accounts', { action: 'switch', rev: labelled.rev, fromAccountId: ids[4], toAccountId: ids[5], platform: 'android', reason: 'rate-limited' })).json();
   assert.equal(switched.activeId, ids[5]);
   assert.equal(switched.lastAutoSwitch.from, ids[4]);
   assert.equal(switched.lastAutoSwitch.to, ids[5]);
@@ -87,11 +90,15 @@ test('admin YouTube accounts can connect several Google logins and automatically
       if (url.hostname === 'oauth2.googleapis.com') {
         if (options.body.get('grant_type') === 'authorization_code') {
           const n = String(options.body.get('code')).includes('two') ? 2 : 1;
-          return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'access-' + n, refresh_token: 'refresh-' + n, expires_in: 3600 });
+          return Response.json({ scope: 'openid email https://www.googleapis.com/auth/youtube.readonly', access_token: 'access-' + n, refresh_token: 'refresh-' + n, expires_in: 3600 });
         }
         const token = String(options.body.get('refresh_token') || '');
         const n = token.endsWith('-2') ? 2 : 1;
         return Response.json({ scope: 'https://www.googleapis.com/auth/youtube.readonly', access_token: 'access-' + n, expires_in: 3600 });
+      }
+      if (url.hostname === 'openidconnect.googleapis.com' && url.pathname === '/v1/userinfo') {
+        if (options.headers.Authorization === 'Bearer access-1') return Response.json({ email: 'first@example.com' });
+        if (options.headers.Authorization === 'Bearer access-2') return Response.json({ email: 'second@example.com' });
       }
       if (options.headers.Authorization === 'Bearer access-1') {
         if (url.pathname.endsWith('/search')) return Response.json({ error: { errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 });
@@ -135,6 +142,7 @@ test('admin YouTube accounts can connect several Google logins and automatically
   await connect(second, 'code-two');
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
   assert.deepEqual(snap.accounts.map((a) => a.connected), [true, true]);
+  assert.deepEqual(snap.accounts.map((a) => a.email), ['first@example.com', 'second@example.com']);
 
   const search = async (query) => {
     const response = await fetch(base + '/hub/youtube-public', { method: 'POST', headers, body: JSON.stringify({ query, limit: 10 }) });

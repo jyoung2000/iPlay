@@ -41,7 +41,8 @@ async function googleRequest(address,{method='GET',headers,body,signal,timing={}
   const url=new URL(address);
   const token=url.origin==='https://oauth2.googleapis.com'&&url.pathname==='/token';
   const metadata=url.origin==='https://youtube.googleapis.com'&&/^\/youtube\/v3\/(search|videos|channels|playlists|playlistItems)$/.test(url.pathname);
-  if(url.username||url.password||!(token&&method==='POST'||metadata&&method==='GET'))
+  const identity=url.origin==='https://openidconnect.googleapis.com'&&url.pathname==='/v1/userinfo'&&method==='GET';
+  if(url.username||url.password||!(token&&method==='POST'||metadata&&method==='GET'||identity))
     throw Error('Unexpected Google endpoint');
   const data=token?body.toString():undefined;
   if(token)headers={'Content-Type':'application/x-www-form-urlencoded','Content-Length':Buffer.byteLength(data)};
