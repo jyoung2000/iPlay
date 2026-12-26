@@ -33,6 +33,7 @@ import { hasCustomChoices, type CustomCriteria } from './engine/custom-discovery
 import { Player, type ListenTelemetry, type Playing } from './Player';
 import { appleTouch } from './engine/apple-touch';
 import { mediaAction, playbackSession } from './engine/mobile-browser';
+import { PullRefresh } from './PullRefresh';
 import { Results, rowId, sameRecording, type FeedbackFlags } from './Results';
 import { useDownloads } from './Downloads';
 import { exportQueueAudio } from './engine/queue-export';
@@ -2876,6 +2877,7 @@ export function App() {
 
   return (
     <div className={classNames('app', docked && 'app--docked', (playing || radioStation) && docked && 'has-dock', !docked && 'has-strip')}>
+      <PullRefresh />
       <a className="skip" href="#main">
         Skip to content
       </a>

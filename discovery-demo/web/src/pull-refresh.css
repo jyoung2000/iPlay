@@ -1,0 +1,43 @@
+/* MOBILE-PULL-REFRESH-001: the pull indicator sits at the top centre, appears as the
+   listener drags down from the top, turns with the drag and spins while refreshing. */
+.pullref {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 5px;
+  border-radius: 999px;
+  background: var(--panel, #fff);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 18%);
+  color: var(--ink-2, #4a4a4a);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, calc(var(--pull, 0px) - 80px));
+  transition: opacity 150ms ease, transform 180ms ease;
+  max-width: calc(100vw - 24px);
+}
+.pullref.is-on { opacity: 1; }
+.pullref[data-ready] .pullref__disc { color: var(--accent, #0071e3); background: var(--accent-soft, #e6effb); }
+.pullref__disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent-soft, #e6effb);
+  color: var(--accent, #0071e3);
+}
+.pullref__disc svg { display: block; transform: rotate(var(--pull-turn, 0deg)); }
+.pullref[data-refreshing] .pullref__disc svg { animation: pullref-spin 650ms linear infinite; }
+.pullref__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes pullref-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .pullref { transition: none; }
+  .pullref[data-refreshing] .pullref__disc svg { animation-duration: 1600ms; }
+}

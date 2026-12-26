@@ -1631,16 +1631,17 @@ a.push {
    The search list's actions share this paint (SEARCH-ICONS-001): one icon language, two lists. */
 .rec__actions .iconbtn,
 .track__actions .iconbtn {
-  box-sizing: content-box;
+  box-sizing: border-box;
   width: 36px;
   height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  aspect-ratio: 1;
   flex: none;
   padding: 0;
-  border: 4px solid transparent;
-  border-left-width: 0;
-  border-right-width: 0;
-  background-clip: content-box;
-  border-radius: 999px;
+  border: 0;
+  background-clip: border-box;
+  border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--hair);
 }
 @media (hover: hover) {

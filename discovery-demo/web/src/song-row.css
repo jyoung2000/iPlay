@@ -115,18 +115,19 @@ ul.radio-stations .radio-station__body > .radio-station__actions.song-actions { 
    and the fill stays in the content box (background-clip), so it is a true circle, never a pill. */
 .song-actions .iconbtn,
 ul.radio-stations .radio-station__actions.song-actions .iconbtn {
-  box-sizing: content-box;
+  box-sizing: border-box;
   width: 36px;
   height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  aspect-ratio: 1;
   flex: none;
   padding: 0;
   margin: 0;
-  border: 4px solid transparent;
-  border-left-width: 0;
-  border-right-width: 0;
+  border: 0;
   background-color: #fff;
-  background-clip: content-box;
-  border-radius: 999px;
+  background-clip: border-box;
+  border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--hair);
   display: grid;
   place-items: center;
