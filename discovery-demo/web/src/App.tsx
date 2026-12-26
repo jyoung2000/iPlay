@@ -498,7 +498,6 @@ export function App() {
   const [canRestore, setCanRestore] = useState(false);
   // PLAYLIST-MIX-001: that list's own listening mix.
   const [listMix, setListMix] = useState<PlaylistMix | null>(null);
-  const [queueMix, setQueueMix] = useState<PlaylistMix | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const [carCatalog] = useState(() => new CarCatalog(
     api.search, track => queueAudio.isReady(track), api.searchLyrics, api.searchAlbums, (id) => api.album({ id }),
@@ -1088,15 +1087,6 @@ export function App() {
 
   // Only the mix of the list now in the queue, never a stale one from the list before it.
   const shownMix = queueList && listMix?.id === queueList.id ? listMix : null;
-  // MIX-QUEUE-001: read the mix of the songs loaded in the queue and starting list, not a stale
-  // browser-local history, so Docker matches Android after a linked sync too.
-  useEffect(() => {
-    let live = true;
-    const load = (api as { queueMix?: typeof api.queueMix }).queueMix;
-    if (!load) { setQueueMix(null); return; }
-    void load().then((m) => live && setQueueMix(m), () => live && setQueueMix(null));
-    return () => { live = false };
-  }, [result, seeds, job?.done, queueList]);
 
   const loadSample = () => {
     if (blockReplacement()) return;
@@ -3136,7 +3126,7 @@ export function App() {
               </div>
             </section>
 
-            <SoundCard taste={(queueMix?.taste as TasteSummary | null) ?? taste} listening={Boolean(playing)} />
+            <SoundCard taste={taste} listening={Boolean(playing)} />
             {queueList && (
               <SoundCard
                 key={queueList.id}

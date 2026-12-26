@@ -56,3 +56,30 @@
   fill: currentColor;
 }
 .tbtn--mode.is-on svg.glyph--stroke { fill: none; stroke: #fff; }
+
+/* A list's Play/Pause button stays white with a black pause glyph until every song is
+   downloaded (PLAY-LIVE-001); only a ready list takes the accent fill with a white glyph. */
+button.listplay.listplay[aria-pressed='true']:not([data-ready='true']) {
+  background: #fff;
+  background-color: #fff;
+  color: var(--ink);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  filter: none;
+}
+button.listplay.listplay[aria-pressed='true']:not([data-ready='true']) svg {
+  color: var(--ink);
+  fill: currentColor;
+}
+@media (hover: hover) {
+  button.listplay.listplay[aria-pressed='true']:not([data-ready='true']):hover:not(:disabled) {
+    background: #f4f3ef;
+    background-color: #f4f3ef;
+    color: var(--ink);
+    filter: none;
+  }
+  button.listplay.listplay[aria-pressed='true']:not([data-ready='true']):hover:not(:disabled) svg {
+    color: var(--ink);
+    fill: currentColor;
+  }
+}
