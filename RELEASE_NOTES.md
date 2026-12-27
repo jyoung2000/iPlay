@@ -1,3 +1,9 @@
+# jPlay 0.20.162 for Android
+
+- Prepare the phone's public stream helper before a selection. This loads the playback tools without requesting music. Unlinked phones can reuse the helper between songs.
+- Keep paired Docker playback first. Skip background helper startup on paired phones and during provider cooldowns. Slow public lookups hand off to the existing fallback after 3.5 seconds. Connection and buffering time can still vary.
+- The Android version code is 220. Windows and Docker remain on [0.20.161](https://github.com/jyoung2000/iPlay/releases/tag/v0.20.161).
+
 # jPlay 0.20.161 for Android, Windows and Docker
 
 Update Docker first. Android uses version code 219.

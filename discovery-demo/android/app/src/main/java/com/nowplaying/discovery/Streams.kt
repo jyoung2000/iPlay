@@ -58,10 +58,11 @@ internal class YouTubeBackoff(private val now:()->Long) {
   }
   fun active(url:String) = now() < until && youtubeHost(url)
   @Synchronized fun observe(url:String,text:String?) {
-    if (youtubeHost(url) && limit.containsMatchIn(terminalLine(text))) {
-      until = maxOf(until,now()+300000)
-      save?.invoke(300000)
-    }
+    if (youtubeHost(url) && limit.containsMatchIn(terminalLine(text))) pause()
+  }
+  @Synchronized fun pause() {
+    until = maxOf(until,now()+300000)
+    save?.invoke(300000)
   }
 }
 internal val youtubeBackoff = YouTubeBackoff { android.os.SystemClock.elapsedRealtime() }
@@ -235,6 +236,9 @@ object Streams {
     val signInOpen = AtomicBoolean(signIn != null)
     fun closeSignIn(keep: Boolean) { if (signInOpen.compareAndSet(true, false)) YtCookies.close(signIn, keep) }
 
+    // The public helper is only used on the sequential, signed-out path.
+    // Once its deadline expires hand off to playback fallback immediately.
+    var helperExpired = false
     fun attempt(client: String?): AttemptOutcome {
       val name = client ?: "defaults"
       val id = "$run-$name"
@@ -247,6 +251,19 @@ object Streams {
         val t0 = System.nanoTime()
         var age = false
         val found = runCatching {
+          if (client == YtdlpClients.FAST && cookies == null) {
+            val answer = ExtractorAccess.run { PublicStreams.lookup(url) }
+            if (answer != null) {
+              Log.i(TAG, "public helper answered in " + (System.nanoTime() - t0) / 1_000_000 + " ms")
+              when (answer) {
+                "timeout" -> helperExpired = true
+                "limited" -> youtubeBackoff.pause()
+                "age" -> { age = true; AgeGated.add(url) }
+                else -> return@runCatching parse(answer)
+              }
+              return@runCatching null
+            }
+          }
           val r = YoutubeDLRequest(url)
           for ((k, v) in options(client, cookiesFor(client, cookies))) if (v == null) r.addOption(k) else r.addOption(k, v)
           parse(ExtractorAccess.run { YoutubeDL.getInstance().execute(r, id) }.out)
@@ -292,7 +309,7 @@ object Streams {
         for (c in clients) {
           val o = attempt(c)
           got += o
-          if (o !is AttemptOutcome.Other) break
+          if (helperExpired || o !is AttemptOutcome.Other) break
         }
         got
       } finally { closeSignIn(keep = false) }

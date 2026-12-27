@@ -452,6 +452,7 @@ object Downloads {
         FFmpeg.getInstance().init(app)
         version = YoutubeDL.getInstance().version(app)
         failure = null
+        runCatching { PublicStreams.prepare(app) }
         ready = true
         Log.i(TAG, "setup ready in ${android.os.SystemClock.elapsedRealtime() - began} ms (update not awaited)")
         // YouTube changes often and old yt-dlp builds stop working, so fetch the newest release in the
@@ -464,6 +465,7 @@ object Downloads {
             val destination = object : android.content.ContextWrapper(app) {
               override fun getNoBackupFilesDir(): File {
                 beforeInstall()
+                PublicStreams.invalidate()
                 return super.getNoBackupFilesDir()
               }
             }
