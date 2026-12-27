@@ -48,9 +48,9 @@ async function startCopy(text:Promise<string>) {
   } catch { return false; }
 }
 
-export function AdminLogs({read}:{read:ReadLogs}) {
+export function AdminLogs({read,search,setSearch}:{read:ReadLogs; search:string; setSearch:(s:string)=>void}) {
   const [scope,setScope] = useState('');
-  const [search,setSearch] = useState('');
+  const previousSearch=useRef(search);
   const [minutes,setMinutes] = useState(1440);
   const [scopes,setScopes] = useState<LogScope[]>([]);
   const [page,setPage] = useState<UserLogPage>();
@@ -110,6 +110,9 @@ export function AdminLogs({read}:{read:ReadLogs}) {
     setMessage('');
     setManual('');
   }
+  useEffect(()=>{
+    if(previousSearch.current!==search){previousSearch.current=search;changePage([])}
+  },[search]);
   async function share(kind:'copy'|'export') {
     if (busy) return;
     setAction(kind);
@@ -185,8 +188,6 @@ export function AdminLogs({read}:{read:ReadLogs}) {
         <option value={60}>Last hour</option>
         <option value={1440}>Last 24 hours</option>
       </select>
-      <input type="search" aria-label="Search log events" placeholder="Search events or error codes" maxLength={80}
-        autoComplete="off" disabled={busy} value={search} onChange={e=>{setSearch(e.target.value); changePage([]);}}/>
     </div>
     {appleChecks && <p role="status">Apple checks show time hidden (ms), playback advance (ms), transitions out of 2 and media error code (0 means none). Search for the test code to follow one run. A playlist request alone does not confirm playback.</p>}
     {message && <p role="status">{message}</p>}

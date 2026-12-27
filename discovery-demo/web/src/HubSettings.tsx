@@ -667,7 +667,7 @@ function AudioSyncNotice({personal}:{personal?:boolean}) {
   </p>;
 }
 
-export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;overview?:boolean}) {
+export function HubSettings({preloadLabel,overview=false,musicSettings}:{preloadLabel?:string;overview?:boolean;musicSettings?:()=>void}) {
   const [expanded,setExpanded]=useState(false);
   const [, draw] = useState(0);
   const [url, setUrl] = useState('https://jplay.jymedia.cc');
@@ -824,6 +824,19 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
   const phone=!docker && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
   const displayName = phone?.name || info.account || (info.connected ? 'Linked library' : 'Guest');
+  if (musicSettings) return <>
+    <button type="button" className="music-profile" aria-label={info.connected ? 'Open profile for '+displayName : 'Sign in or link'}
+      onClick={() => {
+        if (!info.connected && docker) setSignIn(true);
+        else if (!info.connected || (desktop && !accountScope)) musicSettings();
+        else setEditProfile(true);
+      }}>
+      <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} jpeg={phone?.jpeg} size={34}/>
+      <span>{displayName}</span>
+    </button>
+    {signIn && <AccountDialog close={() => setSignIn(false)}/>}
+    {editProfile && createPortal(<ProfileDialog profile={info} close={()=>setEditProfile(false)} settings={musicSettings}/>,document.body)}
+  </>;
   const secondary = owner && info.email ? info.email : info.connected ? 'Linked library' : docker ? 'This browser' : 'This phone';
   const identity = <>
     <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} jpeg={phone?.jpeg} size={48}/>

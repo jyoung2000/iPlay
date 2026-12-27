@@ -41,6 +41,7 @@ import './saved-lists.css';
 import './list-strip.css';
 
 interface Props {
+  profile?: React.ReactNode;
   initialList?: string;
   saved: SavedItem[] | null;
   lists: PlaylistSummary[];
@@ -82,7 +83,7 @@ const DEFAULT_NAME = 'All saved';
  * and the owner asked for that control to go. A whole list can become the now playing queue instead,
  * and then every song in it is a starting song (PLAYLIST-QUEUE-001).
  */
-export function SavedView({ initialList, saved, lists, onLists, onPreview, onPlayAll, onPlayShared, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
+export function SavedView({ profile, initialList, saved, lists, onLists, onPreview, onPlayAll, onPlayShared, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
   const [query, setQuery] = useState('');
   const [managing, setManaging] = useState<'options' | 'delete' | null>(null);
   const [allRemoved, setAllRemoved] = useState(() => {
@@ -295,6 +296,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       <div className="queue__head">
         <h2 id="saved-h">My Music</h2>
       </div>
+      {profile}
       <SharedPlaylist onPlay={onPlayShared} onSave={(updated,id)=>{onLists(updated);setView(id);setQuery('')}}/>
       <LocalMusicImport lists={lists} disabled={busy} onImported={(updated, id) => {
         onLists(updated);
@@ -303,7 +305,6 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         setView(id);
       }} />
 
-      {showSongs && <PlaylistLink key={view} list={view} name={current?.name ?? savedName} tracks={playable}/>}
       <input className="field lists__search" type="search" value={query}
         aria-label="Search playlists by name, genre or subgenre" placeholder="Playlist name, genre or subgenre"
         onChange={e => { setQuery(e.target.value); setManaging(null); setRenaming(false); setCreating(false); }} />
@@ -548,6 +549,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                   <PencilGlyph />
                 </button>
               )}
+              <PlaylistLink key={view} list={view} name={current?.name ?? savedName} tracks={playable}/>
               {playable.length > 0 && <ListDownloadButton tracks={playable} label={current?.name ?? (savedName === DEFAULT_NAME ? 'all saved songs' : savedName)} />}
             </div>
           )}

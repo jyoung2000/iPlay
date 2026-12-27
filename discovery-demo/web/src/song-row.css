@@ -265,6 +265,7 @@ ul.radio-stations .radio-station__actions.song-actions .iconbtn.playbtn[data-pla
 
 /* Match the normal card footprint until its measured height is available. */
 .recs > .rec--deferred {
+  contain: strict;
   display: flex;
   height: 170px;
   align-items: center;

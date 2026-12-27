@@ -9,7 +9,7 @@
  */
 import type { TasteGenre, TasteSummary } from './api';
 import { classify } from './engine/classify';
-import { familyColor as paletteFamily, hueOf, subColorOf } from './engine/genre-palette';
+import { familyColor as paletteFamily, hueOf, oklchHex, subColorOf } from './engine/genre-palette';
 import { familyIdentity } from './engine/genre-identity';
 import { FAMILIES } from './engine/genre-table';
 import type { Tag } from './engine/genres';
@@ -201,10 +201,24 @@ export function spectrumOf(rows: { color: string; share: number }[]): string {
   }
   const ordered = colors.slice(start).concat(colors.slice(0, start));
   let distance = 0;
-  const stops = ordered.map(({ color, share }, i) => {
-    if (i) distance += Math.sqrt(share) + Math.sqrt(ordered[i - 1]!.share);
-    return { color, at: distance };
-  });
+  // Genre dots use deliberately different shades for identification. For the
+  // spectrum, retain their hues but keep neighbouring shades on one smooth
+  // lightness curve. Interpolate in OKLCH before exporting ordinary sRGB stops
+  // so older WebViews also avoid grey seams and dark olive bands.
+  const stops: { color: string; at: number }[] = [];
+  const add = (hue: number, at: number) => {
+    const lightness = 0.77 + 0.095 * Math.cos((hue - 116) * Math.PI / 180);
+    stops.push({ color: oklchHex(lightness, 0.175, hue), at });
+  };
+  add(ordered[0]!.hue, 0);
+  for (let i = 1; i < ordered.length; i++) {
+    const a = ordered[i - 1]!, b = ordered[i]!;
+    const span = Math.sqrt(a.share) + Math.sqrt(b.share);
+    const turn = (b.hue - a.hue + 360) % 360;
+    const steps = Math.max(1, Math.ceil(turn / 8));
+    for (let n = 1; n <= steps; n++) add(a.hue + turn * n / steps, distance + span * n / steps);
+    distance += span;
+  }
   return 'linear-gradient(90deg, ' + stops.map(({ color, at }) =>
     color + ' ' + +(at * 100 / distance).toFixed(4) + '%').join(', ') + ')';
 }

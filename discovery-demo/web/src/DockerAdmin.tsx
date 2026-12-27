@@ -21,7 +21,7 @@ type Access = {admin:boolean;configured:boolean};
  */
 type User = {
   id:string; name:string; displayName?:string|null; email?:string|null; avatar?:string|null;
-  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null; queueUsedBytes?:number; queueLimitBytes?:number|null; allowSaved?:boolean;
+  disabled:number; sessions:number; hasPassword?:boolean; passwordChangedAt?:number|null; queueGb?:number|null; queueUsedBytes?:number; queueLimitBytes?:number|null; allowSaved?:boolean; blockSaved?:boolean;
   usage?:{totalBytes:number;dayBytes:number;tenMinuteBytes:number;since:number|null;lastSeen:number|null;ip:string|null;location:string|null};
   nowPlaying?:{title:string;artist:string;state:'playing'|'paused'|'recent';at:number}|null;
   taste?:{algorithm:string;adventurous:number|null;popularity:number|null;newness:number|null;genres:string[];artists:string[]};
@@ -311,11 +311,16 @@ function UserDetails({user,busy,run,label}:{user:User;label:string} & UserContro
           {queueLimits.map(n=><option key={n} value={n}>{n} GB</option>)}
         </select>
       </label>
-      <label>
-        <input type="checkbox" checked={!!user.allowSaved} disabled={busy}
-          onChange={e=>void run('saved-access',{id:user.id,enabled:e.target.checked})}/>
-        Allow this library to save music when global saving is off
+      <label className="admin-user-quota">Save playlist music on jPlay
+        <select className="field" value={user.blockSaved?'block':user.allowSaved?'allow':'default'} disabled={busy}
+          onChange={e=>void run('saved-access',{id:user.id,enabled:e.target.value==='default'?null:e.target.value==='allow'})}>
+          <option value="default">Server default</option>
+          <option value="allow">Allow and keep My Music on Docker</option>
+          <option value="block">Block new saves</option>
+        </select>
       </label>
+      <small>Allow keeps available songs from All saved and playlists on Docker for this user's synced devices.
+        Automatic downloads require server background work. Blocking keeps existing files.</small>
       {!user.disabled && <button type="button" disabled={busy} onClick={()=>{
         if (confirm('Sign out all sessions for '+label+'?')) void run('disconnect',{id:user.id});
       }}>Sign out all</button>}
@@ -372,8 +377,7 @@ function AdminUser({user,...controls}:{user:User} & UserControls) {
 const userSorts = {
   name:'Name', lastSeen:'Last seen', tenMinuteBytes:'Data · 10 min', dayBytes:'Data · 24 hours', totalBytes:'Data · total',
 };
-function AdminUsers({users,...controls}:{users?:User[]} & UserControls) {
-  const [query,setQuery] = useState('');
+function AdminUsers({users,query,setQuery,...controls}:{users?:User[];query:string;setQuery:(value:string)=>void} & UserControls) {
   const [filter,setFilter] = useState('all');
   const [sort,setSort] = useState<keyof typeof userSorts>('name');
   const term = query.trim().toLocaleLowerCase();
@@ -396,10 +400,6 @@ function AdminUsers({users,...controls}:{users?:User[]} & UserControls) {
     </header>
     {!users ? <p>Loading users…</p> : !users.length ? <p>No accounts yet.</p> : <>
       <div className="admin-user-tools">
-        <div><UserIcon kind="search"/>
-          <input type="search" aria-label="Search users" placeholder="Search names, email, music or IP" value={query}
-            autoComplete="off" onChange={e=>setQuery(e.target.value)}/>
-        </div>
         <select className="field" aria-label="Filter users" value={filter} onChange={e=>setFilter(e.target.value)}>
           <option value="all">All users</option><option value="connected">Connected</option>
           <option value="playing">Playing</option><option value="paused">Paused</option><option value="suspended">Suspended</option>
@@ -421,10 +421,49 @@ const pages = [
 ] as const;
 type Page = typeof pages[number][1];
 
+// Index labels locally so searching never mounts hidden panels, polls their
+// endpoints or reads any credential fields.
+type Setting = readonly [Page,string,string];
+const settings:Setting[] = [
+  ['Users','Save playlist music on jPlay','my music allow block synced devices download docker per user'],
+  ['Users','Private queue limit','account quota storage'],
+  ['Users','User access','sign out disconnect suspend enable sessions'],
+  ['Users','Listening details','data usage location artists profiles taste'],
+  ['Guest listening','Start new guests with my preloaded music','share starter quick picks'],
+  ['Security','Change admin password','lock security'],
+  ['Network & limits','Find and preload the shared queue automatically','background work discovery'],
+  ['Network & limits','Allow guests and non-admins to save playlist music on jPlay','global server default'],
+  ['Network & limits','Adaptive network speeds','pause traffic bandwidth'],
+  ['Network & limits','Automatically allocate queue storage','budget cache'],
+  ['Network & limits','Share discovery storage','shared cache'],
+  ['Network & limits','Queue audio','compression lossless compact aac original'],
+  ['Network & limits','jPlay queue cache','storage gb'],
+  ['Network & limits','Guest queue limit','storage gb'],
+  ['Network & limits','Default account queue limit','storage gb'],
+  ['Network & limits','Saved playlist music limit','storage gb quota'],
+  ['Network & limits','jPlay download slots','parallel concurrent downloads speed'],
+  ['Network & limits','Upcoming songs to prepare','preload depth'],
+  ['Storage','Queue storage','disk clear files cache'],
+  ['Sources','Source status','catalog refresh provider availability'],
+  ['YouTube','YouTube sign-in','google client api key credentials backup catalog'],
+  ['User logs','User logs','errors history export apple checks'],
+  ['Preloads','Preload activity','downloads errors history export'],
+];
 function AdminPanel(selection:GuestSelection){
+  const [query,setQuery]=useState('');
+  const [target,setTarget]=useState<Setting>();
+  const content=useRef<HTMLDivElement>(null);
+  const words=query.trim().toLowerCase().split(/\s+/);
+  const score=(row:Setting)=>words.reduce((n,word)=>n+Number(row[1].toLowerCase().includes(word)),0);
+  const results=query.trim()?settings.filter(row=>words.every(word=>row.join(' ').toLowerCase().includes(word)))
+    .sort((a,b)=>score(b)-score(a)):[];
   const [page,setPage]=useState<Page>('Users');
   const snapshot = page==='Users' || page==='Guest listening' || page==='Network & limits';
-  const show=(next:Page)=>{setError('');setPage(next)};
+  const show=(next:Page,setting?:Setting)=>{
+    setQuery('');setTarget(setting);setError('');setPage(next);
+    if(content.current)content.current.scrollTop=0;
+  };
+  const search=(value:string)=>{setTarget(undefined);setQuery(value);if(content.current)content.current.scrollTop=0};
   usePageBack(()=>{if(page==='Users')return false;show('Users');return true});
   const [data,setData]=useState<Snapshot>();
   const [error,setError]=useState('');
@@ -475,6 +514,17 @@ function AdminPanel(selection:GuestSelection){
     finally{setBusy(false)}
   }
   const w=data?.work;
+  useEffect(()=>{
+    if(!target||!content.current)return;
+    const label=Array.from(content.current.querySelectorAll('label')).find(el=>el.textContent?.trim().startsWith(target[1]));
+    const field=label?.querySelector<HTMLElement>('select,input')??
+      content.current.querySelector<HTMLElement>(page==='Users'?'.admin-user-toggle':'h3');
+    if(field){
+      if(field.tagName==='H3')field.tabIndex=-1;
+      field.focus({preventScroll:true});
+      field.scrollIntoView?.({block:'nearest'});
+    }
+  },[target,page,!!w]);
   const canShare=w?.canPublishGuestStart && (selection.queue.length+selection.quick.length+selection.artists.length)>0;
   const shareStarter=(enabled:boolean)=>void run('guest-start',
     enabled ? guestOffer(selection,t=>queueAudio.sourceHint(t)) : {enabled:false});
@@ -486,6 +536,15 @@ function AdminPanel(selection:GuestSelection){
   return <div className="docker-admin">
     <header className="admin-toolbar">
       <h2>Admin</h2>
+      <div className="admin-search"><UserIcon kind="search"/>
+        <input type="search" className="field" autoComplete="off" maxLength={80}
+          aria-label={page==='Users'?'Search settings and users':page==='User logs'?'Search settings and log events':'Search admin settings'}
+          placeholder={page==='Users'?'Search settings or users':page==='User logs'?'Search settings or events':'Search settings'}
+          value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
+            if(e.key==='Escape'){e.preventDefault();search('')}
+            if(e.key==='Enter'&&results[0]&&!e.nativeEvent.isComposing){e.preventDefault();show(results[0][0],results[0])}
+          }}/>
+      </div>
       <button className="push" type="button" aria-label="Lock admin mode" disabled={busy} onClick={()=>void run('lock')}>
         <UserIcon kind="lock"/>Lock
       </button>
@@ -502,11 +561,18 @@ function AdminPanel(selection:GuestSelection){
     <select className="admin-picker field" aria-label="Admin section" value={page} onChange={e=>show(e.target.value as Page)}>
       {pages.map(([,label])=><option key={label}>{label}</option>)}
     </select>
-    <div className="admin-content" key={page}>
+    <div className="admin-content" ref={content} key={page}>
+    {query.trim()&&<div className="admin-results" aria-label="Matching settings">
+      <small role="status">{results.length ? results.length+' matching setting'+(results.length===1?'':'s') : 'No matching settings'}</small>
+      {results.map(row=><button key={row[1]} type="button" onClick={()=>show(row[0],row)}>
+        <span>{row[1]}</span><small>{row[0]}{row[0]==='Users'?' › Details':''}</small>
+      </button>)}
+    </div>}
+    {target&&page==='Users'&&<p className="admin-hint">Open Details for the user to find <strong>{target[1]}</strong>.</p>}
     {error&&<p role="alert">{error}</p>}
     {snapshot&&!data&&!error&&<p role="status">Loading settings…</p>}
-    {page==='Users'&&<AdminUsers users={data?.users} busy={busy} run={run}/>}
-    {page==='User logs'&&<AdminLogs read={readUserLog}/>}
+    {page==='Users'&&<AdminUsers query={query} setQuery={search} users={data?.users} busy={busy} run={run}/>}
+    {page==='User logs'&&<AdminLogs read={readUserLog} search={query} setSearch={search}/>}
     {page==='Guest listening'&&w&&<section className="hub-panel" aria-labelledby="guest-start-title">
       <h3 id="guest-start-title">Guest listening</h3>
       <label><input type="checkbox" checked={!!w.guestStart} disabled={busy || (!w.guestStart && !canShare)}
@@ -527,7 +593,7 @@ function AdminPanel(selection:GuestSelection){
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
       <label><input type="checkbox" checked={!!w.allowSaved} disabled={busy} aria-describedby="saved-access-help"
         onChange={e=>void run('work',{allowSaved:e.target.checked})}/> Allow guests and non-admins to save playlist music on jPlay</label>
-      <p id="saved-access-help">{w.allowSaved?'Each library preloads its saved music for playback here and on linked devices.':'Only admins and libraries you allow under Users → Details can store new playlist music.'}
+      <p id="saved-access-help">{w.allowSaved?'Guests and accounts using the server default can save music. Explicit blocks still apply.':'Allow individual accounts under Users → Details → Save playlist music on jPlay.'}
         {' '}Existing files stay available. Private libraries can store up to 50 GB each. Guest storage lasts for the session and is limited to 1 GB.</p>
       <label><input type="checkbox" checked={w.adaptive} disabled={busy} aria-describedby="adaptive-network-help"
         onChange={e=>void run('work',{adaptive:e.target.checked})}/> Adaptive network speeds</label>

@@ -72,6 +72,10 @@ function savedAudio(db,root,limits){
       }
       return sources;
     };
+    worker.savedFull=()=>{
+      const {files,bytes}=usage.get(scope);
+      return files>=5000||bytes>=50*gb||!fits(1);
+    };
     worker.retainSaved=(pairs,guest,sourceFor=original)=>{
       if(!Array.isArray(pairs)||pairs.length>100||pairs.some(entry=>!Array.isArray(entry)||entry.length!==2||
         !savedPair(entry[0],entry[1])))

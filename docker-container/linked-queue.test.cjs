@@ -47,7 +47,7 @@ function setup(t){
   }};
   const opts={now:Date.now(),automatic:true,songs:100};
   function open(){
-    const service=linkedQueue({state,accounts:users,privateDownloads,dl,held:dl.hasLocal,allowed:()=>true,
+    const service=linkedQueue({state,accounts:users,youtube:opts.youtube,privateDownloads,dl,held:dl.hasLocal,allowed:()=>true,
       network:{gate},searches:search,now:()=>opts.now,automatic:()=>opts.automatic,
       linked:()=>!!state.db.prepare("SELECT value FROM meta WHERE id='sync'").get(),
       limits:()=>({parallel:3,songs:opts.songs}),prioritize(){},schedule(){},
@@ -1088,4 +1088,98 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   const dialog=page.getByRole('dialog',{name:'Import from YouTube Music'});
   await dialog.getByRole('button',{name:'Close import'}).click({timeout:5000});
   await dialog.waitFor({state:'hidden',timeout:3000});
+});
+
+test('queue repair uses only the active library catalogue, filters variants and drops late replies after unlink',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),account=phone();
+  const requests=[],replies=[];
+  let finish;
+  const track={title:'Fixture song',channelTitle:'Fixture artist - Topic'};
+  opts.youtube={
+    publicEnabled:id=>id===account.user.id,
+    search:(query,limit,background,authorized,profile)=>{
+      requests.push({query,limit,background,authorized,profile});
+      return new Promise(resolve=>{finish=resolve});
+    }
+  };
+  const service=open();
+  account.library(s=>write(s,{queue:from([{track:{key:'test',title:'Fixture song',artist:'Fixture artist',provider:'catalog'}}]),preferences:{discover_while_listening:false}}));
+  service.control(account.user,account.id,enabled);
+  await service.tick();
+  const {input,task}=resolvers[0];
+  assert.equal(input.publicCatalog,true);
+  assert.ok(input.catalogWaitMs>0);
+  assert.equal(JSON.stringify(input).includes(account.user.id),false);
+  task.postMessage=message=>replies.push(message);
+  const ask={catalogId:1,query:'Fixture song',limit:10,fallback:true};
+  task.emit('message',ask);
+  assert.equal(requests[0].profile,account.user.id);
+  assert.equal(requests[0].background,true);
+  finish([track,{...track,title:'Fixture song remix'}]);
+  await Promise.resolve();
+  assert.deepEqual(replies,[{catalogId:1,items:[track]}]);
+  task.emit('message',{...ask,catalogId:2});
+  service.control(account.user,account.id,{automatic:false,preload:false});
+  assert.equal(requests[1].authorized(),false);
+  finish([track]);
+  await Promise.resolve();
+  assert.equal(replies.length,1);
+});
+
+test('My Music mirrors only opted-in saved songs and playlist members without a browser, also after restart',async t=>{
+  const {setLibrarySaving}=require('./library-saving.cjs');
+  const {state,phone,open,opts,jobs}=setup(t);
+  const a=phone(),b=phone(),saved=new Map();
+  const one=song(1).track,two=song(2).track,orphan=song(3).track,disliked=song(4).track;
+  const events=[one,disliked,disliked].map((track,i)=>({track,kind:['save','like','dislike'][i],event_id:'event'+i,ts:20+i,key:track.key}));
+  for(const u of [a,b])u.library(s=>write(s,{
+    'playlist:test':{name:'Trip',id:'test',entries:[{key:two.key},{key:one.key},{key:'imported:file'}]},
+    list_tracks:{[one.key]:one,[two.key]:two,[orphan.key]:orphan,'imported:file':{key:'imported:file',provider:'imported'}},
+    queue:from([song(6)])
+  },events));
+  Object.assign(a.dl,{savedSources:()=>[...saved],savedFile:url=>[...saved.values()].includes(url),
+    retainSaved:pairs=>{for(const [k,url] of pairs){assert.ok(a.dl.local.has(url));saved.set(k,url)}return {saved:[...saved.keys()]}}});
+  let service=open();
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[]);
+  setLibrarySaving(state.db,a.user.id,true);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1)]);
+  await service.tick();
+  assert.equal(saved.get(one.key),media(1));
+  service.stop();
+  opts.now+=86400000;
+  service=open();
+  await service.tick();
+  assert.deepEqual([...saved],[[one.key,media(1)],[two.key,media(2)]]);
+  assert.deepEqual(a.dl.starts,[media(1),media(2)]);
+  assert.deepEqual(b.dl.starts,[]);
+  assert.equal(jobs.length,0);
+  a.library(s=>write(s,{},[{...events[0],event_id:'next',key:orphan.key,track:orphan}]));
+  a.dl.savedFull=()=>true;
+  await service.tick();
+  assert.equal(a.dl.starts.length,2);
+  a.dl.savedFull=()=>false;
+  setLibrarySaving(state.db,a.user.id,false);
+  service.musicChanged(a.user.id);
+  await service.tick();
+  assert.equal(a.dl.starts.length,2);
+  assert.equal(saved.size,2);
+});
+
+test('a saved music grant never authorizes a newer queue when its original browser has gone idle',async t=>{
+  const {state,users,open,opts,owned}=setup(t);
+  const code=token();
+  users.privatePhone(code,'phone');
+  const web=users.pair(code,null,'browser'),user=users.profile(web.secret);
+  const service=open();
+  users.library(user,s=>write(s,{queue:from([1,2,3,4].map(song))}));
+  service.control(user,hash(web.secret),enabled);
+  require('./library-saving.cjs').setLibrarySaving(state.db,user.id,true);
+  await service.tick();
+  opts.now+=3700000;
+  users.library(user,s=>write(s,{queue:from([song(5)])}));
+  await service.tick();
+  assert.deepEqual(owned.get(user.id).starts,[1,2,3].map(media));
+  assert.equal(state.db.prepare('SELECT count(*) n FROM queue_fills').get().n,0);
 });

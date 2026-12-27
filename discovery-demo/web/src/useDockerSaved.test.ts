@@ -53,3 +53,12 @@ it('keeps other platforms and disabled preloading out of the saved audio service
   await act(async()=>{await vi.advanceTimersByTimeAsync(60000)});
   expect(request).not.toHaveBeenCalled();
 });
+
+it('uses the synced Docker copy without starting a second browser download',async()=>{
+  request.mockResolvedValue({enabled:true,managed:true,sources:[['song',source]]});
+  const {result}=renderHook(()=>useDockerSaved(saved,lists,false,true));
+  await act(async()=>{await vi.advanceTimersByTimeAsync(31000)});
+  expect(remember).toHaveBeenCalledWith([{key:'song',url:source}]);
+  expect(ready).not.toHaveBeenCalled();
+  expect(result.current.pending).toEqual([]);
+});

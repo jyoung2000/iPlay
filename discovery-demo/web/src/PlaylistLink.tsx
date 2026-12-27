@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type PlaylistSummary, type Track } from './api';
 import { hubRequest } from './engine/downloads';
 import { artistOf } from './util';
@@ -24,9 +24,10 @@ function Publish({list,name,tracks,library}:{list:string;name:string;tracks:Trac
   const [url,setUrl]=useState('');
   const [others,setOthers]=useState<Published[]>([]);
   const [note,setNote]=useState('');
+  const dialog=useRef<HTMLDialogElement>(null);
   const [open,setOpen]=useState(false);
   const [busy,setBusy]=useState(false);
-  const publicSongs=tracks.filter(t=>String(t.provider)!=='imported' && t.provider!=='radio' && t.platform_id);
+  const publicSongs=open ? tracks.filter(t=>String(t.provider)!=='imported' && t.provider!=='radio' && t.platform_id) : [];
   async function change(action:'status'|'publish'|'revoke',target=list) {
     setBusy(true);
     setNote('');
@@ -42,13 +43,22 @@ function Publish({list,name,tracks,library}:{list:string;name:string;tracks:Trac
     } catch { setNote('Could not update the link. Check your connection and server version.'); }
     finally {setBusy(false)}
   }
-  return <div className="playlist-share">
-    <button type="button" className="push" aria-expanded={open} disabled={busy} onClick={()=>{
-      if (!open) void change('status');
-      setOpen(!open);
-    }}>Share playlist</button>
-    {open&&<div className="playlist-link">
-      <strong>{name}</strong>
+  return <>
+    <button type="button" className="iconbtn" aria-label="Share playlist" title="Share playlist" aria-haspopup="dialog" onClick={()=>{
+      setOpen(true);
+      dialog.current?.showModal();
+      void change('status');
+    }}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M9 15l6-6M11 6l2.5-2.5a5 5 0 017 7L18 13M13 18l-2.5 2.5a5 5 0 01-7-7L6 11"/>
+      </svg>
+    </button>
+    <dialog ref={dialog} onClose={()=>setOpen(false)} className="playlist-link playlist-share" aria-label="Share playlist">
+      <header><strong>{name}</strong>
+        <button type="button" className="iconbtn" aria-label="Close sharing" onClick={()=>dialog.current?.close()}>
+          <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
+        </button>
+      </header>
       <p>Anyone with the link can see and save a copy. Only public song titles, artists and catalogue IDs are included. Local files stay private.</p>
       {!!url&&<>
         <input className="field" aria-label="Playlist link" readOnly value={url} onFocus={e=>e.target.select()}/>
@@ -69,8 +79,8 @@ function Publish({list,name,tracks,library}:{list:string;name:string;tracks:Trac
         </div>)}
       </details>}
       <p role="status">{busy?'Working…':note}</p>
-    </div>}
-  </div>;
+    </dialog>
+  </>;
 }
 
 export function SharedPlaylist({onPlay,onSave}:{onPlay?: (tracks:Track[])=>void;onSave:(lists:PlaylistSummary[],id:string)=>void}) {

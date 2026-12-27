@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { hueOf, lightnessOf, chromaOf } from './engine/genre-palette';
 import type { TasteSummary } from './api';
 import { describeSound, generalLabel, gradientOf, gradientStops, spectrumOf, pushSnapshot, soundChanges, soundView, SNAPSHOT_MAX } from './taste-view';
 
@@ -6,15 +7,30 @@ it('blends across the entire spectrum, including small and repeated genres', () 
   const colors = ['#cc1111', '#1133aa', '#11aa66', '#cc1111', '#ddaa22'];
   const rows = colors.map((color, i) => ({ color, share:i ? 1 : 94 }));
   const stops = [...spectrumOf(rows).matchAll(/(#[0-9a-f]+) ([\d.]+)%/g)];
-  expect(stops).toHaveLength(4);
-  expect(new Set(stops.map(s=>s[1]))).toEqual(new Set(colors));
+  expect(stops.length).toBeGreaterThan(4);
+  for (const color of colors) {
+    const gap = (hex: string) => Math.abs((hueOf(hex) - hueOf(color) + 540) % 360 - 180);
+    expect(Math.min(...stops.map(s => gap(s[1]!)))).toBeLessThan(1);
+  }
   const at = stops.map(s=>Number(s[2]));
   expect(at[0]).toBe(0);
-  expect(at[3]).toBe(100);
-  expect(at.slice(1).every((n,i)=>n-at[i]!>1)).toBe(true);
+  expect(at.at(-1)).toBe(100);
+  expect(at.slice(1).every((n,i)=>n > at[i]!)).toBe(true);
   expect(rows.map(r=>r.color)).toEqual(colors);
   expect(spectrumOf([])).toBe(gradientOf([]));
   expect(spectrumOf([rows[0]!, {color:'#ffaa11',share:NaN}])).toBe(gradientOf([rows[0]!]));
+});
+
+it('keeps the yellow-green run luminous across dark and pale versions of nearby hues', () => {
+  const colors = ['#e5df10','#878e20','#c4df72','#598d14','#caff93','#178910','#44f260'];
+  const gradient = spectrumOf(colors.map((color,i) => ({color,share:i ? 1 : 62})));
+  const stops = gradient.match(/#[0-9a-f]{6}/g)!;
+  expect(stops.length).toBeGreaterThanOrEqual(colors.length);
+  for (const [i, hex] of stops.entries()) {
+    expect(lightnessOf(hex)).toBeGreaterThan(0.83);
+    expect(chromaOf(hex)).toBeGreaterThan(0.14);
+    if (i) expect(Math.abs(lightnessOf(hex)-lightnessOf(stops[i-1]!))).toBeLessThan(0.012);
+  }
 });
 
 const g = (name: string, score: number, plays = 2, skips = 0) => ({ name, label: name, score, plays, skips });

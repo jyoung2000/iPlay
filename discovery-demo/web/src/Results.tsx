@@ -250,19 +250,25 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
     warmIfNeeded: useRowAction(warmIfNeeded),
     watchWarmRow: useRowAction(watchWarmRow),
   };
-  const slots = items.map((it, i) => (
-    <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={markers.get(it.track.key) ?? null} f={flags[it.track.key]}
-      focused={focusKey === it.track.key} tabStop={focusKey === it.track.key || (focusKey == null && i === 0)}
-      playing={playingKey === it.track.key} saving={saving === it.track.key} plays={plays?.[it.track.key] ?? 0} />
-  ));
+  // React reconciles only the ranges whose playback or feedback changed.
+  // Fragments keep the original li structure and every keyboard/scroll anchor.
+  const range = (first: number, end: number) => {
+    const batches = [];
+    for (let start = first; start < end; start += 32) {
+      batches.push(<QueueRange key={start} start={start} end={Math.min(start+32,end)}
+        row={row} items={items} markers={markers} viewport={viewport}
+        flags={flags} plays={plays} playingKey={playingKey} focusKey={focusKey} saving={saving} />);
+    }
+    return batches;
+  };
   return (
     <>
     <ol className="recs" aria-label="Now playing queue">
-      {slots.slice(0, head)}
+      {range(0, head)}
       {seedRows.map(s => (
         <StartingRow key={s.key} {...row} s={s} sf={flags[s.key]} playing={playingKey === s.key} saving={saving === s.key} />
       ))}
-      {slots.slice(head)}
+      {range(head, items.length)}
     </ol>
     {confirming && (
       <ConfirmRemove title={confirming.title} onCancel={() => setConfirming(null)} onConfirm={() => { const run = confirming.run; setConfirming(null); run(); }} />
@@ -406,6 +412,36 @@ function queueViewport() {
     return () => { listeners.delete(el); observer.unobserve(el); };
   };
 }
+
+type RangeProps = Pick<Props,'items'|'flags'|'focusKey'|'playingKey'> & {
+  start: number; end: number; row: Omit<RowActions,'playing'|'saving'>;
+  markers: Map<string, Track>; viewport: ReturnType<typeof queueViewport> | null;
+  plays: Props['plays']; saving: string | null;
+};
+const QueueRange = memo(function QueueRange({start,end,items,row,markers,viewport,flags,focusKey,playingKey,saving,plays}: RangeProps) {
+  const slots = [];
+  for (let i=start; i<end; i++) {
+    const it = items[i]!, key = it.track.key;
+    slots.push(<QueueSlot key={key} viewport={viewport} {...row} it={it} i={i} seed={markers.get(key) ?? null} f={flags[key]}
+      focused={focusKey === key} tabStop={focusKey === key || (focusKey == null && i === 0)}
+      playing={playingKey === key} saving={saving === key} plays={plays?.[key] ?? 0} />);
+  }
+  return slots;
+}, (a,b) => {
+  if (a.start !== b.start || a.end !== b.end || a.viewport !== b.viewport) return false;
+  for (const name of Object.keys(a.row) as (keyof RangeProps['row'])[]) {
+    if (a.row[name] !== b.row[name]) return false;
+  }
+  if (a.start === 0 && (a.focusKey == null) !== (b.focusKey == null)) return false;
+  for (let i=a.start; i<a.end; i++) {
+    const key = a.items[i]!.track.key;
+    if (a.items[i] !== b.items[i] || a.markers.get(key) !== b.markers.get(key) ||
+        a.flags[key] !== b.flags[key] || a.plays?.[key] !== b.plays?.[key] ||
+        (a.playingKey === key) !== (b.playingKey === key) || (a.focusKey === key) !== (b.focusKey === key) ||
+        (a.saving === key) !== (b.saving === key)) return false;
+  }
+  return true;
+});
 
 const QueueSlot = memo(function QueueSlot({ viewport, ...props }: QueueRowProps & {
   viewport: ReturnType<typeof queueViewport> | null;

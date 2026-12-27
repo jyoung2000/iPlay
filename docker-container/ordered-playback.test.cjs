@@ -140,7 +140,8 @@ test('linked browsers sync shuffle and repeat and a guest can save a public play
   try{
     await button(page,'My Music').click();
     await page.locator('.lists__tab').filter({hasText:'Road trip'}).first().click();
-    await button(page,'Share playlist').click();
+    await page.locator('.saved-browser > .music-profile').waitFor();
+    await page.locator('.saved-queue .queue__actions button[aria-label="Share playlist"]').click();
     await button(page,'Create public link').click();
     const link=await page.getByLabel('Playlist link',{exact:true}).inputValue();
     assert.ok(link.startsWith(base+'/#playlist='));
@@ -150,6 +151,7 @@ test('linked browsers sync shuffle and repeat and a guest can save a public play
     assert.equal(await guest.locator('.saved-library .track').count(),6);
     await button(page,'Remove link').click();
     await page.getByText('Link removed.',{exact:true}).waitFor();
+    await button(page,'Close sharing').click();
     await guest.goto(link);
     // Same-tab hash navigation should work without reloading the app.
     await guest.getByText(/The owner may have removed/).first().waitFor();

@@ -91,3 +91,24 @@ test('Radio POST enforces the session, origin and mode on the same path as the a
   assert.equal((await send({},'request')).status,400);
   assert.equal((await send({},'pull')).status,400);
 });
+
+test('directory recovers from malformed and timed-out mirrors, coalesces requests and expires stale replies',async t=>{
+  let now=0,down=false;
+  const urls=[];
+  const service=radioService({now:()=>now,createRadio:()=>({shutdown(){},async handle({url}){
+    urls.push(url);
+    if(down||url.includes('fi1.'))throw Error('timeout');
+    return {text:url.includes('de1.')?'{}':JSON.stringify(directoryResponse)};
+  }})});
+  t.after(()=>service.shutdown());
+  const get=url=>service.handle('user',{op:'request',listener,url});
+  const [a,b]=await Promise.all([get(search),get(search.replace('de1','at1'))]);
+  assert.deepEqual(JSON.parse(a.text),directoryResponse);
+  assert.deepEqual(a,b);assert.equal(urls.length,3);
+  await get(search);assert.equal(urls.length,3);
+  await assert.rejects(get(search.replace('de1.','bad.')));
+  now=60000;down=true;
+  assert.deepEqual(await get(search),a);
+  now=301000;
+  await assert.rejects(get(search),/timeout/);
+});

@@ -6,7 +6,7 @@ const {pipeline}=require('node:stream/promises');
 const {randomUUID,createHash}=require('node:crypto');
 const {State,hash}=require('./state.cjs');
 const queueWatch=require('./queue-watch.cjs');
-const {canSaveLibrary}=require('./library-saving.cjs');
+const {librarySaving,setLibrarySaving}=require('./library-saving.cjs');
 const {savedPair,publicSource}=require('./saved-audio.cjs');
 const {queueSources,heldWatchAlias,carplayQueue}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
@@ -438,7 +438,7 @@ async function downloads(p,worker=dl,user=null,starter=null){
   }
   return answer;
 }
-const background=require('./background.cjs').background({state,accounts,dl,held:dl.hasLocal,allowed,network,searches,
+const background=require('./background.cjs').background({state,accounts,youtube,dl,held:dl.hasLocal,allowed,network,searches,
   privateDownloads:user=>personalWorker(null,user).dl,fastSetup:process.env.JPLAY_FAST_SETUP_122==='1'});
 updateBudget();
 const queueAudio=require('./queue-audio.cjs').queueAudio(db,background);
@@ -903,7 +903,8 @@ const server=http.createServer(async(req,res)=>{
           return json(res,{users:users.map(u=>{
             const adopted=adoptedCache.get(u.id)?.directory;
             const scope=adopted?'Guests/'+adopted:'Accounts/'+u.id+'/Audio';
-            return {...u,allowSaved:canSaveLibrary(db,u.id),...snapshot.details(scope)};
+            const saving=librarySaving(db,u.id);
+            return {...u,allowSaved:saving===true,...(saving===false?{blockSaved:true}:{}),...snapshot.details(scope)};
           }),work:{...storageStatus(snapshot),canPublishGuestStart:device==='web'||canSetPassword}});
         }
         if(input.action==='guest-start'){
@@ -918,7 +919,8 @@ const server=http.createServer(async(req,res)=>{
           return json(res,published);
         }
         if(input.action==='saved-access'){
-          require('./library-saving.cjs').setLibrarySaving(db,input.id,input.enabled);
+          setLibrarySaving(db,input.id,input.enabled);
+          background.musicChanged(input.id);
           return json(res,{ok:true});
         }
         if(input.action==='quota'){
@@ -967,6 +969,10 @@ const server=http.createServer(async(req,res)=>{
         return json(res,result);
       }catch(error){
         if(error.code===401)fail(401);
+        const kind=input.op==='request'?'directory':input.op==='start'?'start':input.op==='metadata'?'metadata':'control';
+        const reason=/timeout|timed out/i.test(error.message)?'timeout':/busy|429/i.test(error.message)?'busy':
+          /invalid|missing/i.test(error.message)?'invalid':/session|selection/i.test(error.message)?'session':'unavailable';
+        res.jplayOperation=kind+' '+reason;
         const message=input.op==='request'?'The radio directory is unavailable. Try again.':
           input.op==='start'?'This station is unavailable. Refresh the directory or choose another station.':
           'Radio session unavailable.';
@@ -1025,7 +1031,7 @@ const server=http.createServer(async(req,res)=>{
       if(!listening.report(user.id,hash(secret),input))fail();
       return json(res,{ok:true});
     }
-    const canSave=()=>savedAudio.allowed()||!!user&&canSaveLibrary(db,user.id)||admin.has(secret);
+    const canSave=()=>librarySaving(db,user?.id)??(savedAudio.allowed()||admin.has(secret));
     if(route==='/hub/queue-audio'){
       // Only a paired Android phone can donate cached audio to its own
       // temporary queue. This is independent of permanent library copies.
@@ -1121,7 +1127,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/saved-cache'){
       const enabled=canSave();
-      if(p.action==='status')return json(res,{enabled,sources:enabled?libraryWorker().savedSources(true):[]});
+      if(p.action==='status')return json(res,{enabled,managed:librarySaving(db,user?.id)===true,sources:enabled?libraryWorker().savedSources(true):[]});
       if(!enabled)fail(403);
       if(p.action==='match'){
         if(device!=='phone')fail(403);
@@ -1367,7 +1373,7 @@ const server=http.createServer(async(req,res)=>{
         (p.queueCleared===true || (p.changes?.queue===null && snapshot.records.queue===null)))background.reset(user);
       if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
       if(p.queueWork?.discovering===true)background.client(user);
-      if(Object.hasOwn(p.changes,'queue')||p.events?.length||
+      if(Object.hasOwn(p.changes,'queue')||Object.keys(p.changes).some(k=>k.startsWith('playlist:')||k==='list_tracks')||p.events?.length||
          p.wantSources===true||p.queueWork?.preload===true)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(user.id),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,

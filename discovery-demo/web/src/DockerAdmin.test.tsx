@@ -122,11 +122,25 @@ it('grants saved storage to one library without enabling it for guests',async()=
   users=()=>[user];
   await openAdmin();
   fireEvent.click(screen.getByRole('button',{name:/Show details/}));
-  await act(async()=>{fireEvent.click(screen.getByLabelText(/Allow this library to save music/))});
-  expect(hubRequest).toHaveBeenCalledWith('admin',{action:'saved-access',id:user.id,enabled:true});
+  for(const [value,enabled] of [['allow',true],['block',false],['default',null]]){
+    await act(async()=>{fireEvent.change(screen.getByLabelText(/Save playlist music on jPlay/),{target:{value}})});
+    expect(hubRequest).toHaveBeenCalledWith('admin',{action:'saved-access',id:user.id,enabled});
+  }
   expect(allowSaved).toBe(false);
 });
 
+it('searches across panels using a single input and focuses the requested control',async()=>{
+  await openAdmin();
+  const field=screen.getByRole('searchbox');
+  fireEvent.change(field,{target:{value:'slots download'}});
+  fireEvent.keyDown(field,{key:'Enter'});
+  expect(document.activeElement).toBe(screen.getByLabelText('jPlay download slots'));
+  expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+  fireEvent.change(field,{target:{value:'my music'}});
+  fireEvent.click(screen.getByRole('button',{name:/Save playlist music on jPlay/}));
+  expect(screen.getByText(/Open Details for the user/)).toBeTruthy();
+  expect((field as HTMLInputElement).value).toBe('');
+});
 it('controls the shared discovery pool separately from default and individual limits',async()=>{
   users=()=>[{...user,queueGb:8}];
   await openAdmin(); await section('Network & limits');
@@ -178,7 +192,7 @@ it('filters user logs and exports all matching pages with short IDs and no priva
   expect(screen.getByRole('option',{name:'Guest 524abc'})).toBeTruthy();
   await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
   await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'60'}})});
-  fireEvent.change(screen.getByLabelText('Search log events'),{target:{value:'sync failed'}});
+  fireEvent.change(screen.getByLabelText('Search settings and log events'),{target:{value:'sync failed'}});
   await advance(350);
   const filters={action:'user-log',scope,minutes:60,search:'sync failed'};
   expect(hubRequest).toHaveBeenCalledWith('admin',expect.objectContaining(filters));
@@ -253,7 +267,7 @@ it('starts a gesture-bound clipboard write before fetching every filtered page a
     await openAdmin(); await section('User logs');
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'10'}})});
-    fireEvent.change(screen.getByLabelText('Search log events'),{target:{value:'playback'}});
+    fireEvent.change(screen.getByLabelText('Search settings and log events'),{target:{value:'playback'}});
     await advance(350);
     fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}));
     expect(write).toHaveBeenCalledOnce();
@@ -448,7 +462,7 @@ it('filters, searches and sorts the current snapshot locally, including missing 
   expect(screen.getAllByRole('article')[0]?.querySelector('strong')?.textContent).toBe('Listener');
   fireEvent.change(screen.getByLabelText('Filter users'),{target:{value:'paused'}});
   expect(screen.getByRole('article').textContent).toContain('Paused song');
-  const search = screen.getByLabelText('Search users');
+  const search = screen.getByLabelText('Search settings and users');
   fireEvent.change(search,{target:{value:'No such artist'}});
   expect(screen.queryByRole('article')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Clear filters'}));

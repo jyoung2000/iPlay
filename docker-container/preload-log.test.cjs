@@ -176,3 +176,11 @@ test('only a currently unlocked admin session can read live diagnostics',async t
   assert.equal((await owner('lock')).status,200);
   assert.equal((await owner('preload-log')).status,403);
 });
+
+test('a rate-limited watch ID shares its retry budget across public mobile URLs only',()=>{
+  const {retrySource}=require('./preload-log.cjs');
+  const music='https://music.youtube.com/watch?v=fixture0001';
+  assert.equal(retrySource(music.replace('music.','m.')),music);
+  assert.equal(retrySource('https://youtu.be/fixture0001'),music);
+  assert.notEqual(retrySource('https://youtu.be/fixture0001?list=other'),music);
+});

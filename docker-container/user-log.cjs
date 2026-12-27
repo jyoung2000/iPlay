@@ -136,7 +136,7 @@ function createUserLog(db,accountScope,clock=Date.now){
       // falling back locally. Keep real web playback failures distinct.
       if(route==='/local-audio'&&code===404&&['android-range','android-file'].includes(nativeRead))
         event='audio-cache miss 404 '+nativeRead;
-      if(route==='/hub/downloads' && res.jplayOperation)event+=' '+res.jplayOperation;
+      if((route==='/hub/downloads'||route==='/hub/radio') && res.jplayOperation)event+=' '+res.jplayOperation;
       if(appleFile&&route==='/local-audio'&&code<400){
         // A successful two-byte Safari probe alone does not mean that
         // playback started. Record transfer size, never its path or URL.

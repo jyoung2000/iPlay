@@ -39,7 +39,7 @@ export function useDockerSaved(saved:SavedItem[]|null,lists:PlaylistSummary[],ad
       let delay=30000;
       try{
         if(Date.now()>=refreshAt){
-          const policy=await hubRequest<{enabled:boolean;sources:Pair[]}>('saved-cache',{action:'status'});
+          const policy=await hubRequest<{enabled:boolean;managed?:boolean;sources:Pair[]}>('saved-cache',{action:'status'});
           if(!live)return;
           if(!policy.enabled){setPlan(idle);return}
           refreshAt=Date.now()+30000;
@@ -54,6 +54,8 @@ export function useDockerSaved(saved:SavedItem[]|null,lists:PlaylistSummary[],ad
             readySources.rememberMany(sources);
             localLibrary.observe(sources.slice(0,100).map(s=>s.url));
           }
+          // Keep receiving ready URLs while the server owns the download plan.
+          if(policy.managed){refreshAt=0;setPlan(idle);return}
         }
         const remaining=tracks.filter(t=>!held.has(t.key));
         if(Date.now()>=rotateAt){

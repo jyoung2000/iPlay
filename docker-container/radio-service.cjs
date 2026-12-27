@@ -59,14 +59,60 @@ function radioService({createRadio,openPublic,now=Date.now}){
     if(u.origin==='https://opml.radiotime.com'&&u.pathname==='/Tune.ashx'&&/^\?id=s\d{1,9}$/.test(u.search))return true;
     return stations.has(u.href)&&now()-stations.get(u.href)<86400000;
   }
+  const cache=new Map(),reads=new Map(),retryAt=new Map();
   async function request(u){
+    if(!directories.includes(u.hostname)||!directory(u))return lookup(u);
+    // All three mirrors publish the same directory. Never cache live audio,
+    // controls or broadcaster metadata. Validate the URL before consulting it.
+    const key=u.pathname+u.search;
+    const hit=cache.get(key);
+    if(hit&&now()-hit.at<45000)return hit.value;
+    if(reads.has(key))return reads.get(key);
+    if(reads.size>=48)throw Error('Directory busy');
+    const work=readMirrors(u,hit,key).finally(()=>reads.delete(key));
+    reads.set(key,work);
+    return work;
+  }
+  async function readMirrors(u,hit,key){
+    let last;
+    for(const host of new Set([u.hostname,...directories])){
+      if(retryAt.get(host)>now())continue;
+      const next=new URL(u);next.hostname=host;
+      let timeout;
+      try{
+        const value=await Promise.race([lookup(next),new Promise((_,reject)=>{
+          timeout=setTimeout(()=>reject(Error('Directory timeout')),2500);
+        })]);
+        if(u.pathname.includes('/byuuid/')&&!JSON.parse(value.text).some(r=>r?.stationuuid===u.pathname.split('/').pop())){
+          last=Error('Station unavailable');continue;
+        }
+        if(value.text.length<=262144){
+          cache.delete(key);cache.set(key,{value,at:now()});
+          if(cache.size>32)cache.delete(cache.keys().next().value);
+        }
+        return value;
+      }catch(error){
+        last=error;
+        if(/timeout|timed out|429|50[0234]|EAI_AGAIN|ECONN|ENOTFOUND/i.test(String(error.message)))retryAt.set(host,now()+30000);
+      }finally{clearTimeout(timeout)}
+    }
+    if(hit&&now()-hit.at<300000)return hit.value;
+    throw last||Error('Directory busy');
+  }
+  async function lookup(u){
     if(!directory(u)&&!(u.pathname==='/status-json.xsl'&&!u.search&&origins.has(u.origin)))throw Error('Invalid directory');
     if(pending.has(u.href))return pending.get(u.href);
     if(pending.size>=48)throw Error('Directory busy');
     const work=catalogue.handle({op:'request',url:u.href}).then(result=>{
-      if(directories.includes(u.hostname)&&stationPath.test(u.pathname)){
+      if(directories.includes(u.hostname)){
         const records=JSON.parse(result.text);
+        if(u.pathname==='/json/stats'){
+          if(!(Number(records?.stations)>0))throw Error('Invalid directory');
+          return result;
+        }
         if(!Array.isArray(records))throw Error('Invalid directory');
+        if(u.pathname==='/json/countrycodes')return result;
+        if(records.length&&!records.some(r=>r?.stationuuid&&(r.url_resolved||r.url)))throw Error('Invalid directory');
         for(const r of records.slice(0,1000))if(r?.stationuuid){
           remember(r.url_resolved);remember(r.url);
         }
@@ -97,15 +143,11 @@ function radioService({createRadio,openPublic,now=Date.now}){
       }
     }
     if(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)){
-      for(const host of directories){
-        try{
-          const result=await request(new URL('https://'+host+'/json/stations/byuuid/'+id));
-          const row=JSON.parse(result.text).find(s=>s?.stationuuid===id);
-          if(listed(u))return u.href;
-          const fresh=row&&(remember(row.url_resolved)||remember(row.url));
-          if(fresh)return fresh;
-        }catch{/* another mirror may know this station */}
-      }
+      const result=await request(new URL('https://'+directories[0]+'/json/stations/byuuid/'+id));
+      const row=JSON.parse(result.text).find(s=>s?.stationuuid===id);
+      if(listed(u))return u.href;
+      const fresh=row&&(remember(row.url_resolved)||remember(row.url));
+      if(fresh)return fresh;
     }
     throw Error('Station unavailable');
   }

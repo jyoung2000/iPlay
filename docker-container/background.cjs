@@ -2,7 +2,7 @@
 const {linkedQueue,source}=require('./linked-queue.cjs');
 // Owner work is derived from the last committed queue. The database is the
 // durable plan. Browser polling is not needed, even after a Docker restart.
-function background({state,accounts,privateDownloads,dl,held,allowed,network,searches,resolveWorker,fastSetup=false,now=Date.now}){
+function background({state,accounts,youtube,privateDownloads,dl,held,allowed,network,searches,resolveWorker,fastSetup=false,now=Date.now}){
   const db=state.db;
   const read=key=>db.prepare('SELECT value FROM meta WHERE id=?').get(key)?.value;
   const save=(key,value)=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,String(value));
@@ -112,7 +112,7 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
     save('upcomingRev',db.prepare("SELECT rev FROM records WHERE id='queue'").get()?.rev||0);
     return list.length;
   }
-  const engine=linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,searches,resolveWorker,
+  const engine=linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,network,searches,resolveWorker,
     automatic,linked,limits:()=>limits,now,schedule,prioritize(wanted){
       if(wanted.length!==serverOrder.length||wanted.some((url,i)=>url!==serverOrder[i]))
         configureCache(limits,clientOrder,wanted);
@@ -133,7 +133,7 @@ function background({state,accounts,privateDownloads,dl,held,allowed,network,sea
   return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,prioritize,
     cacheLimit:()=>limits.limitGb,compression:()=>limits.compression||'balanced',
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
-    client:engine.client,control:engine.control,permitted:engine.permitted,preparing:engine.preparing,
+    musicChanged:engine.musicChanged,client:engine.client,control:engine.control,permitted:engine.permitted,preparing:engine.preparing,
     reset(user){
       engine.reset(user);
       if(!user)configureCache(limits,[],[],[]);

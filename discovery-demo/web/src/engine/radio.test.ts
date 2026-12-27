@@ -124,3 +124,10 @@ describe('call-sign and frequency aliases (RADIO-ALPHA-002)', () => {
     expect(seen[0]!.searchParams.get('countrycode')).toBe('US');expect(seen[0]!.searchParams.get('tag')).toBe('hip hop');
   });
 });
+
+it('shares a pending directory read and tries another mirror for a malformed success',async()=>{
+  let calls=0;
+  const d=new RadioDirectory(async()=>++calls===1?'{}':'[]');
+  expect(await Promise.all([d.read('/json/stations/search'),d.read('/json/stations/search')])).toEqual([[],[]]);
+  expect(calls).toBe(2);
+});

@@ -82,4 +82,4 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
   }
   return {handle,close(){clearInterval(timer);for(const j of jobs.values())end(j);jobs.clear()}};
 }
-module.exports={mobileSearches};
+module.exports={mobileSearches,officialCandidate};

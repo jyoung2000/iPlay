@@ -2,8 +2,11 @@
 const {Worker}=require('node:worker_threads');
 const path=require('node:path');
 const {hash}=require('./state.cjs');
+const {musicTracks}=require('./library-saving.cjs');
 const {publicSource}=require('./saved-audio.cjs');
 const {retrySource}=require('./preload-log.cjs');
+const {catalogWaitMs}=require('./youtube-library.cjs');
+const {officialCandidate}=require('./discovery.cjs');
 const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
@@ -79,7 +82,7 @@ function queuePlan(db,now,scope={}){
 
 // Each authenticated device grants queue work for its own session. The
 // grant vanishes with the device on unlink, suspension or re-pairing.
-function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,searches,now=Date.now,
+function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,network,searches,now=Date.now,
   automatic,linked,limits,prioritize,schedule,resolveWorker=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
     workerData:input,resourceLimits:{maxOldGenerationSizeMb:192}
   })}){
@@ -110,6 +113,13 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         WHERE p.account=a.id AND pd.kind='phone' AND (pw.automatic=0 OR pw.preload=0)))
     GROUP BY a.id ORDER BY phoneActive DESC,seen DESC,a.id`);
   const activeUsers=()=>users?.all({$cutoff:now()-3600000})??[];
+  // This grant is independent of queue sync and does not authorize Discover.
+  // At least one paired session must still own the private library.
+  const mirrors=accounts&&db.prepare(`SELECT a.id,c.directory AS cacheId FROM accounts a
+    JOIN meta m ON m.id='allow_saved.library.'||a.id AND m.value='on'
+    LEFT JOIN account_cache c ON c.account=a.id
+    WHERE a.disabled=0 AND EXISTS(SELECT 1 FROM account_sessions l JOIN devices d ON d.id=l.device
+      WHERE l.account=a.id AND d.kind IN ('phone','account','viewer'))`);
   function permitted(id){
     const row=policy.get(id);
     return automatic()&&(!row||!!(row.automatic&&row.preload));
@@ -183,6 +193,8 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       scopes.set(id,r);
     }
     r.worker=worker;
+    r.mirror=!!user?.mirror;
+    r.musicOnly=!!user?.musicOnly;
     r.discover=!user||!!user.phoneActive;
     r.activeDevice=user?.activeDevice;
     r.admittedRev=user?.admittedRev;
@@ -242,7 +254,12 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(artist&&!array(track.artists).length)track={...track,artists:[artist]};
       return {track,exclude:excluded(r,track.key)};
     });
-    const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,resolveTracks});
+    // As in interactive search, only the parent sees the authorized profile.
+    // The resolver can request metadata after a refusal, never credentials.
+    const profile=r.id||undefined;
+    const publicCatalog=!!youtube?.publicEnabled(profile);
+    const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,resolveTracks,
+      publicCatalog,catalogWaitMs});
     r.lastLookup=++lookupTurn;
     const batchState={scope:r,task,pending,progress:now()};
     resolvers.set(slot,batchState);
@@ -257,6 +274,17 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     const timer=setTimeout(finish,180000);timer.unref();
     task.on('message',m=>{
       if(resolvers.get(slot)?.task!==task)return;
+      if(m.catalogId){
+        const active=()=>resolvers.get(slot)?.task===task&&scopes.get(r.id)===r;
+        const authorized=()=>active()&&automatic()&&!network.gate[0]&&
+          (profile?activeUsers().some(user=>user.id===profile)||r.mirror&&mirrors.all().some(u=>u.id===profile):linked()&&permitted(owner.get()?.id||''))&&
+          youtube.publicEnabled(profile);
+        const reply=items=>{if(active())task.postMessage({catalogId:m.catalogId,items})};
+        if(!publicCatalog||m.fallback!==true||!authorized()){reply([]);return}
+        void youtube.search(m.query,m.limit,true,authorized,profile)
+          .then(items=>reply(authorized()?items.filter(officialCandidate):[]),()=>reply([]));
+        return;
+      }
       if(m.done){finish();return}
       if(!pending.delete(m.key))return;
       batchState.progress=now();
@@ -329,15 +357,16 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
   }
   async function run(r,batches){
     const {parallel,songs}=limits();
-    const candidates=new Map(),missing=[],played=new Set(),behind=[];
+    const candidates=new Map(),missing=[],played=new Set(),behind=[],musicJobs=new Map();
     // Complete the previous pass before choosing this one. An unavailable
     // first upload can then hand its slot to a different link immediately.
     let landed=false;
+    const finished=new Map();
     for(const [url,{key}] of r.jobs){
       const row=await r.worker.handle({op:'local',url});
       if(row.running)continue;
       r.jobs.delete(url);
-      if(r.held(url))landed=true;
+      if(r.held(url)){landed=true;finished.set(url,key)}
       else {
         defer(r,key,url,r.worker.cacheRetryAt?.(url)||now()+900000);
       }
@@ -353,21 +382,29 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     let barrier;
     const settings=r.library(s=>{
       if(landed)require('./queue-watch.cjs').refresh(s.library);
-      const plan=queuePlan(s.db,now(),r);
+      // A saved-library grant cannot renew a stale queue lease. Once that
+      // revision changes, the only eligible rows are in My Music.
+      if(r.id&&!r.musicOnly&&!r.activeDevice){
+        const rev=s.db.prepare("SELECT rev FROM records WHERE id='queue'").get()?.rev;
+        if(!rev||r.admittedRev!==rev){
+          finishFill.run(r.id);
+          if(!r.mirror)return null;
+          r.musicOnly=true;
+        }
+      }
+      const plan=r.musicOnly?{tracks:new Map(),ahead:[],earlier:[],settings:record(s.db,'preferences')||{}}:queuePlan(s.db,now(),r);
+      const music=r.mirror?musicTracks(s.db,r):null;
       r.current=plan.current;
-      for(const key of r.resolved.keys())if(!plan.tracks.has(key))r.resolved.delete(key);
+      const wantedKey=key=>plan.tracks.has(key)||music?.tracks.has(key);
+      for(const key of r.resolved.keys())if(!wantedKey(key))r.resolved.delete(key);
       for(const [slot,worker] of resolvers)if(worker.scope===r){
-        for(const key of worker.pending)if(!plan.tracks.has(key))worker.pending.delete(key);
+        for(const key of worker.pending)if(!wantedKey(key))worker.pending.delete(key);
         if(!worker.pending.size){
           resolvers.delete(slot);void worker.task.terminate();
         }
       }
-      if(r.id&&!r.activeDevice&&(!plan.rev||r.admittedRev!==plan.rev)){
-        finishFill.run(r.id);
-        return null;
-      }
       if(r.activeDevice&&plan.rev&&r.admittedRev!==plan.rev)admit.run(r.activeDevice,plan.rev);
-      find(r,s,plan);
+      if(!r.musicOnly)find(r,s,plan);
       const saved=new Map(array(r.worker.savedSources?.()));
       const hints=new Map(array(JSON.parse(read(s.db,'cachedSources')||'[]')));
       let alternate;
@@ -434,6 +471,32 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
         if(!plan.rev||Number(read(s.db,'upcomingRev'))===plan.rev)
           for(const url of upcoming)if(allowed(url)&&!played.has(url)&&!candidates.has(url)&&!heldWatchAlias(url,r.held))candidates.set(url,null);
       }
+      // Scan a small rotating window and pin completed copies before queue
+      // eviction. Never use another library's cache or change playback order.
+      if(music?.rows.length&&!(r.fullUntil>now())&&!r.worker.savedFull?.()){
+        const pairs=[];
+        const pin=(key,url)=>{
+          if(publicSource(url)&&r.held(url)&&saved.get(key)!==url)pairs.push([key,url]);
+        };
+        for(const [url,key] of finished)if(music.tracks.has(key))pin(key,url);
+        const n=music.rows.length;
+        for(let i=0;i<Math.min(32,n);i++){
+          const t=music.rows[((r.cursor||0)+i)%n],key=t.key;
+          if(saved.has(key)&&r.worker.savedFile(saved.get(key)))continue;
+          const url=choose(t);
+          if(!url){
+            if(!plan.tracks.has(key)&&missing.length<parallel*3)needLookup(t);
+          }else if(r.held(url)){
+            if(publicSource(url))pairs.push([key,url]);
+          }else if(!localOnly.has(url)&&!candidates.has(url))musicJobs.set(url,key);
+        }
+        r.cursor=((r.cursor||0)+32)%n;
+        if(pairs.length){
+          const result=r.worker.retainSaved([...new Map(pairs)],false);
+          if(result.saved.length)require('./queue-watch.cjs').refresh(s.library);
+          if(result.full){r.fullUntil=now()+60000;musicJobs.clear()}
+        }
+      }
       return plan.settings;
     });
     if(!settings){stop(r);return}
@@ -453,10 +516,9 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     for(const [key,url] of r.resolved)if(r.held(url))ready.push([key,url]);
     if(ready.length)r.library(s=>queueSources(s,{cachedSources:ready},{conflicts:[]},r.held));
     for(const [key] of ready)r.resolved.delete(key);
-    if(r.id&&!r.activeDevice&&!unresolved&&!r.jobs.size&&!behind.length&&wanted.every(r.held)){
+    if(r.id&&!r.musicOnly&&!r.activeDevice&&!unresolved&&!r.jobs.size&&!behind.length&&wanted.every(r.held)){
       finishFill.run(r.id);
-      stop(r);
-      return;
+      if(!r.mirror){stop(r);return}
     }
     const health=r.id?await r.worker.handle({op:'health'}):r.worker.health?.();
     if(scopes.get(r.id)!==r)return;
@@ -475,6 +537,11 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
           candidates.set(url,track.key);wanted.push(url);
         }
       }
+    }
+    // Queue head and explicit requests win over archiving. Allow at most
+    // one new archive job per account per pass.
+    for(const [url,key] of musicJobs)if(!candidates.has(url)&&!r.jobs.has(url)){
+      candidates.set(url,key);wanted.push(url);break;
     }
     if(missing.length)batches.push({r,missing,settings});
     // A later direct link can resolve before the visible head. Give the
@@ -523,6 +590,11 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
     // A sync-code browser can prepare its linked queue. Phone opt-out still
     // wins, and a guest cannot grant background work to any account.
     for(const user of activeUsers())active.set(user.id,user);
+    for(const user of mirrors?.all()||[]){
+      const queued=active.get(user.id);
+      if(queued)queued.mirror=true;
+      else active.set(user.id,{...user,mirror:true,musicOnly:true});
+    }
     for(const [id,r] of scopes)if(!active.has(id))stop(r);
     for(const id of lastServed.keys())if(!active.has(id))lastServed.delete(id);
     if(network.gate[0]||!active.size)return;
@@ -559,7 +631,12 @@ function linkedQueue({state,accounts,privateDownloads,dl,held,allowed,network,se
       if(job.key===key&&!scope.worker.importing?.(url)&&scope.worker.busyUrl?.(url))return true;
     return false;
   }
-  return {tick,control,client,permitted,preparing,stop,reset,searching:()=>!!search,
+  function musicChanged(id){
+    const r=scopes.get(id);
+    if(r?.mirror)stop(r);
+    schedule();
+  }
+  return {tick,control,client,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
 module.exports={linkedQueue,source,queuePlan};

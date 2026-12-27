@@ -3376,10 +3376,8 @@ export function App() {
         {tab === 'saved' && (
           <div className="tabpane" hidden={albumOpen}>
           <TransportContext.Provider value={transport}>
-          <div className="algorithm-space music-profile">
-            <HubSettings overview preloadLabel={profileInAlgorithm ? preloadLabel : undefined} />
-          </div>
           <Suspense fallback={viewLoading}><SavedView
+            profile={<HubSettings overview musicSettings={()=>setTab('profile')} />}
             saved={saved}
             lists={lists}
             onLists={setLists}

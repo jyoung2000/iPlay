@@ -187,7 +187,21 @@ test('private Android copies honor one library grant and survive a restart witho
   await post(phone,'saved-cache',retain,403);
   await post(phone,'saved-cache',{action:'match'},403);
   await post(viewer,'admin',grant(true),403);
+  await post(admin,'admin',grant('true'),400);
+  await post(admin,'admin',{action:'work',allowSaved:true});
+  await post(admin,'admin',grant(false));
+  assert.equal((await post(admin,'admin',{action:'users'})).users.find(u=>u.id===id).blockSaved,true);
+  assert.equal((await post(other,'work')).allowSaved,true);
+  assert.equal((await post(phone,'work')).allowSaved,false);
+  await put(phone,403);
+  await post(viewer,'saved-cache',retain,403);
+  await post(admin,'admin',grant(null));
+  assert.equal((await post(phone,'work')).allowSaved,true);
+  await post(admin,'admin',{action:'work',allowSaved:false});
+  assert.equal((await post(phone,'work')).allowSaved,false);
   await post(admin,'admin',grant(true));
+  assert.equal((await post(phone,'saved-cache',{action:'status'})).managed,true);
+  assert.equal((await post(viewer,'saved-cache',{action:'status'})).managed,true);
   const users=await post(admin,'admin',{action:'users'});
   assert.equal(users.work.allowSaved,false);
   assert.equal(users.users.find(u=>u.id===id).allowSaved,true);
@@ -276,4 +290,34 @@ test('private Android copies honor one library grant and survive a restart witho
   await post(phone,'saved-cache',retain,403);
   await range(phone,206);
   await range(other,404);
+});
+
+test('an explicit library grant fills My Music on the server and a second device streams it after restart',async t=>{
+  const lifecycle={admin:key()};
+  let base=await fixture(t,null,lifecycle);
+  const {browser,post}=clients(()=>base);
+  const admin=await browser(),viewer=await browser(),guest=await browser(),syncKey=key();
+  const paired=await post({'X-jPlay':'1'},'pair',{code:'new-private-library',syncKey});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+paired.secret};
+  await post(admin,'admin',{action:'unlock',password:lifecycle.admin});
+  const {id}=(await post(admin,'admin',{action:'users'})).users.find(u=>u.name==='Android library');
+  const track={key:'my-test',provider:'ytmusic',platform_id:'fixture1234',url:'https://music.youtube.com/watch?v=fixture1234'};
+  const sync={library:paired.library,since:0,changes:{},events:[],wantSources:true};
+  await post(phone,'sync',{...sync,changes:{list_tracks:{[track.key]:track},
+    'playlist:car':{id:'car',name:'Car',entries:[{key:track.key,added:1}]}}});
+  await post(admin,'admin',{action:'saved-access',id,enabled:true});
+  let sources=[];
+  for(let i=0;i<55&&!sources.length;i++){
+    await new Promise(resolve=>setTimeout(resolve,200));
+    sources=(await post(phone,'saved-cache',{action:'status'})).sources;
+  }
+  assert.deepEqual(sources,[[track.key,track.url]]);
+  base=await lifecycle.restart();
+  await post(viewer,'pair',{code:syncKey});
+  assert.deepEqual((await post(phone,'sync',sync)).cachedSources,sources);
+  const read=session=>fetch(base+'/local-audio?u='+encodeURIComponent(track.url),{headers:{...session,range:'bytes=0-6'}});
+  const audio=await read(viewer);
+  assert.equal(audio.status,206);
+  assert.equal(await audio.text(),'fixture');
+  assert.equal((await read(guest)).status,404);
 });

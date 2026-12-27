@@ -127,7 +127,25 @@ export class RadioDirectory {
     while (this.aliases.size > 128) this.aliases.delete(this.aliases.keys().next().value!);
   }
   constructor(private request: RadioRequest) {}
-  async read(path: string): Promise<unknown> { let last: unknown; for (const host of DIRECTORY_SERVERS) { try { return JSON.parse(await this.request(host + path)); } catch (e) { last = e; } } throw last; }
+  private pending = new Map<string, Promise<unknown>>();
+  read(path: string): Promise<unknown> {
+    const active = this.pending.get(path);
+    if (active) return active;
+    const result = this.readDirectory(path).finally(() => this.pending.delete(path));
+    this.pending.set(path, result);
+    return result;
+  }
+  private async readDirectory(path: string): Promise<unknown> {
+    let last: unknown;
+    for (const host of DIRECTORY_SERVERS) {
+      try {
+        const value = JSON.parse(await this.request(host + path));
+        if (path === '/json/stats' ? Number(value?.stations) > 0 : Array.isArray(value)) return value;
+        last = Error('Unexpected radio directory response');
+      } catch (error) { last = error; }
+    }
+    throw last;
+  }
   async search(opts: RadioSearch = {}): Promise<RadioStation[]> { return (await this.page(opts)).stations; }
   /** RADIO-SHUFFLE-NO-REPEAT-001: how many stations the directory holds (cached), for a random A-Z page. */
   private worldTotal = 0;

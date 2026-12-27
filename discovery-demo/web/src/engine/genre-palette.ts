@@ -83,7 +83,7 @@ function oklabToLinear([L, a, b]: Lab): [number, number, number] {
 const inGamut = (rgb: number[]) => rgb.every((c) => c >= -1e-4 && c <= 1 + 1e-4);
 
 /** OKLCH to hex, lowering chroma until the colour is inside sRGB (hue and lightness kept). */
-function oklchHex(L: number, C: number, hDeg: number): string {
+export function oklchHex(L: number, C: number, hDeg: number): string {
   const h = (hDeg * Math.PI) / 180;
   const at = (c: number) => oklabToLinear([L, c * Math.cos(h), c * Math.sin(h)]);
   let lo = 0, hi = C;

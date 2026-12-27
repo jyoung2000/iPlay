@@ -9,17 +9,17 @@ const reasons=new Set(['Queue changed','User request','Cache limit reached','Lim
   'Background retry deferred.']);
 // A phone, a browser and a lookup may supply different hosts for one video.
 // Never collapse signed links, playlists or private URLs.
-const retrySource=url=>url.replace(/^https:\/\/(?:www\.)?youtube\.com\/watch\?v=([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
+const retrySource=url=>url.replace(/^https:\/\/(?:(?:(?:www|m)\.)?youtube\.com\/watch\?v=|youtu\.be\/)([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
 function failure(error){
   const text=String(error||'');
   if(/ENOSPC|no space left|disk full/i.test(text))return 'Disk full';
   if(/EACCES|EPERM|EROFS|permission denied/i.test(text))return 'Storage permission denied';
   if(/cache limit|larger than|exceed.*limit/i.test(text))return 'Cache limit reached';
-  if(/\b429\b|rate limit|too many requests/i.test(text))return 'Source rate limit';
+  if(/\b429\b|rate limit|too many requests|requests temporarily paused/i.test(text))return 'Source rate limit';
   if(/timeout|timed out|ETIMEDOUT/i.test(text))return 'Network timeout';
-  if(/\b(?:403|401)\b|sign in|forbidden/i.test(text))return 'Source denied access';
+  if(/\b(?:403|401)\b|sign in|forbidden|private video|video is private|members.only|not available in your country/i.test(text))return 'Source denied access';
   if(/\b(?:ECONNRESET|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH)\b|temporary failure in name resolution|HTTP (?:Error )?50[0234]\b/i.test(text))return 'Network unavailable';
-  if(/\b(?:404|410)\b|video (?:has been )?removed|track (?:was )?not found/i.test(text))return 'Source missing';
+  if(/\b(?:404|410)\b|video (?:has been )?(?:removed|deleted)|track (?:was )?not found/i.test(text))return 'Source missing';
   if(/requested format (?:is )?not available|no (?:audio|video) formats/i.test(text))return 'No playable format';
   if(/without producing an audio file|audio file was empty|must produce exactly one audio file/i.test(text))return 'Invalid audio output';
   if(/ffmpeg|not available in this build/i.test(text))return 'Media tool error';

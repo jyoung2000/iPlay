@@ -4,5 +4,15 @@
 .playlist-link li { padding-block:6px; border-bottom:1px solid var(--hair); }
 .playlist-link button { margin:4px 6px 4px 0; min-height:40px; }
 .playlist-link .field { width:100%; min-width:0; }
-.playlist-share { margin-block:10px; }
-.playlist-share > .push { width:100%; }
+dialog.playlist-share { margin:auto; width:min(440px, calc(100vw - 32px)); max-height:80dvh; color:var(--ink); white-space:normal; padding:16px 20px; }
+dialog.playlist-share::backdrop { background:rgba(15,20,30,.35); }
+.playlist-share header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.playlist-share header .iconbtn { margin:0; flex:none; }
+.app .saved-browser > .music-profile {
+  display:flex; align-items:center; gap:10px; min-height:44px; width:fit-content; max-width:100%;
+  border:0; border-radius:12px; padding:4px 8px 4px 0; color:var(--ink); background:none;
+  font:inherit; font-weight:600; cursor:pointer;
+}
+.music-profile > :first-child { flex:none; }
+.music-profile > span:last-child { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+@media (hover:hover) { .music-profile:hover > span:last-child { text-decoration:underline; } }

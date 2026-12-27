@@ -4,16 +4,16 @@
 .admin-users header h3 { margin:0; font-size:16px; }
 .admin-users header span { font-size:12px; color:var(--ink-2); }
 .admin-user-tools {
-  display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px;
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;
   margin:14px 0 16px; align-items:center;
 }
-.admin-user-tools > div { position:relative; }
-.admin-user-tools svg { position:absolute; inset-inline-start:11px; top:50%; transform:translateY(-50%); color:var(--ink-2); pointer-events:none; }
-.admin-users .admin-user-tools input[type=search],.admin-user-tools select.field {
+.admin-search { position:relative; flex:1; max-width:530px; min-width:0; }
+.admin-search svg { position:absolute; inset-inline-start:11px; top:50%; transform:translateY(-50%); color:var(--ink-2); pointer-events:none; }
+.docker-admin .admin-search input[type=search],.admin-user-tools select.field {
   width:100%; max-width:none; min-width:0; margin:0; height:38px;
   padding:0 10px; border:1px solid var(--hair); border-radius:9px; background-color:var(--panel);
 }
-.admin-users .admin-user-tools input[type=search] { padding-inline-start:36px; }
+.docker-admin .admin-search input[type=search] { padding-inline-start:36px; }
 .admin-row { padding:16px 0; border-top:1px solid var(--hair); }
 .admin-row:last-child { padding-bottom:0; }
 .admin-user-overview {
@@ -56,8 +56,12 @@
 .admin-taste-meter meter::-webkit-meter-bar { background:var(--hair); border:0; }
 .admin-taste-meter meter::-webkit-meter-optimum-value { background:var(--accent); }
 .admin-taste-meter meter::-moz-meter-bar { background:var(--accent); }
-.admin-user-quota { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-right:auto; }
-.admin-user-quota .field { width:auto; max-width:100%; min-height:36px; }
+.app[data-docker] .docker-admin .admin-user-actions label.admin-user-quota {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:6px; margin:0; min-width:0;
+  flex:1 1 230px; align-content:start;
+}
+.docker-admin .admin-user-actions small { flex-basis:100%; color:var(--ink-2); line-height:1.45; }
+.admin-user-quota .field { width:100%; max-width:100%; min-width:0; min-height:38px; padding:0 8px; border:1px solid var(--hair); border-radius:8px; }
 .admin-user-actions {
   display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end;
   border-top:1px solid var(--hair); padding-top:12px; margin-top:14px;
@@ -65,7 +69,7 @@
 .admin-users .admin-user-actions button { margin:0; min-height:36px; padding:8px 12px; background:var(--panel); }
 @media (pointer:coarse) {
   .admin-users .admin-user-actions button,.admin-users .admin-user-toggle,
-  .admin-users .admin-user-tools input[type=search],.admin-user-tools select.field { min-height:44px; }
+  .docker-admin .admin-search input[type=search],.admin-user-tools select.field { min-height:44px; }
 }
 @container (max-width:740px) {
   .admin-user-overview {
@@ -112,7 +116,7 @@
   content:''; display:inline-block; width:7px; height:7px; border-radius:50%;
   background:var(--success,#278355); margin:0 5px 1px 0;
 }
-.admin-logs__filters { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) auto minmax(0,1.2fr); margin-bottom:12px; }
+.admin-logs__filters { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) auto; margin-bottom:12px; }
 .admin-logs__filters select.field,.admin-logs .admin-logs__filters input[type=search] {
   margin:0; min-width:0; max-width:none; width:100%; padding:8px 10px; min-height:40px;
   border:1px solid var(--hair); border-radius:9px; background-color:var(--panel);
@@ -288,4 +292,20 @@
 }
 @media (pointer:coarse) {
   .docker-admin .admin-index button, .app[data-docker] .admin-toolbar .push { min-height:44px; }
+}
+
+.docker-admin .admin-toolbar { display:flex; align-items:center; gap:14px; }
+.docker-admin .admin-results { display:grid; gap:3px; margin-bottom:14px; }
+.docker-admin .admin-results button {
+  display:flex; justify-content:space-between; align-items:center; gap:10px; text-align:left;
+  border:0; padding:8px 12px; min-height:42px; background:var(--panel); color:var(--ink); border-radius:8px;
+}
+@media (hover:hover) { .docker-admin .admin-results button:hover { background:var(--accent-soft); } }
+.docker-admin .admin-results button:focus-visible, .docker-admin .admin-hint { background:var(--accent-soft); }
+.docker-admin .admin-results small { color:var(--ink-2); }
+.docker-admin .admin-hint { padding:10px; border-radius:8px; margin-bottom:12px; }
+@media(max-width:560px) {
+  .docker-admin .admin-toolbar { flex-wrap:wrap; gap:8px; }
+  .docker-admin .admin-search { order:3; flex-basis:100%; }
+  .docker-admin .admin-search input[type=search] { font-size:16px; }
 }
