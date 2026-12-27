@@ -122,3 +122,13 @@ describe('OS Previous key (BROWSER-MEDIA-PREV-001)', () => {
     expect(prev).toHaveBeenCalledTimes(1);
   });
 });
+
+it('lock screen skips use the live position, requested seconds and track bounds', () => {
+  const seek=vi.fn();
+  setBrowserMediaHandlers({seek,getPositionMs:()=>11000});
+  applyBrowserMediaState({durationMs:23000});
+  session.handlers.seekbackward?.();
+  session.handlers.seekforward?.({seekOffset:5});
+  session.handlers.seekforward?.();
+  expect(seek.mock.calls).toEqual([[0],[16000],[23000]]);
+});

@@ -101,13 +101,14 @@ describe('Profile and queue preload placement', () => {
     expect(profile.querySelector('.profile-preload')?.textContent).toBe('2 songs preloaded');
     expect(container.querySelector('.side__count, .phonebrand__count, .account-icon')).toBeNull();
   });
-  it('retains the Docker account and preload count in both layouts', async () => {
+  it('moves Docker account and preload information out of the header in both layouts', async () => {
     vi.stubGlobal('AirwaveNative', {docker:true});
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', {status:503})));
     const { container } = render(<App />);
     await screen.findByRole('button', {name:'Queue a'});
-    expect(container.querySelectorAll('.side .account-icon, .phonebrand .account-icon')).toHaveLength(2);
-    expect(container.querySelectorAll('.side__count, .phonebrand__count')).toHaveLength(2);
+    expect(container.querySelector('.side .account-icon, .phonebrand .account-icon, .side__count, .phonebrand__count')).toBeNull();
+    click('Settings');
+    await screen.findByRole('region', {name:'Profile'});
   });
 });
 

@@ -2008,7 +2008,7 @@ export function App() {
   // button turns blue (and its ring fills) as the download runs and finishes, with nothing else asked of the listener.
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
-  const profileInSettings = isNative() && !window.AirwaveNative?.docker;
+  const profileInSettings = isNative() || !!window.AirwaveNative?.docker;
   const preloaded = usePreloadedCount(profileInSettings && tab !== 'settings' ? [] : queueTracks, cardCache);
   const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
@@ -3440,6 +3440,7 @@ export function App() {
           readyTap={readyTap} transport={transport} transportList={playingContext}
           onOpenArtist={openArtist}
           allowPreload={autoPreload}
+          idleHead={canStartQueue && !playingKey && loaded && autoPreload && !result?.sample && !discoverShuffle ? queueTracks[0] : undefined}
           onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}

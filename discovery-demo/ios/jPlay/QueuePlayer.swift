@@ -22,6 +22,13 @@ import WebKit
     private var status: NSKeyValueObservation?
     private var clock: Any?
     private var current: Song?
+    private var standby: (url: URL, asset: AVURLAsset)?
+    private var rateObservation: NSKeyValueObservation?
+    private var dashboardKey: String?
+    private var selection = ""
+    private(set) var repeatMode: MPRepeatType = .off
+    var canGoForward: Bool { destination(1) != nil }
+    var canGoBack: Bool { destination(-1) != nil }
     var playing: Bool { player.rate != 0 }
     var index: Int? { songs.firstIndex { $0.key == selectedKey } }
 
@@ -35,7 +42,27 @@ import WebKit
                                                queue: .main) { [weak self] _ in
             Task { @MainActor in self?.publish() }
         }
+        rateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.notify() }
+        }
         let remote = MPRemoteCommandCenter.shared()
+        remote.stopCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.stop(); self?.notify() }
+            return .success
+        }
+        for (command, sign) in [(remote.skipBackwardCommand, -1.0), (remote.skipForwardCommand, 1.0)] {
+            command.preferredIntervals = [15]
+            command.addTarget { [weak self] event in
+                let amount = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+                Task { @MainActor in self?.skip(sign * amount) }
+                return .success
+            }
+        }
+        remote.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let mode = (event as? MPChangeRepeatModeCommandEvent)?.repeatType else { return .commandFailed }
+            Task { @MainActor in self?.repeatMode = mode; self?.notify() }
+            return .success
+        }
         remote.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.resume() }
             return .success
@@ -59,7 +86,7 @@ import WebKit
         remote.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
                   time.isFinite, time >= 0 else { return .commandFailed }
-            Task { @MainActor in self?.player.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+            Task { @MainActor in self?.seek(time) }
             return .success
         }
     }
@@ -124,7 +151,14 @@ import WebKit
               let url = song.mediaURL(on: server), let cookie,
               (cookie.expiresDate ?? .distantFuture) > Date() else { refresh(); return false }
         guard activate() else { return false }
-        let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: [cookie]])
+        let asset: AVURLAsset
+        if let warm = standby, warm.url == url {
+            asset = warm.asset
+        } else {
+            standby?.asset.cancelLoading()
+            asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: [cookie]])
+        }
+        standby = nil
         let item = AVPlayerItem(asset: asset)
         status = nil
         current = song
@@ -167,16 +201,89 @@ import WebKit
         }
     }
 
+    private func destination(_ direction: Int) -> Int? {
+        guard let index else { return nil }
+        if songs.indices.contains(index + direction) { return index + direction }
+        guard repeatMode == .all, !songs.isEmpty else { return nil }
+        return direction > 0 ? 0 : songs.count - 1
+    }
+
     func step(_ direction: Int) {
-        guard let index, songs.indices.contains(index + direction) else { return }
-        play(songs[index + direction].key)
+        guard let target = destination(direction) else { return }
+        play(songs[target].key)
+    }
+
+    func cycleRepeat() {
+        repeatMode = repeatMode == .off ? .all : (repeatMode == .all ? .one : .off)
+        notify()
+    }
+
+    func skip(_ seconds: Double) { seek(player.currentTime().seconds + seconds) }
+
+    private func seek(_ seconds: Double) {
+        guard seconds.isFinite, let item = player.currentItem else { return }
+        let duration = item.duration.seconds
+        let value = max(0, duration.isFinite ? min(seconds, duration) : seconds)
+        player.seek(to: CMTime(seconds: value, preferredTimescale: 600))
+    }
+
+    func handleWidget(_ command: String, selection requested: String) async {
+        let previous = Dashboard.read()
+        guard !requested.isEmpty, requested == previous.selection else { return }
+        if songs.isEmpty {
+            if refreshTask == nil || !loading { refresh() }
+            await refreshTask?.value
+            guard let index, songs[index].title == previous.title,
+                  songs[index].artist == previous.artist else { return }
+        } else if selection != requested { return }
+        switch command {
+        case "toggle": toggle()
+        case "next": step(1)
+        case "previous": step(-1)
+        default: return
+        }
+    }
+
+    private func updateDashboard() {
+        guard let index else {
+            dashboardKey = nil
+            selection = ""
+            Dashboard.empty.save()
+            return
+        }
+        if dashboardKey != selectedKey {
+            selection = UUID().uuidString
+            dashboardKey = selectedKey
+        }
+        let song = songs[index]
+        Dashboard(title: song.title, artist: song.artist,
+                  next: destination(1).map { songs[$0].title } ?? "",
+                  playing: playing, canGoBack: canGoBack, canGoForward: canGoForward,
+                  selection: selection).save()
+    }
+
+    // Only ready, signed-in jPlay range URLs are eligible for a single lookahead.
+    private func prepareNext() {
+        let target = current == nil ? index : destination(1)
+        guard let target, let server, let cookie, (cookie.expiresDate ?? .distantFuture) > Date(),
+              let url = songs[target].mediaURL(on: server), !loading else {
+            standby?.asset.cancelLoading()
+            standby = nil
+            return
+        }
+        guard standby?.url != url else { return }
+        standby?.asset.cancelLoading()
+        let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: [cookie]])
+        standby = (url, asset)
+        Task { _ = try? await asset.load(.isPlayable) }
     }
 
     @objc nonisolated private func ended(_ event: Notification) {
         guard let item = event.object as? AVPlayerItem else { return }
         Task { @MainActor in
             guard item === player.currentItem else { return }
-            if let index, index + 1 < songs.count { step(1) }
+            if repeatMode == .one, let selectedKey { play(selectedKey) }
+            else if canGoForward { step(1) }
             else { stop(); notify() }
         }
     }
@@ -211,6 +318,10 @@ import WebKit
 
     private func clear() {
         stop()
+        standby?.asset.cancelLoading()
+        standby = nil
+        dashboardKey = nil
+        repeatMode = .off
         cookie = nil
         songs = []
         loading = false
@@ -219,8 +330,15 @@ import WebKit
 
     private func notify() {
         let commands = MPRemoteCommandCenter.shared()
-        commands.nextTrackCommand.isEnabled = index.map { $0 + 1 < songs.count } ?? false
-        commands.previousTrackCommand.isEnabled = (index ?? 0) > 0
+        commands.nextTrackCommand.isEnabled = canGoForward
+        commands.previousTrackCommand.isEnabled = canGoBack
+        commands.skipForwardCommand.isEnabled = current != nil
+        commands.skipBackwardCommand.isEnabled = current != nil
+        commands.stopCommand.isEnabled = current != nil
+        commands.changeRepeatModeCommand.isEnabled = index != nil
+        commands.changeRepeatModeCommand.currentRepeatType = repeatMode
+        updateDashboard()
+        prepareNext()
         commands.changePlaybackPositionCommand.isEnabled = current != nil
         publish()
         phone?.queueChanged()

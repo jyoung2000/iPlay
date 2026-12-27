@@ -40,6 +40,9 @@ final class LibraryView: UITableViewController, QueueObserver {
     @objc private func refresh() { player.refresh() }
     @objc private func previous() { player.step(-1) }
     @objc private func next() { player.step(1) }
+    @objc private func rewind() { player.skip(-15) }
+    @objc private func forward() { player.skip(15) }
+    @objc private func cycleRepeat() { player.cycleRepeat() }
     @objc private func toggle() { player.toggle() }
 
     func queueChanged() {
@@ -50,10 +53,21 @@ final class LibraryView: UITableViewController, QueueObserver {
         let previous = UIBarButtonItem(barButtonSystemItem: .rewind, target: self, action: #selector(previous))
         let toggle = UIBarButtonItem(barButtonSystemItem: player.playing ? .pause : .play, target: self, action: #selector(toggle))
         let next = UIBarButtonItem(barButtonSystemItem: .fastForward, target: self, action: #selector(next))
-        previous.isEnabled = (player.index ?? 0) > 0
-        next.isEnabled = player.index.map { $0 + 1 < player.songs.count } ?? false
+        let back = UIBarButtonItem(image: UIImage(systemName: "gobackward.15"), style: .plain, target: self, action: #selector(rewind))
+        let ahead = UIBarButtonItem(image: UIImage(systemName: "goforward.15"), style: .plain, target: self, action: #selector(forward))
+        let icon = player.repeatMode == .one ? "repeat.1" : "repeat"
+        let loop = UIBarButtonItem(image: UIImage(systemName: icon), style: .plain, target: self, action: #selector(cycleRepeat))
+        loop.tintColor = player.repeatMode == .off ? .secondaryLabel : .systemBlue
+        loop.accessibilityLabel = "Repeat"
+        loop.accessibilityValue = player.repeatMode == .off ? "Off" : (player.repeatMode == .one ? "One" : "All")
+        back.isEnabled = !empty
+        ahead.isEnabled = !empty
+        loop.isEnabled = !empty
+        previous.isEnabled = player.canGoBack
+        next.isEnabled = player.canGoForward
         toggle.isEnabled = !empty
-        toolbarItems = [.flexibleSpace(), previous, .flexibleSpace(), toggle, .flexibleSpace(), next, .flexibleSpace()]
+        toolbarItems = [previous, .flexibleSpace(), back, .flexibleSpace(), toggle, .flexibleSpace(),
+                        ahead, .flexibleSpace(), next, .flexibleSpace(), loop]
         tableView.reloadData()
     }
 

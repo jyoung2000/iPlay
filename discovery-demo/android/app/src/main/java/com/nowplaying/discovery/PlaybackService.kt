@@ -381,7 +381,7 @@ class PlaybackService : MediaLibraryService() {
       .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NONE)
       .setMediaButtonPreferences(carButtons())
       // CAR-CONTROLS-001: the star on a song row ("custom browse action") opens the playlist picker.
-      .setCommandButtonsForMediaItems(listOf(starToPlaylistButton()))
+      .setCommandButtonsForMediaItems(listOf(starToPlaylistButton(), albumButton()))
       .build()
     session?.let { addSession(it) }
     player.addListener(carButtonListener)
@@ -506,6 +506,7 @@ class PlaybackService : MediaLibraryService() {
       artistStarButton(currentSongId()?.let { id -> scopedSong(player.currentMediaItem?.mediaId ?: id) ?: MediaHub.findSong(id) }?.artist),
       repeatButton(),
       similarButton(),
+      albumButton(),
       volumeButton(),
     ) + if (shuffle) listOf(CommandButton.Builder(CommandButton.ICON_UNDEFINED)
       .setCustomIconResId(R.drawable.car_shuffle_off)
@@ -552,6 +553,40 @@ class PlaybackService : MediaLibraryService() {
    * slider for an app, so each press steps 100, 125, 150, 175, 200% and back to 100%. Last in the list: in the menu on
    * an 800x480 screen (four slots), beside Find similar on wider ones.
    */
+  private var browsedAlbumId: String? = null
+  private fun albumButton(): CommandButton =
+    CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+      .setCustomIconResId(R.drawable.car_album)
+      .setIconUri(Uri.parse("android.resource://$packageName/drawable/car_album"))
+      .setDisplayName("Go to album")
+      .setSessionCommand(GO_ALBUM)
+      .setSlots(CommandButton.SLOT_OVERFLOW)
+      .build()
+
+  private fun browseAlbum(row: String?): ListenableFuture<SessionResult> {
+    val current = currentSongId()
+    val song = if (row != null) rowSong(row) else rowSong(player.currentMediaItem?.mediaId)
+      ?: current?.let { MediaHub.findSong(it) }
+    if (song == null) return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+    fun result(): SessionResult {
+      if (row == null && currentSongId() != current) return SessionResult(SessionError.ERROR_INVALID_STATE)
+      val album = MediaHub.albumForSong(song)
+      if (album == null) {
+        tellDriver("No album found for this song.")
+        return SessionResult(SessionError.ERROR_BAD_VALUE)
+      }
+      val node = albumItem(album).mediaId
+      // Some car hosts ignore browse results from playback actions.
+      browsedAlbumId = node
+      session?.notifyChildrenChanged(FOLDER_PLAYLISTS, 1, null)
+      if (row == null) tellDriver("Open Library for " + album.title)
+      return SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply { putString(RESULT_BROWSE_NODE, node) })
+    }
+    if (MediaHub.albumForSong(song) != null || song.album.isNullOrBlank()) return Futures.immediateFuture(result())
+    val lookup = MediaHub.searchCatalog(song.artist + " " + song.album, timeoutMs = 6500, album = true)
+    return Futures.transform(lookup, { result() }, androidx.core.content.ContextCompat.getMainExecutor(this))
+  }
+
   private fun volumeButton(): CommandButton =
     CommandButton.Builder(CommandButton.ICON_VOLUME_UP)
       .setDisplayName(CarVolume.label(EngineHub.volume()))
@@ -1170,7 +1205,7 @@ class PlaybackService : MediaLibraryService() {
       if (controller.packageName == CarInstall.ANDROID_AUTO && carWarm.carConnected()) mainHandler.post(warmForCar)
       return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
         .setAvailableSessionCommands(
-          MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(STAR).add(DISLIKE).add(SHUFFLE).add(SHUFFLE_OFF).add(REPEAT).add(SIMILAR).add(VOLUME).add(STAR_TO_PLAYLIST).add(FAVOURITE_STATION).add(STAR_ARTISTS).add(PICK_LIST).build(),
+          MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(STAR).add(DISLIKE).add(SHUFFLE).add(SHUFFLE_OFF).add(REPEAT).add(SIMILAR).add(VOLUME).add(STAR_TO_PLAYLIST).add(GO_ALBUM).add(FAVOURITE_STATION).add(STAR_ARTISTS).add(PICK_LIST).build(),
         )
         .setMediaButtonPreferences(carButtons())
         .build()
@@ -1205,6 +1240,7 @@ class PlaybackService : MediaLibraryService() {
       args: Bundle,
     ): ListenableFuture<SessionResult> {
       ListeningIdle.interaction()
+      if (customCommand.customAction == ACTION_GO_ALBUM) return browseAlbum(args.getString(MediaConstants.EXTRA_KEY_MEDIA_ID))
       if (customCommand.customAction == ACTION_STAR_TO_PLAYLIST) {
         // CAR-CONTROLS-001 / CAR-HEART-EXPLICIT-001: the row's star opens the picker for the song. Only a pick
         // that saves it fills the heart (CAR-HEART-EXPLICIT-001), so this press itself must not star it.
@@ -1455,6 +1491,14 @@ class PlaybackService : MediaLibraryService() {
         }
         parentId.startsWith(HINT_PREFIX) -> emptyList()
         parentId == FOLDER_PLAYLISTS -> listOfNotNull(
+          browsedAlbumId?.let { node ->
+            val folder = when {
+              node.startsWith(PLAYLIST_PREFIX) -> MediaHub.playlist(Uri.decode(node.removePrefix(PLAYLIST_PREFIX)))
+              node.startsWith(CAR_ALBUM_PREFIX) -> MediaHub.catalogAlbum(Uri.decode(node.removePrefix(CAR_ALBUM_PREFIX)))
+              else -> null
+            }
+            folder?.takeIf { it.album }?.let { albumItem(it) }
+          },
           folderItem(CarPanel.QUICK, CarPanel.grids.getValue(CarPanel.QUICK), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Playlists and discoveries"),
           folderItem(CarPanel.STARRED, CarPanel.grids.getValue(CarPanel.STARRED), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Unheard releases and queue picks"),
           searchFolder(),
@@ -1796,7 +1840,7 @@ class PlaybackService : MediaLibraryService() {
   private fun songItem(song: MediaHub.Song, id: String = song.id): MediaItem =
     MediaItem.Builder()
       .setMediaId(id)
-      .setMediaMetadata(WebPlayer.metadataOf(song, playable = true).buildUpon().setSupportedCommands(listOf(ACTION_STAR_TO_PLAYLIST)).build())
+      .setMediaMetadata(WebPlayer.metadataOf(song, playable = true).buildUpon().setSupportedCommands(listOf(ACTION_STAR_TO_PLAYLIST, ACTION_GO_ALBUM)).build())
       .build()
 
   /** CAR-LOCAL-001: "On this phone", the songs whose full recordings are on the phone, first under Playlists. */
@@ -1897,6 +1941,8 @@ class PlaybackService : MediaLibraryService() {
     val FAVOURITE_STATION = SessionCommand(ACTION_FAVOURITE_STATION, Bundle.EMPTY)
     const val ACTION_STAR_ARTISTS = "com.nowplaying.discovery.STAR_ARTISTS"
     val STAR_ARTISTS = SessionCommand(ACTION_STAR_ARTISTS, Bundle.EMPTY)
+    const val ACTION_GO_ALBUM = "com.nowplaying.discovery.GO_ALBUM"
+    val GO_ALBUM = SessionCommand(ACTION_GO_ALBUM, Bundle.EMPTY)
     const val ACTION_STAR_TO_PLAYLIST = "com.nowplaying.discovery.STAR_TO_PLAYLIST"
     val STAR_TO_PLAYLIST = SessionCommand(ACTION_STAR_TO_PLAYLIST, Bundle.EMPTY)
     /** CAR-PICK-ON-PLAYER-001: one command behind every list button; Media3 ignores extras when matching it. */

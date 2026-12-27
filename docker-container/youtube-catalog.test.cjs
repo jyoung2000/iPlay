@@ -221,3 +221,29 @@ test('personal Google grants only back public metadata with explicit consent',as
   await lookup();
   assert.equal(f.calls.length,2);
 });
+
+test('a shared Retry-After pauses all accounts and survives a service restart',async t=>{
+  const f=await fixture(t,2,(_,n)=>n===1 ? Response.json({error:{status:'RESOURCE_EXHAUSTED'}},
+    {status:429,headers:{'retry-after':'165'}}) : empty());
+  f.registry.mutate('catalog',2,'spread',{enabled:true});
+  const result=await f.service.searchResult('first');
+  assert.equal(result.status,'cooldown');
+  assert.equal(result.retryAt,f.time+165000);
+  f.time+=90000;
+  assert.equal((await f.open().searchResult('second')).status,'cooldown');
+  assert.equal(f.calls.length,1);
+  f.time+=76000;
+  assert.equal((await f.service.searchResult('third')).status,'empty');
+});
+test('split searches prefer a free account while another request is still in flight',async t=>{
+  let finish;
+  const f=await fixture(t,2,(_,n)=>n===1?new Promise(done=>{finish=done}):empty());
+  f.registry.mutate('catalog',2,'spread',{enabled:true});
+  const first=f.service.searchResult('slow');
+  await tick();
+  try {
+    await f.service.searchResult('second');
+    await f.service.searchResult('third');
+    assert.deepEqual(f.calls.map(x=>x.auth),['Bearer auth-0','Bearer auth-1','Bearer auth-1']);
+  } finally {finish(empty());await first}
+});

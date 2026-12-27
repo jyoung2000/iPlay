@@ -14,7 +14,8 @@ function midnight(time){
 }
 function classify(error,time,oauth){
   const {status,reason}=error;
-  const failure=(status,reason,scope,delay)=>({status,reason,scope,...(delay&&{retryAt:time+delay})});
+  const failure=(status,reason,scope,delay)=>({status,reason,scope,
+    ...(delay&&{retryAt:time+Math.max(delay,error.retryMs||0)})});
   if(/^(quotaExceeded|dailyLimitExceeded(?:Unreg)?|QUOTA_EXCEEDED|DAILY_LIMIT_EXCEEDED)$/i.test(reason))
     return {status:'quota',reason:'quota',scope:'project',retryAt:midnight(time)};
   if(oauth&&error.revoked)return failure('denied','needs-sign-in','account');

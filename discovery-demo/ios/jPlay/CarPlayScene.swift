@@ -1,7 +1,7 @@
 import CarPlay
 import UIKit
 
-final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, QueueObserver {
+final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, QueueObserver, CPNowPlayingTemplateObserver {
     private let player = QueuePlayer.shared
     private var interface: CPInterfaceController?
     private var queue: CPListTemplate?
@@ -15,6 +15,10 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, Queue
         ]
         queue = list
         controller.setRootTemplate(list, animated: false, completion: nil)
+        let now = CPNowPlayingTemplate.shared
+        now.isUpNextButtonEnabled = true
+        now.upNextTitle = "Queue"
+        now.add(self)
         player.car = self
         player.refresh()
     }
@@ -23,11 +27,25 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, Queue
                                   didDisconnectInterfaceController controller: CPInterfaceController) {
         guard controller === interface else { return }
         if player.car === self { player.car = nil }
+        CPNowPlayingTemplate.shared.remove(self)
         queue = nil
         interface = nil
     }
 
+    func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        interface?.popToRootTemplate(animated: true, completion: nil)
+    }
+
     func queueChanged() {
+        let back = CPNowPlayingImageButton(image: UIImage(systemName: "gobackward.15")!) { [weak self] _ in
+            self?.player.skip(-15)
+        }
+        let forward = CPNowPlayingImageButton(image: UIImage(systemName: "goforward.15")!) { [weak self] _ in
+            self?.player.skip(15)
+        }
+        let loop = CPNowPlayingRepeatButton { [weak self] _ in self?.player.cycleRepeat() }
+        loop.isSelected = player.repeatMode != .off
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([back, loop, forward])
         guard let queue else { return }
         queue.emptyViewTitleVariants = [player.loading ? "Loading queue…" : (player.message ?? "Ready queue")]
         let count = min(player.songs.count, CPListTemplate.maximumItemCount)

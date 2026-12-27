@@ -37,6 +37,11 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         const revoked=stage==='refresh'&&status===400&&detail?.error==='invalid_grant';
         const error=revoked?new RevokedGrant('YouTube connection expired'):Error('Could not connect YouTube');
         error.status=status;
+        const after=response.headers?.get('retry-after');
+        if(after) {
+          const ms=/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now();
+          if(Number.isFinite(ms)&&ms>0)error.retryMs=ms;
+        }
         error.revoked=revoked;
         error.dataApi=address.startsWith('https://youtube.googleapis.com/youtube/v3/');
         const reasons=Array.isArray(detail?.error?.errors)?detail.error.errors.map(x=>x?.reason):[];
@@ -154,6 +159,10 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     if(snap.spread&&eligible.length>1){
       const start=spreadCursor++%eligible.length;
       eligible.push(...eligible.splice(0,start));
+      // Preserve round robin for ties. A slow account must not collect more
+      // work while another authorized account has capacity.
+      const load=id=>searching.get(connectionId(id))||0;
+      eligible.sort((a,b)=>load(a)-load(b));
     }
     return {ids:eligible.slice(0,snap.autoSwitch?2:1)};
   }

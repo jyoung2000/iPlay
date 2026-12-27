@@ -106,6 +106,7 @@ const bridge = (): Bridge | undefined =>
 export const engineAvailable = (): boolean => typeof bridge()?.engine === 'function';
 
 type Command =
+  | { op: 'warmHead'; source: string }
   | { op: 'clear-playback' }
   | { op: 'reshuffle' }
   | { op: 'load'; song: EngineSong; mediaId?: string | null; positionMs: number; play: boolean; rev: number; press?: number }

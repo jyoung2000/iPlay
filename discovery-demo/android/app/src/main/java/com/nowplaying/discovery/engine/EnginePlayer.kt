@@ -40,6 +40,8 @@ import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
 import com.nowplaying.discovery.ScHls
 import com.nowplaying.discovery.Streams
+import com.nowplaying.discovery.streamIdentity
+import java.util.concurrent.CompletableFuture
 import com.nowplaying.discovery.StreamResult
 import com.nowplaying.discovery.FailReason
 import com.nowplaying.discovery.WebPlayer
@@ -178,6 +180,7 @@ class EnginePlayer(
   }
 
   fun pageRadio(id: String, title: String, station: String) {
+    cancelHead()
     val live = com.nowplaying.discovery.RadioNative.session?.takeIf { it.id == id } ?: return
     loadGeneration++; restored = false; stopLanded()
     radioLive = true; loadedKey = "radio:$id"; waitingFor = null; streamingKey = null
@@ -1229,6 +1232,7 @@ class EnginePlayer(
     engine.close()
     pageTransport.clear()
     opener.shutdownNow()
+    cancelHead()
     preparer.shutdownNow()
     streamer.shutdownNow()
     analyst.shutdownNow()
@@ -1558,6 +1562,51 @@ class EnginePlayer(
     return if (source == match) this else copy(source = match)
   }
 
+  private data class Head(val url: String, val data: ProgressiveAudio, val hosted: Boolean)
+  private class Opening(val url: String) {
+    val result = CompletableFuture<Head?>()
+    fun discard() {
+      // If a reader is already opening the prefix, it owns closing it on completion.
+      result.thenAccept { it?.data?.close() }
+      result.complete(null)
+    }
+  }
+  private var opening: Opening? = null
+  private val expireHead = Runnable { cancelHead() }
+
+  internal fun cancelHead() {
+    main.removeCallbacks(expireHead)
+    opening?.discard()
+    opening = null
+  }
+
+  // Exactly one owner for the idle prefix. A tap during the network read takes
+  // the same future instead of cancelling it and starting a second request.
+  internal fun warmHead(url: String) {
+    if (!hostedFallback || !HostedYouTube.accepts(url) ||
+        opening?.let { streamIdentity(it.url) == streamIdentity(url) } == true ||
+        loadedKey != null || waitingFor != null || radioLive || preparer.isShutdown) return
+    cancelHead()
+    val job = Opening(url)
+    opening = job
+    main.postDelayed(expireHead, 90000)
+    preparer.execute {
+      val first = runCatching {
+        if (job.result.isDone || HubLink.held(url) ||
+            com.nowplaying.discovery.Downloads.localFile(context,url) != null) return@runCatching null
+        val outcome = Streams.resolveResult(url)
+        if (job.result.isDone || outcome is StreamResult.Failed && outcome.reason == FailReason.AGE_VERIFICATION)
+          return@runCatching null
+        val data = (if (outcome is StreamResult.Ok) ProgressiveAudio.open(outcome.stream) { null }
+                    else HostedYouTube.stream(url) { null }) ?: return@runCatching null
+        data.retainPrefix()
+        Head(url,data,outcome is StreamResult.Failed)
+      }.getOrNull()
+      if (!job.result.complete(first)) first?.data?.close()
+      else if (first != null) Log.i(TAG,"queue head ready hosted=" + first.hosted)
+    }
+  }
+
   private fun hostedSource(song: MediaHub.Song): PcmSource? {
     if (!hostedFallback) return null
     val url = song.source ?: return null
@@ -1578,12 +1627,33 @@ class EnginePlayer(
   private fun playFromSource(song: MediaHub.Song, gen: Int, tryHub: Boolean = true) {
     if (!Streams.streamable(song.source)) return
     if (hostedFallback && song.source?.contains("youtube.com/watch?") == true) resolvingStream = gen
+    val claimed = opening?.takeIf { job ->
+      song.source?.let { streamIdentity(it) == streamIdentity(job.url) } == true &&
+        !(tryHub && hubStream != null && hubSource(song.id) == song.source)
+    }
+    if (claimed != null) opening = null
+    cancelHead()
     // Lookup and opening both stay on the stream's own thread: opening over the network takes
     // seconds, and the file opener must stay free for a download that lands first.
     streamer.execute {
-      if (gen != loadGeneration || waitingFor != song.id) return@execute
+      if (gen != loadGeneration || waitingFor != song.id) { claimed?.discard(); return@execute }
+      val first = claimed?.let { job ->
+        runCatching { job.result.get(12, java.util.concurrent.TimeUnit.SECONDS) }
+          .onFailure { job.discard() }.getOrNull()
+      }
+      if (gen != loadGeneration || waitingFor != song.id) { first?.data?.close(); return@execute }
       val local = {
         runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
+      }
+      if (first != null) {
+        first.data.attachLocal(local)
+        val opened = runCatching { DecodedSource(context, Uri.parse(first.url), data = first.data) }.getOrNull()
+        if (opened != null) {
+          startStream(song, gen, opened, hosted = first.hosted)
+          return@execute
+        }
+        first.data.close()
+        if (gen != loadGeneration || waitingFor != song.id) return@execute
       }
       val openHub = hubStream
       if (tryHub && openHub != null) {

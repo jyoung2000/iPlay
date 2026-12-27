@@ -17,7 +17,7 @@ type Session = {
   setPositionState: ReturnType<typeof vi.fn>;
 };
 
-const WHITELIST = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto'];
+const WHITELIST = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto', 'seekbackward', 'seekforward'];
 let session: Session;
 let actions: Record<string, (d?: Details) => void>;
 

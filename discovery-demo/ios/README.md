@@ -21,6 +21,14 @@ The app reads the authenticated Docker endpoint `GET /hub/carplay`. It expects `
 
 WebKit owns the session. The app saves the server origin in preferences and uses the matching HttpOnly cookie in memory for the queue and [AVURLAsset](https://developer.apple.com/documentation/avfoundation/avurlassethttpcookieskey). It accepts only the server's same-origin Apple audio route. Use **Server → Disconnect** to remove the local session. The server can also revoke it.
 
+## Dashboard widget and system controls
+
+The app supports iOS and iPadOS 16 or later. The jPlayWidget extension requires 17 or later. Set the same signing team on both targets. Use an extension identifier prefixed by the app identifier. Register the App Group and match its name in both entitlements files and WidgetBridge.swift. The sample group is `group.com.nowplaying.discovery.jplay`.
+
+After signing in and preparing a queue, add jPlay from the Home Screen or Lock Screen widget gallery. Small and medium layouts show the current song and transport controls. Large adds the upcoming song. The rectangular Lock Screen layout offers compact controls. The app group stores title, artist, next title, control availability and a random selection identifier. It excludes media URLs and login details. Disconnecting clears the snapshot. Apple schedules widget updates.
+
+Test play, pause, stop, previous, next, scrub, 15-second skips and repeat from the available system controls. The OS decides which controls appear. In CarPlay, test the Queue shortcut, skips and repeat along with the standard transport buttons. Confirm that the last song stops when repeat is off and that a stale widget after disconnect cannot start audio. Test the app and extension on a signed device before distributing them.
+
 ## Verification status
 
 The Swift source, scene configuration, entitlements and Xcode project structure were checked on Windows. Both build configurations use the opaque 1024 × 1024 AppIcon rendered from the existing jPlay brand. No Xcode build, signing, simulator playback, physical CarPlay test or App Store submission has been performed.

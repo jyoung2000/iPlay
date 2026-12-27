@@ -415,7 +415,14 @@ const H = 3600;
 const DAY = 86400;
 // Search and the uncached health probe use different adapters over the
 // same transport. Keep the denial within that session or discovery worker.
-const searchRefusedUntil = new WeakMap<Http, number>();
+const searchRefusedUntil = new WeakMap<Http, {until:number; code:number}>();
+const siteRefusedUntil = new WeakMap<Http, {until:number; code:number}>();
+function pauseSearch(pauses:typeof searchRefusedUntil, http:Http, error:unknown) {
+  const status = /\bHTTP (403|429)\b/.exec(String(error));
+  if (!status) return false;
+  pauses.set(http,{until:Date.now()+60000,code:Number(status[1])});
+  return true;
+}
 
 export class YouTubeMusic {
   readonly name = 'ytmusic';
@@ -431,19 +438,19 @@ export class YouTubeMusic {
    */
   private async post(endpoint: string, body: Json, c: Ctx, maxBytes = MAX_BYTES, query = '', waits: readonly number[] = SLOW_DOWN_WAITS): Promise<Json> {
     const sharedSearch = (this.docker || !!this.recovery) && endpoint === 'search';
-    if (sharedSearch && (searchRefusedUntil.get(this.http) ?? 0) > Date.now()) {
+    const pause = searchRefusedUntil.get(this.http);
+    if (sharedSearch && pause && pause.until > Date.now()) {
       c.token?.check();
-      throw new ProviderError('YouTube Music denied search (HTTP 403). Try again in a minute.');
+      throw new ProviderError('YouTube Music denied search (HTTP '+pause.code+'). Try again in a minute.');
     }
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.postOnce(endpoint, body, c, maxBytes, query);
       } catch (e) {
-        if (!/HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
-        if (sharedSearch) {
-          searchRefusedUntil.set(this.http, Date.now() + 60_000);
-          throw new ProviderError('YouTube Music denied search (HTTP 403). Searches paused for one minute.');
+        if (sharedSearch && pauseSearch(searchRefusedUntil, this.http, e)) {
+          throw new ProviderError('YouTube Music denied search (HTTP '+searchRefusedUntil.get(this.http)!.code+'). Searches paused for one minute.');
         }
+        if (!/HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
         const wait = waits[attempt];
         if (wait === undefined) throw e;
         c.token?.check();
@@ -614,7 +621,13 @@ export class YouTubeMusic {
       };
       if (c.meter) o.meter = c.meter;
       if (c.token) o.token = c.token;
-      const r = await this.http.getJson<Json>(`${YT_API}search?prettyPrint=false`, o);
+      const held = siteRefusedUntil.get(this.http);
+      c.token?.check();
+      if (held && held.until > Date.now()) throw new ProviderError('YouTube search paused (HTTP '+held.code+').');
+      const r = await this.http.getJson<Json>(YT_API+'search?prettyPrint=false', o).catch(error => {
+        pauseSearch(siteRefusedUntil,this.http,error);
+        throw error;
+      });
       return parseYouTubeSearch(r).slice(0, limit).map((x) => ({ ...this.toTrack(x, 'song'), url: `https://www.youtube.com/watch?v=${x.videoId}` }));
     }).catch(error => this.recoverSearch(q, limit, c, error, 'site'));
   }

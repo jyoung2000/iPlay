@@ -25,12 +25,12 @@ class StreamRuns(
 
   /** Publish validated download metadata even if a stream lookup is already busy. */
   fun offer(url: String, stream: Streams.Stream) {
-    inFlight[url]?.complete(stream)
+    inFlight[streamIdentity(url)]?.complete(stream)
   }
 
   fun get(url: String): Streams.Stream? {
     val mine = CompletableFuture<Streams.Stream?>()
-    val existing = inFlight.putIfAbsent(url, mine)
+    val existing = inFlight.putIfAbsent(streamIdentity(url), mine)
     if (existing != null) {
       joined.merge(url, 1, Int::plus)
       return runCatching { existing.join() }.getOrNull()
@@ -40,11 +40,11 @@ class StreamRuns(
         try {
           if (!mine.isDone) mine.complete(runCatching { run(url) }.getOrNull())
         } finally {
-          inFlight.remove(url, mine)
+          inFlight.remove(streamIdentity(url), mine)
         }
       }
     } catch (_: java.util.concurrent.RejectedExecutionException) {
-      inFlight.remove(url, mine)
+      inFlight.remove(streamIdentity(url), mine)
       mine.complete(null)
     }
     return mine.join()

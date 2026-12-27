@@ -153,6 +153,8 @@ internal class AudioBlocks(
 }
 
 internal class ProgressiveAudio(private val blocks: AudioBlocks) : MediaDataSource() {
+  internal fun retainPrefix() = blocks.keepPrefix()
+  internal fun attachLocal(resolve: () -> File?) = blocks.onLocalFile(resolve)
   override fun getSize() = blocks.size
   // MediaExtractor translates a thrown read exception to apparent end-of-song.
   // Let the playback engine distinguish that from a genuine EOF and resume on disk.

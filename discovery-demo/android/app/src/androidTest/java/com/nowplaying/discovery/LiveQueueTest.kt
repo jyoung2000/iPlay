@@ -39,12 +39,21 @@ class LiveQueueTest {
 
   @Test fun playsTwoSourcesInOrder() {
     val mode = InstrumentationRegistry.getArguments().getString("liveQueue")
-    assumeTrue(mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
+    val library = mode == "library"
+    assumeTrue(library || mode == "head" || mode == "early" || mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
     val instr = InstrumentationRegistry.getInstrumentation()
     val context = instr.targetContext
     assertTrue("Media tools unavailable", Downloads.awaitReady(context, 45000))
     if (mode == "catalog") verifyCatalog()
-    val rows = listOf(
+    val rows = if (library) {
+      // Two opt-in local files. No network fallback in library mode.
+      listOf("music", "www").mapIndexed { index, host ->
+        val id = requireNotNull(InstrumentationRegistry.getArguments().getString("video$index"))
+        require(id.matches(Regex("[a-zA-Z0-9_-]{11}")))
+        MediaHub.Song("library$index", "Library item $index", "Library", null, null, 0, true,
+          "https://$host.youtube.com/watch?v=$id")
+      }
+    } else listOf(
       if (mode == "direct") MediaHub.Song("speech", "Me at the zoo", "Test", null, null, 19000, false,
         "https://www.youtube.com/watch?v=jNQXAC9IVRw")
       else MediaHub.Song("twenty", "20 seconds of silence", "Test", null, null, 20000, false,
@@ -54,29 +63,36 @@ class LiveQueueTest {
     ).let { if (mode != "direct") it.reversed() else it }
     val heard = mutableListOf<String>()
     lateinit var player: EnginePlayer
-    val start = SystemClock.elapsedRealtime()
+    var start = SystemClock.elapsedRealtime()
     var last = start
     var position = 0L
     var gap = 0L
     var ended = false
     instr.runOnMainSync {
       player = EnginePlayer(context, Looper.getMainLooper(),
-        lookup = { key -> rows.firstOrNull { it.id == key } }, manageFocus = false, hostedFallback = mode != "prepared",
+        lookup = { key -> rows.firstOrNull { it.id == key } }, manageFocus = false, hostedFallback = !library && mode != "prepared",
         // Exercise the real service path with a deterministic direct lookup failure.
         streamResult = if (mode == "recovery") ({ _ -> StreamResult.Failed(FailReason.OTHER) }) else null,
         resolve = { song ->
-          if (mode == "prepared") {
+          if (library || mode == "prepared") {
             val file = java.io.File(context.cacheDir, song.source!!.substringAfterLast('=') + ".opus")
             check(file.isFile && file.length() > 0)
             android.net.Uri.fromFile(file)
           } else song.source?.let { Downloads.localFile(context, it)?.first }
         })
+      if (mode == "head" || mode == "early") player.warmHead(rows.first().source!!)
+    }
+    if (mode == "head") Thread.sleep(14000)
+    if (mode == "early") Thread.sleep(180)
+    instr.runOnMainSync {
+      start = SystemClock.elapsedRealtime()
+      last = start
       player.setMediaItems(rows.map { MediaItem.Builder().setMediaId(it.id).build() }, 0, 0)
       player.prepare()
       player.play()
     }
     try {
-      while (!ended && SystemClock.elapsedRealtime() - last < 30000 && SystemClock.elapsedRealtime() - start < 80000) {
+      while (!ended && SystemClock.elapsedRealtime() - last < 30000 && SystemClock.elapsedRealtime() - start < (if (library) 600000 else 80000)) {
         instr.runOnMainSync {
           val id = player.currentMediaItem?.mediaId
           val at = player.currentPosition

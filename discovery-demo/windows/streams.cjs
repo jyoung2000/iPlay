@@ -31,6 +31,12 @@ const RESOLVE_TIMEOUT_MS = 25_000;
 const PASS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag'];
 
 /** Match the downloader's single-source URL check; the media format is checked after yt-dlp resolves. */
+// One extractor result per immutable public video. Never merge a private
+// link or a URL with extra parameters into a differently scoped request.
+function streamKey(raw) {
+  return typeof raw==='string' && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(raw)
+    ? 'yt:'+raw.slice(-11) : raw;
+}
 function streamable(raw) {
   return urlAllowedFor('yt-dlp', raw);
 }
@@ -152,44 +158,44 @@ function createStreams(cfg) {
   // A transfer can start after playback has already begun resolving the URL.
   const waiting = new Map();
   function downloading(url) {
-    if (!streamable(url) || offers.has(url)) return null;
+    if (!streamable(url) || offers.has(streamKey(url))) return null;
     let finish;
     const promise = new Promise(resolve => { finish = resolve; });
-    offers.set(url, promise);
+    offers.set(streamKey(url), promise);
     return raw => {
-      if (offers.get(url) !== promise) return;
-      offers.delete(url);
+      if (offers.get(streamKey(url)) !== promise) return;
+      offers.delete(streamKey(url));
       let value = null;
       try { value = parseStream(raw); } catch { /* segmented or failed: normal lookup */ }
-      if (value && !known.get(url)?.pending) {
-        known.set(url, { at: now(), value });
+      if (value && !known.get(streamKey(url))?.pending) {
+        known.set(streamKey(url), { at: now(), value });
         if (known.size > 64) known.delete(known.keys().next().value);
       }
-      if (value) waiting.get(url)?.(value);
+      if (value) waiting.get(streamKey(url))?.(value);
       finish(value);
     };
   }
 
   async function resolveShared(url) {
-    const offer = offers.get(url);
+    const offer = offers.get(streamKey(url));
     if (offer) {
       // Give an existing transfer a short head start. Its verified answer
       // can still win later while the independent stream lookup runs.
       let timer;
       try {
-        const value = await Promise.race([offer, new Promise(done => { timer = setTimeout(done, 400); })]);
+        const value = await Promise.race([offer, new Promise(done => { timer = setTimeout(done, 80); })]);
         if (value) return value;
       } finally { clearTimeout(timer); }
     }
     const cancel = new AbortController();
-    const fromDownload = new Promise(resolve => waiting.set(url, value => {
+    const fromDownload = new Promise(resolve => waiting.set(streamKey(url), value => {
       resolve(value);
       cancel.abort();
     }));
     try {
       return await Promise.race([fromDownload, lookUp(url, cancel.signal)]);
     } finally {
-      waiting.delete(url);
+      waiting.delete(streamKey(url));
     }
   }
 
@@ -228,15 +234,15 @@ function createStreams(cfg) {
   /** The source's audio file for a link: asked once, shared by every request that arrives meanwhile. */
   function resolve(url) {
     if (!streamable(url)) return Promise.reject(new Error('Not a link this app streams from.'));
-    const hit = known.get(url);
+    const hit = known.get(streamKey(url));
     const t = now();
     if (hit?.pending) return hit.pending;
     if (hit?.value && t - hit.at < STREAM_TTL_MS && (!hit.value.expiresAt || hit.value.expiresAt - t > 60_000)) return Promise.resolve(hit.value);
     const pending = resolveShared(url).then(
-      (value) => { known.set(url, { at: now(), value }); return value; },
-      (e) => { known.delete(url); log(`no stream for ${url} after ${now() - t} ms: ${e && e.message || e}`); throw e; },
+      (value) => { known.set(streamKey(url), { at: now(), value }); return value; },
+      (e) => { known.delete(streamKey(url)); log(`no stream for ${url} after ${now() - t} ms: ${e && e.message || e}`); throw e; },
     );
-    known.set(url, { at: t, pending });
+    known.set(streamKey(url), { at: t, pending });
     if (known.size > 64) known.delete(known.keys().next().value);
     return pending;
   }
@@ -259,7 +265,7 @@ function createStreams(cfg) {
     } catch (e) {
       return new Response(String(e && e.message || e), { status: 502, headers: { 'content-type': 'text/plain' } });
     }
-    if (r.status === 403 || r.status === 410) known.delete(sourceUrl); // the link expired: ask afresh next time
+    if (r.status === 403 || r.status === 410) known.delete(streamKey(sourceUrl)); // the link expired: ask afresh next time
     if (r.status !== 200 && r.status !== 206) {
       log(`the source answered ${r.status} for ${sourceUrl}`);
       return new Response(`The source answered ${r.status}.`, { status: 502, headers: { 'content-type': 'text/plain' } });

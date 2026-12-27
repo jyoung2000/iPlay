@@ -27,6 +27,22 @@ class StreamReasonTest {
     assertTrue(pause.active(yt))
   }
 
+  @Test fun reopeningRespectsOnlyRemainingProviderPause() {
+    val url = "https://music.youtube.com/watch?v=fixture0001"
+    var now = 1L
+    val pause = YouTubeBackoff { now }
+    var saved = 0L
+    pause.restore(300001) { saved = it }
+    assertFalse(pause.active(url))
+    pause.observe(url, "ERROR: [youtube] Too many requests")
+    assertEquals(300000L, saved)
+    val restarted = YouTubeBackoff { now }
+    restarted.restore(saved - 299000) { }
+    assertTrue(restarted.active(url))
+    now += 1000
+    assertFalse(restarted.active(url))
+  }
+
   private val stream = Streams.Stream("https://rr7---sn-x.googlevideo.com/videoplayback", emptyMap())
   private val url = "https://music.youtube.com/watch?v=KavaUJxnNVU"
 

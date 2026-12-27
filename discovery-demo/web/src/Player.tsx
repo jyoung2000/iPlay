@@ -125,6 +125,7 @@ interface Props {
   upNext: UpNext[];
   continuousNext?: UpNext[];
   allowPreload?: boolean;
+  idleHead?: Track | undefined;
   onResumeRestored?: () => void;
   docked: boolean;
   canPrev: boolean;
@@ -213,7 +214,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, readyTap, transport: rowTransport, transportList, upNext, continuousNext = upNext, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
+export function Player({ playing, readyTap, transport: rowTransport, transportList, upNext, continuousNext = upNext, idleHead, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -1243,6 +1244,17 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick, allowPreload, upcomingSource]);
   const cueSource = allowPreload ? nextReady ?? upcomingSource : null;
+  // Spend one spare deck on the ordered head while the listener is deciding.
+  // Never touch shuffled recommendations, an opt-out, or an account's restored playhead.
+  const idleSource = idleHead && !playing && canLocal && allowPreload
+    ? readyLocalUrl(idleHead) ?? knownLocalUrl(idleHead) ?? sourceUrlFor(ownVideoId(idleHead)) : null;
+  const idleWatch = idleSource && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(idleSource) ? idleSource : null;
+  const idleKey = idleHead?.key;
+  useEffect(() => {
+    if (!native || !idleWatch || localLibrary.status(idleWatch) === 'ready') return;
+    const timer = setTimeout(() => engineSend({op:'warmHead', source:idleWatch}), 120);
+    return () => clearTimeout(timer);
+  }, [native, idleWatch]);
   useEffect(() => {
     if (!native && !continuous.current && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {
       return prepareAppleNext(localLibrary.src(nextReady));
@@ -1260,6 +1272,15 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       setMixNote(null);
       return;
     }
+    if (idleKey && idleWatch && localLibrary.canStream()) {
+      const media = localLibrary.src(idleWatch) ?? streamAudioUrl(idleWatch);
+      cuedSources.current.set(idleKey,idleWatch);
+      if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
+      void mixer.current?.prepare({key:idleKey,preview:media},true);
+      return;
+    }
+    // Do not discard the cue during the cache probe on a tap.
+    if (key && promotedSource && !src && (localStatus === 'unknown' || checkingRecording)) return;
     // Windows can buffer a held file before Next even when blending is off.
     if ((!canLocal && mix <= 0) || !onDeck || !nextKey || repeatingThis) {
       if (mix <= 0 || !onDeck) mixer.current?.cancel();
@@ -1297,7 +1318,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }).catch(preview);
     }
     return () => { live = false; };
-  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, liveStream]);
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, liveStream, idleKey, idleWatch, key, promotedSource, localStatus, checkingRecording, src]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;

@@ -295,3 +295,16 @@ test('YouTube verification and 429 pause new extractor work without evicting war
   guard.observe(YT,'ERROR: [youtube] HTTP Error 429: Too Many Requests');
   assert.ok(guard.until(other)>ms);
 });
+
+test('a queued Music download and a YouTube tap share one answer across public watch hosts', async () => {
+  const calls=[];
+  const streams=createStreams({toolsDir:'.',spawnImpl:fakeSpawn(PRINTED,0,calls),now:()=>1000});
+  const site='https://www.youtube.com/watch?v=abcdefghijk';
+  const music=site.replace('www.', 'music.');
+  const offer=streams.downloading(music);
+  const play=streams.resolve(site);
+  offer(PRINTED);
+  assert.deepEqual(await play,parseStream(PRINTED));
+  assert.deepEqual(await streams.resolve(music),parseStream(PRINTED));
+  assert.equal(calls.length,0);
+});

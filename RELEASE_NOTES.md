@@ -1,3 +1,13 @@
+# jPlay 0.20.159 for Android, Windows and Docker
+
+Update Docker first. Android uses version code 217.
+
+- jPlay can prepare the first YouTube or YouTube Music track before you press play on an ordered queue with preloading enabled. Matching public watch links share lookups. A cold stream still needs a network connection and a provider response.
+- Android keeps a pending first-track request when you tap early and remembers short YouTube challenge and quota pauses across restarts. Android Auto adds **Go to album** for the current song. The host may place this in the overflow menu.
+- Split catalog searches favor idle authorized accounts. Shared provider cooldowns apply across the project. The existing jplay.jymedia.cc fallback can recover eligible public links when direct playback fails. Set JPLAY_HOSTED_FALLBACK=0 on Docker to disable it.
+- Docker/web moves account access into Settings and removes the preloaded counter from the header. Supported browser media controls include forward and backward seeking.
+- The Apple companion source includes an interactive iOS and iPadOS 17 widget, a ready-queue shortcut in CarPlay, repeat modes and 15-second skips. These require a signed Apple build. No iOS binary is included.
+
 # jPlay 0.20.158 for Android, Windows and Docker
 
 Update Docker first. Android uses version code 216.

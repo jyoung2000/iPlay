@@ -283,11 +283,17 @@ object EngineHub {
         // A clear can arrive before the player attaches. Never restore the
         // previous song or replay a queued load after the user's clear.
         forgetDiscovery()
+        p?.cancelHead()
         p?.clearMediaItems()
         return@post
       }
       if (p == null) {
-        if (cmd.optString("op") == "settings") mergeSettings(cmd) else { waiting.addLast(cmd); while (waiting.size > 32) waiting.removeFirst() }
+        if (cmd.optString("op") == "settings") mergeSettings(cmd) else {
+          // Only the latest idle head is useful before Media3 connects.
+          if (cmd.optString("op") == "warmHead") waiting.removeAll { it.optString("op") == "warmHead" }
+          waiting.addLast(cmd)
+          while (waiting.size > 32) waiting.removeFirst()
+        }
       } else dispatch(p, cmd)
     }
   }
@@ -300,6 +306,7 @@ object EngineHub {
 
   private fun dispatch(p: EnginePlayer, cmd: JSONObject) {
     when (cmd.optString("op")) {
+      "warmHead" -> p.warmHead(cmd.optString("source"))
       "radio-meta" -> p.pageRadioMetadata(
         cmd.optString("id"), cmd.optString("title"), cmd.optString("artist"),
         song = songFrom(cmd.optJSONObject("song")), track = cmd.optJSONObject("track"),
@@ -338,7 +345,7 @@ object EngineHub {
    */
   fun appendFound(songs: List<MediaHub.Song>): Int = player?.appendFound(songs) ?: 0
   private fun forgetDiscovery() {
-    waiting.removeAll { it.optString("op") in listOf("load","cue","play","seek","reshuffle") }
+    waiting.removeAll { it.optString("op") in listOf("load","cue","play","seek","reshuffle","warmHead") }
     MediaHub.clearDiscoveryQueue()
     NativeLibraryState.clearPlayback()
   }

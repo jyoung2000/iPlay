@@ -62,3 +62,16 @@ it('recovers the video search host with its own watch URL and shares the public 
  expect(music.results[0].url).toBe('https://music.youtube.com/watch?v='+row.id);
  expect(publicYouTube).toHaveBeenCalledOnce();
 });
+
+it('stops direct traffic on both hosts during a denial and coalesces public lookups',async()=>{
+ const request=vi.fn(async()=>({status:403,headers:{},body:new Uint8Array()}));
+ const publicYouTube=vi.fn(async()=>[row]);
+ const api=new LocalApi({store:await Store.open(new MemoryBackend()),encoder:null,publicYouTube,
+   port:{request,delay:async()=>{}}});
+ for(const q of ['River','Downstream']) {
+   const response:any=(await api.handle('GET','/api/search?sources=youtube,ytmusic&q='+q)).body;
+   expect(response.results[0].platform_id).toBe(row.id);
+ }
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(publicYouTube).toHaveBeenCalledTimes(2);
+});

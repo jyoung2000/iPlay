@@ -6,13 +6,13 @@
 
 import { mediaAction } from './mobile-browser';
 
-type Action = 'play' | 'pause' | 'stop' | 'previoustrack' | 'nexttrack' | 'seekto';
-const ACTIONS: readonly Action[] = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto'];
+type Action = 'play' | 'pause' | 'stop' | 'previoustrack' | 'nexttrack' | 'seekto' | 'seekbackward' | 'seekforward';
+const ACTIONS: readonly Action[] = ['play', 'pause', 'stop', 'previoustrack', 'nexttrack', 'seekto', 'seekbackward', 'seekforward'];
 
 type SessionLike = {
   metadata: unknown;
   playbackState: 'none' | 'paused' | 'playing';
-  setActionHandler(action: Action, handler: ((details?: { seekTime?: number }) => void) | null): void;
+  setActionHandler(action: Action, handler: ((details?: { seekTime?: number; seekOffset?: number }) => void) | null): void;
   setPositionState?(state?: { duration?: number; position?: number; playbackRate?: number }): void;
 };
 type MetadataCtor = new (init: { title: string; artist: string; album: string; artwork: { src: string }[] }) => unknown;
@@ -117,7 +117,14 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
   const s = browserMediaAvailable() ? session() : undefined;
   if (!s || s === installed) return;
   installed = s;
-  const on: Record<Action, (details?: { seekTime?: number }) => void> = {
+  const skip = (direction: number, offset?: number) => {
+    const current = handlers.getPositionMs?.() ?? state.positionMs ?? 0;
+    const interval = typeof offset === 'number' && offset > 0 && Number.isFinite(offset) ? offset : 15;
+    if (!Number.isFinite(current)) return;
+    const target = Math.max(0, current + direction * interval * 1000);
+    handlers.seek?.(state.durationMs && state.durationMs > 0 ? Math.min(target, state.durationMs) : target);
+  };
+  const on: Record<Action, (details?: { seekTime?: number; seekOffset?: number }) => void> = {
     play: () => handlers.play?.(),
     pause: () => handlers.pause?.(),
     // A head unit can send Stop on disconnect. Preserve the current playhead.
@@ -130,6 +137,8 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
       else handlers.prev?.();
     },
     nexttrack: () => handlers.next?.(),
+    seekbackward: details => skip(-1, details?.seekOffset),
+    seekforward: details => skip(1, details?.seekOffset),
     seekto: (details) => {
       const t = details?.seekTime;
       if (typeof t !== 'number' || !Number.isFinite(t)) return;

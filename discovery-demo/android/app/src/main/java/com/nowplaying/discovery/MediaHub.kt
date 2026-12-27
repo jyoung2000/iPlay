@@ -513,6 +513,9 @@ object MediaHub {
   fun savedLists(): List<Folder> = playlists.filter { !it.album }
 
   /** ALBUM-CAR-001: an album a car search opened (its songs carry `calbum/<album>/track/<song>` ids). */
+  fun albumForSong(song: Song): Folder? = CarAlbum.choose(song,
+    savedAlbums() + synchronized(catalogLock) { catalogAlbums.values.toList().asReversed() })
+
   fun catalogAlbum(id: String): Folder? = synchronized(catalogLock) { catalogAlbums[id] }
 
   /** The words name this album: its title holds them all, or they hold its whole title. */

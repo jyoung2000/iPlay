@@ -41,14 +41,14 @@ class StreamCache(
 
   @Synchronized
   fun get(url: String, at: Long): Streams.Stream? {
-    val entry = entries[url] ?: return null
+    val entry = entries[streamIdentity(url)] ?: return null
     if (at - entry.at >= ttlMs) {
-      entries.remove(url)
+      entries.remove(streamIdentity(url))
       return null
     }
     val expiresAt = entry.expiresAt
     if (expiresAt != null && expiresAt - at <= 60_000) {
-      entries.remove(url)
+      entries.remove(streamIdentity(url))
       return null
     }
     return entry.stream
@@ -56,19 +56,19 @@ class StreamCache(
 
   @Synchronized
   fun put(url: String, stream: Streams.Stream, at: Long, expiresAt: Long? = expiryOf(stream.url)) {
-    entries.remove(url)
-    entries[url] = Entry(at, stream, expiresAt)
+    entries.remove(streamIdentity(url))
+    entries[streamIdentity(url)] = Entry(at, stream, expiresAt)
     while (entries.size > max) entries.remove(entries.keys.first())
   }
 
   /** Remember that a run for this link is in flight, so nothing starts a second one. */
   @Synchronized
   fun claim(url: String, at: Long) {
-    val held = entries[url]
+    val held = entries[streamIdentity(url)]
     if (held?.stream != null) return
     if (held != null && ageHeld(held, at)) return
-    entries.remove(url)
-    entries[url] = Entry(at, null, null)
+    entries.remove(streamIdentity(url))
+    entries[streamIdentity(url)] = Entry(at, null, null)
     while (entries.size > max) entries.remove(entries.keys.first())
   }
 
@@ -87,7 +87,7 @@ class StreamCache(
   /** True when this link is worth a yt-dlp run right now: no good answer and none in flight. */
   @Synchronized
   fun shouldWarm(url: String, at: Long): Boolean {
-    val entry = entries[url] ?: return true
+    val entry = entries[streamIdentity(url)] ?: return true
     if (at - entry.at >= ttlMs) return true
     if (entry.failed) return at - entry.at >= failureTtlMs
     if (entry.stream == null) return at - entry.at >= claimTtlMs
@@ -98,7 +98,7 @@ class StreamCache(
   /** Why this link last failed, while that failure is still within [failureTtlMs]; null otherwise. */
   @Synchronized
   fun failureReason(url: String, at: Long): FailReason? {
-    val entry = entries[url] ?: return null
+    val entry = entries[streamIdentity(url)] ?: return null
     if (!entry.failed || at - entry.at >= failureTtlMs) return null
     return entry.reason ?: FailReason.OTHER
   }
@@ -111,7 +111,7 @@ class StreamCache(
 
   @Synchronized
   fun forget(url: String) {
-    entries.remove(url)
+    entries.remove(streamIdentity(url))
   }
 
   /**
@@ -122,12 +122,12 @@ class StreamCache(
   fun putFailure(url: String, at: Long, reason: FailReason = FailReason.OTHER) {
     // The strongest reason wins: an age-verification failure still in its window is not weakened
     // by a later failure of any other kind.
-    val held = entries[url]
+    val held = entries[streamIdentity(url)]
     if (get(url, at) != null) return // a late failed lookup must not evict a successful download
     if (reason != FailReason.AGE_VERIFICATION && held?.failed == true &&
       held.reason == FailReason.AGE_VERIFICATION && at - held.at < failureTtlMs) return
-    entries.remove(url)
-    entries[url] = Entry(at, null, null, failed = true, reason = reason)
+    entries.remove(streamIdentity(url))
+    entries[streamIdentity(url)] = Entry(at, null, null, failed = true, reason = reason)
     while (entries.size > max) entries.remove(entries.keys.first())
   }
 }

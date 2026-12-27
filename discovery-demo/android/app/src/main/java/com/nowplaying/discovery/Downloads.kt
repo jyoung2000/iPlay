@@ -441,6 +441,10 @@ object Downloads {
   fun warmUp(context: Context) {
     if (ready || !starting.compareAndSet(false, true)) return
     val app = context.applicationContext
+    val cooldown = app.getSharedPreferences("youtube_playback_pause", Context.MODE_PRIVATE)
+    youtubeBackoff.restore(cooldown.getLong("end", 0) - System.currentTimeMillis()) { duration ->
+      cooldown.edit().putLong("end", System.currentTimeMillis() + duration).apply()
+    }
     setup.execute {
       val began = android.os.SystemClock.elapsedRealtime()
       try {

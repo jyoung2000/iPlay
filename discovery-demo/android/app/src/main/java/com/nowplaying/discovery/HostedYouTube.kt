@@ -71,6 +71,8 @@ internal object HostedYouTube {
     } finally { c.disconnect() }
   }
 
+  fun accepts(source: String) = watch.matches(source)
+
   fun stream(source: String, local: () -> File?): ProgressiveAudio? {
     if (!watch.matches(source)) return null
     val path = "/stream-audio?u=" + URLEncoder.encode(source,"UTF-8")

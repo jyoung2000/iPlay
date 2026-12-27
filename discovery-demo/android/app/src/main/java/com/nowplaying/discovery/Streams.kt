@@ -38,6 +38,9 @@ fun isAgeRestricted(text: String?): Boolean =
 fun terminalLine(text: String?): String =
   text.orEmpty().lines().lastOrNull { it.startsWith("ERROR:") }.orEmpty()
 
+internal fun streamIdentity(url: String): String =
+  if (HostedYouTube.accepts(url)) "yt:" + url.takeLast(11) else url
+
 private fun youtubeHost(url:String):Boolean {
   val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
   return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
@@ -46,9 +49,19 @@ private fun youtubeHost(url:String):Boolean {
 internal class YouTubeBackoff(private val now:()->Long) {
   private val limit = Regex("not a bot|HTTP (?:Error )?429\\b|too many requests",RegexOption.IGNORE_CASE)
   @Volatile private var until = 0L
+  private var save: ((Long) -> Unit)? = null
+  // The elapsed clock resets at boot. Restore only the unexpired part of the
+  // original five-minute pause, even when the user reopens the application.
+  @Synchronized fun restore(remainingMs: Long, persist: (Long) -> Unit) {
+    save = persist
+    if (remainingMs in 1L..300000L) until = maxOf(until, now() + remainingMs)
+  }
   fun active(url:String) = now() < until && youtubeHost(url)
   @Synchronized fun observe(url:String,text:String?) {
-    if (youtubeHost(url) && limit.containsMatchIn(terminalLine(text))) until = maxOf(until,now()+300000)
+    if (youtubeHost(url) && limit.containsMatchIn(terminalLine(text))) {
+      until = maxOf(until,now()+300000)
+      save?.invoke(300000)
+    }
   }
 }
 internal val youtubeBackoff = YouTubeBackoff { android.os.SystemClock.elapsedRealtime() }
@@ -207,7 +220,7 @@ object Streams {
     cache.get(url, System.currentTimeMillis())?.let { return it }
     // A recent age-verification failure is answered without starting another yt-dlp run.
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
-    downloads.await(url, 400)?.let { return it }
+    downloads.await(url, 80)?.let { return it }
     if (youtubeBackoff.active(url)) return null
     val signIn = YtCookies.openFor(url)
     val cookies = signIn?.path
@@ -340,10 +353,10 @@ internal class DownloadStreams {
 
   fun begin(url: String, publish: (Streams.Stream) -> Unit = {}): (String?) -> Unit {
     val answer = java.util.concurrent.CompletableFuture<Streams.Stream?>()
-    if (offers.putIfAbsent(url, answer) != null) return {}
+    if (offers.putIfAbsent(streamIdentity(url), answer) != null) return {}
     return { raw ->
       if (raw == null) {
-        offers.remove(url, answer)
+        offers.remove(streamIdentity(url), answer)
         answer.complete(null)
       } else {
         val checked = Streams.parse(raw)
@@ -352,10 +365,10 @@ internal class DownloadStreams {
     }
   }
 
-  fun active(url: String): Boolean = offers[url]?.isDone == false
+  fun active(url: String): Boolean = offers[streamIdentity(url)]?.isDone == false
 
   fun await(url: String, timeoutMs: Long): Streams.Stream? {
-    val offer = offers[url] ?: return null
+    val offer = offers[streamIdentity(url)] ?: return null
     return runCatching { offer.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
   }
 }
