@@ -577,7 +577,23 @@ const server=http.createServer(async(req,res)=>{
       // The main jPlay cookie stays SameSite=Strict. A separate one-time Lax
       // cookie binds Google's return to the browser that initiated consent.
       const binding=req.headers.cookie?.match(/(?:^|; *)jpyt=([\w-]{43})(?:;|$)/)?.[1];
-      const consent=await youtube.callback(url.searchParams,binding,req.headers.host,validYoutubeSession);
+      let consent;
+      try {
+        consent=await youtube.callback(url.searchParams,binding,req.headers.host,validYoutubeSession);
+      } catch (error) {
+        // Never reflect Google parameters, provider messages, or account identifiers.
+        const messages=new Map([
+          ['permission','Google did not grant read-only YouTube access. Sign in again and allow YouTube access.'],
+          ['cancelled','Google sign-in was cancelled. No account was changed.'],
+          ['offline','Google did not grant offline access. Reconnect Google and confirm the permissions.'],
+          ['session','This sign-in expired or belongs to another browser. Start again in the same browser with cookies enabled.'],
+        ]);
+        const message=messages.get(error?.signInIssue)||'Google sign-in could not finish. Check the connection and try again.';
+        freshPage(res);
+        res.writeHead(400,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'no-referrer'});
+        return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google sign-in · jPlay</title>'+
+          '<h1>Google sign-in not completed</h1><p>'+message+'</p><p>Close this window and cancel the pending sign-in in jPlay, or <a href="/">return to jPlay</a>.</p>');
+      }
       if(consent.email&&typeof consent.grant==='string'){
         const match=/^(?:yt|ytphone):([A-Za-z0-9_-]{43}):([A-Za-z0-9_-]{8,64})$/.exec(consent.grant);
         if(match){
@@ -810,7 +826,7 @@ const server=http.createServer(async(req,res)=>{
             }
             return json(res,{...youtube.catalogAccountsView(),...(result.added?{added:result.added}:{})});
           }catch(e){
-            if(e.code==='conflict')return json(res,{error:e.message,snapshot:youtube.catalogAccountsView()},409);
+            if(e.code==='conflict')return json(res,{error:e.message,code:'youtube-accounts-conflict',snapshot:youtube.catalogAccountsView()},409);
             if(e.code==='invalid')return json(res,{error:e.message},400);
             throw e;
           }

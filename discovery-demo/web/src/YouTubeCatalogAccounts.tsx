@@ -7,6 +7,7 @@ type CatalogAccount = {
   label: string;
   email?: string;
   connected: boolean;
+  connectionId?: string;
   oauthEnabled?: boolean;
   health?: Record<string, { state?: string; cooldownUntil?: number }>;
 };
@@ -60,12 +61,15 @@ export function YouTubeCatalogAccounts({ onConnection }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ id: string; previous: string | undefined } | null>(null);
+  const revision = useRef(-1);
   const popup = useRef<Window | null>(null);
   const closePopup = () => { popup.current?.close(); popup.current = null; };
   useEffect(() => closePopup, []);
 
   const apply = useCallback((next: CatalogSnapshot) => {
+    if (next.rev < revision.current) return;
+    revision.current = next.rev;
     setSnap(next);
     onConnection?.(next.accounts.some(a => a.connected), next.publicCatalog);
   }, [onConnection]);
@@ -86,8 +90,8 @@ export function YouTubeCatalogAccounts({ onConnection }: {
         const next = await call('list');
         if (!live) return;
         apply(next);
-        const account = next.accounts.find(a => a.id === pending);
-        if (!account || account.connected) {
+        const account = next.accounts.find(a => a.id === pending.id);
+        if (!account || (account.connected && (!pending.previous || account.connectionId && account.connectionId !== pending.previous))) {
           setPending(null);
           closePopup();
           setNotice(account ? `Signed in as ${account.label}${account.email ? ` (${account.email})` : ''}.` : 'Account removed.');
@@ -109,11 +113,35 @@ export function YouTubeCatalogAccounts({ onConnection }: {
     };
   }, [pending, apply]);
 
+  // The server also revises the list when identity or health changes. Rebase only
+  // an explicit selection and never replay a deletion, rename or new sign-in.
+  async function update(current: CatalogSnapshot, operation: string, body: Record<string, unknown>) {
+    let rev = current.rev;
+    for (let attempt = 0; ; attempt++) {
+      try { return await call(operation, { ...body, rev }); }
+      catch (error) {
+        if (!(error instanceof Error && 'accountConflict' in error && error.accountConflict)) throw error;
+        const latest = await call('list');
+        apply(latest);
+        if (operation !== 'select') throw Error('Account details changed. Review the updated list and try again.');
+        const target = latest.accounts.find(a => a.id === body.accountId);
+        const original = current.accounts.find(a => a.id === body.accountId);
+        if (!target) throw Error('This account was removed. Choose another account.');
+        if (!target.connected || target.connectionId !== original?.connectionId) {
+          throw Error('This Google sign-in changed. Review the account before switching.');
+        }
+        if (latest.activeId === target.id) return latest;
+        if (attempt || current.activeId !== latest.activeId) throw Error('The active account changed. Review the list and choose again.');
+        rev = latest.rev;
+      }
+    }
+  }
+
   async function mutate(operation: string, body: Record<string, unknown>) {
     if (!snap) return null;
     setBusy(true); setError(''); setNotice('');
     try {
-      const next = await call(operation, { rev: snap.rev, ...body });
+      const next = await update(snap, operation, body);
       apply(next);
       return next;
     } catch (e) {
@@ -123,14 +151,14 @@ export function YouTubeCatalogAccounts({ onConnection }: {
   }
 
   async function openConsent(accountId: string, windowRef: Window | null) {
-    const result = await hubRequest<{ url?: string; enabled: boolean; connected: boolean }>('admin', {
+    const result = await hubRequest<{ url?: string; enabled: boolean; connected: boolean; connectionId?: string }>('admin', {
       action: 'youtube-signin', operation: 'connect', accountId,
     });
     const url = safeConsentUrl(result.url);
     if (!url) throw Error('Could not start Google sign-in.');
     if (windowRef && !windowRef.closed) {
       windowRef.location.replace(url);
-      setPending(accountId);
+      setPending({ id: accountId, previous: result.connectionId });
     } else {
       window.location.assign(url);
     }
@@ -145,7 +173,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
     popup.current = windowRef;
     setBusy(true); setError(''); setNotice('');
     try {
-      const next = await call('add', { rev: snap.rev, label: name });
+      const next = await update(snap, 'add', { label: name });
       if (!next.added) throw Error('Could not add the account.');
       apply(next);
       setLabel('');
@@ -172,7 +200,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
 
   async function remove(account: CatalogAccount) {
     if (!confirm(`Remove “${account.label}”? Its Google sign-in on this server is disconnected.`)) return;
-    if (pending === account.id) { closePopup(); setPending(null); }
+    if (pending?.id === account.id) { closePopup(); setPending(null); }
     await mutate('remove', { accountId: account.id });
     window.dispatchEvent(new Event(changed));
   }
@@ -222,7 +250,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
     {snap && <div className="yta__toggles">
       <label className="yta__toggle">
         <input type="checkbox" role="switch" aria-label="Automatic account switching"
-          checked={snap.autoSwitch} disabled={busy} onChange={() => void mutate('auto-switch', { enabled: !snap.autoSwitch })}/>
+          checked={snap.autoSwitch} disabled={busy || !!pending} onChange={() => void mutate('auto-switch', { enabled: !snap.autoSwitch })}/>
         <span>
           <strong>Automatic account switching</strong>
           <small>If the selected account is rate-limited or unavailable, retry that search once with the next signed-in account. No parallel probing.</small>
@@ -230,7 +258,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
       </label>
       <label className="yta__toggle">
         <input type="checkbox" role="switch" aria-label="Split searches across accounts"
-          checked={!!snap.spread} disabled={busy} onChange={() => void mutate('spread', { enabled: !snap.spread })}/>
+          checked={!!snap.spread} disabled={busy || !!pending} onChange={() => void mutate('spread', { enabled: !snap.spread })}/>
         <span>
           <strong>Split searches across accounts</strong>
           <small>Start each new public search on the next signed-in account in turn. Each search uses one account and honors its own rate limit.{connectedCount < 2 ? ' Connect at least two accounts to split searches.' : ''}</small>

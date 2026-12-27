@@ -336,7 +336,7 @@ if(require.main===module)for(const registered of [true,false]){
     assert.equal((await fetch(base+'/local-audio?u='+encodeURIComponent(url),{headers:phone})).status,404);
     await range(phone,206,beforeLink);
     await range(other,404,beforeLink);
-    base=await lifecycle.restart(db=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run('server_limits',JSON.stringify({limitGb:4})));
+    base=await lifecycle.restart(db=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run('server_limits_v4',JSON.stringify({limitGb:4})));
     owner.origin=other.origin=base;
     assert.equal(await workerLimit(),4*1024**3);
     assert.equal(await limit(),4*1024**3);
@@ -396,7 +396,10 @@ if(require.main===module)for(const registered of [true,false]){
     if(registered){
       const viewer=await browser(base);
       await post(viewer,'pair',{code:syncKey});
-      await post(viewer,'password',{password:key()},403);
+      const updated=key();
+      assert.deepEqual(await post(viewer,'password',{password:updated}),{ok:true});
+      await post(viewer,'profile',{action:'signin',password:key()},403);
+      assert.deepEqual(await post(viewer,'profile',{action:'signin',password:updated}),{ok:true});
     }
     await post(owner,'disconnect');
     await range(phone,401);

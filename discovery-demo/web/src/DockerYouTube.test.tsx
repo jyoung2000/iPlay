@@ -36,6 +36,52 @@ const catalogView = (over: Record<string, unknown> = {}) => ({
   rev: 1, accounts: [], activeId: null, autoSwitch: true, spread: false, oauth: true, publicCatalog: false, ...over,
 });
 
+const pair = [
+  { id:'first', label:'Primary', connected:true, connectionId:'first-marker' },
+  { id:'second', label:'Secondary', connected:true, connectionId:'second-marker' },
+];
+
+it.each(['metadata','removed','replaced','repeated'])('resolves a stale admin selection: %s', async scenario => {
+  let current = catalogView({ accounts:pair, activeId:'first' });
+  const writes: unknown[] = [];
+  hubRequest.mockImplementation(async (_, p) => {
+    if (p.action === 'youtube') return {oauth:true};
+    if (p.operation === 'list') return current;
+    writes.push([p.accountId,p.rev]);
+    if (writes.length === 1 || scenario === 'repeated') {
+      const accounts = scenario === 'removed' ? pair.slice(0,1) : scenario === 'replaced'
+        ? [pair[0],{...pair[1],connectionId:'other'}] : pair;
+      current = catalogView({rev:1+writes.length, accounts, activeId:'first', spread:true});
+      throw Object.assign(Error('YouTube accounts changed on another device.'), { accountConflict:true });
+    }
+    return catalogView({rev:3, accounts:pair, activeId:p.accountId, spread:true});
+  });
+  await openCredentials();
+  await act(async () => fireEvent.click(await screen.findByRole('button',{name:'Use this account'})));
+  expect((screen.getByRole('switch',{name:/Split searches/}) as HTMLInputElement).checked).toBe(true);
+  if (scenario === 'metadata') {
+    expect(screen.getByText('Secondary').closest('article')?.dataset.active).toBe('true');
+    expect(screen.queryByRole('alert')).toBeNull();
+  } else expect(screen.getByRole('alert').textContent).toMatch(/removed|changed|review/i);
+  expect(writes).toEqual(['removed','replaced'].includes(scenario) ? [['second',1]] : [['second',1],['second',2]]);
+});
+
+it('waits for a different connection marker before closing a Google reconnect popup', async () => {
+  const popup={opener:window,closed:false,document:{title:'',body:{textContent:''}},location:{replace:vi.fn()},close:vi.fn()};
+  vi.spyOn(window,'open').mockReturnValue(popup as unknown as Window);
+  let account = pair[0]!;
+  hubRequest.mockImplementation(async (_,p) => p.action === 'youtube' ? {oauth:true} : p.action === 'youtube-signin'
+    ? {url:'https://accounts.google.com/o/oauth2/v2/auth?state=fixture',connected:true,connectionId:'first-marker'}
+    : catalogView({accounts:[account],activeId:'first'}));
+  await openCredentials();
+  await act(async () => fireEvent.click(await screen.findByRole('button',{name:'Reconnect Google'})));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(popup.close).not.toHaveBeenCalled();
+  account={...account,connectionId:'new-marker'};
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(popup.close).toHaveBeenCalledOnce();
+});
+
 it('uses masked write-only fields, accepts keys independently and never sends empty fields on save', async () => {
   let key = false;
   hubRequest.mockImplementation(async (route: string, body: Record<string, unknown>) => {

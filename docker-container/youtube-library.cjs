@@ -20,6 +20,7 @@ const catalogGrantId=id=>'ytcat:'+id;
 const isCatalogGrant=id=>id===catalogId||(typeof id==='string'&&id.startsWith('ytcat:'));
 class RevokedGrant extends Error{}
 const nonce=()=>randomBytes(32).toString('base64url');
+const signInFailure=signInIssue=>{throw Object.assign(Error('Could not connect YouTube'),{signInIssue})};
 const reject=()=>{throw Error('Could not connect YouTube')};
 
 function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}){
@@ -259,7 +260,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
     return {...snap,oauth:!!settings.clientId,publicCatalog:publicEnabled(),accounts:snap.accounts.map(a=>{
       const status=account('status',catalogGrantId(a.id),'','');
-      return {...a,connected:status.connected,oauthEnabled:status.enabled};
+      return {...a,connected:status.connected,connectionId:status.connectionId,oauthEnabled:status.enabled};
     })};
   }
   function migrateLegacyCatalog(){
@@ -314,17 +315,34 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
   async function exchange(data){
     const body=new URLSearchParams({...data,client_id:settings.clientId,client_secret:settings.clientSecret});
     const result=await google(data.refresh_token?'refresh':'connect','https://oauth2.googleapis.com/token',{method:'POST',body},tokenMs);
-    if(!result.access_token||(result.scope?!result.scope.split(' ').includes(scope):!data.refresh_token))reject();
+    if(!result.access_token)reject();
+    if(result.scope?!result.scope.split(' ').includes(scope):!data.refresh_token)signInFailure('permission');
     return result;
   }
   async function callback(params,binding,host,valid){
     const state=params.get('state'),attempt=attempts.get(state);
-    if(!attempt||attempt.launch||attempt.binding!==binding||new URL(attempt.redirect).host!==host||attempt.until<now())reject();
+    if(!attempt||attempt.launch||attempt.binding!==binding||new URL(attempt.redirect).host!==host||attempt.until<now()||attempt.used)signInFailure('session');
     const {session,id,verifier,redirect}=attempt;
-    const authorized=()=>valid(session,id,isCatalogGrant(id));
-    if(!authorized()||!params.get('code'))reject();
+    const authorized=()=>attempts.get(state)===attempt&&attempt.until>=now()&&valid(session,id,isCatalogGrant(id));
+    if(!authorized())signInFailure('session');
+    attempt.used=true;
+    if(params.get('error')==='access_denied')signInFailure('cancelled');
+    if(!params.get('code')||params.has('error'))reject();
     const answer=await exchange({grant_type:'authorization_code',code:params.get('code'),code_verifier:verifier,redirect_uri:redirect});
-    if(!answer.refresh_token||attempts.get(state)!==attempt||attempt.until<now()||!authorized())reject();
+    if(!authorized())signInFailure('session');
+    if(!answer.refresh_token)signInFailure('offline');
+    // Finish optional identity lookup before exposing a new grant to the polling UI.
+    let email=null;
+    if(/\bemail\b/.test(String(answer.scope||''))) {
+      try{
+        const info=await google('identity','https://openidconnect.googleapis.com/v1/userinfo',
+          {headers:{Authorization:'Bearer '+answer.access_token}},tokenMs);
+        const value=typeof info.email==='string'?info.email.trim():'';
+        if(value&&value.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) email=value;
+      }catch{}
+    }
+    // The admin can cancel, remove or restart the connection during either network call.
+    if(!authorized())signInFailure('session');
     attempts.delete(state);
     if(isCatalogGrant(id)){
       const next={...settings,publicCatalog:true};
@@ -337,24 +355,13 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }else{put(id,answer.refresh_token);matching.clear(id)}
     refreshing.delete(id);
     access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
-    // Only tokens issued after the email scope was added can read the account's address;
-    // older connections keep working and show an email prompt after reconnecting.
-    let email=null;
-    if(/\bemail\b/.test(String(answer.scope||''))) {
-      try{
-        const info=await google('identity','https://openidconnect.googleapis.com/v1/userinfo',
-          {headers:{Authorization:'Bearer '+answer.access_token}},tokenMs);
-        const value=typeof info.email==='string'?info.email.trim():'';
-        if(value&&value.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) email=value;
-      }catch{}
-    }
     if(email&&isCatalogGrant(id)&&id.startsWith('ytcat:')){
       try{
         const snap=catalogAccounts.snapshot(CATALOG_SCOPE), accountId=id.slice(6);
         if(snap.accounts.some(a=>a.id===accountId))catalogAccounts.mutate(CATALOG_SCOPE,snap.rev,'email',{accountId,email});
       }catch{}
     }
-    return {phone:id.startsWith('phone:'),...(email?{email,grant:id}:{})};
+    return {phone:id.startsWith('phone:')||id.startsWith('ytphone:'),...(email?{email,grant:id}:{})};
   }
   async function accessToken(id){
     const refresh=get(id);

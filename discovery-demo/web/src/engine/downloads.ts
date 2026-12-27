@@ -133,8 +133,10 @@ function install(): void {
     waiting.delete(id);
     clearTimeout(w.timer);
     try {
-      const out = JSON.parse(json) as { error?: string; retryAt?: number };
-      if (out.error) w.no(Object.assign(new Error(out.error), Number.isSafeInteger(out.retryAt) ? { retryAt: out.retryAt } : {}));
+      const out = JSON.parse(json) as { error?: string; retryAt?: number; code?: string };
+      if (out.error) w.no(Object.assign(new Error(out.error),
+        Number.isSafeInteger(out.retryAt) ? { retryAt: out.retryAt } : {},
+        out.code === 'youtube-accounts-conflict' ? { accountConflict: true } : {}));
       else w.ok(out);
     } catch (e) {
       w.no(e as Error);

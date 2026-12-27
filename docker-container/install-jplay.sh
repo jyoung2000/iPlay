@@ -64,7 +64,13 @@ if docker container inspect jplay >/dev/null 2>&1; then
     jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.13[0-9]|jplay:0.20.14[0-9]|jplay:0.20.15[0-9]) ;;
     *) echo "Unexpected current image $current"; exit 1 ;;
   esac
-  if docker container inspect "$backup" >/dev/null 2>&1; then echo 'Backup already present.'; exit 1; fi
+  # Keep older rollback containers when installing another build of this tag.
+  n=0
+  while docker container inspect "$backup" >/dev/null 2>&1; do
+    n=$((n+1))
+    if [ "$n" -gt 100 ]; then echo 'Too many previous backups. Review them before updating.' >&2; exit 1; fi
+    backup="jplay-before-154-$n"
+  done
   # Forward an existing Unraid override by environment name only. Keep it
   # out of installer logs, command arguments and the persistent file.
   override=$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "JPLAY_ADMIN_PASSWORD"}}{{println .}}{{end}}{{end}}' jplay)

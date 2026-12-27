@@ -230,13 +230,13 @@ export function YouTubeAccounts() {
     try {
       popup = window.open('about:blank', '_blank', 'popup,width=540,height=720');
       if (popup) { popup.opener = null; popup.document.body.textContent = 'Opening Google sign-in…'; }
-      const result = await hubRequest<{ url?: string; connected?: boolean; enabled?: boolean }>('youtube', { action: 'connect', accountId });
+      const result = await hubRequest<{ url?: string; connected?: boolean; enabled?: boolean; connectionId?: string }>('youtube', { action: 'connect', accountId });
       if (!result.url) throw new Error('Google sign-in is not configured on this server.');
       if (popup) popup.location.replace(result.url); else window.location.assign(result.url);
       for (let i = 0; i < 40; i++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
-        const status = await hubRequest<{ connected?: boolean }>('youtube', { action: 'status', accountId });
-        if (status.connected) { await load(); setMessage('Google account connected.'); return; }
+        const status = await hubRequest<{ connected?: boolean; connectionId?: string }>('youtube', { action: 'status', accountId });
+        if (status.connected && (!result.connectionId || status.connectionId && status.connectionId !== result.connectionId)) { popup?.close(); await load(); setMessage('Google account connected.'); return; }
       }
       throw new Error('Google sign-in did not finish. Try again.');
     } catch (e) {

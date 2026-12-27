@@ -5,8 +5,8 @@ const { fixture } = require('./linked-audio.test.cjs');
 const { randomBytes } = require('node:crypto');
 const cookieOf = (response) => (response.headers.getSetCookie?.()[0] || response.headers.get('set-cookie') || '').split(';')[0];
 
-async function profile(t) {
-  const base = await fixture(t);
+async function profile(t, lifecycle = {}) {
+  const base = await fixture(t, null, lifecycle);
   const home = await fetch(base + '/', { headers: { 'X-jPlay': 'guest' } });
   const guest = cookieOf(home);
   const reg = await fetch(base + '/hub/account', {
@@ -143,6 +143,12 @@ test('admin YouTube accounts can connect several Google logins and automatically
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
   assert.deepEqual(snap.accounts.map((a) => a.connected), [true, true]);
   assert.deepEqual(snap.accounts.map((a) => a.email), ['first@example.com', 'second@example.com']);
+  assert.ok(snap.accounts.every(a => a.connectionId && a.connectionId.length === 43));
+  const stale = await fetch(base + '/hub/admin', { method:'POST', headers, body:JSON.stringify({
+    action:'youtube-accounts',operation:'select',accountId:second,rev:snap.rev-1,
+  }) });
+  assert.equal(stale.status,409);
+  assert.equal((await stale.json()).code,'youtube-accounts-conflict');
 
   const search = async (query) => {
     const response = await fetch(base + '/hub/youtube-public', { method: 'POST', headers, body: JSON.stringify({ query, limit: 10 }) });
@@ -242,4 +248,53 @@ test('split searches rotate the starting Google account across signed-in account
   fs.writeFileSync(log, '');
   await search('plain two');
   assert.deepEqual(used(), ['1'], 'turning splitting off returns to the active account');
+});
+
+test('a profile Google connection stores the signed-in email and keeps the account working', async (t) => {
+  const lifecycle = {
+    admin: randomBytes(18).toString('base64url'),
+    youtube: async (address, options) => {
+      const url = new URL(address);
+      if (options.body?.get('code') === 'partial') return Response.json({scope:'openid email',access_token:'test-access',refresh_token:'test-refresh'});
+      if (url.hostname === 'oauth2.googleapis.com') {
+        return Response.json({ scope: 'openid email https://www.googleapis.com/auth/youtube.readonly',
+          access_token: 'profile-access', refresh_token: 'profile-refresh', expires_in: 3600 });
+      }
+      if (url.hostname === 'openidconnect.googleapis.com') return Response.json({ email: 'profile@example.com' });
+      throw Error('Unexpected YouTube request');
+    },
+  };
+  const { base, post, cookie, mode } = await profile(t, lifecycle);
+  const admin = (body) => fetch(base + '/hub/admin', {
+    method: 'POST', headers: { 'X-jPlay': mode, Origin: base, 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body),
+  });
+  let res = await admin({ action: 'unlock', password: lifecycle.admin });
+  assert.equal(res.status, 200);
+  res = await admin({ action: 'youtube', clientId: 'profile.apps.googleusercontent.com', clientSecret: randomBytes(18).toString('base64url') });
+  assert.equal(res.status, 200);
+  let snap = await (await post('/hub/youtube-accounts', { action: 'add', rev: 0, label: 'Profile Google' })).json();
+  const accountId = snap.accounts[0].id;
+  const begin = () => post('/hub/youtube', { action:'connect',accountId });
+  const partial = await begin();
+  const params = new URL((await partial.json()).url).searchParams;
+  const denied = await fetch(base + '/hub/youtube/return?code=partial&state='+params.get('state')+'&error_description=PRIVATE', {
+    headers:{Cookie:cookieOf(partial)},
+  });
+  assert.equal(denied.status,400);
+  const message = await denied.text();
+  assert.match(message,/read-only YouTube access/);
+  assert.ok(!message.includes('PRIVATE') && !message.includes(params.get('state')));
+  assert.equal((await (await post('/hub/youtube-accounts',{action:'list'})).json()).accounts[0].connected,false);
+  const connect = await begin();
+  assert.equal(connect.status, 200);
+  const connected = await connect.json();
+  const binding = cookieOf(connect);
+  const state = new URL(connected.url).searchParams.get('state');
+  const callback = await fetch(base + '/hub/youtube/return?code=profile-code&state=' + state, {
+    headers: { 'X-jPlay': mode, Cookie: binding },
+  });
+  assert.equal(callback.status, 200);
+  snap = await (await post('/hub/youtube-accounts', { action: 'list' })).json();
+  assert.equal(snap.accounts[0].email, 'profile@example.com');
+  assert.equal(snap.accounts[0].connected, true);
 });
