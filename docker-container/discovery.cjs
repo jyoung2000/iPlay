@@ -35,7 +35,7 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
   }
   const timer=setInterval(sweep,60000);
   timer.unref();
-  function handle(owner,input){
+  function handle(owner,input,profile,authorized=()=>true){
     sweep();
     const {action,id}=input;
     let job=jobs.get(owner);
@@ -46,7 +46,7 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
           !input.fields||!input.body||input.feedback.length>2500||input.seeds.length>500)throw Error('Invalid request');
       // Only the internal cache scheduler may issue full-song resolution work.
       const {seeds,feedback,avoid,fields,body}=input;
-      const publicCatalog=!!youtube?.publicEnabled(),variants=fields?.settings?.include_unofficial===true;
+      const publicCatalog=!!youtube?.publicEnabled(profile),variants=fields?.settings?.include_unofficial===true;
       const worker=workerFactory({seeds,feedback,avoid,fields,body,publicCatalog});
       job={id:randomUUID(),started:now(),checked:now(),worker,state:{phase:'starting',progress:'Finding music on jPlay',done:false},version:0};
       jobs.set(owner,job);
@@ -57,8 +57,8 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
           // provider tokens, OAuth sessions or API keys to a worker or tab.
           const reply=items=>{if(job.worker===worker)worker.postMessage({catalogId:msg.catalogId,items})};
           const fallback=msg.fallback===true;
-          if(!publicCatalog||!youtube.publicEnabled()||(!fallback&&!variants))reply([]);
-          else void youtube.search(msg.query,msg.limit,true,()=>job.worker===worker)
+          if(!publicCatalog||!authorized()||!youtube.publicEnabled(profile)||(!fallback&&!variants))reply([]);
+          else void youtube.search(msg.query,msg.limit,true,()=>job.worker===worker&&authorized(),profile)
             .then(items=>reply(fallback?items.filter(officialCandidate):items),()=>reply([]));
           return;
         }

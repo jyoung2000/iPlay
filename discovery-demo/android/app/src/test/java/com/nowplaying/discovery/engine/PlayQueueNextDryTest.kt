@@ -59,4 +59,15 @@ class PlayQueueNextDryTest {
     val i = queue.advance(pressed = false) ?: queue.advanceFetchable { it.link }
     assertEquals("n1", queue.items[i!!].key)
   }
+
+  @Test fun orderedDiscoverySkipsPeerHistoryAndDoesNotWrapOnNext() {
+    val queue = PlayQueue<S>({ it.key }, { it.ready }, Random(3), heardBefore = { it.key == "old" })
+    queue.playsOnce = true
+    queue.set(listOf(S("late", false), S("current"), S("old"), S("fresh")), 1)
+    assertEquals(3, queue.advance(pressed = false))
+    assertNull(queue.advance(pressed = true))
+    assertEquals(0, queue.advanceFetchable { it.link })
+    assertNull(queue.advanceFetchable { it.link })
+    assertNull(queue.peekNextPressed())
+  }
 }

@@ -98,7 +98,44 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     return {snap,ordered:ordered.map(catalogGrantId),legacy:!!read.get(catalogId)&&!ordered.length};
   }
   const catalogConnected=()=>!!settings.clientId&&(!!read.get(catalogId)||catalogGrantList().ordered.length>0);
-  const publicEnabled=()=>settings.publicCatalog===true&&(!!settings.apiKey||catalogConnected());
+  // Personal credentials are indexed exclusively by the authenticated jPlay
+  // account. Never share a pending request, result or denial across profiles.
+  const personalId=owner=>'yt-search:'+owner;
+  function profileSearch(owner,update){
+    if(!/^[\w-]{43}$/.test(owner||''))reject();
+    const id=personalId(owner);
+    const saved=get(id)||{};
+    if(update){
+      if(update.apiKey!==undefined){
+        if(typeof update.apiKey!=='string'||(update.apiKey&&!/^[\w-]{16,200}$/.test(update.apiKey)))reject();
+        saved.apiKey=update.apiKey;
+      }
+      if(update.useAccount!==undefined){
+        if(typeof update.useAccount!=='boolean')reject();
+        saved.useAccount=update.useAccount;
+      }
+      put(id,saved.apiKey||saved.useAccount?saved:null);
+    }
+    return {hasKey:!!saved.apiKey,useAccount:!!saved.useAccount};
+  }
+  function personalSearch(owner){
+    if(!owner)return null;
+    const id=personalId(owner), revision=connectionId(id);
+    if(!revision)return null;
+    const saved=get(id);
+    let grantId=null;
+    if(!saved.apiKey&&saved.useAccount&&settings.clientId){
+      const active=catalogAccounts.snapshot(owner).activeId;
+      if(active)grantId=['yt:'+owner+':'+active,'ytphone:'+owner+':'+active].find(k=>read.get(k))||null;
+      if(!grantId&&read.get(owner))grantId=owner;
+    }
+    if(!grantId&&!saved.apiKey)return null;
+    const grant=grantId&&connectionId(grantId);
+    return {grantId,apiKey:saved.apiKey,scope:revision+':'+(grant||''),
+      valid:()=>connectionId(id)===revision&&(!grantId||connectionId(grantId)===grant)};
+  }
+  const publicEnabled=owner=>!!personalSearch(owner)||(settings.publicCatalog===true&&(!!settings.apiKey||catalogConnected()));
+  const personalPauses=new Map();
   const catalog=new Map(),pending=new Map();
   const unavailable=(status,retryAt)=>({items:[],status,...(retryAt&&{retryAt})});
   const blocked=issue=>unavailable(issue.status,issue.retryAt);
@@ -123,11 +160,13 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
   // A channel check and a search are separate kinds of activity. Key by the
   // current grant marker so a reconnect cannot inherit an older request.
   const searching=new Map();
-  async function publicVideos(config,q,background,current){
+  async function publicVideos(config,q,background,current,personal){
     if(config!==settings||!current())return unavailable('disabled');
     const pause=health.blocked();
     if(pause)return blocked(pause);
-    const {ids,stop}=catalogConnected()?candidates(catalogGrantList()):{ids:[null]};
+    const hold=personal&&personalPauses.get(personal.scope);
+    if(hold?.retryAt>now())return blocked(hold);
+    const {ids,stop}=personal?{ids:[personal.grantId]}:catalogConnected()?candidates(catalogGrantList()):{ids:[null]};
     if(stop)return stop;
     async function fetchWith(headers,page){
       const results=await page('search',{part:'snippet',type:'video',videoCategoryId:'10',q,
@@ -155,7 +194,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     }
     for(const [index,id] of ids.entries()){
       const grant=id&&connectionId(id);
-      const valid=()=>config===settings&&current()&&(id?grant&&connectionId(id)===grant:!!config.apiKey);
+      const valid=()=>config===settings&&current()&&(id?grant&&connectionId(id)===grant:!!(personal?.apiKey||config.apiKey));
       if(!valid())return unavailable('disabled');
       let refusal;
       async function page(resource,params,headers){
@@ -172,7 +211,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       health.begin(id);
       if(grant)searching.set(grant,(searching.get(grant)||0)+1);
       try{
-        const headers=id?{Authorization:'Bearer '+await accessToken(id)}:{'X-Goog-Api-Key':config.apiKey};
+        const headers=id?{Authorization:'Bearer '+await accessToken(id)}:{'X-Goog-Api-Key':personal?.apiKey||config.apiKey};
         const items=await fetchWith(headers,page);
         if(!valid())return unavailable('disabled');
         health.success(id);
@@ -181,7 +220,12 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         if(!valid())return unavailable('disabled');
         if(refusal)return blocked(refusal);
         if(error.status===401)access.delete(id);
-        const issue=health.failed(id,error,true);
+        const issue=health.failed(id,error,true,!!personal?.apiKey);
+        if(personal){
+          if(personalPauses.size>=256)personalPauses.delete(personalPauses.keys().next().value);
+          personalPauses.set(personal.scope,{...issue,retryAt:issue.retryAt||now()+300000});
+          return blocked(personalPauses.get(personal.scope));
+        }
         if(issue.scope!=='account'||index!==0||!ids[1])return blocked(issue);
         const latest=catalogAccounts.snapshot(CATALOG_SCOPE);
         if(!latest.autoSwitch||!read.get(ids[1])||health.blocked())return blocked(issue);
@@ -212,12 +256,13 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     for(const job of pending.values())if(!job.started)job.resolve(unavailable('disabled'));
     pending.clear();
   }
-  async function searchResult(query,limit=10,background=false,authorized=()=>true){
-    if(!publicEnabled()||!authorized())return unavailable('disabled');
+  async function searchResult(query,limit=10,background=false,authorized=()=>true,owner){
+    const personal=personalSearch(owner);
+    if((!personal&&!publicEnabled())||!authorized())return unavailable('disabled');
     if(typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return unavailable('empty');
     const q=query.trim().replace(/\s+/g,' ');
     if(!q||/[\x00-\x1f\x7f]/.test(q))return unavailable('empty');
-    const config=settings,key=createHash('sha256').update(q.toLowerCase()).digest('hex');
+    const config=settings,key=createHash('sha256').update((personal?.scope||'shared')+'\n'+q.toLowerCase()).digest('hex');
     const hit=catalog.get(key);
     if(hit?.until>now())return {...hit.result,items:hit.result.items.slice(0,limit),cached:true};
     let job=pending.get(key);
@@ -225,12 +270,12 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       if(background&&pending.size>=8)return unavailable('cooldown',now()+60000);
       job={clients:new Set(),started:false};
       job.promise=new Promise(resolve=>{job.resolve=resolve});
-      const current=()=>pending.get(key)===job&&[...job.clients].some(check=>check());
+      const current=()=>pending.get(key)===job&&(!personal||personal.valid())&&[...job.clients].some(check=>check());
       job.start=async low=>{
         if(job.started||pending.get(key)!==job)return;
         running++;job.started=true;
         try{
-          const result=await publicVideos(config,q,low,current);
+          const result=await publicVideos(config,q,low,current,personal);
           if(!current()||config!==settings)return job.resolve(unavailable('disabled'));
           if(result.status==='ok'||result.status==='empty'){
             if(catalog.size>=256)catalog.delete(catalog.keys().next().value);
@@ -248,7 +293,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     job.clients.add(authorized);
     if(background)schedule();else void job.start(false);
     const result=await job.promise;
-    return authorized()&&config===settings?{...result,items:result.items.slice(0,limit)}:unavailable('disabled');
+    return authorized()&&(!personal||personal.valid())&&config===settings?{...result,items:result.items.slice(0,limit)}:unavailable('disabled');
   }
   const search=async(...args)=>(await searchResult(...args)).items;
   function forget(id){
@@ -270,7 +315,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       next.publicCatalog=available&&(publicCatalog??settings.publicCatalog??false);
       db.exec('BEGIN IMMEDIATE');
       try{
-        if(rotated)db.exec("DELETE FROM youtube_credentials WHERE id!='server'; DELETE FROM youtube_diagnostics");
+        if(rotated)db.exec("DELETE FROM youtube_credentials WHERE id!='server' AND id NOT LIKE 'yt-search:%'; DELETE FROM youtube_diagnostics");
         put('server',next);db.exec('COMMIT');
       }catch(e){db.exec('ROLLBACK');throw e}
       settings=next;
@@ -508,6 +553,6 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     try{return matching.find(id,state,worker(),allowLookup)}catch{return []}
   }
   try{migrateLegacyCatalog()}catch{}
-  return {configure,account,catalogAccount,catalogAccountsView,launch,callback,music,matches,publicEnabled,search,searchResult,probe};
+  return {configure,profileSearch,account,catalogAccount,catalogAccountsView,launch,callback,music,matches,publicEnabled,search,searchResult,probe};
 }
 module.exports={youtubeLibrary,catalogWaitMs};

@@ -59,6 +59,15 @@ it('reconciles a 326-song Docker shuffle after a lost reply, then restores it fo
   expect(snapshot.linkedQueue.filter(t=>t.heard).map(t=>t.id)).toEqual(['track-6','track-5','track-4']);
 });
 
+it('marks history for ordered Discover even with shuffle off',()=>{
+  localStorage.setItem('jplay.queue-order.one',JSON.stringify({version:2,keys:[]}));
+  const tracks=result('heard','new').items.map(r=>r.track);
+  const snapshot=carQueueSnapshot('one',tracks as never,t=>songFromTrack(t,false),new Set(['heard']),false,true);
+  expect(snapshot.linkedDiscover).toBe(true);
+  expect(snapshot.linkedShuffle).toBe(false);
+  expect(snapshot.linkedQueue.filter(t=>!t.heard).map(t=>t.id)).toEqual(['new']);
+});
+
 it('keeps fresh rows reachable beyond 500 played rows on Android Auto',()=>{
   const keys=Array.from({length:520},(_,i)=>'k'+i);
   localStorage.setItem('jplay.queue-order.one',JSON.stringify({version:2,keys:keys.slice(0,500)}));

@@ -433,3 +433,11 @@ test('revisions survive restart and stale changes cannot silently replace queue 
   assert.throws(()=>send(b.rev,{mood_manual:['test'],token:'no'}));
   assert.equal(send(b.rev).rev,b.rev);
 });
+
+test('v3 keeps account transfer settings through a v2 edit and discards device volume', t=>{
+  const {state}=fixture(t);
+  const write=(since,preferences,preferencesVersion)=>state.sync({library:state.library,since,events:[],changes:{preferences},preferencesVersion});
+  const first=write(0,{daily_mb:20,preload_count:15,volume:1,muted:true,apiKey:'private',mix:3},3);
+  assert.deepEqual(first.records.preferences,{daily_mb:20,preload_count:15,mix:3});
+  assert.deepEqual(write(first.rev,{mix:4},2).records.preferences,{daily_mb:20,preload_count:15,mix:4});
+});

@@ -87,6 +87,7 @@ class CatalogEngine(private val context: Context) {
   fun prepare() {
     if (stopped) return
     ServiceApi.retryCatalog = retry
+    ServiceApi.profileChanged = { if (!stopped) { teardown(); start() } }
     MediaHub.setCatalogSink(sink)
   }
 
@@ -159,7 +160,7 @@ class CatalogEngine(private val context: Context) {
     stopJobEvents()
     stopped = true
     main.removeCallbacks(reopen)
-    if (ServiceApi.retryCatalog === retry) ServiceApi.retryCatalog = null
+    if (ServiceApi.retryCatalog === retry) { ServiceApi.retryCatalog = null; ServiceApi.profileChanged = null }
     ServiceApi.onUiReleased = null
     teardown()
     workers.shutdownNow()
@@ -199,6 +200,7 @@ class CatalogEngine(private val context: Context) {
     }
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
     @JavascriptInterface fun hubAvailable(): Boolean = true
+    @JavascriptInterface fun libraryScope(): String = HubLink.libraryScope(context)
 
     @JavascriptInterface
     fun delay(id: Int, ms: Int): Boolean = clock.schedule(id, ms.toLong()) { fired ->
@@ -252,7 +254,7 @@ class CatalogEngine(private val context: Context) {
           val link = HubLink.session(context)
           if (claimed && rows.length() <= 500 && link != null && link.library == obj.optString("linkedLibrary")) {
             EngineHub.linkedQueue(link, MediaHub.songsOf(rows,500), obj.optBoolean("linkedQueueCleared"),
-              obj.opt("linkedShuffle") as? Boolean)
+              obj.opt("linkedShuffle") as? Boolean, obj.optBoolean("linkedDiscover",true))
           }
         }
         val updates = obj.optJSONArray("sourceUpdates")

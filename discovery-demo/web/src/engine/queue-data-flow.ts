@@ -117,13 +117,10 @@ export function restingTest(rows: readonly (Row & { ts?: number })[], now: numbe
   };
 }
 
-/**
- * WP8 / D1: which heard songs a discovery run leaves out. An automatic top-up ('listening') keeps its rule from
- * QUEUE-DATA-FLOW-001: a song heard at any time is never offered again. A manual run ('search') leaves out only
- * the songs still resting. Once per round (SHUFFLE-ONCE-001) is separate and stays absolute.
- */
-export function discoveryHeardTest(trigger: 'search' | 'listening', rows: readonly (Row & { ts?: number })[], now: number): (t: Song) => boolean {
-  return trigger === 'listening' ? heardTest(rows) : restingTest(rows, now);
+// Discover refresh and refill both use lifetime history. Explicit search
+// and saved-list playback do not go through this filter.
+export function discoveryHeardTest(_trigger: 'search' | 'listening', rows: readonly Row[], _now: number): (t: Song) => boolean {
+  return heardTest(rows);
 }
 
 /** YouTube Music's answers are by far the largest; on mobile data everything else is asked first. Order is kept within each group. */

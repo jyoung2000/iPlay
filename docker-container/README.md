@@ -1,4 +1,10 @@
-# jPlay 0.20.155 for Docker
+# jPlay 0.20.156 for Docker
+
+## Sign in and continue listening
+
+Create an account on the web server. In Android or Windows Settings, enter the same server address, name or email and password. Use HTTPS across devices. Windows can also connect to its own Compose server at `http://127.0.0.1:4546`. Automatic sync carries the queue, resume point, history, listening settings, radio filters, algorithms and EQ. Each device keeps its own volume. Password sign-ins open a separate library from the local guest profile.
+
+YouTube and YouTube Music can search without a key. In **YouTube search backup**, optionally save a personal YouTube Data API key on the server or enable a Google account connected there. A personal key takes priority. The server uses these credentials for public catalog fallback and keeps keys out of synced settings. This does not transfer browser cookies or grant access to restricted playback.
 
 On iPad, shared guest queues play directly from the cached files. After a native playlist failure, the player keeps using direct files until the page reloads. Keep Safari open for automatic transitions because iPadOS can suspend background tabs.
 
@@ -6,7 +12,7 @@ On iPad, shared guest queues play directly from the cached files. After a native
 
 Open your jPlay HTTPS address in Safari. In **Settings**, tap **Add to Home Screen** for instructions. In Safari's Share menu, choose **Add to Home Screen**, enable **Open as Web App** if shown, then tap **Add**. Launch jPlay from the new icon. If it opens as a guest, sign in or link your library inside the new window.
 
-The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/v0.20.155/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
+The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/v0.20.156/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
 
 A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads while transfers are pending or ineligible. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
 
@@ -88,21 +94,21 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.155\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.156\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-155, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.153 with the existing data directory. It keeps the previous container stopped as jplay-before-155 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-156, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.155 with the existing data directory. It keeps the previous container stopped as jplay-before-156 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.155.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-155 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.156.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-156 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-155 &&
+cd /mnt/user/appdata/jplay-install-156 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.155.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.156.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
@@ -191,7 +197,7 @@ Select individual playlists, save liked music as a playlist, or use liked music 
 
 Google does not expose watch history through the YouTube Data API. In [Google Takeout](https://takeout.google.com/), select YouTube and YouTube Music, choose history and JSON format, and extract `watch-history.json`. Choose that file in the import dialog to add up to 2,000 recent music listens. The file is parsed on the device. Imported listens, likes and playlists participate in normal jPlay library sync.
 
-**Search recovery (0.20.155).** Direct YouTube Music search and direct YouTube search are separate from Google-authorized metadata. On a refused song search, jPlay keeps other sources visible, checks cached matches, and can show **YouTube · Catalog matches** as external links. These are not verified audio. Leave the query open for a direct retry after the cooldown. Windows and Android use this server only when linked. Sign-in secrets are never copied between devices.
+**Search recovery (0.20.156).** Direct YouTube Music search and direct YouTube search are separate from Google-authorized metadata. On a refused song search, jPlay keeps other sources visible, checks cached matches, and can show **YouTube · Catalog matches** as external links. These are not verified audio. Leave the query open for a direct retry after the cooldown. Windows and Android use this server only when linked. Sign-in secrets are never copied between devices.
 
 In **Admin → Source status**, **Check catalog** runs an explicit search (possibly cached). Ordinary health checks do not spend public search quota. In **YouTube sign-in**, use **Test connection** or **Retry** for a specific account. The counters reflect requests, not quota remaining; local device checks count sign-in tests only. Account-specific errors can switch accounts when enabled. A shared quota or a general service denial does not rotate accounts. Identical requests share a result. Background discovery stops short of the shared limits to reserve capacity for listeners.
 
@@ -228,11 +234,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-155 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-156 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library.
 
 ```powershell
-docker run -d --rm --name jplay-check-155 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.155
+docker run -d --rm --name jplay-check-156 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.156
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-155
+docker stop jplay-check-156
 ```

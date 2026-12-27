@@ -228,9 +228,21 @@ class State {
         let record=value;
         // Older apps send only the original preference set on every edit.
         // Retain newer choices even if the phone hasn't upgraded yet.
-        if(key==='preferences' && old && preferencesVersion!==2){
+        if(key==='preferences' && value!=null){
+          // Only approved settings cross devices. Keep speaker state and account secrets out.
+          const shared=['adventurous','newness','popularity','mood_queue','prefer_explicit','mood_lead','rank_v2',
+            'include_unofficial','discover_while_listening','queue_auto_clear','audio','local_mix','active_algorithm',
+            'algorithms','similar_percent','queue_size','mood_plan','genre_run_limit','eq','mix','dj_intensity','play_through'];
+          const limits=['windows_preload','sample_mode','preload_target','preload_count','daily_mb','request_mb','cache_gb','dl_parallel'];
+          record=Object.fromEntries([...shared,...limits].filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
+          if(old&&preferencesVersion!==3){
+            const previous=JSON.parse(old.body);
+            for(const field of limits)if(previous&&Object.hasOwn(previous,field))record[field]=previous[field];
+          }
+        }
+        if(key==='preferences' && old && preferencesVersion!==2 && preferencesVersion!==3){
           const previous=JSON.parse(old.body);
-          record={...value};
+          record={...record};
           for(const field of ['queue_auto_clear','eq','mix','dj_intensity','local_mix','play_through','audio']){
             if(previous && Object.hasOwn(previous,field))record[field]=previous[field];
           }

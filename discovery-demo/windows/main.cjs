@@ -165,35 +165,18 @@ ipcMain.handle('aw:http', async (event, json, id) => {
 });
 // Keep the linked browser credential in Windows protected storage. The renderer
 // never receives it and cannot send it to a different host.
-async function desktopHub({action,payload={}}) {
-  const origin='https://jplay.jymedia.cc';
-  const file=path.join(app.getPath('userData'),'jplay-linked.bin');
-  if(!['info','pair','unlink','sync','preload','work','profile','password','youtube-accounts','youtube-public'].includes(action))throw Error('Unsupported sync action.');
-  const linked=fs.existsSync(file);
-  if(!linked&&action==='youtube-public')return {items:[],status:'disabled'};
-  if(!linked&&action==='info')return {connected:false,web:true};
-  if(!safeStorage.isEncryptionAvailable())throw Error('Windows protected storage is unavailable.');
-  const headers={'X-jPlay':linked?'web':'guest','Content-Type':'application/json','Origin':origin};
-  if(linked)headers.Cookie='jp='+safeStorage.decryptString(fs.readFileSync(file));
-  const response=await fetch(origin+'/hub/'+action,{method:'POST',headers,body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(35000)});
-  if(linked&&response.status===401){
-    fs.rmSync(file,{force:true});
-    if(action==='info'||action==='unlink')return {connected:false,web:true};
-  }
-  if(!response.ok)throw Error('The music server could not complete this request.');
-  const result=await response.json();
-  if(action==='pair'){
-    const secret=response.headers.get('set-cookie')?.match(/(?:^|,\s*)jp=([\w-]{43});/)?.[1];
-    if(!secret)throw Error('No browser session was returned.');
-    fs.writeFileSync(file,safeStorage.encryptString(secret));
-  }else if(action==='unlink')fs.rmSync(file,{force:true});
-  return result;
-}
+const desktopLink=require('./desktop-hub.cjs').createDesktopHub({
+  file:path.join(app.getPath('userData'),'jplay-linked.bin'),fs,safeStorage,
+});
+ipcMain.on('aw:library-scope',event=>{
+  try { event.returnValue=trusted(event)?desktopLink.scope():''; }
+  catch { event.returnValue=''; } // An unavailable Windows key must not block renderer startup.
+});
 ipcMain.handle('aw:dl', async (event, json) => {
   if (!trusted(event)) return { error: 'Untrusted frame.' };
   try {
     const req = JSON.parse(json);
-    if(req.op==='hub')return await desktopHub(req);
+    if(req.op==='hub')return await desktopLink.send(req);
     if (req.op === 'export-audio') return await saveAudio(req, {
       resolve: dl().exportFile,
       choose: options => dialog.showSaveDialog(win, options),

@@ -8,13 +8,13 @@ import type { Track } from '../api';
 import type { NativeSong } from './media-native';
 
 export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=>NativeSong,
-    feedback:ReadonlySet<string>, cleared:boolean) {
+    feedback:ReadonlySet<string>, cleared:boolean, discover=false) {
   const order=readOrder(library);
   const shuffle=order.keys.length>0;
-  const heard=unionHeard(feedback,startedOnRecord());
+  const heard=discover || shuffle ? unionHeard(feedback,startedOnRecord()) : new Set<string>();
   // A full bridge window must leave space for fresh rows appended behind old plays.
   // Drop only as much history as necessary, retaining the order of the remaining rows.
-  let excess = shuffle ? tracks.length - 500 : 0;
+  let excess = tracks.length - 500;
   const window = excess > 0 ? tracks.filter(t => {
     if (excess <= 0 || !heard.has(t.key)) return true;
     excess--;
@@ -22,9 +22,9 @@ export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=
   }) : tracks;
   const linkedQueue=window.slice(0,500).map(t=>{
     const row=song(t);
-    return shuffle && heard.has(t.key) ? {...row,heard:true} : row;
+    return heard.has(t.key) ? {...row,heard:true} : row;
   });
-  return {linkedQueue,linkedLibrary:library,
+  return {linkedQueue,linkedLibrary:library,linkedDiscover:discover,
     ...(order.version || order.pending ? {linkedShuffle:shuffle} : {}),
     ...(cleared?{linkedQueueCleared:true}:{})};
 }

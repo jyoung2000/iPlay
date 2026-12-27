@@ -83,3 +83,19 @@ it('lets a listener show an account email and edit the label and email later', a
   expect(await screen.findByText('Creator main')).toBeTruthy();
   expect(screen.getByText('main@example.com')).toBeTruthy();
 });
+
+it('stores a personal catalog key through the settings route and clears the entry on submit',async()=>{
+  const previous=hubRequest.getMockImplementation()!;
+  hubRequest.mockImplementation(async (op,body)=>body.action==='search-settings'
+    ? {hasKey:!!body.apiKey,useAccount:false,editable:true}:previous(op,body));
+  await act(async()=>{render(<YouTubeAccounts/>)});
+  const field=await screen.findByLabelText('YouTube Data API key') as HTMLInputElement;
+  const value='fixture'.repeat(5);
+  fireEvent.change(field,{target:{value}});
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Save key'}))});
+  expect(field.value).toBe('');
+  expect(hubRequest).toHaveBeenCalledWith('youtube-accounts',{action:'search-settings',apiKey:value});
+  expect(screen.getByText('Personal API key saved on your server.')).toBeTruthy();
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Remove key'}))});
+  expect(screen.getByText('No personal API key saved.')).toBeTruthy();
+});

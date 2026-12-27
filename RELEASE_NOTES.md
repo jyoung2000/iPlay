@@ -1,3 +1,17 @@
+# jPlay 0.20.156 for Android, Windows and Docker
+
+Update Docker first, then update the apps. The server keeps existing libraries and pairing codes. Android version code 214 and both Windows packages use the existing release signing keys.
+
+- Discover skips songs in your listening history, even with shuffle off. New picks use your taste and listening mood. A manual selection, Back, or a saved playlist can still replay a song.
+- Upcoming songs keep their queue order. When an earlier song is unavailable, playback can continue from a ready song and return to missed music.
+- Sign in to the same jPlay server with your name or email and password. Your account carries progress, queue, listening history, radio filters, algorithm profiles, EQ and listening settings. Volume stays on each device. Local guest libraries stay separate from password sign-ins.
+- YouTube and YouTube Music work without an API key. Searches pause after rate limits. In **YouTube search backup**, add a personal Data API key or opt in to use a Google account connected on Docker for public catalog searches. A key takes priority. Device sign-in cookies stay on that device.
+- This update includes the catalog recovery and account health changes from 0.20.155 and the mobile refresh and queue controls from 0.20.154.
+
+Use HTTPS for connections between devices. Windows also accepts a server on its own loopback address. Google sign-in requires the server's OAuth configuration. A search backup supplies metadata. It cannot guarantee playback of an unavailable track or eliminate upstream service limits.
+
+Choose the ARM64 APK for most Android phones or the universal APK for x86_64 emulators. Choose the Windows setup EXE for a regular installation or the portable EXE to run without installing. The Docker ZIP includes the image, instructions and Unraid scripts. Verify downloads against SHA256SUMS.txt.
+
 # jPlay 0.20.153 for Android and Docker
 
 - Linked Android phones can now send missing queue tracks to their own jPlay library over an unmetered connection. Enable automatic sync and preloading. The server handles the main workload.

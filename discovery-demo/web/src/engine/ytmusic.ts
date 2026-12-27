@@ -476,7 +476,7 @@ export class YouTubeMusic {
     try {
       return await this.post(endpoint, body, c, MAX_BYTES, parts);
     } catch (e) {
-      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
+      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP (?:403|429)\b/.test(String((e as Error)?.message ?? ''))) throw e;
       return this.post(endpoint, body, c);
     }
   }
@@ -545,7 +545,7 @@ export class YouTubeMusic {
     // older link form answers a page of shelves instead of a grid, so it is asked for whole.
     if (!browseId.startsWith('MPAD')) return this.post('browse', { browseId, params }, c);
     return this.post('browse', { browseId, params }, c, MAX_BYTES, GRID_PARTS).catch((e) => {
-      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
+      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP (?:403|429)\b/.test(String((e as Error)?.message ?? ''))) throw e;
       return this.post('browse', { browseId, params }, c);
     });
   }
@@ -564,7 +564,7 @@ export class YouTubeMusic {
     } catch (e) {
       // FEATURES-FLOW-001: still told to slow down after every wait, the caller reports the list as
       // incomplete; the 700 KB whole page is no remedy for that and is not asked for.
-      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP 403\b/.test(String((e as Error)?.message ?? ''))) throw e;
+      if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP (?:403|429)\b/.test(String((e as Error)?.message ?? ''))) throw e;
       // Anything else is the short form itself being refused: the whole page is asked for instead,
       // and a failure of that is the caller's to report.
       return parseSearchSongsPage(await this.post('search', body, c));

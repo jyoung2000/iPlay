@@ -1,3 +1,4 @@
+import { accountScope } from './engine/account-storage';
 import { StrictMode } from 'react';
 import { isDesktopShell } from './desktop-shell';
 import { createRoot } from 'react-dom/client';
@@ -41,6 +42,9 @@ if (window.AirwaveNative?.linked) {
   void import('./api').then(({ api }) => api.hubSync()).then(mount, () => {
     container.textContent = 'The linked library is unavailable. Reload to retry.';
   });
+} else if (accountScope && localStorage.getItem('jplay.auto-sync.'+accountScope)!=='off') {
+  // Restore the account before an empty database can start a new Discover queue.
+  void import('./api').then(({ api })=>api.hubSync()).then(mount,mount);
 } else if (window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') {
   // Set up a new guest before auto-discovery can replace the starter queue.
   void startGuest().then(mount,mount);

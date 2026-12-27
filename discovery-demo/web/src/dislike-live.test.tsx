@@ -20,6 +20,7 @@ const result = { items: [bad, good], count: 2, asked: 2, phase: 'final', sources
 afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.removeItem('airwave.queue-started'); // Each fixture starts with a new listener.
   // The warning before removing has its own tests (confirm-remove.test.tsx); these cover what the dislike does.
   localStorage.setItem('airwave:confirm-remove', 'off');
   vi.mocked(api.last).mockResolvedValue(result);

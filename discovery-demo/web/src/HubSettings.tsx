@@ -1,3 +1,4 @@
+import { accountScope } from './engine/account-storage';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api, type Track } from './api';
 import { hubRequest } from './engine/downloads';
@@ -719,7 +720,8 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
         window.location.reload();
         return true;
       }
-      if (docker && (action === 'pair' || action === 'unlink')) {
+      if (action==='native-login' || ((action==='unlink' || action==='forget') && accountScope) ||
+          (docker && (action === 'pair' || action === 'unlink'))) {
         window.location.reload();
         return true;
       }
@@ -754,7 +756,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
       }
       return true;
     } catch (e) {
-      const text = action === 'pair' ? 'Check the sync code and try again.' : (e as Error).message;
+      const text = action === 'native-login' ? 'Check the server address, name or email, and password. The server must support app sign-in.' : action === 'pair' ? 'Check the sync code and try again.' : (e as Error).message;
       setNotice({action, text, error:true});
       return false;
     } finally {
@@ -834,7 +836,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
               }}>
               {identity}
             </button>}
-          {desktop && info.connected && <p>Synced with Android</p>}
+          {desktop && info.connected && <p>{accountScope ? 'Synced with jPlay' : 'Synced with Android'}</p>}
           {compact && info.connected ? needsSignIn && <p>Add a password in your profile to sign in without your phone.</p> : account ? <>
             {info.viewer && <p>Open your profile to edit the shared name and icon. Only the owner can manage account details.</p>}
             {owner && info.email && <p>Email · {info.email}</p>}
@@ -860,6 +862,21 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
           {docker && <p>Server admins can view and export the last 24 hours of guest diagnostics. Events exclude searches, song titles and account details.</p>}
         </div>}
         {docker && issueTicket}
+        {!docker && <form className="acct-block" aria-label="Sign in to jPlay" onSubmit={e=>{
+          e.preventDefault();
+          const fields=new FormData(e.currentTarget);
+          void run('native-login',{url:url.trim(),name:String(fields.get('name')).trim(),password:fields.get('password')});
+        }}>
+          <h4>Sign in to jPlay</h4>
+          <p>Your account opens separately from this device’s local library. Volume stays on this device.</p>
+          <div className="acct-row">
+            <label>Server address<input type="url" required value={url} autoCapitalize="none" spellCheck={false} onChange={e=>setUrl(e.target.value)}/></label>
+            <label>Name or email<input required name="name" maxLength={254} autoComplete="username" autoCapitalize="none"/></label>
+            <label>Password<input required name="password" type="password" minLength={10} maxLength={256} autoComplete="current-password"/></label>
+            <button className="btn--primary" disabled={working}>Sign in</button>
+          </div>
+          {feedback('native-login')}
+        </form>}
         <form className="acct-block" id="acct-link-form" tabIndex={-1} onSubmit={e => {
           e.preventDefault();
           void run(web ? 'pair' : 'connect', {url:url.trim(), code:code.trim()});
@@ -870,7 +887,7 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
           <div className="acct-row profile-code-row">
             <label>{web ? 'Android sync code' : 'Sync code'}<input required disabled={!secure} autoComplete="off" type="password" maxLength={80} value={code}
               placeholder={web ? 'Code from your phone' : 'Code from your server'} onChange={e => setCode(e.target.value)}/></label>
-            {!web && <label className="profile-server">Server address<input required type="url" value={url} autoCapitalize="none" spellCheck={false} onChange={e => setUrl(e.target.value)}/></label>}
+            {!web && <p>Using the server address above.</p>}
             <button className={docker ? '' : 'btn--primary'} disabled={working || !code.trim() || !secure}
               aria-label={web ? 'Link to Android' : 'Accept sync code'}>{compact ? 'Link' : 'Link to Android'}</button>
           </div>

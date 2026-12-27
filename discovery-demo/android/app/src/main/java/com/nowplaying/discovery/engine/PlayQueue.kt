@@ -130,7 +130,7 @@ class PlayQueue<T>(
       if (shuffle && !ownOrder) rebuildOrder()
     }
   /** AA-SHUFFLE-ONCE-001: shuffle always plays each song once per round; only repeat all opens another round. */
-  private val once: Boolean get() = shuffle
+  private val once: Boolean get() = shuffle || playsOnce
   /**
    * WP7-ORDER-001: the page's now playing queue arrives already shuffled by the page, so the queue plays it in the
    * list's order instead of drawing its own. A saved list (no page saying it plays once) keeps the native shuffle.
@@ -553,7 +553,7 @@ class PlayQueue<T>(
    * such a song back: on the owner's phone a backgrounded page re-sent one stale cue and Next replayed it three times.
    */
   fun alreadyPlayed(identity: String): Boolean {
-    if (!shuffle) return false
+    if (!once) return false
     if (identity in heard || identity in sessionPlayed || (firstRound && identity in peerHeard)) return true
     val i = indexOf(identity)
     return i >= 0 && blocked(items[i])
@@ -667,7 +667,8 @@ class PlayQueue<T>(
     if (items.isEmpty()) return null
     val ahead = if (shuffle) order.filter { it != index && !playedThisRound(it) }
       else order.indexOf(index).let { pos -> (pos + 1 until order.size).map { order[it] } }
-    val open = ahead.filter { it in items.indices && canFetch(items[it]) }
+    val candidates = if (!shuffle && playsOnce) ahead + order.take(order.indexOf(index).coerceAtLeast(0)) else ahead
+    val open = candidates.filter { it in items.indices && (!playsOnce || !playedThisRound(it)) && canFetch(items[it]) }
       .let { if (shuffle) preferFresh(it) else it }
     val run = if (once) runArtist() else ""
     val i = open.firstOrNull { run.isEmpty() || artistKey(artistOf(items[it])) != run } ?: open.firstOrNull() ?: return null
@@ -787,6 +788,14 @@ class PlayQueue<T>(
       return next?.let { it to true }
     }
     val pos = order.indexOf(index)
+    if (playsOnce) {
+      // Collect earlier misses only after the remaining suffix has played.
+      for (offset in 1..order.size) {
+        val i = order[(pos + offset) % order.size]
+        if (!playedThisRound(i) && inOrderPlayable(i)) return i to false
+      }
+      return null
+    }
     for (p in pos + 1 until order.size) if (inOrderPlayable(order[p])) return order[p] to false
     if (!wrap) return null
     for (i in nextRound) if (inOrderPlayable(i)) return i to true

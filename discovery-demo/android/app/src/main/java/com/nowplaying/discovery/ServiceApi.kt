@@ -218,6 +218,7 @@ object ServiceApi {
   }
 
   /** Main-thread wakeup when a user returns after repeated renderer crashes. */
+  var profileChanged: (() -> Unit)? = null
   var retryCatalog: (() -> Unit)? = null
 
   private const val RESERVE_MS = 15_000L

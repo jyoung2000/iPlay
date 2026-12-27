@@ -126,6 +126,17 @@ internal object HubLink {
   private fun key() = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },
     Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   fun folders(context: Context) = prefs(context).getBoolean("folders", false)
+  internal fun libraryScope(context: Context): String {
+    val p = prefs(context)
+    return if (p.getBoolean("passwordSession",false)) p.getString("library","").orEmpty() else ""
+  }
+
+  private fun resetProfile() = ServiceApi.onMain {
+    MediaHub.retireIdleQueue()
+    com.nowplaying.discovery.engine.EngineHub.fromPage("""{"op":"clear-playback"}""")
+    ServiceApi.profileChanged?.invoke()
+  }
+
   private fun info(p: SharedPreferences) = JSONObject()
     .put("connected",p.contains("secret")).put("library",p.getString("library",""))
     .put("url",p.getString("url","")).put("preload",p.getBoolean("preload",false))
@@ -241,17 +252,22 @@ internal object HubLink {
       check(p.getString("secret",null) == secret) { "Music server link changed" }
       return response
     }
-    if (action == "connect") {
+    if (action == "connect" || action == "native-login") {
       require(!p.contains("secret")) { "Disconnect your current server first." }
       val base = origin(data.getString("url"))
       val sync = key()
-      val reply = post(connect(base,"/hub/pair",null),JSONObject().put("code",data.getString("code")).put("syncKey",sync))
+      val login = action == "native-login"
+      val reply = if (login) post(connect(base,"/hub/native-login",null),
+        JSONObject().put("name",data.getString("name")).put("password",data.getString("password"))
+          .put("platform","android").put("syncKey",sync))
+      else post(connect(base,"/hub/pair",null),JSONObject().put("code",data.getString("code")).put("syncKey",sync))
       val secret = reply.getString("secret")
       require(secret.matches(Regex("[A-Za-z0-9_-]{43}")))
       check(p.edit().clear().putString("url",base).putString("secret",secret)
         .putString("library",reply.getString("library")).putString("sync",sync)
-        .putBoolean("preload",true).commit())
+        .putBoolean("passwordSession",login).putBoolean("preload",true).commit())
       dropSources()
+      if (login) resetProfile()
       return info(p)
     }
     require(p.contains("secret")) { "Connect your music server first." }
@@ -323,11 +339,17 @@ internal object HubLink {
         check(p.edit().putString("sync",sync).commit())
       }
       "unlink" -> {
+        val scoped = p.getBoolean("passwordSession",false)
         post(open(p,"/hub/unlink"),JSONObject(),true)
         check(p.edit().clear().commit())
         dropSources()
+        if (scoped) resetProfile()
       }
-      "forget" -> { check(p.edit().clear().commit()); dropSources() }
+      "forget" -> {
+        val scoped = p.getBoolean("passwordSession",false)
+        check(p.edit().clear().commit()); dropSources()
+        if (scoped) resetProfile()
+      }
       "sync" -> {
         val link = p.all
         check(link["library"] == data.optString("library")) { "Music server link changed" }

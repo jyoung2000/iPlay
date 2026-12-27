@@ -142,7 +142,7 @@ describe('WP8 / D1: a manual run rests songs heard lately; a top-up still never 
     expect(topUp(song(1))).toBe(true);
     expect(topUp(song(2))).toBe(true);
     const manual = discoveryHeardTest('search', rows, NOW);
-    expect(manual(song(1))).toBe(false);
-    expect(manual(song(2))).toBe(false);
+    expect(manual(song(1))).toBe(true);
+    expect(manual(song(2))).toBe(true);
   });
 });

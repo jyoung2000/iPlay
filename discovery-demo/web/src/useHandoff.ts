@@ -13,7 +13,7 @@ export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'se
   const phone=!!window.AirwaveNative?.hubAvailable?.() && !window.AirwaveNative?.docker;
   const playbackClient=useRef<HandoffClient|null>(null);
   useEffect(()=>{
-    if(!library||(!window.AirwaveNative?.docker&&!phone))return;
+    if(!library||(!window.AirwaveNative?.docker&&!window.AirwaveNative?.desktopHub&&!phone))return;
     return watchLinkedQueue(library,client,body=>hubRequest('playhead',body),
       revision=>playbackClient.current?.remoteChanged(revision),()=>phone&&!!engineState());
   },[library,phone]);
@@ -37,7 +37,7 @@ export function useHandoff(library:string|undefined, playback:Omit<PlayOrder,'se
   },[signature,phone,library]);
   useEffect(()=>{
     setIncoming(null);
-    if(!library||!window.AirwaveNative?.docker||blocked)return;
+    if(!library||(!window.AirwaveNative?.docker&&!window.AirwaveNative?.desktopHub)||blocked)return;
     const controller=new HandoffClient(library,client,context,request=>hubRequest('playhead',request),
       (point,takeover)=>{
         if(takeover)window.dispatchEvent(new Event('jplay-yield-playback'));

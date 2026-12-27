@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, music import, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:110000},async(t)=>{
-  const name='jplay-check-155';
+  const name='jplay-check-156';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -147,7 +147,10 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal(changed.parallel,3);
   assert.equal(changed.songs,25);
   assert.deepEqual((await api(guest,'info','guest')).value.plan,{parallel:3,songs:25});
-  assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,2*1024**3);
+  // The guest and paired library are both active. The phone and browser share
+  // one library allocation, leaving the second half for the guest.
+  assert.equal(changed.limitGb,2);
+  assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,1024**3);
   await post('downloads',{op:'cache-config',limitGb:1,parallel:1});
   assert.equal((await work()).parallel,3);
   await page.reload({waitUntil:'domcontentloaded'});

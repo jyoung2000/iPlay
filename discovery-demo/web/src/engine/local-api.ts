@@ -217,18 +217,6 @@ const DEFAULT_SETTINGS = { ...DEFAULT_DIALS, audio: true, daily_mb: TRANSFER.dai
 /** How many songs one discovery run adds to the list: the user's choice in Settings. */
 export const QUEUE_SIZE_MIN = 5;
 export const QUEUE_SIZE_MAX = 100;
-/** A linked browser shares its device storage with every account signing in there. */
-export function linkedDeviceSettings(value: unknown): Dict {
-  const s = (value && typeof value === 'object' ? value : {}) as Dict;
-  const local: Dict = {};
-  for (const [key, min, max] of [['daily_mb',5,2000],['request_mb',2,200],['preload_count',1,500],['cache_gb',0.25,20],['dl_parallel',0,6]] as const) {
-    const n = s[key];
-    if (typeof n === 'number' && n >= min && n <= max) local[key] = n;
-  }
-  if (s.preload_target === 'count' || s.preload_target === 'all') local.preload_target = s.preload_target;
-  if (typeof s.sample_mode === 'boolean') local.sample_mode = s.sample_mode;
-  return local;
-}
 /** START-QUEUE-100-001 (owner, 2026-12-06): the app opens with at least this many songs ready to pick from. */
 export const START_QUEUE_TARGET = 100;
 /** At the five-song minimum, four batches cannot fill an empty queue. Bound work by the configured batch size. */
@@ -2052,10 +2040,6 @@ export class LocalApi {
     if (!('active_algorithm' in body) && !('active_algorithm' in previous) && saved.active_algorithm === BUILT_IN_ID) delete saved.active_algorithm;
     await this.store.put('settings', saved);
     if ('prefer_explicit' in body) setPreferExplicit(cur['prefer_explicit'] === true);
-    if (typeof window !== 'undefined' && window.AirwaveNative?.linked) {
-      try { localStorage.setItem('jplay.device-settings',JSON.stringify(linkedDeviceSettings(saved))); }
-      catch { /* Keep the in-memory settings if the browser refuses storage. */ }
-    }
     return ok(settingsWithAlgorithms(cur));
   }
 
@@ -2226,8 +2210,8 @@ export class LocalApi {
     const shell = typeof window !== 'undefined' ? window.AirwaveNative : undefined;
     const automatic = ['queue','listening','open','refill'].includes(body.trigger) || (!body.trigger && !!body.current_key);
     const avoid = new Set(this.refillAvoid.get(job.id));
+    for (const key of this.queueStarts()) avoid.add(key);
     if (automatic) {
-      for (const key of this.queueStarts()) avoid.add(key);
       for (const list of [body.played, body.exclude]) {
         if (Array.isArray(list)) for (const key of list) if (typeof key === 'string') avoid.add(key);
       }
@@ -2237,7 +2221,7 @@ export class LocalApi {
     try {
       if(shell?.docker || (!shell?.desktopHub && shell?.hubAvailable?.())){
         const handled=await serverDiscovery(this.store,job,body,avoid,
-          result=>this.putFor(job,'last_result',result),()=>this.refusedTest(automatic)).catch(()=>false);
+          result=>this.putFor(job,'last_result',result),()=>this.refusedTest(true)).catch(()=>false);
         if(job.token.cancelled||this.currentJob!==job.id)return;
         if(handled){this.endDiscovery(job);return}
       }
@@ -2517,7 +2501,7 @@ export class LocalApi {
       const current = this.store.get<Dict>('last_result') ?? lastAtStart ?? { phase: 'final', items: [], count: 0, asked: 0, sources: {}, audio: {}, timings: {}, transfer: {} };
       const before = (current['items'] as Dict[] | undefined) ?? [];
       const have = new Set(before.map((it) => (it['track'] as Dict | undefined)?.['key']));
-      const refusedNow = this.refusedTest();
+      const refusedNow = this.refusedTest(true);
       const fresh = res.picked.filter((pk) => !have.has(pk.track.key) && !refusedNow(pk.track as unknown as Dict));
       const items = fresh.map((pk, i) => {
         const track = pk.track as unknown as Dict;
@@ -3238,7 +3222,7 @@ export class LocalApi {
         job.token.check();
         const current = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
         const fresh = this.notCleared(job.id);
-        const refused = this.refusedTest(trigger === 'listening');
+        const refused = this.refusedTest(true);
         const ready = tracks.filter((raw) => {
           if (!fresh(raw as unknown as Dict) || this.unavailableForPreload?.(raw.key)) return false;
           if (refused(raw as unknown as Dict)) return false;
@@ -3508,7 +3492,7 @@ export class LocalApi {
       // QUEUE-FILL-KEEP-001: the rows this run has already shown (its last answer) stay, in their places, refreshed
       // by this phase; the phase's own new rows follow them. The listener's queue never loses a row to a later phase.
       const shown = ((job.result as Dict | null)?.['items'] ?? []) as { track: Dict }[];
-      const refused = this.refusedTest(trigger !== 'search');
+      const refused = this.refusedTest(true);
       const incoming = ((batch['items'] ?? []) as { track: Dict }[]).filter(x => !refused(x.track));
       const items = appendFillPhase(now, shown, incoming, limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
@@ -3520,8 +3504,8 @@ export class LocalApi {
     /** NEXT-FAV-COLD-001: filled in below once the seedless run knows its starting artists. */
     let coldUsed: ColdStarter[] = [];
     // QUEUE-DATA-FLOW-001: a top-up never offers a song the listener has already finished or skipped.
-    // WP8 / D1: a manual run ('search') leaves out songs still resting (30 days, starred 14); a top-up never re-offers a heard song.
-    const heardBefore = discoveryHeardTest(trigger === 'search' ? 'search' : 'listening', this.store.feedback() as never, unixNow());
+    // A manual Discover refresh and a background refill use the same lifetime history.
+    const heardBefore = this.refusedTest(true);
     const fresh = this.notCleared(job.id);
     const unheard = (t: Dict): boolean => (!heardBefore || !heardBefore(t)) && fresh(t);
     try {
@@ -4329,7 +4313,7 @@ export class LocalApi {
     // them from local catalogue state like the device that recorded the play can.
     if (known && !statedTags(stored).length && Array.isArray(known['tags'])) stored['tags'] = known['tags'];
     if (known && (stored['bpm'] === null || stored['bpm'] === undefined) && known['bpm'] !== null && known['bpm'] !== undefined) stored['bpm'] = known['bpm'];
-    if (known && !stored['release'] && known['release']) stored['release'] = known['release'];
+    if (known && (!stored['album'] || stored['album'] === known['album']) && !stored['release'] && known['release']) stored['release'] = known['release'];
     const added = await this.store.addFeedback(eventId, key, kind, artist, stored, listened === null ? null : Number(listened), heardAt, hasMeta ? meta : undefined);
     // REMOVE-FOREVER-001: a removed song leaves the saved queue too, so it is not there after a restart.
     if (kind === 'hide' || kind === 'dislike') {

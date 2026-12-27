@@ -53,7 +53,7 @@ function accounts(state,root){
   const validEmail=email=>email.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
   const dummySalt=randomBytes(16);
   let active=0;
-  async function authenticate(input,label){
+  async function authenticate(input,label,native){
     const {action,password}=input, email=normalize(input.email), code=String(input.code||'').trim();
     const name=String(input.name||'').trim();
     const handle=normalize(name);
@@ -78,6 +78,14 @@ function accounts(state,root){
         if(db.prepare('SELECT 1 FROM accounts WHERE handle=?').get(handle)||
            !db.prepare('INSERT OR IGNORE INTO accounts(id,email,name,salt,verifier,handle,display_name) VALUES(?,?,?,?,?,?,?)').run(id,email||null,name,salt,verifier,handle,name).changes)return null;
       }else if(!row||!timingSafeEqual(row.verifier,verifier)||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0 AND verifier=?').get(id,row.verifier))return null;
+      if(native){
+        const phone=native.platform==='android';
+        if(action!=='login'||(phone&&!/^[\w-]{43}$/.test(native.syncKey)))return null;
+        const {secret}=session(id,phone?'phone':'account',label);
+        // Password login is independent of existing phone pairing codes and viewer sessions.
+        if(phone)db.prepare('INSERT INTO phone_links VALUES(?,?,?)').run(hash(native.syncKey),id,hash(secret));
+        return {secret,library:library({id},s=>s.library),...(phone?{}:{mode:'account-'+id})};
+      }
       return session(id,'account',label);
     }finally{active--}
   }

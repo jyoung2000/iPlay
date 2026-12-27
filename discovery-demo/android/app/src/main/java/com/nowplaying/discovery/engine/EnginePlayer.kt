@@ -666,7 +666,7 @@ class EnginePlayer(
     engine.setRepeatOne(queue.repeatsSong)
   }
 
-  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false, shuffle:Boolean? = null) {
+  internal fun linkedQueue(songs: List<MediaHub.Song>, cleared:Boolean = false, shuffle:Boolean? = null, discover:Boolean = true) {
     if (!discoverSession() || pageLive) return
     detachedKey = null
     if (cleared) {
@@ -675,8 +675,8 @@ class EnginePlayer(
     }
     if (shuffle != null) {
       queue.shuffle = shuffle
-      queue.playsOnce = shuffle
     }
+    queue.playsOnce = discover
     MediaHub.rememberQueueFound(songs)
     val rows = songs.map { Entry(MediaHub.sourced(it)) }
     val current = queue.current
@@ -759,7 +759,12 @@ class EnginePlayer(
    * decide for itself that this app is finished. [canOfferRefill] controls this extra window.
    */
   private fun shownOrder(): List<Int> =
-    if (queue.shuffle && !radioLive) {
+    if (queue.playsOnce && !queue.shuffle && !radioLive) {
+      val at=queue.index
+      if (at !in queue.items.indices) queue.items.indices.toList()
+      else listOf(at) + (1 until queue.items.size).map { (at + it) % queue.items.size }
+        .filterNot { queue.alreadyPlayed(queue.items[it].song.id) }
+    } else if (queue.shuffle && !radioLive) {
       // AA-SHUFFLE-ONCE-001: Android Auto is a Media3 controller and shuffles whatever timeline it is
       // given. A timeline that also carries the songs already played this round therefore lets the
       // controller pick one of them again — which is how the car replayed songs the queue had already
@@ -784,7 +789,7 @@ class EnginePlayer(
    * a press the page does not answer is answered by the queue, top-up included.
    */
   private fun canOfferRefill(shown: List<Int>): Boolean =
-    !radioLive && queue.shuffle && onQueueDry != null && shown.size == 1 && shown.first() == queue.index
+    !radioLive && (queue.shuffle || queue.playsOnce) && onQueueDry != null && shown.size == 1 && shown.first() == queue.index
 
   override fun getState(): State {
     val snap = engine.snapshot
@@ -1254,7 +1259,7 @@ class EnginePlayer(
       val unopened = !radioLive && queue.current != null && loadedKey == null &&
         openingGeneration != loadGeneration && waitingFor == null
       when {
-        !radioLive && queue.shuffle && !queue.repeatsSong &&
+        !radioLive && (queue.shuffle || queue.playsOnce) && !queue.repeatsSong &&
           (ended || (queue.staged && queue.current?.let { queue.alreadyPlayed(it.song.id) } == true)) -> {
           // A generic Play resumes an exhausted shuffle by waiting for new
           // music. A direct song choice still goes through select/pageLoad.
@@ -1376,7 +1381,7 @@ class EnginePlayer(
       Log.i(TAG, "leave ${id.take(60)}: nothing to follow in $size (heard ${queue.items.count { it.song.heard }}, ready ${queue.items.count { it.song.ready }}, playsOnce=${queue.playsOnce}, shuffle=${queue.shuffle}) " +
         queue.items.joinToString { "${it.song.id.take(24)}[avoid=${avoid(it.song)},ready=${it.song.ready},src=${it.song.source != null},pageHeard=${it.song.heard}]" })
       changePlayWhenReady(false)
-      if (queue.shuffle) requestFresh()
+      if (queue.shuffle || queue.playsOnce) requestFresh()
       return false
     }
     Log.i(TAG, "leave ${id.take(60)}: now ${queue.current?.song?.id?.take(60)} (ready=${queue.current?.song?.ready})")
@@ -1633,7 +1638,7 @@ class EnginePlayer(
   }
 
   // A stale cue can name a song absent from the latest queue snapshot.
-  private fun alreadyHeard(song: MediaHub.Song) = queue.shuffle &&
+  private fun alreadyHeard(song: MediaHub.Song) = (queue.shuffle || queue.playsOnce) &&
     (song.heard || playedWindow.blocked(song.id) || queue.alreadyPlayed(song.id))
 
   private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !alreadyHeard(it) }
@@ -1703,7 +1708,7 @@ class EnginePlayer(
       invalidateState()
       log("end", heard, advanced = false)
       // AA-NEXT-DRY-001: a shuffled queue with nothing unheard left finds more for the mood and carries on with them.
-      if (!pageLive && queue.shuffle && !queue.repeatsSong) requestFresh()
+      if (!pageLive && (queue.shuffle || queue.playsOnce) && !queue.repeatsSong) requestFresh()
       return
     }
     nativeChange()

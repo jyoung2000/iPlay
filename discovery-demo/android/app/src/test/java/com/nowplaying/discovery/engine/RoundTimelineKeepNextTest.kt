@@ -95,9 +95,10 @@ class RoundTimelineKeepNextTest {
   }
 
   @Test fun theListsOwnOrderNeverRunsOutSoTheCarIsNeverStrandedThere() {
-    // Shuffle off, the queue wraps to the top of the list instead of ending a round, so a next song always exists
+    // An ordinary saved list can wrap. Discover instead waits for unheard rows.
     // and [EnginePlayer.shownOrder] publishes the list exactly as the listener wrote it. Nothing to promise here.
     val queue = q(S("a"), S("b"), S("c"), shuffle = false, seed = 1)
+    queue.playsOnce = false
     repeat(queue.items.size * 2) {
       assertTrue("the list's own order should always have a song to follow", queue.advance(pressed = true) != null)
     }

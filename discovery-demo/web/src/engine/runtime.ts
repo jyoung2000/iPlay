@@ -4,8 +4,9 @@
  */
 import { Encoder, type Analyser, type OrtLike } from './encoder';
 import { WorkerEncoder } from './worker-encoder';
+import { accountScope } from './account-storage';
 import { openIdbBackend } from './idb';
-import { LocalApi, linkedDeviceSettings } from './local-api';
+import { LocalApi } from './local-api';
 import { defaultHttpPort, isNative } from './native-http';
 import { spotifySearchAvailable, spotifySearchRaw } from './downloads';
 import { searchSpotify } from './spotify-search';
@@ -61,7 +62,7 @@ async function makeEncoder(): Promise<Analyser | null> {
 
 export async function openLocalStore(): Promise<Store> {
   try {
-    const idb = window.AirwaveNative?.linked ? new MemoryBackend() : await openIdbBackend();
+    const idb = window.AirwaveNative?.linked ? new MemoryBackend() : await openIdbBackend(accountScope ? 'jplay-profile-' + accountScope : undefined);
     bootMark('idb');
     return await Store.open(idb, {
       freshOnly: !!window.AirwaveNative?.linked,
@@ -89,16 +90,6 @@ export async function openLocalStore(): Promise<Store> {
 export function startLocal(): Promise<LocalApi> {
   started ??= (async () => {
     const store = await openLocalStore();
-    if (window.AirwaveNative?.linked) {
-      try {
-        const raw = localStorage.getItem('jplay.device-settings');
-        const saved = linkedDeviceSettings(JSON.parse(raw || '{}'));
-        await store.put('settings', saved);
-        // Remove old account-specific EQ, mix and queue controls even if the
-        // user never visits Settings after upgrading this browser.
-        if (raw && raw !== JSON.stringify(saved)) localStorage.setItem('jplay.device-settings', JSON.stringify(saved));
-      } catch { /* A damaged preference must not prevent loading the shared library. */ }
-    }
     // START-FAST-002: the big tables are still on their way in; the census and prune wait for them.
     void store.whenLoaded.then(() => {
       const c = store.cacheCensus(24 * 3600);

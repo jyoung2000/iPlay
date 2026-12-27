@@ -79,23 +79,25 @@ async function manualRun(feedback: (store: Store, now: number) => Promise<void>)
   throw new Error('the manual run never finished');
 }
 
-describe('WP8 / D1: a manual run rests what was heard lately', () => {
-  it('heard 29 days ago is left out; heard 31 days ago is offered again', { timeout: 120_000 }, async () => {
+describe('Discover refresh excludes old and recent listens', () => {
+  it('excludes songs on both sides of the old 30-day cutoff', { timeout: 120_000 }, async () => {
     const titles = await manualRun(async (store, now) => {
       await store.addFeedback('e1', seedySong(1151).key, 'complete', 'Seedy', seedySong(1151), 200, now - 29 * DAY);
       await store.addFeedback('e2', seedySong(1152).key, 'complete', 'Seedy', seedySong(1152), 200, now - 31 * DAY);
     });
     expect(titles).not.toContain('Seedy Song 1151');
-    expect(titles).toContain('Seedy Song 1152');
+    expect(titles).not.toContain('Seedy Song 1152');
+    expect(titles).toContain('Seedy Song 1153');
   });
 
-  it('a starred song heard 13 days ago is left out; heard 15 days ago it is offered again', { timeout: 120_000 }, async () => {
+  it('excludes starred songs on both sides of the old 14-day cutoff', { timeout: 120_000 }, async () => {
     const titles = await manualRun(async (store, now) => {
       for (const n of [1151, 1152]) await store.addFeedback(`like${n}`, seedySong(n).key, 'like', 'Seedy', seedySong(n), null, now - 60 * DAY);
       await store.addFeedback('e1', seedySong(1151).key, 'complete', 'Seedy', seedySong(1151), 200, now - 13 * DAY);
       await store.addFeedback('e2', seedySong(1152).key, 'complete', 'Seedy', seedySong(1152), 200, now - 15 * DAY);
     });
     expect(titles).not.toContain('Seedy Song 1151');
-    expect(titles).toContain('Seedy Song 1152');
+    expect(titles).not.toContain('Seedy Song 1152');
+    expect(titles).toContain('Seedy Song 1153');
   });
 });

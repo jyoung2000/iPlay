@@ -1328,7 +1328,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     }).finally(() => { if (recovering.current === token) recovering.current = null; });
   };
   useEffect(()=>{
-    if(!window.AirwaveNative?.docker)return;
+    if(!window.AirwaveNative?.docker && !window.AirwaveNative?.desktopHub)return;
     const yieldPlayback=()=>{
       told(false);
       continuous.current?.pause();
@@ -1344,7 +1344,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     if(playing?.handoffAt && playing.restored && !native)setCur(playing.resumeAt??0);
   },[playing?.handoffAt,native]);
   const publishProgress=(a:HTMLAudioElement,seek=false)=>{
-    if(!key || !playing || holdRestored() || mode!=='local' || !window.AirwaveNative?.docker ||
+    if(!key || !playing || holdRestored() || mode!=='local' || (!window.AirwaveNative?.docker && !window.AirwaveNative?.desktopHub) ||
         key.startsWith('imported:') || a.ended || !Number.isFinite(a.currentTime))return;
     const length=lengthOf(a);
     const duration=Number.isFinite(length)&&length>0?length:playing.track.duration??0;

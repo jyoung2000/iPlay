@@ -506,6 +506,7 @@ class MainActivity : Activity() {
     fun jobEvents(): Boolean = true
     @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
     @JavascriptInterface fun hubAvailable(): Boolean = true
+    @JavascriptInterface fun libraryScope(): String = HubLink.libraryScope(this@MainActivity)
     @JavascriptInterface fun exportAudioAvailable(): Boolean = true
     @JavascriptInterface fun updateInfo(): String = JSONObject().put("version", BuildConfig.VERSION_NAME)
       .put("code", BuildConfig.VERSION_CODE).put("kind", if (AppUpdate.arm) "arm64" else "universal").toString()

@@ -509,7 +509,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.155',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.156',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -632,6 +632,21 @@ const server=http.createServer(async(req,res)=>{
       // Retry with a new module base so even relative imports miss a damaged cache.
       const html=bypass?page.replaceAll('"/assets/','"/fresh-'+retry+'/assets/'):page;
       return res.end(html.replace('<head>','<head>'+bridge));
+    }
+    if(req.method==='POST'&&route==='/hub/native-login'){
+      // Desktop can talk directly to its own Compose loopback port.
+      const loopback=/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(req.headers.host);
+      if(browser||secret||(!secure&&!loopback)||req.headers['x-jplay']!=='1')fail(403);
+      throttle('accounts:'+address,12);
+      const input=await body(req,2048);
+      if(!['windows','android'].includes(input.platform)||typeof input.name!=='string')fail();
+      if(!secure&&input.platform!=='windows')fail(403);
+      const name=input.name.trim();
+      throttle('email:'+hash(name.toLowerCase()),8);
+      const result=await accounts.authenticate({action:'login',name,email:name.includes('@')?name:undefined,
+        password:input.password},req.headers['user-agent'],input);
+      if(!result)fail(401);
+      return json(res,result);
     }
     if(req.method==='POST'&&route==='/hub/account'){
       if(!origin||device!=='guest'||req.headers['x-jplay']!=='guest')fail(403);
@@ -1083,6 +1098,14 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/youtube-accounts'){
       if(!user)fail(403);
       const action=p.action||'list';
+      if(action==='search-settings'){
+        const update=Object.hasOwn(p,'apiKey')||Object.hasOwn(p,'useAccount');
+        const secureContext=secure||(!native&&origin&&['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname));
+        if(update&&(!secureContext||device==='viewer'))fail(403);
+        if(update)throttle('yt-settings:'+hash(secret),12);
+        try{return json(res,{...youtube.profileSearch(user.id,update?p:null),editable:!!secureContext&&device!=='viewer'})}
+        catch{return json(res,{error:'Check the YouTube Data API key.'},400)}
+      }
       if(action==='list')return json(res,youtubeAccountsView(user));
       try{
         const result=accounts.youtubeAccounts.mutate(user.id,p.rev,action,p);
@@ -1115,13 +1138,13 @@ const server=http.createServer(async(req,res)=>{
       if(typeof p.query!=='string'||p.query.length>240||
         !Number.isInteger(p.limit)||p.limit<1||p.limit>20||(p.background!==undefined&&typeof p.background!=='boolean'))fail();
       const current=()=>state.device(secret)===device&&(!user||accounts.profile(secret)?.id===user.id);
-      const result=await youtube.searchResult(p.query,p.limit,p.background===true,current);
+      const result=await youtube.searchResult(p.query,p.limit,p.background===true,current,user?.id);
       if(!current())fail(401);
       return json(res,result);
     }
     if(route==='/hub/discovery'){
       if(p.action==='start')throttle('search:'+address,10);
-      const result=searches.handle(hash(secret),p);
+      const result=searches.handle(hash(secret),p,user?.id,()=>state.device(secret)===device&&(!user||accounts.profile(secret)?.id===user.id));
       if(device!=='guest'&&!result.missing&&!result.busy)
         background.client(user,p.action==='stop'?900000:45000,
           p.action==='start'?{owner:hash(secret),id:result.id}:undefined);
@@ -1275,7 +1298,7 @@ const server=http.createServer(async(req,res)=>{
       if(Object.hasOwn(p.changes,'queue')||p.events?.length||
          p.wantSources===true||p.queueWork?.preload===true)background.schedule();
     }
-    if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
+    if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(user.id),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,canClaim,hasPassword:!!user.password_set,
       ...(device==='account'?{signInName:user.handle?user.name:null,email:user.email,phones:accounts.sessions(user.id).filter(x=>x.kind==='phone').length}:{})})));
     if(user&&route==='/hub/sync')return json(res,accounts.library(user,s=>{

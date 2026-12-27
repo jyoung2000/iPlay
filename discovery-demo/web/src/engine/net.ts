@@ -261,6 +261,8 @@ export interface GetOptions {
 class Retryable extends Error {}
 
 export class Http {
+  // Check before and after pacing so already queued requests respect the same limit.
+  private readonly youtubePause = new Map<string,number>();
   /** ALLOWANCE-ARCH-001: told what each answer says about the connection (metered or not). */
   onMetered?: (metered: boolean) => void;
   /** MOBILE-SPEED-001: only metadata, never audio/full-song transfers, takes a shorter deadline on mobile data. */
@@ -333,7 +335,13 @@ export class Http {
       opt.token?.check();
       validateUrl(current);
       const host = hostOf(current);
+      const youtube = host === 'music.youtube.com' || host === 'www.youtube.com';
+      const checkPause = () => {
+        if (youtube && (this.youtubePause.get(host) ?? 0) > Date.now()) throw new FetchError(host + ': HTTP 429');
+      };
+      checkPause();
       await this.pacer.wait(host, this.port, opt.token, opt.meter);
+      checkPause();
       opt.token?.check();
       let cap = opt.maxBytes;
       if (opt.meter) {
@@ -355,6 +363,14 @@ export class Http {
         if (!loc) throw new FetchError('redirect without location');
         current = new URL(loc, current).toString();
         continue;
+      }
+      if (youtube && response.status === 429) {
+        const now = Date.now();
+        const raw = response.headers['retry-after']?.trim() ?? '';
+        const until = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
+        const resume = Number.isFinite(until) && until > now ? until : now + 60_000;
+        this.youtubePause.set(host, Math.max(this.youtubePause.get(host) ?? 0, resume));
+        throw new FetchError(host + ': HTTP 429');
       }
       if (response.status === 429 || response.status >= 500) throw new Retryable(`HTTP ${response.status}`);
       const declared = response.headers['content-length'];

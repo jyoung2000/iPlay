@@ -1,3 +1,4 @@
+import './engine/account-storage';
 import { BackgroundFill } from './engine/background-fill';
 import { START_QUEUE_TARGET } from './engine/local-api';
 /**
@@ -200,7 +201,7 @@ async function startService(n: FullBridge): Promise<void> {
       window.AirwaveNative?.setQueueAutoClear?.(local.settings().queue_auto_clear === true);
       const tracks = local.linkedQueueTracks(keys);
       local.onQueueCommit?.(tracks);
-      n.media?.(JSON.stringify(carQueueSnapshot(linkedLibrary,tracks,carSong,local.heardQueueKeys(),cleared)));
+      n.media?.(JSON.stringify(carQueueSnapshot(linkedLibrary,tracks,carSong,local.heardQueueKeys(),cleared,!local.store.peek('queue_playlist'))));
       void savedLists.refresh().catch(e => console.warn('Saved playlists:', e));
     });
     const canLink = window.AirwaveNative?.hubAvailable?.()===true;

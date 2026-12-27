@@ -264,3 +264,20 @@ it('Stop aborts a running provider request immediately without a retry', async (
   await expect(work).rejects.toBeInstanceOf(Cancelled);
   expect(calls).toBe(1);
 });
+
+it('respects YouTube retry-after without retrying or blocking the other catalog', async () => {
+  const {port,seen}=scripted(resp(429,'',{'retry-after':'90'}),resp(200,'{}'),resp(200,'{}'));
+  const http=new Http(port,fastPacer());
+  const ask=(host:string)=>http.getJson('https://'+host+'.youtube.com/youtubei/v1/search',{maxBytes:1000});
+  const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+  try {
+    await expect(ask('music')).rejects.toThrow('HTTP 429');
+    clock.mockReturnValue(90000);
+    await expect(ask('music')).rejects.toThrow('HTTP 429');
+    expect(seen).toHaveLength(1);
+    await ask('www');
+    clock.mockReturnValue(91000);
+    await ask('music');
+    expect(seen).toHaveLength(3);
+  } finally { clock.mockRestore(); }
+});

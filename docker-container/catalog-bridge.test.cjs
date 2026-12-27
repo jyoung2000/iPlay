@@ -25,7 +25,10 @@ test('linked browser only restores local playback for the same library with sync
   first.setItem('jplay.auto-sync.one','on');
   assert.equal(saved.has('jplay.resume.web.one'),false);
   assert.equal(first.getItem('airwave.resume'),null);
-  assert.equal(open('one').getItem('jplay.device-settings'),'preferences');
+  assert.equal(open('one').getItem('jplay.device-settings'),null);
+  first.setItem('airwave.volume','0.32');
+  assert.equal(open('one').getItem('airwave.volume'),'0.32');
+  assert.equal(open('two').getItem('airwave.volume'),'0.32');
 });
 
 function fixture(session, BroadcastChannel, schedule=setTimeout){

@@ -9,16 +9,17 @@ async function profile(t, lifecycle = {}) {
   const base = await fixture(t, null, lifecycle);
   const home = await fetch(base + '/', { headers: { 'X-jPlay': 'guest' } });
   const guest = cookieOf(home);
+  const password=randomBytes(18).toString('base64url');
   const reg = await fetch(base + '/hub/account', {
     method: 'POST', headers: { 'X-jPlay': 'guest', Origin: base, 'Content-Type': 'application/json', Cookie: guest },
-    body: JSON.stringify({ action: 'register', name: 'Accounts tester', email: randomBytes(7).toString('hex') + '@example.test', password: randomBytes(18).toString('base64url') }),
+    body: JSON.stringify({ action: 'register', name: 'Accounts tester', email: randomBytes(7).toString('hex') + '@example.test', password }),
   });
   const { mode } = await reg.json();
   const cookie = cookieOf(reg);
   const post = (route, body) => fetch(base + route, {
     method: 'POST', headers: { 'X-JPlay': mode, Origin: base, 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body),
   });
-  return { base, post, cookie, mode };
+  return { base, post, cookie, mode, password };
 }
 
 test('profile YouTube accounts route persists unlimited accounts, revisions, selection, auto-switch and removal', async (t) => {
@@ -347,4 +348,55 @@ test('a profile Google connection stores the signed-in email and keeps the accou
   assert.deepEqual(await (await native('youtube-public',{query:'Example',limit:2,background:true})).json(),{items:[],status:'empty'});
   assert.deepEqual(await (await native('youtube-public',{query:'EXAMPLE',limit:2})).json(),{items:[],status:'empty',cached:true});
   assert.equal((await native('youtube-public',{query:'Example',limit:2,background:'no'})).status,400);
+});
+
+test('Android, Windows and browser password sessions share one library and no speaker state', async t=>{
+  const {base,post,password}=await profile(t,{youtube:async()=>Response.json({items:[]})});
+  const native=async(platform,pass=password)=>fetch(base+'/hub/native-login',{method:'POST',
+    headers:{'X-jPlay':'1','X-Forwarded-Proto':'https'},body:JSON.stringify({
+      name:'Accounts tester',password:pass,platform,syncKey:randomBytes(32).toString('base64url')})});
+  assert.equal((await native('android','incorrect password')).status,401);
+  const phone=await (await native('android')).json();
+  const pc=await (await native('windows')).json();
+  const localLogin=platform=>fetch(base+'/hub/native-login',{method:'POST',headers:{'X-jPlay':'1'},
+    body:JSON.stringify({name:'Accounts tester',password,platform})});
+  assert.equal((await localLogin('android')).status,403);
+  assert.equal((await (await localLogin('windows')).json()).library,pc.library);
+  const {library}=await (await post('/hub/info',{})).json();
+  assert.ok(library);
+  assert.equal(phone.library,library);
+  assert.equal(pc.library,library);
+  const send=async(session,route,input)=>{
+    const headers=session.mode?{'X-jPlay':session.mode,Origin:base,Cookie:'jp='+session.secret}
+      :{'X-jPlay':'1',Authorization:'Bearer '+session.secret};
+    const reply=await fetch(base+'/hub/'+route,{method:'POST',headers:{...headers,'X-Forwarded-Proto':'https'},body:JSON.stringify(input)});
+    assert.equal(reply.status,200,route);
+    return reply.json();
+  };
+  const preferences={mix:30,eq:{presetId:'custom',gains:[1,2,3]},algorithms:[{id:'one'}],active_algorithm:'one',preload_count:20};
+  const queue={seeds:[],result:{items:['a','b'].map(key=>({track:{key,title:key}}))}};
+  const delta={library,since:0,changes:{},events:[],radio:{},preferencesVersion:3};
+  const events=[{event_id:'heard-a',key:'a',kind:'complete',ts:100}];
+  await send(phone,'sync',{...delta,events,changes:{preferences:{...preferences,volume:0.2,muted:true},queue},
+    radio:{filters:{country:'US',language:'English'}}});
+  for(const reply of [await send(pc,'sync',delta),await (await post('/hub/sync',delta)).json()]){
+    assert.deepEqual(reply.records.preferences,preferences);
+    assert.deepEqual(reply.records.queue,queue);
+    assert.deepEqual(reply.feedback,events);
+    assert.equal(reply.radio.filters.country,'US');
+  }
+  const point={session:'listen-1',key:'b',positionMs:12000,durationMs:180000,playing:true,order:['a','b'],heard:['a'],shuffle:false,repeat:'off'};
+  await send(pc,'playhead',{action:'claim',library,client:'desktop-1',point});
+  const resume=await send(phone,'playhead',{action:'poll',library,client:'mobile-1'});
+  assert.equal(resume.point.key,'b');
+  assert.ok(resume.point.positionMs>=12000);
+  const apiKey=randomBytes(24).toString('base64url');
+  const action='search-settings';
+  const saved=await send(pc,'youtube-accounts',{action,apiKey});
+  assert.equal(saved.hasKey,true);
+  assert.deepEqual(await send(phone,'youtube-accounts',{action}),saved);
+  assert.ok(!JSON.stringify(saved).includes(apiKey));
+  assert.equal((await send(phone,'youtube-public',{query:'test',limit:2})).status,'empty');
+  assert.equal((await send(phone,'youtube-accounts',{action,apiKey:''})).hasKey,false);
+  assert.equal((await send(pc,'youtube-public',{query:'test',limit:2})).status,'disabled');
 });

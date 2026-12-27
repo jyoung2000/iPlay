@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryBackend, Store } from './store';
 import { exchange } from './hub-sync';
-import { LocalApi, linkedDeviceSettings } from './local-api';
+import { LocalApi } from './local-api';
 import { parseEq } from './eq';
 import type { HttpPort } from './net';
 import { liveLog, logFailure } from './diagnostics';
@@ -105,31 +105,29 @@ describe('jPlay music server',()=>{
     expect(liveLog.snapshot().map(row=>row.split(' sync ')[1])).toEqual(['too-large 413','link-expired 500','timeout 500']);
     liveLog.clear();
   });
-  it('shares listening and playback in both directions without local transfer, account or sync data', async () => {
+  it('syncs settings and transfer preferences in both directions while volume, mute and secrets stay local', async () => {
     const phone = await mk(), browser = await mk();
     const shared = { queue_auto_clear:false, audio:false, local_mix:true, mix:37, play_through:100,
-      eq:parseEq({on:true,gains:[6,-2],limiter:false}) };
-    const local = { daily_mb:88, request_mb:7, preload_count:8, cache_gb:2, dl_parallel:2, sample_mode:true };
-    const privateFields = { auto_sync:true, token:'secret', syncCode:'secret', email:'secret', windows_preload:true };
-    await phone.put('settings',{...shared,...local,...privateFields,eq:{...shared.eq,token:'secret'}});
-    await browser.put('settings',{daily_mb:40});
+      daily_mb:88, request_mb:7, preload_count:8, cache_gb:2, dl_parallel:2, sample_mode:false,
+      preload_target:'count', windows_preload:true, eq:parseEq({on:true,gains:[6,-2],limiter:false}) };
+    const privateFields = { auto_sync:true, token:'secret', syncCode:'secret', email:'secret', volume:0.1, muted:true };
+    await phone.put('settings',{...shared,...privateFields,eq:{...shared.eq,token:'secret'}});
+    await browser.put('settings',{volume:0.8,muted:false});
     await exchange(phone,'server',async delta=>{
       expect(delta.changes).toEqual({preferences:shared});
       expect(JSON.stringify(delta)).not.toContain('secret');
-      await exchange(browser,'server',async()=>({...reply,records:{preferences:{...shared,...privateFields,...local}}}));
+      await exchange(browser,'server',async()=>({...reply,records:{preferences:{...shared,...privateFields}}}));
       return {...reply,records:delta.changes};
     });
-    expect(browser.get('settings')).toEqual({...shared,daily_mb:40});
-    const edited = {...shared,queue_auto_clear:true,mix:0,dj_intensity:37,local_mix:false,audio:true};
-    await browser.put('settings',{...edited,daily_mb:40});
+    expect(browser.get('settings')).toEqual({...shared,volume:0.8,muted:false});
+    const edited = {...shared,queue_auto_clear:true,mix:0,dj_intensity:37,local_mix:false,audio:true,daily_mb:40};
+    await browser.put('settings',{...edited,volume:0.5});
     await exchange(browser,'server',async delta=>{
       expect(delta.changes.preferences).toEqual(edited);
       await exchange(phone,'server',async()=>({...reply,rev:2,records:delta.changes}));
       return {...reply,rev:2,records:delta.changes};
     });
-    expect(phone.get('settings')).toMatchObject({...edited,...local,...privateFields});
-    expect(linkedDeviceSettings({...shared,...local,...privateFields})).toEqual(local);
-    expect(linkedDeviceSettings({eq:{},daily_mb:'secret',preload_target:'secret',cache_gb:-1})).toEqual({});
+    expect(phone.get('settings')).toMatchObject({...edited,...privateFields});
   });
 
   it('does not publish untouched factory settings when a new browser adjusts a device limit', async () => {
@@ -139,13 +137,13 @@ describe('jPlay music server',()=>{
     expect((await api.handle('PUT','/api/settings',{daily_mb:20})).status).toBe(200);
     expect(api.settings().queue_auto_clear).toBe(false);
     await exchange(store,'server',async delta=>{
-      expect(delta.changes).toEqual({});
-      return {...reply,records:{preferences:{queue_auto_clear:false,mix:12}}};
+      expect(delta.changes).toEqual({preferences:{daily_mb:20}});
+      return {...reply,records:{preferences:{daily_mb:20,queue_auto_clear:false,mix:12}}};
     });
     expect(api.settings()).toMatchObject({daily_mb:20,queue_auto_clear:false,mix:12});
     await api.handle('PUT','/api/settings',{mix:0});
     await exchange(store,'server',async delta=>{
-      expect(delta.changes).toEqual({preferences:{queue_auto_clear:false,mix:0}});
+      expect(delta.changes).toEqual({preferences:{daily_mb:20,queue_auto_clear:false,mix:0}});
       return {...reply,rev:2,records:delta.changes};
     });
   });
@@ -219,7 +217,7 @@ describe('jPlay music server',()=>{
     });
     expect(web.get('last_result')).toEqual(phone.get('last_result'));
     expect(web.get('playlists')).toEqual(phone.get('playlists'));
-    expect(web.get('settings')).toEqual({adventurous:0.7,popularity:0.21,newness:1,mood_plan:'v1',genre_run_limit:5,mood_lead:false,queue_size:12,rank_v2:false,include_unofficial:true,discover_while_listening:false});
+    expect(web.get('settings')).toEqual({adventurous:0.7,popularity:0.21,newness:1,mood_plan:'v1',genre_run_limit:5,mood_lead:false,queue_size:12,rank_v2:false,include_unofficial:true,discover_while_listening:false,cache_gb:2,windows_preload:true});
     expect(web.get('mood_manual')).toEqual(phone.get('mood_manual'));
     expect(web.get('favourite_artists')).toEqual(phone.get('favourite_artists'));
     expect(web.feedback()).toHaveLength(1);

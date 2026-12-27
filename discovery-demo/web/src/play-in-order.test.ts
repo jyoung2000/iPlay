@@ -97,3 +97,15 @@ describe('shuffle is unchanged', () => {
     expect([...picks]).toEqual(['c']);
   });
 });
+
+it('ordered Discover skips linked history, collects missed rows and never wraps into a replay', () => {
+  const rows = ['late','now','heard','fresh'].map(key=>row(key,yt(key)));
+  const heard = new Set(['now','heard']);
+  const next = (key:string, discover=true) => stepQueue(rows,key,1,new Set(),opts({heard,discover,manual:true}))?.item.track.key;
+  expect(next('now')).toBe('fresh');
+  expect(next('now',false)).toBe('heard');
+  heard.add('fresh');
+  expect(next('fresh')).toBe('late');
+  heard.add('late');
+  expect(next('late')).toBeUndefined();
+});

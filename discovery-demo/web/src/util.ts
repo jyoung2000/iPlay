@@ -181,6 +181,8 @@ export function stepQueue(
     recentArtists?: readonly string[];
     /** An explicit Next (button, swipe, car, lock screen), not automatic advance. It may open a new round or wrap, as Android's findNext(manual). */
     manual?: boolean;
+    /** Discover consumes unheard songs even in sequential mode. Lists can replay. */
+    discover?: boolean;
     /** Availability only (render-time check): compute the step without committing the remembered pick. */
     peek?: boolean;
   },
@@ -217,6 +219,17 @@ export function stepQueue(
     const others = xs.filter((x) => rowArtist(x.track) !== run);
     return others.length ? others : xs;
   };
+  if (o.discover && !o.shuffle && dir === 1) {
+    // A cache miss can put us ahead of an earlier song. Finish the suffix
+    // first, then collect any missed, now-playable rows before asking for more.
+    const at = items.findIndex(x => x.track.key === fromKey);
+    const ahead = [...items.slice(at + 1), ...items.slice(0, Math.max(0, at))];
+    const eligible = (x: RecItem) => x.track.key !== fromKey && !o.heard.has(x.track.key)
+      && !hidden.has(x.track.key) && canPlayHere(x.playback);
+    const item = ahead.find(x => eligible(x) && (!o.ready || o.ready(x.track)))
+      ?? (o.readyLater && ahead.find(x => eligible(x) && o.readyLater!(x.track)));
+    return item ? {item, wrapped:false} : null;
+  }
   if (o.shuffle && dir === 1) {
     const fresh = breakRun(choosable.filter((x) => x.track.key !== fromKey && !o.heard.has(x.track.key)));
     if (fresh.length) {

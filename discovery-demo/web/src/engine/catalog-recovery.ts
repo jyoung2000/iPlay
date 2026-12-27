@@ -49,7 +49,12 @@ export class CatalogRecovery {
       const items=Array.isArray(reply.items)?reply.items.slice(0,10):[];
       const status=reply.status&&Object.hasOwn(messages,reply.status)?reply.status:items.length?'ok':'empty';
       const value={items,status,cached:!!reply.cached};
-      if(status==='quota'&&Number.isFinite(reply.retryAt))this.paused=Math.min(Date.now()+86400000,reply.retryAt!);
+      if(Number.isFinite(reply.retryAt)){
+        const until=Math.min(Date.now()+86400000,reply.retryAt!);
+        // A background reservation leaves the foreground slots available.
+        if(background && status==='cooldown')this.backgroundAt=Math.max(this.backgroundAt,until);
+        else if(status==='quota'||status==='cooldown'||status==='denied'||status==='unavailable')this.paused=Math.max(this.paused,until);
+      }
       if(status==='ok'||status==='empty'){
         if(this.recent.size>=32)this.recent.delete(this.recent.keys().next().value!);
         this.recent.set(key,{value,until:Date.now()+(items.length?300000:30000)});

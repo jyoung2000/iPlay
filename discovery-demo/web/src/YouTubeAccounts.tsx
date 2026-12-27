@@ -72,6 +72,60 @@ function ProfileChecks({ account, native, connected, busy, check }: {
  * profile API stores labels, selection and health only; cookies and tokens stay in the native
  * shell or on the Docker server.
  */
+type SearchSettings={hasKey:boolean;useAccount:boolean;editable:boolean};
+
+function SearchBackup(){
+  const id=useId();
+  const [settings,setSettings]=useState<SearchSettings>();
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const request=(fields:Record<string,unknown>)=>hubRequest<SearchSettings>('youtube-accounts',{action:'search-settings',...fields});
+  useEffect(()=>{
+    let live=true;
+    void request({}).then(result=>{
+      if(live && typeof result?.hasKey==='boolean')setSettings(result);
+    }).catch(()=>{ /* Older servers still support ordinary searches. */ });
+    return ()=>{live=false};
+  },[]);
+  if(!settings)return null;
+  const change=async(fields:Record<string,unknown>)=>{
+    setBusy(true);setMessage('');
+    try {
+      const next=await request(fields);
+      setSettings(next);
+      setMessage('Search backup updated.');
+    } catch {setMessage('Could not update the search backup. Check your key and server connection.')}
+    finally {setBusy(false)}
+  };
+  return <div className="yta__add">
+    <h3>YouTube search backup</h3>
+    <p>jPlay works without a key. If direct search fails, your server can look up public music metadata for your jPlay account. A key takes priority over a connected Google account.</p>
+    <p>{settings.hasKey?'Personal API key saved on your server.':'No personal API key saved.'}</p>
+    {settings.editable?<form onSubmit={e=>{
+      e.preventDefault();
+      const input=e.currentTarget.elements.namedItem('apiKey') as HTMLInputElement;
+      const apiKey=input.value.trim();
+      input.value='';
+      if(apiKey)void change({apiKey});
+    }}>
+      <label htmlFor={id}>YouTube Data API key</label>
+      <div className="yta__actions">
+        <input id={id} name="apiKey" type="password" autoComplete="off" required minLength={16} maxLength={200}
+          spellCheck={false} disabled={busy} placeholder={settings.hasKey?'Enter a replacement key':'Optional key'}/>
+        <button type="submit" className="push" disabled={busy}>{settings.hasKey?'Replace key':'Save key'}</button>
+        {settings.hasKey&&<button className="push" type="button" disabled={busy} onClick={()=>void change({apiKey:''})}>Remove key</button>}
+      </div>
+      <label className="chk">
+        <input type="checkbox" checked={settings.useAccount} disabled={busy} onChange={e=>void change({useAccount:e.target.checked})}/>
+        <span className="box" aria-hidden="true"/>
+        <span>Use my connected Google account on Docker for search backup</span>
+      </label>
+      <p>Connect Google on your server first. Device sign-in cookies stay on this device.</p>
+    </form>:<p>Sign in with your jPlay password over HTTPS to change the backup.</p>}
+    {message&&<p role="status">{message}</p>}
+  </div>;
+}
+
 export function YouTubeAccounts() {
   const heading = useId();
   const native = typeof (window.AirwaveNative as { downloads?: unknown } | undefined)?.downloads === 'function' && !window.AirwaveNative?.docker;
@@ -280,6 +334,7 @@ export function YouTubeAccounts() {
         <span>Auto-switch if one account is unavailable</span>
       </label>
     </div>
+    <SearchBackup/>
     {message && <p className="yta__msg" role="status">{message}</p>}
     {error && <p role="alert" className="yta__error">{error}</p>}
     <form className="yta__add" onSubmit={e => { e.preventDefault(); void add(); }}>

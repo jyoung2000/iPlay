@@ -21,7 +21,7 @@ async function fixture(t,count,handler){
       return Response.json({access_token:code,refresh_token:code,scope:'https://www.googleapis.com/auth/youtube.readonly',expires_in:3600});
     }
     const url=new URL(address);
-    const call={path:url.pathname,params:url.searchParams,auth:headers.Authorization};
+    const call={path:url.pathname,params:url.searchParams,auth:headers.Authorization,apiKey:headers['X-Goog-Api-Key']};
     state.calls.push(call);
     return handler(call,state.calls.length);
   };
@@ -181,4 +181,43 @@ test('a failed probe cannot switch to another account on a catalog denial',async
   assert.equal((await f.service.searchResult('next')).status,'denied');
   assert.equal(f.calls.length,1);
   assert.equal(f.service.catalogAccountsView().activeId,f.ids[0]);
+});
+
+test('personal keys stay isolated through restart, coalescing, quota pauses and removal',async t=>{
+  const f=await fixture(t,0,(_,n)=>n===2?denied('quotaExceeded'):empty());
+  const owner=randomBytes(32).toString('base64url'),other=randomBytes(32).toString('base64url');
+  const apiKey=key();
+  assert.deepEqual(f.service.profileSearch(owner,{apiKey}),{hasKey:true,useAccount:false});
+  const service=f.open();
+  const lookup=(query,id=owner)=>service.searchResult(query,10,false,()=>true,id);
+  await Promise.all([lookup('title'),lookup('title')]);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].apiKey,apiKey);
+  assert.equal((await lookup('other title')).status,'quota');
+  assert.equal((await lookup('pause')).status,'quota');
+  assert.equal((await lookup('title',other)).status,'empty');
+  assert.equal(f.calls.length,3);
+  assert.notEqual(f.calls[2].apiKey,apiKey);
+  assert.deepEqual(service.profileSearch(owner,{apiKey:''}),{hasKey:false,useAccount:false});
+  await lookup('after removal');
+  assert.equal(f.calls[3].apiKey,f.calls[2].apiKey);
+  assert.equal(JSON.stringify([service.profileSearch(owner),f.logs]).includes(apiKey),false);
+});
+
+test('personal Google grants only back public metadata with explicit consent',async t=>{
+  const f=await fixture(t,1,()=>empty());
+  const owner=randomBytes(32).toString('base64url');
+  const {url,binding}=f.service.account('connect',owner,'https://fixture.test','session');
+  const params=new URL(url).searchParams;
+  params.set('code','personal');
+  await f.service.callback(params,binding,'fixture.test',()=>true);
+  const lookup=()=>f.service.searchResult('title',10,false,()=>true,owner);
+  await lookup();
+  assert.notEqual(f.calls[0].auth,'Bearer personal');
+  f.service.profileSearch(owner,{useAccount:true});
+  await lookup();
+  assert.equal(f.calls[1].auth,'Bearer personal');
+  f.service.account('disconnect',owner,'','');
+  await lookup();
+  assert.equal(f.calls.length,2);
 });

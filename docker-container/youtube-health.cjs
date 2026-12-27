@@ -80,10 +80,10 @@ function youtubeHealth(db,now){
     const state=!r.scope?'available':r.reason==='needs-sign-in'?'needs_sign_in':'temporarily_unavailable';
     return {state,scope:r.scope||'account',checkedAt,seenAt:checkedAt,...(r.cooldownUntil>now()&&{cooldownUntil:r.cooldownUntil})};
   }
-  function failed(id,error,catalog){
+  function failed(id,error,catalog,privateKey=false){
     const time=now(),issue=classify(error,time,!!id);
     if(id)failure.run(time,issue.reason,issue.scope,issue.retryAt||null,id);
-    if(issue.status==='quota'||(catalog&&issue.scope!=='account'))pause.run(issue.status,issue.retryAt,time);
+    if(!privateKey&&(issue.status==='quota'||(catalog&&issue.scope!=='account')))pause.run(issue.status,issue.retryAt,time);
     return issue;
   }
   function revoked(id){

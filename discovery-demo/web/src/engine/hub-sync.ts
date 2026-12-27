@@ -1,3 +1,4 @@
+import { accountScope } from './account-storage';
 import type { Track } from '../api';
 import { phoneQueueAudio, type QueueAudioPlan } from './phone-queue-audio';
 import { hubRequest } from './downloads';
@@ -22,7 +23,7 @@ export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phon
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
 const switches = ['mood_queue','prefer_explicit','mood_lead','rank_v2','include_unofficial','discover_while_listening',
-  'queue_auto_clear','audio','local_mix'];
+  'queue_auto_clear','audio','local_mix','windows_preload','sample_mode'];
 const pending = new WeakMap<Store,Promise<SyncStatus>>();
 const unsent = new WeakMap<Store,LinkedDiagnostics>();
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -44,6 +45,12 @@ function preferences(value: unknown): Fields {
     const n = s[k];
     if (typeof n === 'number' && n >= 0 && n <= 1) out[k] = n;
   }
+  for (const [key,min,max] of [['daily_mb',5,2000],['request_mb',2,200],['preload_count',1,500],['cache_gb',0.25,20],['dl_parallel',0,6]] as const) {
+    const n = s[key];
+    if (typeof n === 'number' && n >= min && n <= max &&
+        (!['preload_count','dl_parallel'].includes(key) || Number.isInteger(n))) out[key] = n;
+  }
+  if (s.preload_target === 'all' || s.preload_target === 'count') out.preload_target=s.preload_target;
   if (typeof s.active_algorithm === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.active_algorithm)) out.active_algorithm = s.active_algorithm;
   if (Array.isArray(s.algorithms)) {
     try { out.algorithms = validateAlgorithmList(s.algorithms); } catch { /* Leave the other client's valid presets intact. */ }
@@ -311,6 +318,9 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
   const existing=pending.get(store);if(existing)return existing;
   const work=(async()=>{
     const info=await hubRequest<LinkInfo>('info');
+    if (accountScope && info.library!==accountScope) throw Error('Music server link changed');
+    if (typeof window!=='undefined' && window.AirwaveNative?.libraryScope && window.AirwaveNative.libraryScope()!==accountScope)
+      throw Error('Music server link changed');
     const automatic=info.automatic!==false && (()=>{
       try{return localStorage.getItem('jplay.auto-sync.'+info.library)!=='off'}catch{return true}
     })();
@@ -335,9 +345,9 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
         ...(radio?{radio:radio.delta}:{}),
         ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
-        ...delta,preferencesVersion:2,
+        ...delta,preferencesVersion:3,
         queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
-          info.web && typeof info.viewer==='boolean' && typeof window!=='undefined' && window.AirwaveNative?.account ?
+          info.web && typeof info.viewer==='boolean' && typeof window!=='undefined' && (window.AirwaveNative?.account || window.AirwaveNative?.desktopHub) ?
             {automatic,preload:automatic,discovering} : {discovering},
         ...(library ? requestSources(library) : {}),...(publish.length?{cachedSources:publish}:{}),
       });
