@@ -296,7 +296,7 @@ describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song',
   });
   it('Play album on a saved album', async () => {
     shell.ready.add('d');
-    render(<App />); click('Playlist');
+    render(<App />); click('My Music');
     await waitFor(() => expect(api.playlists).toHaveBeenCalled());
     click('Saved p play all');
     expect(current()).toBe('d');
@@ -305,7 +305,7 @@ describe('SHUFFLE-START-001: the real App starts a whole list on a loaded song',
     shell.ready.add('b');
     (api as unknown as { queuePlaylist: unknown }).queuePlaylist = vi.fn().mockResolvedValue({ seeds: tracks, playlist: { id: 'p', name: 'p' }, can_restore: true });
     (api as unknown as { run: unknown }).run = vi.fn(() => new Promise(() => {}));
-    render(<App />); click('Playlist');
+    render(<App />); click('My Music');
     await waitFor(() => expect(api.playlists).toHaveBeenCalled());
     click('Saved p as queue');
     await waitFor(() => expect(current()).toBe('b'));
@@ -390,7 +390,7 @@ describe('SHUFFLE-START-001: a list the app has not examined yet', () => {
     shell.look = async () => { shell.ready.add('d'); };
     (api as unknown as { queuePlaylist: unknown }).queuePlaylist = vi.fn().mockResolvedValue({ seeds: tracks, playlist: { id: 'p', name: 'p' }, can_restore: true });
     (api as unknown as { run: unknown }).run = vi.fn(() => new Promise(() => {}));
-    render(<App />); click('Playlist');
+    render(<App />); click('My Music');
     await waitFor(() => expect(api.playlists).toHaveBeenCalled());
     click('Saved p as queue');
     await waitFor(() => expect(current()).toBe('d'));

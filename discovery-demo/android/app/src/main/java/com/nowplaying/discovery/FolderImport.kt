@@ -92,6 +92,28 @@ object FolderImport {
 
   private data class Found(val doc: Uri, val name: String, val bytes: Long)
 
+  /** Only exact, read-only grants from the system audio picker qualify. Never grant a parent. */
+  fun selectedFiles(context: Context, picked: Set<Uri>): JSONObject {
+    val resolver = context.contentResolver
+    val found = picked.take(500).mapNotNull { uri ->
+      runCatching {
+        require(FolderImportText.isLink(FolderImportText.link(uri.toString())))
+        require(DocumentsContract.isDocumentUri(context, uri) && !DocumentsContract.isTreeUri(uri))
+        val file = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use { cursor ->
+          if (!cursor.moveToFirst()) return@use null
+          val name = cursor.getString(0) ?: return@use null
+          if (!FolderImportText.audio(name)) return@use null
+          Found(uri, name, if (cursor.isNull(1)) -1 else cursor.getLong(1))
+        } ?: return@mapNotNull null
+        require(file.bytes != 0L)
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        file
+      }.getOrNull()
+    }
+    return JSONObject().put("songs", describe(context, found)).put("skipped", picked.size - found.size)
+  }
+
   private fun scan(context: Context, tree: Uri, rootId: String): JSONArray {
     val found = ArrayList<Found>()
     val cols = arrayOf(
@@ -116,7 +138,10 @@ object FolderImport {
       if (depth < MAX_DEPTH) for (d in dirs.sortedWith(NaturalOrder)) walk(d, depth + 1)
     }
     walk(rootId, 0)
+    return describe(context, found)
+  }
 
+  private fun describe(context: Context, found: List<Found>): JSONArray {
     val out = JSONArray()
     val began = SystemClock.elapsedRealtime()
     val mmr = MediaMetadataRetriever()
@@ -157,7 +182,13 @@ object FolderImport {
 
   /** The file an `imported:` link names (URI, size, MIME type), or null when its folder is no longer imported. */
   fun localFile(context: Context, link: String): Triple<Uri, Long, String>? {
-    val doc = FolderImportText.documentOf(link, trees(context)) ?: return null
+    if (!FolderImportText.isLink(link)) return null
+    val doc = FolderImportText.documentOf(link, trees(context)) ?: run {
+      val selected = Uri.parse(link.removePrefix(FolderImportText.PREFIX))
+      if (DocumentsContract.isTreeUri(selected) || !DocumentsContract.isDocumentUri(context, selected) ||
+          context.contentResolver.persistedUriPermissions.none { it.isReadPermission && it.uri == selected }) return null
+      selected.toString()
+    }
     return runCatching {
       val uri = Uri.parse(doc)
       var name = ""

@@ -36,7 +36,7 @@ describe('the listening mood leaves the now playing queue in place', () => {
     await screen.findByText('Jazz song', {selector: '.queue *'});
     await waitFor(() => expect(api.openFill).toHaveBeenCalledTimes(1));
     await screen.findByText(/Your mood is guiding Discover/, {}, { timeout: 3000 });
-    fireEvent.click(screen.getByRole('button', { name: 'Playlist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'My Music' }));
     await screen.findByRole('searchbox', { name: /Search playlists/ });
     fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
     await waitFor(() => expect(api.openFill).toHaveBeenCalledTimes(2));

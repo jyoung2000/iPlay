@@ -8,6 +8,9 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { PencilGlyph } from './icons';
 import { QueueTop } from './QueueTop';
+import { LocalMusicImport } from './LocalMusicImport';
+import { isBrowserSong, storedBrowserSongs } from './engine/browser-music';
+import { localLibrary } from './engine/local-audio';
 
 import { api, type AlbumSummary, type ArtistTarget, type Characteristics, type PlaylistSummary, type SavedItem, type Track } from './api';
 import { Art } from './Art';
@@ -148,6 +151,19 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
   const renameId = useId();
 
   const current = lists.find((l) => l.id === view) ?? null;
+  useEffect(() => {
+    const keys = current?.items.map(i => i.key).filter(isBrowserSong);
+    if (!keys?.length) return;
+    let live = true;
+    // Read only the index for the badges. Prime two decks for the first play and skip.
+    void storedBrowserSongs().then(stored => {
+      if (!live) return;
+      const present = keys.filter(key => stored.has(key));
+      localLibrary.acceptBrowserFiles(present);
+      for (const key of present.slice(0, 2)) void localLibrary.refresh(key);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [current]);
   // ALBUM-SAVE-001: saved albums have their own row; the listener's own lists keep theirs.
   const search = useMemo(() => playlistSearch(lists, saved ?? [], savedName), [lists, saved, savedName]);
   const matches = search(query);
@@ -275,8 +291,14 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       <QueueTop headingId="saved-h" />
       <div className="saved-browser">
       <div className="queue__head">
-        <h2 id="saved-h">Playlist</h2>
+        <h2 id="saved-h">My Music</h2>
       </div>
+      <LocalMusicImport lists={lists} disabled={busy} onImported={(updated, id) => {
+        onLists(updated);
+        setQuery('');
+        setManaging(null);
+        setView(id);
+      }} />
 
       <input className="field lists__search" type="search" value={query}
         aria-label="Search playlists by name, genre or subgenre" placeholder="Playlist name, genre or subgenre"
@@ -323,7 +345,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       {managing && !albumOf && (
         <div className="lists__bar" role="group" aria-label="Playlist options" onKeyDown={e => { if (e.key === 'Escape') setManaging(null); }}>
           {managing === 'delete' ? <>
-            <span>Delete “{current?.name ?? savedName}”? {current ? 'Your songs and other playlists will stay.' : 'This removes the playlist from Playlist. Your likes stay and you can restore All saved.'}</span>
+            <span>Delete “{current?.name ?? savedName}”? {current ? 'Your songs and other playlists will stay.' : 'This removes the playlist from My Music. Your likes stay and you can restore All saved.'}</span>
             <button type="button" className="linkbtn linkbtn--bad" disabled={busy} onClick={() => void remove()}>Confirm delete</button>
           </> : <>
             <strong>{current?.name ?? savedName}</strong>
@@ -584,8 +606,8 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                 {!albumOf && <button
                   className="iconbtn"
                   type="button"
-                  aria-label={current ? `Remove ${track.title} from ${current.name}` : `Remove ${track.title} from Playlist`}
-                  title={current ? `Remove from ${current.name}` : 'Remove from Playlist'}
+                  aria-label={current ? `Remove ${track.title} from ${current.name}` : `Remove ${track.title} from My Music`}
+                  title={current ? `Remove from ${current.name}` : 'Remove from My Music'}
                   onClick={() => {
                     if (current) void run(() => api.playlistEdit('remove', { id: current.id, key: track.key }));
                     else onRemoveSaved(track);

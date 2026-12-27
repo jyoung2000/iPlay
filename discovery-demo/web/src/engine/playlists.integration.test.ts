@@ -40,6 +40,23 @@ const complete = (api: LocalApi, key: string, id: string, extra: Record<string, 
   api.handle('POST', '/api/feedback', { kind: 'complete', event_id: id, track: { ...seed, key }, listened: 180, origin: 'queue', ...extra });
 
 describe('keeping saved lists', () => {
+  it('appends local files to My Music in order without replacing earlier songs or duplicating the list', async () => {
+    const { api } = await open();
+    const file = (name: string) => ({ ...seed, provider: 'imported', title: name,
+      key: 'imported:browser:' + name, url: 'imported:browser:' + name });
+    expect((await act(api, { action: 'import_local', tracks: [seed] })).status).toBe(400);
+    expect(await lists(api)).toEqual([]);
+    await act(api, { action: 'create', name: 'My Music', tracks: [seed] });
+    const before = (await lists(api))[0]!;
+    await Promise.all([['One','Two'],['Two','Three']].map(names =>
+      act(api, { action: 'import_local', tracks: names.map(file) })));
+    const after = await lists(api);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id).toBe(before.id);
+    expect(after[0]!.items.map(i => i.key)).toEqual([seed.key, file('One').key, file('Two').key, file('Three').key]);
+    expect(after[0]!.items[1]).toMatchObject({track: {provider:'imported', url:file('One').url}});
+  });
+
   it('starts with none, then creates and names one', async () => {
     const { api } = await open();
     expect(await lists(api)).toEqual([]);

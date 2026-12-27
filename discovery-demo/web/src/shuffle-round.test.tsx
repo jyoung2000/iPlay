@@ -44,7 +44,7 @@ const current = () => screen.getByTestId('current').textContent;
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 async function savedStart() {
   render(<App />);
-  click('Playlist');
+  click('My Music');
   await waitFor(() => expect(api.saved).toHaveBeenCalled());
   await waitFor(() => expect(api.playlists).toHaveBeenCalled());
   click('Saved p a');

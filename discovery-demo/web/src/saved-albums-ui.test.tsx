@@ -54,7 +54,7 @@ const draw = async (el: React.ReactElement) => act(async () => root.render(el));
 const byText = (t: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(t));
 const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
-it('saves the open album to Playlist, and takes it out again', async () => {
+it('saves the open album to My Music, and takes it out again', async () => {
   albumCall.mockResolvedValue({ album: full });
   editCall.mockResolvedValue({ lists: [albumList] });
   const onLists = vi.fn();
@@ -67,18 +67,18 @@ it('saves the open album to Playlist, and takes it out again', async () => {
   await act(async () => save.click());
   expect(editCall).toHaveBeenCalledWith('save_album', { album: full });
   expect(onLists).toHaveBeenCalledWith([albumList]);
-  expect(host.textContent).toContain('Saved. Find it in Playlist, under Albums.');
+  expect(host.textContent).toContain('Saved. Find it in My Music, under Albums.');
   // With the album among the lists the button says so, and pressing it again removes the album.
   await draw(view([ownList, albumList]));
-  const saved = button('Saved. Remove Lost Files from Playlist')!;
+  const saved = button('Saved. Remove Lost Files from My Music')!;
   expect(saved.getAttribute('aria-pressed')).toBe('true');
-  expect(saved.getAttribute('aria-label')).toBe('Saved. Remove Lost Files from Playlist');
+  expect(saved.getAttribute('aria-label')).toBe('Saved. Remove Lost Files from My Music');
   editCall.mockResolvedValue({ lists: [ownList] });
   await act(async () => saved.click());
   expect(editCall).toHaveBeenLastCalledWith('delete', { id: 'A1' });
 });
 
-it('shows saved albums in their own row in Playlist, and opens one like a list', async () => {
+it('shows saved albums in their own row in My Music, and opens one like a list', async () => {
   const play = vi.fn();
   const openId = vi.fn();
   const queue = vi.fn();

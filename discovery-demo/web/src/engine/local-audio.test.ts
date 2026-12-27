@@ -23,6 +23,21 @@ const api = (overrides: Partial<LocalApi> = {}): LocalApi & { started: string[] 
 };
 
 describe('local audio: a downloaded full song the decks can play (LOCAL-AUDIO-001)', () => {
+  it('publishes one browser-file snapshot and never asks Docker to fetch private file paths', async () => {
+    const port = api();
+    const lib = new LocalLibrary(port, new ReadyMemo(), true);
+    const changed = vi.fn();
+    const unsubscribe = lib.subscribe(changed);
+    lib.acceptBrowserFiles(['imported:browser:a', 'imported:browser:b', 'untrusted']);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(lib.status('imported:browser:b')).toBe('ready');
+    expect(lib.status('untrusted')).toBe('unknown');
+    await lib.ensure('imported:content://fixture/item', 'song', true);
+    expect(port.local).not.toHaveBeenCalled();
+    expect(port.start).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
   it('rechecks Docker hints, even for linked accounts', async () => {
     const memo = new ReadyMemo();
     memo.remember('url');

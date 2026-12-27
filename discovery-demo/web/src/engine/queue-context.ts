@@ -18,7 +18,8 @@ export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[
 export function savedTracks(saved: SavedItem[] | null, lists: PlaylistSummary[], id: string): Track[] {
   if (id === 'all') return (saved ?? []).map(s => s.track);
   const byKey = new Map((saved ?? []).map(s => [s.track.key, s.track]));
-  return (lists.find(l => l.id === id)?.items ?? []).map(i => byKey.get(i.key) ?? i.track).filter((t): t is Track => !!t);
+  return (lists.find(l => l.id === id)?.items ?? [])
+    .map(i => String(i.track?.provider) === 'imported' ? i.track : byKey.get(i.key) ?? i.track).filter((t): t is Track => !!t);
 }
 /** Navigation-only rows. Saved songs do not acquire fabricated recommendation scores in the UI. */
 export function playbackRows(tracks: Track[]): RecItem[] {

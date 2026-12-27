@@ -625,16 +625,22 @@ class MainActivity : Activity() {
         view.post { replyFolders(view, id, JSONObject().put("error", "Invalid folders request.")) }
         return
       }
-      if (req.optString("op") == "pick") {
+      val files = req.optString("op") == "pickFiles"
+      if (files || req.optString("op") == "pick") {
         view.post {
           if (web !== view) return@post
           if (pendingImportId != null) { replyFolders(view, id, JSONObject().put("error", "A folder picker is already open.")); return@post }
           pendingImportId = id
           try {
+            val picker = if (files) Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+              addCategory(Intent.CATEGORY_OPENABLE)
+              type = "audio/*"
+              putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            } else Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            startActivityForResult(picker.addFlags(
               Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
-            ), REQ_IMPORT)
+            ), if (files) REQ_MUSIC_FILES else REQ_IMPORT)
           } catch (e: Exception) {
             pendingImportId = null
             replyFolders(view, id, JSONObject().put("error", e.message ?: "No folder picker available."))
@@ -925,6 +931,24 @@ class MainActivity : Activity() {
       }
       return
     }
+    if (requestCode == REQ_MUSIC_FILES) {
+      val id = pendingImportId ?: return
+      pendingImportId = null
+      val view = web ?: return
+      val picked = linkedSetOf<Uri>()
+      if (resultCode == RESULT_OK) {
+        data?.data?.let { picked.add(it) }
+        data?.clipData?.let { clip ->
+          for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { picked.add(it) }
+        }
+      }
+      pool.execute {
+        val result = runCatching { FolderImport.selectedFiles(applicationContext, picked) }
+          .getOrElse { JSONObject().put("error", "Could not open the selected audio files.") }
+        replyFolders(view, id, result)
+      }
+      return
+    }
     if (requestCode == REQ_IMPORT) {
       val id = pendingImportId ?: return
       pendingImportId = null
@@ -1027,5 +1051,6 @@ class MainActivity : Activity() {
     const val REQ_IMPORT = 46
     const val REQ_YT_SIGNIN = 47
     const val REQ_AUDIO_EXPORT = 48
+    const val REQ_MUSIC_FILES = 49
   }
 }

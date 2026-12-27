@@ -1,4 +1,5 @@
 import { phoneTimer } from './native-http';
+import { browserSong, isBrowserSong } from './browser-music';
 import { appleBrowser, guestAudioPass } from './apple-touch';
 /**
  * Full songs the decks can play.
@@ -202,8 +203,8 @@ export class LocalLibrary {
 
   private schedule(): void {
     if (this.timer || this.polling) return;
-    const needsPoll = [...this.entries.values()].some(e => e.status === 'running' ||
-      (this.listeners.size > 0 && (e.status === 'ready' || e.status === 'unknown' || (this.dockerWatch && e.status === 'missing'))));
+    const needsPoll = [...this.entries].some(([url,e]) => !isBrowserSong(url) && (e.status === 'running' ||
+      (this.listeners.size > 0 && (e.status === 'ready' || e.status === 'unknown' || (this.dockerWatch && e.status === 'missing')))));
     if (!needsPoll) return;
     this.timer = phoneTimer(() => {
       this.timer = null;
@@ -219,6 +220,7 @@ export class LocalLibrary {
     const batch: string[] = [];
     const candidates: string[] = [];
     if (this.listeners.size) for (const [url, entry] of this.entries) {
+      if (isBrowserSong(url)) continue;
       if (entry.status === 'running' || (!this.dockerWatch && entry.status === 'missing')) continue;
       if (this.unhydrated.has(url) || this.checking.has(url) || this.inFlight.has(url)) continue;
       if (this.dockerWatch && this.protectedUrls.has(url) && batch.length < 2) batch.push(url);
@@ -247,6 +249,7 @@ export class LocalLibrary {
   observe(urls: readonly string[]): void {
     this.seed();
     for (const url of urls) if (!this.entries.has(url)) {
+      if (isBrowserSong(url)) continue;
       if (!url || (this.dockerWatch && url.startsWith('imported:'))) continue;
       this.entries.set(url, { status: 'unknown', error: null });
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
@@ -283,7 +286,7 @@ export class LocalLibrary {
 
   /** A confirmed 404 supersedes cached badges and status probes already in flight. */
   invalidate(url: string): void {
-    if (!this.dockerWatch || !url) return;
+    if (!url || (!this.dockerWatch && !isBrowserSong(url))) return;
     this.unhydrated.delete(url);
     this.checking.delete(url);
     this.inFlight.delete(url);
@@ -309,7 +312,7 @@ export class LocalLibrary {
   async checkHeld(urls: readonly string[]): Promise<void> {
     if (!this.api.localBatch || !urls.length || urls.length > 100) return;
     this.seed();
-    const batch = [...new Set(urls)].filter(url => url && !(this.dockerWatch && url.startsWith('imported:')));
+    const batch = [...new Set(urls)].filter(url => url && !isBrowserSong(url) && !(this.dockerWatch && url.startsWith('imported:')));
     if (!batch.length) return;
     for (const url of batch) {
       this.unhydrated.delete(url);
@@ -331,6 +334,10 @@ export class LocalLibrary {
    */
   markReady(url: string): void {
     if (!url) return;
+    if (isBrowserSong(url)) {
+      this.set(url, 'ready', null, true);
+      return;
+    }
     this.seed();
     this.unverified.delete(url);
     if (!this.dockerWatch) {
@@ -359,6 +366,17 @@ export class LocalLibrary {
     }
   }
 
+  /** One notification for the whole local index, even when importing a large playlist. */
+  acceptBrowserFiles(urls: Iterable<string>): void {
+    let changed = false;
+    for (const url of urls) {
+      if (!isBrowserSong(url) || this.entries.get(url)?.status === 'ready') continue;
+      this.entries.set(url, { status: 'ready', error: null, kept: true });
+      changed = true;
+    }
+    if (changed) for (const listener of [...this.listeners]) listener();
+  }
+
   acceptGuestFiles(urls: Iterable<string>): void {
     this.acceptServerFiles(urls);
   }
@@ -376,7 +394,7 @@ export class LocalLibrary {
   src(url: string): string | null {
     if (this.status(url) !== 'ready') return null;
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
-    if (this.api === shellApi && typeof window !== 'undefined' && window.AirwaveNative?.localRanges) {
+    if (!isBrowserSong(url) && this.api === shellApi && typeof window !== 'undefined' && window.AirwaveNative?.localRanges) {
       const apple=window.AirwaveNative?.docker && appleBrowser();
       const pass=apple && guestAudioPass();
       return localAudioUrl(url)+(pass?'&jp_guest='+pass:'')+(apple?'&apple=1':'');
@@ -397,9 +415,15 @@ export class LocalLibrary {
 
   private async fetchBlob(url: string): Promise<void> {
     try {
-      const r = await fetch(localAudioUrl(url));
-      if (!r.ok) throw new Error(`the song could not be read (${r.status})`);
-      const blobUrl = URL.createObjectURL(await r.blob());
+      let blob: Blob;
+      if (isBrowserSong(url)) {
+        blob = await browserSong(url);
+      } else {
+        const r = await fetch(localAudioUrl(url));
+        if (!r.ok) throw new Error(`the song could not be read (${r.status})`);
+        blob = await r.blob();
+      }
+      const blobUrl = URL.createObjectURL(blob);
       this.blobs.set(url, blobUrl);
       while (this.blobs.size > BLOB_CACHE) {
         const oldest = [...this.blobs.keys()].find((candidate) => !this.protectedUrls.has(candidate));
@@ -408,7 +432,8 @@ export class LocalLibrary {
         this.blobs.delete(oldest);
         URL.revokeObjectURL(gone);
       }
-      for (const l of [...this.listeners]) l();
+      if (isBrowserSong(url) && this.status(url) !== 'ready') this.set(url, 'ready', null, true);
+      else for (const l of [...this.listeners]) l();
     } catch (e) {
       this.set(url, 'missing', e instanceof Error ? e.message : String(e));
     } finally {
@@ -459,6 +484,17 @@ export class LocalLibrary {
   refresh(url: string): Promise<void> {
     const pending = this.inFlight.get(url);
     if (pending) return pending;
+    if (isBrowserSong(url)) {
+      if (this.blobs.has(url) || this.blobbing.has(url)) return Promise.resolve();
+      this.blobbing.add(url);
+      const load = this.fetchBlob(url).finally(() => this.inFlight.delete(url));
+      this.inFlight.set(url, load);
+      return load;
+    }
+    if (this.dockerWatch && url.startsWith('imported:')) {
+      this.set(url, 'missing', 'Import this file on this device to play it.');
+      return Promise.resolve();
+    }
     if (this.dockerWatch && !this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
     const before = this.entries.get(url);
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
@@ -497,6 +533,7 @@ export class LocalLibrary {
 
   /** Make sure a link is held or on its way: ask, and start a download only if the shell has nothing. */
   async ensure(url: string, label: string, retry = false, background = false, offline = false): Promise<void> {
+    if (url.startsWith('imported:')) return this.refresh(url);
     const current = this.starting.get(url);
     if (current) {
       await current;

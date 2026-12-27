@@ -2,6 +2,8 @@
 
 Update Docker first if you use a paired server. Android uses version code 222.
 
+- Playlist is now My Music. Import audio files into the My Music playlist, or select a music folder on Windows and Android. Repeated imports append new songs in order.
+- On Docker web, including iPhone and iPad, imported audio stays in that browser's local storage. Keep the originals and import them on each device where you want to listen.
 - The empty desktop player now has a centered Play button and a shortcut to search. On Windows, Play becomes available when a song in the queue is ready.
 - Search shows matching songs as each source answers. Repeated searches share work, and editing your query cancels outdated requests.
 - Paired Android searches can reach the server while syncing or filling the queue. Android Auto starts longer searches sooner and handles spoken artist, album and lyrics requests more precisely.

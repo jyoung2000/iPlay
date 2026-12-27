@@ -2894,7 +2894,7 @@ export function App() {
             [
               ['discover', 'Discover', 'discover'],
               ['radio', 'Radio', 'note'],
-              ['saved', 'Playlist', tab === 'saved' ? 'heart-filled' : 'heart'],
+              ['saved', 'My Music', tab === 'saved' ? 'heart-filled' : 'heart'],
               ['profile', 'My Algorithm', 'eq'],
               ['settings', 'Settings', 'gear'],
             ] as const

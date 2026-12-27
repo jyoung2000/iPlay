@@ -683,7 +683,7 @@ export interface PlaylistSummary {
   album?: AlbumRef | null;
 }
 
-export type PlaylistAction = 'create' | 'rename' | 'delete' | 'add' | 'remove' | 'set' | 'save_album';
+export type PlaylistAction = 'create' | 'rename' | 'delete' | 'add' | 'remove' | 'set' | 'save_album' | 'import_local';
 
 /** KEEP-SIGNAL-001: `keep` = the listener put the song in a playlist or downloaded it. Not a star. */
 export type FeedbackKind = 'qualified' | 'like' | 'dislike' | 'hide' | 'save' | 'keep' | 'replay' | 'complete' | 'skip' | 'partial' | 'unlike' | 'unsave' | 'undislike' | 'unhide';

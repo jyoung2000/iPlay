@@ -225,7 +225,9 @@
     }finally{if(transition)switching=false}
   }
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
+  const musicLibrary=document.currentScript.dataset.library;
   window.AirwaveNative={
+    localMusicScope:linked?musicLibrary:'guest',
     docker:true,linked,account,get changingSession(){return switching||changed;},
     preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.164',
     // Metadata only. The foreground stream handler owns delivery and range checks.

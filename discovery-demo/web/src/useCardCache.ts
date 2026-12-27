@@ -76,6 +76,8 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
     }
     return (key: string) => {
       const row = rows.get(key);
+      if (key.startsWith('imported:browser:')) return key;
+      if (row?.track.url?.startsWith('imported:')) return row.track.url;
       if (!docker) return row?.direct ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
       const track = row?.track;
       if (String(track?.provider) === 'imported' || track?.url?.startsWith('imported:')) return null;
@@ -160,6 +162,9 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const ring = url ? held.current[url] : undefined;
       const verified = docker && !!url && localLibrary.verified(url);
       let card = queueAudio.cardOf(key, { kept: kept.has(key) && (!docker || verified), percent: ring ? ring.percent : null });
+      if (url?.startsWith('imported:') && localLibrary.status(url) === 'ready') {
+        return { ...card, state: 'ready', glyph: '✓', text: 'Local file', progress: 100, indeterminate: false };
+      }
       if (card.state === 'ready') {
         if (!docker || verified) return card;
         card = cacheStateOf({ status: 'unknown', kept: false, percent: null, blocked: false, inTarget: true, error: null });

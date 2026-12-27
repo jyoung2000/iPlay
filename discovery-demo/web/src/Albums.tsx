@@ -59,7 +59,7 @@ function length(sec: number | null): string | null {
 /**
  * ALBUM-OPEN-001. Owner: "open albums like i would playlist or song list". The album's songs in album
  * order, each playable as the full song; Play album hands the player the whole album so the skip
- * buttons walk it; Save album keeps it in Playlist, under Albums (ALBUM-SAVE-001); download and folder work as on
+ * buttons walk it; Save album keeps it in My Music, under Albums (ALBUM-SAVE-001); download and folder work as on
  * any list. Playing it teaches the album taste (ALBUM-TASTE-001) like any other listening.
  */
 export function AlbumView({ target, onBack, onPreview, onPlayAll, seedKeys, onAdd, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, addLabel, addedKeys, playingKey, onOpenArtist }: Props) {
@@ -83,7 +83,7 @@ export function AlbumView({ target, onBack, onPreview, onPlayAll, seedKeys, onAd
     return () => c.abort();
   }, [target]);
 
-  /** ALBUM-SAVE-001: the saved album for this album, if it is in Playlist. */
+  /** ALBUM-SAVE-001: the saved album for this album, if it is in My Music. */
   const savedOf = (a: AlbumData) => lists?.find((l) => l.album?.id === a.id) ?? null;
   const toggleSave = async (a: AlbumData) => {
     setSaving(true);
@@ -92,7 +92,7 @@ export function AlbumView({ target, onBack, onPreview, onPlayAll, seedKeys, onAd
     try {
       const r = held ? await api.playlistEdit('delete', { id: held.id }) : await api.playlistEdit('save_album', { album: a });
       onLists?.(r.lists);
-      setNote(held ? 'Removed from Playlist.' : 'Saved. Find it in Playlist, under Albums.');
+      setNote(held ? 'Removed from My Music.' : 'Saved. Find it in My Music, under Albums.');
     } catch (e) {
       setNote(e instanceof ApiError ? e.message : held ? 'The album could not be removed.' : 'The album could not be saved.');
     } finally {
@@ -171,8 +171,8 @@ export function AlbumView({ target, onBack, onPreview, onPlayAll, seedKeys, onAd
                     className="iconbtn artist__star album__save"
                     type="button"
                     aria-pressed={Boolean(held)}
-                    aria-label={held ? `Saved. Remove ${a.title} from Playlist` : `Save album ${a.title}`}
-                    title={held ? 'Saved. Tap to remove it from Playlist' : 'Save album'}
+                    aria-label={held ? `Saved. Remove ${a.title} from My Music` : `Save album ${a.title}`}
+                    title={held ? 'Saved. Tap to remove it from My Music' : 'Save album'}
                     disabled={saving || !a.tracks.length}
                     onClick={() => void toggleSave(a)}
                   >

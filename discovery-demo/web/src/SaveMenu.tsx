@@ -195,7 +195,7 @@ export function SaveMenu({
         {busy
           ? 'Saving\u2026'
           : holding.size === 0
-            ? 'Liked songs stay in Playlist whether or not you pick a list.'
+            ? 'Liked songs stay in My Music whether or not you pick a list.'
             : `In ${holding.size} ${holding.size === 1 ? 'list' : 'lists'}. Changes save as you tick.`}
       </p>
       <div className="savemenu__foot">

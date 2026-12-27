@@ -131,6 +131,7 @@ function call<T>(payload: Record<string, unknown>, waitMs = 120_000): Promise<T>
 type Scan = { folder: string; name: string; songs: ImportedSong[]; register?: boolean };
 
 export const folderBridge = {
+  pickFiles: () => call<{ songs: ImportedSong[]; skipped: number }>({ op: 'pickFiles' }, 300_000),
   pick: () => call<{ folders: string[] }>({ op: 'pick' }, 300_000),
   importFolder: (folder: string) => call<Scan>({ op: 'import', folder }, 300_000),
   rescan: (folder: string) => call<Scan>({ op: 'rescan', folder }, 300_000),

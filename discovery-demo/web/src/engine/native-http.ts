@@ -14,6 +14,7 @@ declare global {
       desktopHub?: boolean;
       resumeAfterCrash?: (key: string) => boolean;
       libraryScope?(): string;
+      localMusicScope?: string;
       exportAudioAvailable?(): boolean;
       linked?: boolean;
       account?: boolean;

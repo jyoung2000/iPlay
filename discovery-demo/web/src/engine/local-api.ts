@@ -34,6 +34,7 @@ import {
   playlistFullyPlayed,
   saveAlbum,
   playlistsHolding,
+  findByName,
   removeFromPlaylists,
   renamePlaylist,
   unplayedCount,
@@ -115,6 +116,7 @@ import { Genius, Shazam } from './listen/providers';
 import { resolveHits, type Evidence } from './listen/identify';
 import { breadthFor } from './breadth';
 import { canMatch, confidentMatch, enrichImported, statedTags, uniqueTags } from './imported-genres';
+import { isBrowserSong, removeBrowserSong } from './browser-music';
 
 export interface LocalDeps {
   store: Store;
@@ -4891,6 +4893,10 @@ export class LocalApi {
     const kept = Object.fromEntries(Object.entries(held).filter(([k]) => wanted.has(k)));
     // Membership and its original Tracks commit together; neither API nor car sees a speculative save.
     await this.store.putBatch([['playlists', lists], [LIST_TRACKS_KEY, kept]]);
+    // Only discard our saved browser copy after the final playlist reference is gone.
+    for (const key of Object.keys(held)) {
+      if (isBrowserSong(key) && !wanted.has(key)) await removeBrowserSong(key).catch(() => {});
+    }
     // IMPORT-GENRES-001: a list just saved with imported songs starts their lookup in the background.
     if (this.importedWanting().length) this.kickImportedGenres();
     this.playlistsChanged();
@@ -4958,6 +4964,27 @@ export class LocalApi {
           for (const t of tracks) lists = addToPlaylists(lists, [id], String(t['key']), unixNow());
           await this.rememberListTracks(tracks);
         }
+      } else if (action === 'import_local') {
+        // One serialized edit per selection. Keep the existing playlist ID, order and plays.
+        const files = (Array.isArray(body.tracks) ? body.tracks : []).filter((t): t is Dict =>
+          !!t && t.provider === 'imported' && typeof t.key === 'string' && !!t.key &&
+          typeof t.url === 'string' && t.url.startsWith('imported:') && t.url.length <= 2000 && !!t.title);
+        if (!files.length) return fail(400, 'Choose at least one audio file.');
+        const name = 'My Music';
+        if (!findByName(lists, name)) lists = createPlaylist(lists, name, unixNow(), newId());
+        const list = findByName(lists, name)!;
+        const keys = new Set(list.entries.map(e => e.key));
+        const accepted = new Map<string, Dict>();
+        for (const t of files) {
+          const key = String(t.key);
+          if (!keys.has(key) && keys.size >= PLAYLIST_TRACKS_MAX) continue;
+          keys.add(key);
+          accepted.set(key, t);
+        }
+        if (!accepted.size) return fail(400, 'My Music is full. Remove a song before adding more.');
+        const now = unixNow();
+        for (const key of accepted.keys()) lists = addToPlaylists(lists, [list.id], key, now);
+        await this.rememberListTracks([...accepted.values()]);
       } else if (action === 'save_album') {
         // ALBUM-SAVE-001: keep a whole album in Saved, its songs in album order, found again by its id.
         const a = (body['album'] && typeof body['album'] === 'object' ? body['album'] : {}) as Dict;

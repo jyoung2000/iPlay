@@ -606,7 +606,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const embeddedRef = useRef<Set<string>>(new Set());
   const desktopAnalysis = useRef<Promise<unknown> | null>(null);
   useEffect(() => {
-    if (!canLocal || !localSrc || !localSource || !playing) return;
+    if (!canLocal || !localSrc || !localSource || !playing || localSource.startsWith('imported:browser:')) return;
     // On Docker this is another full transfer over the network, not a disk read.
     // Keep mobile on the playback request alone and defer desktop analysis.
     if (window.AirwaveNative?.docker && (directAudio() || paused || loading || holdRestored() || !localLibrary.verified(localSource))) return;
@@ -647,9 +647,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     if (!canLocal) return;
     const protectedUrls = [localSource, upcomingSource].filter((u): u is string => Boolean(u));
     localLibrary.protect(protectedUrls);
+    if (upcomingSource?.startsWith('imported:browser:')) void localLibrary.refresh(upcomingSource);
     // A foreground selection can check disk and start its file even
     // while the shell is reconciling cache sizes for the background queue.
-    void queueAudio.protect(cacheGb, protectedUrls).catch((e) => setErr('Queue cache: ' + e.message));
+    void queueAudio.protect(cacheGb, protectedUrls.filter(u => !u.startsWith('imported:'))).catch((e) => setErr('Queue cache: ' + e.message));
   }, [canLocal, localSource, upcomingSource, cacheGb]);
   useEffect(() => {
     if (canLocal && localSource && playing && !linkedStream && !deferRestored && recording !== localSource) {

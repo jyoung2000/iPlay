@@ -105,6 +105,7 @@ function localQueue(): QueuePreloader {
     ...(docker() ? {repairOnRejection:true, heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
     known: track => {
+      if (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) return track.url;
       const saved = sources.get(track.key);
       if (linkedSession && saved && !localLibrary.verified(saved)) return null;
       return rememberedSource(saved, sourceUrlFor(ownVideoId(track)), u => localLibrary.status(u) === 'ready');
