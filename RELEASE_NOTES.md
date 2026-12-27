@@ -1,3 +1,11 @@
+# jPlay 0.20.158 for Android, Windows and Docker
+
+Update Docker first. Android uses version code 216.
+
+- When a direct search is refused, YouTube and YouTube Music can use the public catalog. Force refresh checks the shared catalog once and reports it separately from playback.
+- Android, Windows and the local Docker Compose setup can use jplay.jymedia.cc as a backup. Public search terms and YouTube watch links go to the service with a separate guest session. Docker operators can set JPLAY_HOSTED_FALLBACK=0 to disable this on the server.
+- Playback keeps an active stream when the background file download fails. The player can prepare the next stream in queue order.
+
 # jPlay 0.20.157 for Android, Windows and Docker
 
 Update Docker first. Android uses version code 215.

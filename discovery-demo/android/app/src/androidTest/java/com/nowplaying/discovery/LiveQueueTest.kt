@@ -9,8 +9,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nowplaying.discovery.engine.EnginePlayer
-import java.net.HttpURLConnection
-import java.net.URL
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -18,7 +16,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Opt in on a clean device with -e liveQueue direct, catalog or prepared.
+/** Opt in on a clean device with -e liveQueue direct, catalog, recovery or prepared.
  * For prepared, put QnkKrFKaqW4.opus and fxU8dKWIZYM.opus in the test app cache.
  * The catalog case uses the IDs of two silent clips from the server's public search.
  * No recommendation, autoplay query or user media is involved.
@@ -27,42 +25,21 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LiveQueueTest {
   private fun verifyCatalog() {
-    val base = "https://jplay.jymedia.cc"
-    fun open(path: String) = (URL(base + path).openConnection() as HttpURLConnection).apply {
-      connectTimeout = 10000
-      readTimeout = 30000
-      instanceFollowRedirects = false
+    val items = HostedYouTube.search(JSONObject().put("query","15 seconds of silence")
+      .put("limit",10).put("background",false)).getJSONArray("items")
+    for ((id, seconds) in listOf("QnkKrFKaqW4" to 15, "fxU8dKWIZYM" to 20)) {
+      assertTrue("Silent test clip missing", (0 until items.length()).any { i ->
+        val row = items.getJSONObject(i)
+        row.optString("id") == id && row.optInt("duration") == seconds &&
+          row.optString("title").equals("$seconds seconds of silence", ignoreCase = true)
+      })
     }
-    val home = open("/")
-    val session = try {
-      assertEquals(200, home.responseCode)
-      home.getHeaderField("Set-Cookie")?.substringBefore(';')
-    } finally { home.disconnect() }
-    check(session?.startsWith("jp=") == true)
-    val search = open("/hub/youtube-public")
-    try {
-      search.requestMethod = "POST"
-      search.doOutput = true
-      search.setRequestProperty("Origin", base)
-      search.setRequestProperty("Cookie", session)
-      search.setRequestProperty("X-jPlay", "guest")
-      search.outputStream.use { it.write("""{"query":"15 seconds of silence","limit":10,"background":false}""".toByteArray()) }
-      assertEquals(200, search.responseCode)
-      val items = JSONObject(search.inputStream.bufferedReader().use { it.readText() }).getJSONArray("items")
-      for ((id, seconds) in listOf("QnkKrFKaqW4" to 15, "fxU8dKWIZYM" to 20)) {
-        assertTrue("Silent test clip missing", (0 until items.length()).any { i ->
-          val row = items.getJSONObject(i)
-          row.optString("id") == id && row.optInt("duration") == seconds &&
-            row.optString("title").equals("$seconds seconds of silence", ignoreCase = true)
-        })
-      }
-      Log.i("JPlayLive", "Verified both silent clips via server catalog")
-    } finally { search.disconnect() }
+    Log.i("JPlayLive", "Verified both silent clips via server catalog")
   }
 
   @Test fun playsTwoSourcesInOrder() {
     val mode = InstrumentationRegistry.getArguments().getString("liveQueue")
-    assumeTrue(mode == "direct" || mode == "catalog" || mode == "prepared")
+    assumeTrue(mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
     val instr = InstrumentationRegistry.getInstrumentation()
     val context = instr.targetContext
     assertTrue("Media tools unavailable", Downloads.awaitReady(context, 45000))
@@ -84,7 +61,9 @@ class LiveQueueTest {
     var ended = false
     instr.runOnMainSync {
       player = EnginePlayer(context, Looper.getMainLooper(),
-        lookup = { key -> rows.firstOrNull { it.id == key } }, manageFocus = false,
+        lookup = { key -> rows.firstOrNull { it.id == key } }, manageFocus = false, hostedFallback = mode != "prepared",
+        // Exercise the real service path with a deterministic direct lookup failure.
+        streamResult = if (mode == "recovery") ({ _ -> StreamResult.Failed(FailReason.OTHER) }) else null,
         resolve = { song ->
           if (mode == "prepared") {
             val file = java.io.File(context.cacheDir, song.source!!.substringAfterLast('=') + ".opus")

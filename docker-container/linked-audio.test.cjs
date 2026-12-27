@@ -55,7 +55,7 @@ async function fixture(t,webDir,lifecycle={}){
     await stop();
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
   });
-  for(const name of ['radio','zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','hls','sc-hls'])
+  for(const name of ['radio','zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','jplay-fallback','hls','sc-hls'])
     copy(path.join(__dirname,'../discovery-demo/windows'),name+'.cjs');
   for(const file of fs.readdirSync(__dirname))
     if(['hub.js','recording-id.js','page-guard.js','apple-check.html','apple-check.css','apple-check.js'].includes(file)||(file.endsWith('.cjs')&&!file.endsWith('.test.cjs')&&file!=='engine.dist.cjs'))copy(__dirname,file);

@@ -19,7 +19,7 @@ it('shows catalog hits separately, coalesces queries and never spends catalog qu
  for(const k of ['playback_link','related_candidates','artist_candidates','resolve_link']) expect(h.providers.ytmusic[k].state).toBe('not_tested');
  expect(h.providers.youtube.search.state).toBe('unavailable');
  expect(h.providers.youtube.playback_link.state).toBe('not_tested');
- const denied=await query('/api/search?q=River&sources=ytmusic');expect(denied.results).toEqual([]);
+ const denied=await query('/api/search?q=River&sources=ytmusic');expect(denied.results.map((t:any)=>t.platform_id)).toEqual([row.id]);
  const [a,b]=await Promise.all(['River','river'].map(q=>query('/api/youtube/catalog?q='+q)));
  expect(a.items.map((r:any)=>r.id)).toEqual([row.id]);expect(b.items).toEqual(a.items);
  expect((await query('/api/youtube/catalog?q=River')).cached).toBe(true);
@@ -41,4 +41,24 @@ it('does not label metadata lookup as verified playback or a working artist serv
  vi.spyOn(YouTubeMusic.prototype,'radio').mockResolvedValue([{}] as never);
  const {query}=await setup();const h=await query('/api/health');expect(h.providers.ytmusic.related_candidates.state).toBe('working');
  expect(h.providers.ytmusic.playback_link.state).toBe('not_tested');expect(h.providers.ytmusic.artist_candidates.state).toBe('not_tested');
+});
+
+it('force refresh verifies a shared catalog once after both searches fail without claiming direct playback',async()=>{
+ const {query,publicYouTube}=await setup();
+ const h=await query('/api/health?refresh=1');
+ for(const name of ['ytmusic','youtube']){
+   expect(h.providers[name].search.state).toBe('degraded');
+   expect(h.providers[name].search.detail).toMatch(/403.*catalog/i);
+   expect(h.providers[name].playback_link.state).toBe('not_tested');
+ }
+ expect(publicYouTube).toHaveBeenCalledOnce();
+});
+
+it('recovers the video search host with its own watch URL and shares the public lookup with Music',async()=>{
+ const {query,publicYouTube}=await setup();
+ const site=await query('/api/search?q=River&sources=youtube');
+ expect(site.results[0].url).toBe('https://www.youtube.com/watch?v='+row.id);
+ const music=await query('/api/search?q=River&sources=ytmusic');
+ expect(music.results[0].url).toBe('https://music.youtube.com/watch?v='+row.id);
+ expect(publicYouTube).toHaveBeenCalledOnce();
 });

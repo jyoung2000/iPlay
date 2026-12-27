@@ -35,8 +35,9 @@ export const STREAM_AUDIO_PATH = '/stream-audio';
 export const streamAudioUrl = (source: string): string => `${STREAM_AUDIO_PATH}?u=${encodeURIComponent(source)}`;
 
 export function pickStream(i: StreamInputs): string | null {
-  if (!i.canStream || !i.source || !streamableSource(i.source) || i.current?.failed) return null;
+  if (!i.canStream || i.current?.failed) return null;
   if (i.current?.url && i.current.started) return i.current.url;
+  if (!i.source || !streamableSource(i.source)) return null;
   // A held file is 'ready', so this also lets a file that landed first win.
   if (i.localStatus !== 'running' && i.localStatus !== 'missing') return null;
   return streamAudioUrl(i.source);

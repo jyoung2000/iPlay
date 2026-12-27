@@ -75,6 +75,7 @@ export interface EngineState {
   waiting: boolean;
   /** STREAM-DL-001: the engine plays this song from its source while the file downloads. */
   streaming?: boolean;
+  openingStream?: boolean;
   fromHub?: boolean;
   /** Native session totals for Docker stream starts, failures, file copies and avoided local jobs. */
   hubStats?: [number,number,number,number];

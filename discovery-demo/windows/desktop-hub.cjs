@@ -1,7 +1,7 @@
 'use strict';
 // The renderer can name a server only at login. Later requests use the
 // protected session's origin. Legacy phone-code links contain just a token.
-function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal}){
+function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallback}){
   const defaultOrigin='https://jplay.jymedia.cc';
   const actions=new Set(['info','pair','native-login','unlink','sync','preload','work','profile','password',
     'youtube-accounts','youtube-public','youtube','playhead','queue-work']);
@@ -16,7 +16,7 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal}){
     if(!actions.has(action))throw Error('Unsupported sync action.');
     const login=action==='native-login', pairing=login||action==='pair';
     const session=read();
-    if(!session&&action==='youtube-public')return {items:[],status:'disabled'};
+    if(!session&&action==='youtube-public')return fallback ? fallback.search(payload) : {items:[],status:'disabled'};
     if(!session&&action==='info')return {connected:false,web:true};
     if(!safeStorage.isEncryptionAvailable())throw Error('Windows protected storage is unavailable.');
     if(pairing && (session||authorizing))throw Error('Already connected or signing in.');
@@ -47,6 +47,11 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal}){
       }
       if(!response.ok)throw Error('The music server could not complete this request.');
       const result=await response.json();
+      if(action==='youtube-public' && fallback && origin!=='https://jplay.jymedia.cc' && result.status==='disabled'){
+        const backup=await fallback.search(payload);
+        if(read()?.secret!==session.secret)throw Error('Music server link changed.');
+        return backup;
+      }
       if(consent){
         const link=new URL(result.url);
         if(link.origin!==origin||link.username||link.password||link.hash||link.pathname!=='/hub/youtube/launch'||

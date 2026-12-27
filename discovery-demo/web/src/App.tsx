@@ -1528,7 +1528,9 @@ export function App() {
   const availableInOrder = useMemo(() => orderReady && ((t: Track) => {
     if (ready?.(t)) return true;
     const state = queueAudio.cardOf?.(t.key, {kept:false,percent:null})?.state;
-    return state !== 'failed' && state !== 'blocked' && orderReady(t);
+    // A failed file cache is independent of the shell's YouTube stream.
+    const canRecover = /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(t.url ?? '');
+    return state !== 'blocked' && (state !== 'failed' || canRecover) && orderReady(t);
   }), [orderReady, readySignature]);
   const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, availableInOrder);
   const laterReady = stepReady && shuffle ? availableInOrder : undefined;

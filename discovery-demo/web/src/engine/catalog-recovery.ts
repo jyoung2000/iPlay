@@ -13,7 +13,7 @@ const messages:Record<Status,string>={
   unavailable:'Could not reach the public catalog.',
 };
 export function refused(error:unknown){
-  return !(error instanceof Cancelled||error instanceof BudgetExceeded)&&/\bHTTP (?:403|429|50[0234])\b|timed? out/i.test(String(error));
+  return !(error instanceof Cancelled||error instanceof BudgetExceeded)&&/\bHTTP (?:403|429|50[0234])\b|timed? out|failed to fetch|network error/i.test(String(error));
 }
 // Per engine session, memory only. Never cache or forward session credentials or private links.
 export class CatalogRecovery {
@@ -33,7 +33,7 @@ export class CatalogRecovery {
   private async request(query:string,background:boolean):Promise<Response>{
     if(this.worker)return {items:await this.worker(query,10,true)};
     if(!downloadsAvailable())return {items:[],status:'disabled'};
-    // The native bridge rejects an unlinked request before any network access.
+    // The native bridge uses a linked catalog first, then the public jPlay service.
     return hubRequest<Response>('youtube-public',{query,limit:10,background});
   }
   private async fetch(query:string,background:boolean,meter?:Meter):Promise<Response>{
@@ -76,11 +76,11 @@ export class CatalogRecovery {
     if(!cached||!this.last)this.last={status,cached,at:Date.now()};
     return {items,status,cached,detail:cached?'Cached public metadata. Playback not tested.':messages[status]};
   }
-  async seed(raw:string,meter?:Meter,token?:CancelToken):Promise<Track[]>{
+  async tracks(raw:string,background:boolean,official:boolean,meter?:Meter,token?:CancelToken):Promise<Track[]>{
     token?.check(); const q=raw.trim().replace(/\s+/g,' ');
     if(q.length<2||q.length>200||/https?:\/\/|[\x00-\x1f]/i.test(raw))return [];
-    const response=await this.fetch(q,true,meter);token?.check();
+    const response=await this.fetch(q,background,meter);token?.check();
     if(!response.cached&&response.status)this.last={status:response.status,cached:false,at:Date.now()};
-    return publicTracks(response.items.filter(v=>typeof v?.channelTitle==='string'&&/ - Topic$/i.test(v.channelTitle)));
+    return publicTracks(!official ? response.items : response.items.filter(v=>typeof v?.channelTitle==='string'&&/ - Topic$/i.test(v.channelTitle)));
   }
 }

@@ -247,8 +247,12 @@ internal object HubLink {
     if (action == "info") return info(p)
     if (action == "youtube-public") {
       val link = p.all
-      val secret = link["secret"] as? String ?: return JSONObject().put("status","disabled").put("items",JSONArray())
-      val response = post(connect(link["url"] as String,"/hub/youtube-public",secret),data)
+      val secret = link["secret"] as? String
+      val response = if (secret == null) HostedYouTube.search(data) else {
+        val base = link["url"] as String
+        val own = post(connect(base,"/hub/youtube-public",secret),data)
+        if (own.optString("status") == "disabled" && base != "https://jplay.jymedia.cc") HostedYouTube.search(data) else own
+      }
       check(p.getString("secret",null) == secret) { "Music server link changed" }
       return response
     }

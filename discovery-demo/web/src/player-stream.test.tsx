@@ -300,3 +300,22 @@ it('a song chosen now (not restored) still starts at once', async () => {
   await settle(); await settle();
   expect(view.container.querySelector('audio')!.paused).toBe(false);
 });
+
+it('does not replace an opening or playing stream when the cache reports a failure', async () => {
+  const src = 'https://music.youtube.com/watch?v=backupTEST1';
+  sourceHints.set('hosted', src);
+  const status = vi.spyOn(localLibrary,'status').mockReturnValue('missing');
+  const error = vi.spyOn(localLibrary,'error').mockReturnValue('HTTP 403');
+  const retry = vi.spyOn(localLibrary,'retry');
+  try {
+    render(createElement(Player, { ...props, playing:song('hosted') }));
+    await settle();
+    expect(deckSrc()).toBe(streamAudioUrl(src));
+    await fire('playing');
+    await settle();
+    expect(deckSrc()).toBe(streamAudioUrl(src));
+    expect(retry).not.toHaveBeenCalled();
+  } finally {
+    retry.mockRestore(); error.mockRestore(); status.mockRestore();
+  }
+});

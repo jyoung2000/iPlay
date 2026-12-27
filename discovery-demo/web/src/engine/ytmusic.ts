@@ -14,6 +14,7 @@ import { refused, type CatalogRecovery } from './catalog-recovery';
 
 type Json = Record<string, any>;
 export interface Ctx {
+  foreground?: boolean;
   meter?: Meter;
   token?: CancelToken;
   /** Bounded passive full-song retries must bypass stale search misses too. */
@@ -571,11 +572,19 @@ export class YouTubeMusic {
     }
   }
 
+  private async recoverSearch(q: string, limit: number, c: Ctx, error: unknown, kind: 'songs'|'videos'|'site'): Promise<Track[]> {
+    if (!this.recovery || !refused(error)) throw error;
+    // Background recording matches require an artist's Topic channel.
+    const rows = await this.recovery.tracks(q, !c.foreground, kind === 'songs' && !c.foreground, c.meter, c.token);
+    if (!rows.length) throw error;
+    return rows.slice(0, limit).map(t => kind === 'site' ? {...t, url: 'https://www.youtube.com/watch?v=' + t.platform_id} : t);
+  }
+
   search(q: string, limit = 15, c: Ctx = {}): Promise<Track[]> {
     return cached(c.refresh ? undefined : this.store, `yt:search:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const r = await this.lean('search', { query: q, params: SONGS_FILTER }, c, SONG_PAGE_PARTS);
       return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x, 'song'));
-    });
+    }).catch(error => this.recoverSearch(q, limit, c, error, 'songs'));
   }
 
   /**
@@ -587,7 +596,7 @@ export class YouTubeMusic {
     return cached(c.refresh ? undefined : this.store, `yt:videos:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const r = await this.lean('search', { query: q, params: VIDEOS_FILTER }, c, SONG_PAGE_PARTS);
       return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x));
-    });
+    }).catch(error => this.recoverSearch(q, limit, c, error, 'videos'));
   }
 
   /**
@@ -607,7 +616,7 @@ export class YouTubeMusic {
       if (c.token) o.token = c.token;
       const r = await this.http.getJson<Json>(`${YT_API}search?prettyPrint=false`, o);
       return parseYouTubeSearch(r).slice(0, limit).map((x) => ({ ...this.toTrack(x, 'song'), url: `https://www.youtube.com/watch?v=${x.videoId}` }));
-    });
+    }).catch(error => this.recoverSearch(q, limit, c, error, 'site'));
   }
 
   /**
@@ -696,13 +705,10 @@ export class YouTubeMusic {
     if (t.provider === 'ytmusic') return { match: t, uncertain: [] };
     const q = `${t.artists[0] ?? ''} ${t.title}`.trim();
     const uncertain: Track[] = [];
-    // Only seed identity may use the catalog; never promote a metadata hit to playable audio.
-    let rows:Track[];
-    try { rows=await this.search(q, 8, c); }
-    catch(error){
-      if(!this.recovery||!refused(error))throw error;
-      rows=await this.recovery.seed(q,c.meter,c.token);
-    }
+    const rows = await this.search(q, 8, {...c,foreground:false}).catch(error => {
+      if (!this.recovery || !refused(error)) throw error;
+      return [];
+    });
     for (const r of rows) {
       const v = matchRecordings(t, r);
       if (v.verdict === 'same') return { match: r, uncertain: [] };

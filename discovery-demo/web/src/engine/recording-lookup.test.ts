@@ -77,22 +77,26 @@ it('backs off Docker Music searches for one minute after a denial without retryi
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it('keeps an exact public match out of the playable search list on both Docker hosts', async () => {
+it('recovers search results on both Docker hosts without retrying the denied provider', async () => {
   const { LocalApi } = await import('./local-api');
   const { Store, MemoryBackend } = await import('./store');
   for (const worker of [false, true]) {
     shell.docker = !worker;
     const request = vi.fn().mockResolvedValue({status:403,headers:{},body:new Uint8Array()});
-    const publicYouTube = vi.fn().mockResolvedValue([video]);
+    const publicYouTube = vi.fn(async (query:string) => query.endsWith('Downstream') ? [{...video,thumbnail:'',publishedAt:'2023-01-01'}] : []);
     const local = new LocalApi({ store:await Store.open(new MemoryBackend()), encoder:null,
       port:{request,delay:async () => {}}, catalogVariantsOnly:worker, publicYouTube });
     for (const word of ['Downstream', 'Elsewhere']) {
       const response = await local.handle('GET','/api/search?sources=ytmusic&q=River%20'+word);
-      expect(response).toMatchObject({ status:200, body:{results:[],sources:{
+      if(word==='Downstream') expect(response).toMatchObject({status:200,body:{
+        results:[{platform_id:video.id,url:'https://music.youtube.com/watch?v='+video.id}],
+        sources:{ytmusic:{state:'ok',count:1}},
+      }});
+      else expect(response).toMatchObject({ status:200, body:{results:[],sources:{
         ytmusic:{state:'failed',detail:expect.stringContaining('HTTP 403')},
       }} });
     }
-    expect(publicYouTube).not.toHaveBeenCalled();
+    expect(publicYouTube).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenCalledOnce();
   }
 });

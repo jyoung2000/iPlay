@@ -125,6 +125,7 @@ function spawnTool(exe,args,options){
   return require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
 }
 const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
+const fallback=process.env.JPLAY_HOSTED_FALLBACK==='1'?require('./jplay-fallback.cjs').createFallback():null;
 const stream=()=>streams||=createStreams({youtubeBackoff,toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 const hlsAudio=()=>hls||=createHls({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 async function pipeResponse(res,r){
@@ -510,7 +511,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.157',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.158',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -769,9 +770,11 @@ const server=http.createServer(async(req,res)=>{
         // Reuse this session's file, including the alternate YouTube watch host.
         const ready=sessionFile(u);
         if(ready)return await send(req,res,ready);
-        const ctrl=new AbortController();req.on('close',()=>ctrl.abort());
+        const ctrl=new AbortController();res.once('close',()=>ctrl.abort());
         const headers=new Headers();if(req.headers.range)headers.set('range',String(req.headers.range));
-        return await pipeResponse(res,await stream().serve({headers,method:req.method||'GET',signal:ctrl.signal},u));
+        const audio={headers,method:req.method||'GET',signal:ctrl.signal};
+        const direct=()=>stream().serve(audio,u);
+        return await pipeResponse(res,await (fallback?.canUse(req)?fallback.serve(audio,u,direct):direct()));
       }
       if(route==='/hls-info'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
@@ -1143,7 +1146,8 @@ const server=http.createServer(async(req,res)=>{
       if(typeof p.query!=='string'||p.query.length>240||
         !Number.isInteger(p.limit)||p.limit<1||p.limit>20||(p.background!==undefined&&typeof p.background!=='boolean'))fail();
       const current=()=>state.device(secret)===device&&(!user||accounts.profile(secret)?.id===user.id);
-      const result=await youtube.searchResult(p.query,p.limit,p.background===true,current,user?.id);
+      let result=await youtube.searchResult(p.query,p.limit,p.background===true,current,user?.id);
+      if(current()&&result.status==='disabled'&&fallback?.canUse(req))result=await fallback.search(p);
       if(!current())fail(401);
       return json(res,result);
     }

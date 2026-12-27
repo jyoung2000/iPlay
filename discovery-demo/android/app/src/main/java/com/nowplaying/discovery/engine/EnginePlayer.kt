@@ -34,6 +34,7 @@ import com.nowplaying.discovery.ListeningIdle
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.HubPoint
 import com.nowplaying.discovery.HubLink
+import com.nowplaying.discovery.HostedYouTube
 import com.nowplaying.discovery.heldForPlayback
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
@@ -93,6 +94,7 @@ class EnginePlayer(
   private val scStream: ((String) -> PcmSource)? = null,
   /** An optional paired cache. Only consulted after the selected song fails to open locally. */
   private val hubStream: ((String, () -> java.io.File?) -> PcmSource?)? = null,
+  private val hostedFallback: Boolean = false,
   private val hubSource: (String) -> String? = { null },
 ) : SimpleBasePlayer(looper) {
 
@@ -138,6 +140,9 @@ class EnginePlayer(
     java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
   )
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
+  private var resolvingStream = -1
+  private var streamingHosted = false
+  private var preparedHosted = false
   private var streamingKey: String? = null
   private var streamingFromHub = false
   private var radioLive = false
@@ -1448,7 +1453,7 @@ class EnginePlayer(
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
-    val reuse = startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
+    val reuse = !preparedHosted && startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
     val gen = ++loadGeneration
     openingGeneration = gen
     previousPress.clear()
@@ -1553,8 +1558,26 @@ class EnginePlayer(
     return if (source == match) this else copy(source = match)
   }
 
+  private fun hostedSource(song: MediaHub.Song): PcmSource? {
+    if (!hostedFallback) return null
+    val url = song.source ?: return null
+    return runCatching {
+      val data = HostedYouTube.stream(url) {
+        resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) }
+      } ?: return null
+      try { DecodedSource(context, Uri.parse(url), data = data) }
+      catch (e: Exception) { data.close(); throw e }
+    }.onFailure { Log.w(TAG, "hosted audio unavailable: " + it.javaClass.simpleName) }.getOrNull()
+  }
+
+  private fun recoverStream(song: MediaHub.Song, gen: Int) {
+    if (gen == loadGeneration && waitingFor == song.id)
+      startStream(song, gen, hostedSource(song), hosted = true)
+  }
+
   private fun playFromSource(song: MediaHub.Song, gen: Int, tryHub: Boolean = true) {
     if (!Streams.streamable(song.source)) return
+    if (hostedFallback && song.source?.contains("youtube.com/watch?") == true) resolvingStream = gen
     // Lookup and opening both stay on the stream's own thread: opening over the network takes
     // seconds, and the file opener must stay free for a download that lands first.
     streamer.execute {
@@ -1596,9 +1619,10 @@ class EnginePlayer(
         // HLS-only sources can still finish downloading. Only an explicit terminal refusal swaps now.
         if (outcome.reason == FailReason.AGE_VERIFICATION) main.post {
           if (gen == loadGeneration && waitingFor == song.id && queue.current?.song?.source == song.source) {
+            resolvingStream = -1
             if (sourceFailures.report(song.id, song.source!!, outcome.reason)) emit(null)
           }
-        }
+        } else recoverStream(song, gen)
         return@execute
       }
       val s = (outcome as StreamResult.Ok).stream
@@ -1614,21 +1638,23 @@ class EnginePlayer(
         .onFailure { Log.w(TAG, "could not open the stream of ${song.id.take(60)}: ${it.javaClass.simpleName}") }
         .getOrNull()
       Log.i(TAG, "stream open ${if (source != null) "ok" else "failed"} in ${SystemClock.elapsedRealtime() - t0} ms progressive=${progressive != null}")
-      startStream(song, gen, source)
+      if (source == null) recoverStream(song, gen) else startStream(song, gen, source)
     }
   }
 
   /** Play [source] (already open, or null when opening failed) for [song] if it is still the song waited for. */
-  private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?, fromHub: Boolean = false) {
+  private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?, fromHub: Boolean = false, hosted: Boolean = false) {
       main.post {
         if (gen != loadGeneration || waitingFor != song.id) { source?.close(); return@post }
-        if (source == null) return@post
+        if (resolvingStream == gen) resolvingStream = -1
+        if (source == null) { emit(null); return@post }
         waitingFor = null
         main.removeCallbacks(fileWatch)
-        Log.i(TAG, if (fromHub) "stream origin=docker" else "stream origin=provider")
+        Log.i(TAG, if (fromHub) "stream origin=docker" else if (hosted) "stream origin=hosted" else "stream origin=provider")
         engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
         loadedKey = song.id
         streamingKey = song.id
+        streamingHosted = hosted
         streamingFromHub = fromHub
         if (fromHub) HubLink.transfers.streamed()
         invalidateState()
@@ -1670,6 +1696,7 @@ class EnginePlayer(
     if (next.id == preparedNextKey && next.source == preparedSource) return
     // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
     if (preparedNextKey != null) engine.setNext(null, null)
+    preparedHosted = false
     preparedNextKey = next.id
     preparedSource = next.source
     engine.takePrevious(next.id, next.source)?.let { back ->
@@ -1677,13 +1704,16 @@ class EnginePlayer(
       return
     }
     val gen = loadGeneration
+    val warmHosted = streamingHosted && streamingKey == loadedKey
     preparer.execute {
       if (gen != loadGeneration) return@execute
-      val source = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
+      val local = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
+      val source = local ?: if (warmHosted) hostedSource(next) else null
       main.post {
         if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
-        engine.setNext(next.id, source, next.source)
+        preparedHosted = local == null
+        engine.setNext(next.id, source, if (preparedHosted) null else next.source)
       }
     }
   }
@@ -1722,7 +1752,9 @@ class EnginePlayer(
     val promoted = cue?.takeIf { it.id == key } ?: lookup(key)
     if (!queue.selectIdentity(key)) promoted?.let { queue.set(queue.items + Entry(it), queue.items.size) }
     if (queue.current?.song?.id != key) return
-    streamingKey = null
+    streamingHosted = preparedHosted && key == preparedNextKey
+    streamingFromHub = false
+    streamingKey = if (streamingHosted) key else null
     waitingFor = null
     loadedKey = key
     preparedNextKey = null
@@ -1759,6 +1791,10 @@ class EnginePlayer(
       if (streamingFromHub) {
         HubLink.transfers.failed()
         playFromSource(song, loadGeneration, tryHub = false)
+      } else if (!streamingHosted && hostedFallback) {
+        val gen = loadGeneration
+        resolvingStream = gen
+        streamer.execute { recoverStream(song, gen) }
       }
       invalidateState()
       emit(null)
@@ -1914,6 +1950,7 @@ class EnginePlayer(
       .put("playWhenReady", playWhenReady)
       .put("buffering", state == Player.STATE_BUFFERING)
       .put("waiting", waitingFor != null)
+      .put("openingStream", waitingFor != null && resolvingStream == loadGeneration)
       .put("streaming", streamingKey != null && streamingKey == loadedKey)
       .put("fromHub", streamingFromHub && streamingKey != null && streamingKey == loadedKey)
       .put("hubStats", HubLink.transfers.snapshot())

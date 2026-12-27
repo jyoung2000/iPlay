@@ -27,6 +27,10 @@ describe('pickStream', () => {
     expect(pickStream({ ...base, localStatus: 'ready', localSrc: 'blob:x', current: { url: URL_, started: true, failed: false } })).toBe(URL_);
   });
 
+  it('keeps playing after a failed background download drops its source hint', () => {
+    expect(pickStream({ ...base, source:null, localStatus:'missing', current:{url:URL_,started:true,failed:false} })).toBe(URL_);
+  });
+
   it('does not try a failed stream again or where the shell cannot stream', () => {
     expect(pickStream({ ...base, current: { url: null, started: false, failed: true } })).toBeNull();
     expect(pickStream({ ...base, canStream: false })).toBeNull();

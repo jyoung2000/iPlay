@@ -167,6 +167,9 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       // RING-CLOSE-001: the shell holds this song's file (the player fetched it, or a download just finished). The
       // ring reached 100 and then fell back to an empty outline, because only the loader's list was consulted.
       if (docker ? verified : url && localLibrary.status(url) === 'ready') return { ...card, state: 'ready', glyph: '✓', text: 'Ready in queue cache', progress: 100, indeterminate: false };
+      if (card.state === 'failed' && url && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url)) {
+        return {...card, text:'Not cached · Streaming may still work'};
+      }
       if (card.state === 'downloading') return card;
       // The listener pressed this song and the player is still finding or fetching it: started, no number yet.
       if (!ring) return songSources.isFetching(key) ? { ...card, state: 'downloading', glyph: '↓', text: 'Caching', progress: 0, indeterminate: true } : card;

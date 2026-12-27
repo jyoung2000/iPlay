@@ -31,7 +31,7 @@ import { rangePlayback } from './engine/range-playback';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
 import { localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
-import { pickStream, hlsFirst, hlsInfoUrl } from './engine/stream-pick';
+import { pickStream, hlsFirst, hlsInfoUrl, streamAudioUrl, streamableSource } from './engine/stream-pick';
 import { startHls } from './engine/hls';
 import * as downloadsModule from './engine/downloads';
 import { downloadsAvailable, playbackActive } from './engine/downloads';
@@ -510,7 +510,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const readySource = playing && downloadsAvailable() && !importedSource ? recording ?? readyLocalUrl(playing.track) : null;
   const deferRestored = (!allowPreload || (!native && !!playing?.handoffAt)) && holdRestored();
   const [checkedRecording, setCheckedRecording] = useState<Playing | null>(null);
-  const checkingRecording = !deferRestored && !readySource && !!aliases.length && checkedRecording !== playing;
+  const checkingRecording = !deferRestored && !promotedSource && !readySource && !!aliases.length && checkedRecording !== playing;
   useEffect(() => {
     if (!playing || !checkingRecording) return;
     let current = true;
@@ -729,11 +729,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }
     }).finally(() => { if (recovering.current === token) recovering.current = null; });
   };
-  useEffect(() => {
-    if (localError) recoverSelected(localError);
-    // Events, not timers, drive the queue's bounded transient retry/source-swap policy.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, localSource, localError, libraryTick]);
+  const [engineStreams, setEngineStreams] = useState<string | null>(null);
+  // An independent cache job can fail even while a public stream is playing.
+  const liveStream = !!key && (native ? engineStreams === key : streamOf?.key === key && streamOf.started && !streamOf.failed);
+  const [engineOpening, setEngineOpening] = useState<string | null>(null);
   // STREAM-DL-001: the song plays from its source while it downloads, on this page's own deck (the
   // Android engine streams for itself). Whichever is playable first wins; a stream that has started
   // plays to the end, since moving to the file then would restart the song.
@@ -744,8 +743,14 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const streamSrc = native || !key ? null : streamNow?.hls && !streamNow.failed ? (streamNow.started || !localSrc ? streamNow.url : null) : pickStream({ canStream: canLocal && localLibrary.canStream(), source: localSource, localStatus, localSrc, current: streamNow });
   // In the Android app the engine streams for itself and says so in its state.
   const [dockerStreamKey, setDockerStreamKey] = useState<string | null>(null);
-  const [engineStreams, setEngineStreams] = useState<string | null>(null);
   const streaming = Boolean(streamSrc) || (native && engineStreams !== null && engineStreams === key);
+  // The file can fail before the first stream byte arrives. A second
+  // resolver must not replace a pending or audible stream for this selection.
+  const streamPending = streaming || (native && !!key && engineOpening === key);
+  useEffect(() => {
+    if (localError && !streamPending) recoverSelected(localError);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, localSource, localError, libraryTick, streamPending]);
   // A downloadable full song never silently turns into a short catalogue preview.
   const src = deferRestored ? null : streamSrc ?? localSrc ?? previewPick;
   const embed = embedPick;
@@ -1001,8 +1006,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     }
     const tapped = tappedFile.current;
     tappedFile.current = null;
-    const prepared = !directAudio() && key && localSrc && src === localSrc && promoted.current !== key && !holdRestored()
-      ? mixer.current?.takePrepared(key, localSrc) : null;
+    const prepared = !directAudio() && key && src && (src === localSrc || src === streamSrc) && promoted.current !== key && !holdRestored()
+      ? mixer.current?.takePrepared(key, src) : null;
     const a = prepared ? (prepared === 'a' ? deckA : deckB).current : audio.current;
     if (!a) return;
     if (prepared) setDeck(prepared);
@@ -1232,10 +1237,11 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     : null;
   useEffect(() => {
     if (!native) return;
-    engineSend({ op: 'cue', song: nextTrack && nextReady ? songFromTrack(nextTrack, true, nextReady) : null });
+    const link = nextReady ?? (allowPreload && !repeatingThis && streamableSource(upcomingSource) ? upcomingSource : null);
+    engineSend({ op: 'cue', song: nextTrack && link ? songFromTrack(nextTrack, !!nextReady, link) : null });
     // libraryTick: the next song's download finishing makes it ready to cue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick]);
+  }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick, allowPreload, upcomingSource]);
   const cueSource = allowPreload ? nextReady ?? upcomingSource : null;
   useEffect(() => {
     if (!native && !continuous.current && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {
@@ -1262,7 +1268,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       return;
     }
     if (canLocal) {
-      const ready = cueSource && localLibrary.src(cueSource);
+      // Only one standby deck. Let the current stream start before competing for bandwidth.
+      const streamCue = liveStream && cueSource && localLibrary.canStream() && streamableSource(cueSource) &&
+        /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(cueSource) ? streamAudioUrl(cueSource) : null;
+      const ready = cueSource && (localLibrary.src(cueSource) || streamCue);
       if (cueSource && ready) {
         cuedSources.current.set(nextKey, cueSource);
         if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
@@ -1288,7 +1297,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }).catch(preview);
     }
     return () => { live = false; };
-  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload]);
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, liveStream]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;
@@ -1938,6 +1947,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }
 
       setDockerStreamKey(st.fromHub && st.id ? st.id : null);
+      setEngineOpening(st.openingStream && st.id ? st.id : null);
       setEngineStreams(st.streaming && st.id ? st.id : null);
       const ev = st.event;
       if (ev && markEngineEvent(ev.seq)) {

@@ -80,7 +80,7 @@ import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, CancelToken, t
 import { dl, downloadsAvailable, hubRequest, urlAllowedFor } from './downloads';
 import { dockerRadio } from './radio-transport';
 import type { PublicYouTubeSearch, PublicYouTubeVideo } from './public-youtube';
-import { CatalogRecovery } from './catalog-recovery';
+import { CatalogRecovery, refused } from './catalog-recovery';
 export type { PublicYouTubeVideo } from './public-youtube';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
 import { serverDiscovery } from './server-discovery';
@@ -939,7 +939,19 @@ export class LocalApi {
       this.healthRun ??= this.refreshHealth(repair && !refresh).finally(() => (this.healthRun = null));
       await this.healthRun;
     }
-    const providers = {...this.health, youtube:{...this.health.youtube,catalog:this.catalog.observation()}};
+    const blocked = ['youtube','ytmusic'].filter(name => {
+      const result = this.health[name]?.search;
+      return result?.state === 'unavailable' && refused(result.detail);
+    });
+    // One explicit probe covers both clients. Passive checks spend no public quota.
+    if (refresh && blocked.length) await this.catalog.lookup('daft punk', false, this.searchMeter());
+    const catalog = this.catalog.observation();
+    const providers: Dict = {...this.health, youtube:{...this.health.youtube,catalog}};
+    if (catalog.state === 'working' || catalog.state === 'degraded') for (const name of blocked) {
+      const direct = providers[name].search;
+      const detail = direct.detail + (catalog.state === 'working' ? ' Public catalog available.' : ' Cached catalog only.');
+      providers[name] = {...providers[name],search:{...direct,state:'degraded',detail}};
+    }
     return { providers, checked_at: this.healthAt, audio: this.audioState(), ...(refreshed ? { allowance_refreshed: refreshed } : {}) };
   }
 
@@ -983,12 +995,13 @@ export class LocalApi {
     }
     const t0 = performance.now();
     const meter = this.searchMeter();
-    const wanted = sources.split(',').filter((x) => ['ytmusic', 'deezer', 'soundcloud', 'apple', 'spotify'].includes(x));
+    const wanted = sources.split(',').filter((x) => ['ytmusic', 'youtube', 'deezer', 'soundcloud', 'apple', 'spotify'].includes(x));
     if (!wanted.length) wanted.push('ytmusic');
     const limit = Math.max(1, Math.min(25, Number.isFinite(limitIn) ? limitIn : 12));
     const status: Dict = {};
     const prov: Record<string, { search(q: string, n: number, c: Ctx): Promise<Dict[]> }> = {
       ytmusic: this.ytm as never,
+      youtube: {search: (q, n, c) => this.ytm.searchYouTube(q,n,c) as unknown as Promise<Dict[]>},
       deezer: this.dz as never,
       soundcloud: this.sc as never,
       apple: this.apple as never,
@@ -998,7 +1011,8 @@ export class LocalApi {
       wanted.map(async (name) => {
         const t = performance.now();
         try {
-          const res = await prov[name]!.search(q, limit, { meter, token });
+          const context = {meter,token,foreground:true};
+          const res = await prov[name]!.search(q, limit, context);
           status[name] = { state: 'ok', count: res.length, ms: Math.trunc(performance.now() - t) };
           return res;
         } catch (e) {
