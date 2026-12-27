@@ -250,3 +250,14 @@ describe('one key fetch for searches that start together (SPEED-DATA-001)', () =
     expect(seen.filter((u) => u.includes('sndcdn.com/assets/') && !u.endsWith('x.js')).length).toBe(1);
   });
 });
+
+it('accepts mobile track links and rejects non-SoundCloud share destinations before lookup',async()=>{
+  const {s}=sc();
+  expect((await s.resolveLink('https://m.soundcloud.com/forss/flickermood?si=discard')).url)
+    .toBe('https://soundcloud.com/forss/flickermood');
+  const redirected=new SoundCloud({resolveRedirects:async()=>'https://www.youtube.com/user/id'} as never);
+  await expect(redirected.resolveLink('https://on.soundcloud.com/abc')).rejects.toThrow(/did not lead/);
+  for(const blocked of [{streamable:false},{policy:'BLOCK'},{policy:'SNIP'}]){
+    expect(s.toTrack({...track,...blocked}).url).toBe('');
+  }
+});

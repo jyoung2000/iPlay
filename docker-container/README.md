@@ -71,6 +71,8 @@ The reader is disabled until enrolled. Its key grants read access to diagnostics
 2. In an authenticated server terminal, replace VERIFIER with those 64 hex digits and run `docker exec jplay node -e 'require("node:fs").writeFileSync("/data/.diagnostics-mcp.sha256","VERIFIER",{mode:384,flag:"wx"})'`. To revoke access, remove that single verifier file. The server checks it on each call.
 3. On Windows, register the local bridge with `codex mcp add jplay-logs -- node "$env:LOCALAPPDATA\jPlay\Diagnostics\jplay-monitor.cjs"`. Use Node 22 or later. For rotation, revoke access first and enroll a fresh credential on the PC.
 
+Filter `jplay_logs` by `area: "source"` to see public catalog results, recognized upstream failures and discovery failure counts by provider. The `source` filter selects the reporting platform (server, Android, Windows or web). For example, `source ytmusic discovery denied 3` counts three failed discovery operations. Several operations can encounter the same pause. For file preparation, filter by `area: "preload"`. Recognized hosts appear as service labels. The logs omit URLs, titles, queries, credentials and raw error text. Older events retain their original labels.
+
 The browser player checks the head of the queue before the rotating cache scan and retries temporary file failures twice. On Apple devices, playback takes priority over background audio preparation. In Safari, wait for the MP3 to finish preparing and tap **Download MP3** or **Share or save to Files** if available.
 
 In **Admin → User logs**, choose your filters and click **Copy to clipboard** to copy matching events across pages. If the browser denies clipboard access, the dialog provides selectable text.

@@ -1,3 +1,4 @@
+import { providerPlayer } from './engine/provider-player';
 import { downloadsAvailable } from './engine/downloads';
 import { rescueSource } from './engine/rescue';
 import { rowArtist, runArtist } from './engine/artist-variety';
@@ -42,9 +43,7 @@ export function playbackOfTrack(t: Track): Playback {
   for (const a of t.also_on ?? []) add(trackSource(a), a.url);
   if (t.preview) return { open, preview: t.preview, embed: null };
   if (t.provider === 'ytmusic') return { open, preview: null, embed: { provider: 'ytmusic', url: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(t.platform_id)}?autoplay=1&rel=0` } };
-  if (t.provider === 'soundcloud' && t.url)
-    return { open, preview: null, embed: { provider: 'soundcloud', url: `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&auto_play=true&visual=false` } };
-  return { open, preview: null, embed: null };
+  return { open, preview: null, embed: providerPlayer(t.provider,t.url) };
 }
 
 /** The aqua-ui provider marks key YouTube Music under the YouTube mark. */
@@ -82,7 +81,7 @@ export function fmtRelease(r?: Release): string {
 
 export function looksLikeUrl(q: string): boolean {
   const s = q.trim();
-  return /^https?:\/\//i.test(s) || /^(www\.|open\.spotify\.com|spotify\.link|soundcloud\.com|on\.soundcloud\.com|youtu\.be|(m\.|music\.)?youtube\.com|deezer\.(com|page\.link)|link\.deezer\.com)\//i.test(s);
+  return /^spotify:track:[a-z0-9]{22}$/i.test(s) || /^https?:\/\//i.test(s) || /^(www\.|open\.spotify\.com|spotify\.(app\.)?link|(?:(?:www|m|on)\.)?soundcloud\.com|youtu\.be|(m\.|music\.)?youtube\.com|deezer\.(com|page\.link)|link\.deezer\.com)\//i.test(s);
 }
 
 export const TIER_LABEL: Record<RecItem['tier'], string> = {

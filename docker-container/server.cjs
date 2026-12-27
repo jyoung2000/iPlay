@@ -1218,6 +1218,7 @@ const server=http.createServer(async(req,res)=>{
       let result=await youtube.searchResult(p.query,p.limit,p.background===true,current,user?.id);
       if(current()&&result.status==='disabled'&&fallback?.canUse(req))result=await fallback.search(p);
       if(!current())fail(401);
+      userLog.source(scope,'catalog',result);
       return json(res,result);
     }
     if(route==='/hub/discovery'){
@@ -1462,6 +1463,7 @@ const server=http.createServer(async(req,res)=>{
         {signal:ctrl.signal,foreground:p.foreground===true,allHeadersAccepted:Object.keys(p.headers||{}).length===Object.keys(headers).length});
       if(ctrl.signal.aborted)return;
       if(state.device(secret)!==device)fail(401);
+      userLog.source(scope,u.hostname,answer);
       if(answer.error)return json(res,{error:/timed out/i.test(answer.error)?'Catalog request timed out.':'Catalog request failed.'});
       // Never expose infrastructure headers or the provider's session cookies.
       answer.headers=Object.fromEntries(Object.entries(answer.headers||{}).filter(([k])=>

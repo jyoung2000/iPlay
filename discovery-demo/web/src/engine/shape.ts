@@ -2,6 +2,7 @@
  * How a track leaves the engine for the UI (port of app.py: TRACK_FIELDS, clean_track, preview_route,
  * playback_for). Kept apart from the pipeline so the queue and the routes share one definition.
  */
+import { providerPlayer } from './provider-player';
 import type { Playback, ProviderId } from '../api';
 import { isYouTubeLink, providerLabel } from './source-labels';
 export { SOURCE_LABELS } from './source-labels';
@@ -39,15 +40,15 @@ export function playbackFor(c: Dict): Playback {
   const links: Dict = c['links'] || { [c['provider']]: { url: c['url'], id: c['platform_id'] } };
   const out: Playback = { open: [], preview: c['preview'] ? previewRoute(c) : null, embed: null };
   for (const p of ORDER) {
-    if (!(p in links)) continue;
+    if (!links[p]?.url) continue;
     // SOURCE-LABEL-001: a YouTube-provider link to youtube.com (an upload found there) opens YouTube, not YouTube Music.
     const shown: ProviderId = p === 'ytmusic' && isYouTubeLink(links[p].url) ? 'youtube' : p;
     out.open.push({ provider: shown, label: `Open in ${providerLabel(shown)}`, url: links[p].url });
   }
   if ('ytmusic' in links && typeof links['ytmusic'].id === 'string' && links['ytmusic'].id) {
     out.embed = { provider: 'ytmusic', url: `https://www.youtube-nocookie.com/embed/${links['ytmusic'].id}?autoplay=1&rel=0` };
-  } else if ('soundcloud' in links && typeof links['soundcloud'].url === 'string' && links['soundcloud'].url) {
-    out.embed = { provider: 'soundcloud', url: `https://w.soundcloud.com/player/?url=${encodeURIComponent(links['soundcloud'].url)}&auto_play=true&visual=false` };
+  } else {
+    out.embed = providerPlayer('soundcloud',links['soundcloud']?.url) ?? providerPlayer('spotify',links['spotify']?.url);
   }
   return out;
 }

@@ -45,6 +45,9 @@
 }
 @media (min-width: 740px) and (max-width: 1219px) and (min-height: 520px) {
   .app { --nav-w:92px; }
+  /* The tablet sidebar is a grid column. Removing it while editing moves
+     the main panel between touchend and click, so the first tap can miss. */
+  html.is-typing .app > .side { display:flex !important; }
   .app .side .brand { justify-content:center; padding-inline:0; }
   .app .side__nav .side__item { flex-direction:column; justify-content:center; font-size:12px; gap:6px; padding:10px 2px; }
   .app .side__nav .side__item .count { position:absolute; margin:-20px 0 0 30px; }

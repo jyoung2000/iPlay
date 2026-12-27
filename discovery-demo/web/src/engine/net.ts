@@ -266,7 +266,10 @@ class Retryable extends Error {}
 
 export class Http {
   // Check before and after pacing so already queued requests respect the same limit.
-  private readonly youtubePause = new Map<string,number>();
+  private readonly providerPause = new Map<string,number>();
+  rateLimited(host: string): boolean {
+    return (this.providerPause.get(host) ?? 0) > Date.now();
+  }
   /** ALLOWANCE-ARCH-001: told what each answer says about the connection (metered or not). */
   onMetered?: (metered: boolean) => void;
   /** MOBILE-SPEED-001: only metadata, never audio/full-song transfers, takes a shorter deadline on mobile data. */
@@ -339,9 +342,8 @@ export class Http {
       opt.token?.check();
       validateUrl(current);
       const host = hostOf(current);
-      const youtube = host === 'music.youtube.com' || host === 'www.youtube.com';
       const checkPause = () => {
-        if (youtube && (this.youtubePause.get(host) ?? 0) > Date.now()) throw new FetchError(host + ': HTTP 429');
+        if (this.rateLimited(host)) throw new FetchError(host + ': HTTP 429');
       };
       checkPause();
       await this.pacer.wait(host, this.port, opt.token, opt.meter);
@@ -368,15 +370,15 @@ export class Http {
         current = new URL(loc, current).toString();
         continue;
       }
-      if (youtube && response.status === 429) {
+      if (response.status === 429) {
         const now = Date.now();
         const raw = response.headers['retry-after']?.trim() ?? '';
         const until = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
         const resume = Number.isFinite(until) && until > now ? until : now + 60_000;
-        this.youtubePause.set(host, Math.max(this.youtubePause.get(host) ?? 0, resume));
+        this.providerPause.set(host, Math.max(this.providerPause.get(host) ?? 0, resume));
         throw new FetchError(host + ': HTTP 429');
       }
-      if (response.status === 429 || response.status >= 500) throw new Retryable(`HTTP ${response.status}`);
+      if (response.status >= 500) throw new Retryable(`HTTP ${response.status}`);
       const declared = response.headers['content-length'];
       if (declared && /^\d+$/.test(declared) && Number(declared) > cap) {
         throw new BudgetExceeded(`${host} declared ${declared} bytes, over the ${cap}-byte cap`);

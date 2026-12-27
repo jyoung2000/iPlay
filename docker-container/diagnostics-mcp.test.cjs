@@ -55,6 +55,14 @@ test('all guest pages, 24h log pagination, Android probes, no raw labels or priv
   assert.equal(call('jplay_logs',{scope:'Guest 000112'}).events.length,1);
   events.receive('Shared','android',[new Date(now).toISOString()+' sync done 1']);
   assert.equal(call('jplay_logs',{source:'android'}).events.length,1);
+  events.receive('Shared','android',[new Date(now).toISOString()+' status sources-failed 1 1 3']);
+  events.source('Shared','api-v2.soundcloud.com',{status:429,body:'private'});
+  events.source('Shared','catalog',{status:'ok',cached:true,query:'private'});
+  assert.deepEqual(call('jplay_logs',{area:'source'}).events.map(r=>[r.source,r.event]),[
+    ['server','source youtube-catalog ok cached'],
+    ['server','source soundcloud failed 429'],
+    ['android','source ytmusic discovery denied 3']
+  ]);
   for(const args of [{sql:'DROP TABLE sessions'},{scope:'%'},{before:-2},{area:{}}])
     assert.equal(rpc('tools/call',{name:'jplay_logs',arguments:args}).error.code,-32602);
   assert.equal(rpc('tools/call',{name:'jplay_delete'}).error.code,-32602);

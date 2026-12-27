@@ -77,7 +77,7 @@ describe('Docker catalog discovery',()=>{
       const rows=await api.pipeline.searchVariants(job,query,{});
       await api.pipeline.searchVariants(job,query,{});
       expect(rows.map(row=>row.platform_id)).toEqual([mashup.id]);
-      expect(requests).toEqual([{op:'hub',action:'youtube-public',payload:{query,limit:8}}]);
+      expect(requests).toEqual([{op:'hub',action:'youtube-public',payload:{query,limit:8,background:true}}]);
     }finally{vi.unstubAllGlobals()}
   });
   for (const custom of [false,true]) it(`public metadata reaches ${custom?'artist discovery':'the queue'} only for opted-in listeners`,async()=>{

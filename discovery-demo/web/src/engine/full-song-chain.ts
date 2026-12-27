@@ -83,6 +83,8 @@ export interface ChainOptions {
   exclude?: readonly string[];
   /** A public YouTube refusal: do not spend the remaining recovery budget on more YouTube IDs. */
   avoidYouTube?: boolean;
+  /** A temporary search refusal leaves cached matches and catalog fallback available. */
+  musicSearchPaused?: boolean;
   /**
    * EXPLICIT-PREFER-001: the listener prefers the explicit version. Among recordings the matcher calls the same, an
    * explicit one wins; a found clean one is used only after a short search for the explicit version comes up empty.
@@ -268,13 +270,16 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
 
   // A refused YouTube URL should reach another platform before paying for more YouTube mirrors.
   // This only changes search order: the same identity/version/duration checks still apply.
-  const scFirst = [...excluded].some(url => {
+  const scFirst = !o.explicitOnly && (o.musicSearchPaused || t.provider === 'spotify' || t.provider === 'soundcloud' ||
+    (Array.isArray(t.also_on) && t.also_on.some(link => link?.provider === 'spotify' || link?.provider === 'soundcloud')) ||
+    [...excluded].some(url => {
     try { const host = new URL(url).hostname; return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com'); }
     catch { return false; }
-  });
+  }));
+  let preferredSc: Track | null = null;
   if (scFirst && s.sc) {
-    const onSc = await ask(s.sc);
-    if (onSc) return resultFor(onSc, 'soundcloud');
+    preferredSc = await ask(s.sc, o.preferExplicit);
+    if (preferredSc && (!o.preferExplicit || explicitness(preferredSc) === true)) return resultFor(preferredSc, 'soundcloud');
   }
   // A terminal age refusal is a provider-level circuit breaker for this recovery pass, not just
   // the one URL. Every YouTube ID here is subject to the same gate; try the remaining public
@@ -296,6 +301,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     if (!prefer || explicitness(found) === true) return resultFor(found, source);
     return (await probe) ?? resultFor(found, source);
   };
+  if (preferredSc) return settle(preferredSc, 'soundcloud');
   const exact = avoidYouTube ? null : await ask(s.ytm, prefer);
   if (exact) return settle(exact, 'match');
 

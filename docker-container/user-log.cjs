@@ -11,6 +11,17 @@ const states=new Set(['started','request','stop','playing','paused','active','fa
   'profiling','gathering','listening','enriching','progress','sources-failed','error','rejection',
   'timeout','network','storage','blocked','empty','ready','cleared','waiting','buffering','streaming','ended',
   'link-expired','too-large','invalid-data','conflict','docker-streaming','docker-transfers']);
+// Numeric codes from diagnostics.ts. Never accept provider names, URLs or errors from clients.
+const providers=['','ytmusic','youtube','soundcloud','spotify','deezer','apple'];
+const categories=['rate-limit','denied','network','other'];
+const hosts=new Map([
+  ['catalog','youtube-catalog'],
+  ['music.youtube.com','ytmusic'],['youtube.com','youtube'],['www.youtube.com','youtube'],['youtu.be','youtube'],
+  ['soundcloud.com','soundcloud'],['www.soundcloud.com','soundcloud'],['m.soundcloud.com','soundcloud'],
+  ['on.soundcloud.com','soundcloud'],['api-v2.soundcloud.com','soundcloud'],
+  ['open.spotify.com','spotify'],['api-partner.spotify.com','spotify'],['api.deezer.com','deezer'],
+  ['itunes.apple.com','apple'],['audius.co','audius'],['api-v2.hearthis.at','hearthis'],['archive.org','archive']
+]);
 const day=86400000;
 const scopePattern=/^(?:Shared|Apple check|Discovery pool|(?:Account|Guest) [a-f0-9]{6})$/;
 function parse(line,now){
@@ -19,6 +30,8 @@ function parse(line,now){
   if(!match||!areas.has(match[2])||!states.has(match[3]))return;
   const at=Date.parse(match[1]);
   if(!Number.isFinite(at)||at<=now-day||at>now+300000)return;
+  const report=/^status sources-failed ([1-6]) ([0-3]) ([1-9]\d{0,4})$/.exec(line.slice(25));
+  if(report)return {at:Math.min(at,now),event:'source '+providers[report[1]]+' discovery '+categories[report[2]]+' '+report[3]};
   return {at:Math.min(at,now),event:match[2]+' '+match[3]+match[4]};
 }
 
@@ -150,8 +163,22 @@ function createUserLog(db,accountScope,clock=Date.now){
     });
   }
   // Called only with action/reason labels validated by createPreloadLog.
-  function preload(at,scope,action,reason){
-    save(scope,'server',[{at,event:'preload '+action+(reason?' '+reason:'')}]);
+  function preload(at,scope,action,reason,host){
+    const provider=hosts.get(host);
+    save(scope,'server',[{at,event:'preload '+action+(reason?' '+reason:'')+(provider?' '+provider:'')}]);
+  }
+  // /hub/request and /hub/youtube-public can return HTTP 200 for an upstream failure.
+  function source(scope,host,result){
+    const provider=hosts.get(host);
+    if(!provider)return;
+    let detail;
+    if(host==='catalog'){
+      if(!['ok','empty','cooldown','quota','disabled','unavailable','denied'].includes(result.status))return;
+      detail=result.status+(result.cached===true?' cached':'');
+    }else if(result.error)detail=/timed? ?out/i.test(result.error)?'timeout':'network';
+    else if(Number.isInteger(result.status)&&result.status>=400&&result.status<=599)detail='failed '+result.status;
+    else return;
+    save(scope,'server',[{at:clock(),event:'source '+provider+' '+detail}]);
   }
   function latest({before,scope,minutes=1440,search='',history}){
     if((before!==undefined&&(!Number.isSafeInteger(before)||before<1))||
@@ -177,7 +204,7 @@ function createUserLog(db,accountScope,clock=Date.now){
     }
     return result;
   }
-  return {prune,receive,appleCheck,appleManifest,observe,preload,latest};
+  return {prune,receive,appleCheck,appleManifest,observe,preload,source,latest};
 }
 
 module.exports={createUserLog};

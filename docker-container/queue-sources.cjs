@@ -56,8 +56,9 @@ function completeOrder(tracks,order,ahead){
 }
 function directSources(track){
   const yt=id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)?'https://music.youtube.com/watch?v='+id:null;
-  return [yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null,
-    track?.links?.soundcloud?.url,track?.url].filter(shareable);
+  const watch=[yt(track?.links?.ytmusic?.id),track?.provider==='ytmusic'?yt(track.platform_id):null];
+  const pages=[track?.links?.soundcloud?.url,track?.url];
+  return (track?.provider==='soundcloud'||track?.provider==='spotify'?[...pages,...watch]:[...watch,...pages]).filter(shareable);
 }
 // A public watch page may be indexed under another host by a linked app.
 // Probe this library only. Never generate a new download or broaden a signed

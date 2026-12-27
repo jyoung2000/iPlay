@@ -172,3 +172,15 @@ describe('YouTubeMusic adapter', () => {
     expect(b.platform_id).toBe(id);
   });
 });
+
+it('shares the next page across related and radio in the same job without truncating the radio', async () => {
+  const {y,seen}=yt({next:watch,browse:related});
+  const id=parseWatch(watch).tracks[0]!.videoId;
+  const ctx={};
+  const [links,songs] = await Promise.all([y.related(id,ctx), y.radio(id,3,ctx)]);
+  expect(links.songs.length).toBeGreaterThan(0);
+  expect(songs).toHaveLength(3);
+  expect(seen.filter(r=>r.url.includes('/next'))).toHaveLength(1);
+  await Promise.all([y.radio(id,1,{}),y.radio(id,1,{})]);
+  expect(seen.filter(r=>r.url.includes('/next'))).toHaveLength(3);
+});

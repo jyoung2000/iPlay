@@ -197,3 +197,16 @@ it('copies selected log text on HTTP LAN and exposes a manual fallback when deni
     else Reflect.deleteProperty(document,'execCommand');
   }
 });
+
+it('groups discovery failures by fixed provider code and category, never by the private seed',()=>{
+ logJob({job:'PRIVATE',done:true,sources:{
+   'ytmusic-radio:PRIVATE':{state:'failed',detail:'HTTP 403'},
+   'seed-ytm-match:PRIVATE':{state:'failed',detail:'HTTP 401'},
+   'soundcloud-recommended:PRIVATE':{state:'failed',detail:'HTTP 429'},
+   'spotify-search:PRIVATE':{state:'failed',detail:'network timeout'},
+ }} as never);
+ expect(report().events.map(e=>e.slice(25))).toEqual([
+   'status sources-failed 1 1 2','status sources-failed 3 0 1','status sources-failed 4 2 1',
+   'discovery sources-failed 1 2 1 0','discovery done 0 0 0 4'
+ ]);
+});

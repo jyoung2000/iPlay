@@ -154,3 +154,11 @@ test('song switches reuse only revision-matched library metadata and still probe
   peer.db.prepare('INSERT INTO records VALUES(?,?,?)').run('list_tracks',JSON.stringify({saved:{...track,key:'saved'}}),4);
   assert.deepEqual(ask(()=>true,{...peer,library:'synthetic-queue-2'})[1],['other',saved]);
 });
+
+test('linked warmups keep a selected SoundCloud upload ahead of its watch mirror',()=>{
+ const {directSources}=require('./queue-sources.cjs');
+ const links={ytmusic:{id:'fixture0001'},soundcloud:{url:saved}};
+ for(const provider of ['soundcloud','spotify'])
+   assert.deepEqual(directSources({provider,links}),[saved,direct]);
+ assert.deepEqual(directSources({provider:'ytmusic',links}),[direct,saved]);
+});

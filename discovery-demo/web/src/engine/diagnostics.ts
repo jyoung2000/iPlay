@@ -138,13 +138,28 @@ export function logJob(job: JobStatus) {
   lastProgress = key;
   if (job.done && failed) {
     const breakdown = [0,0,0,0];
-    for (const source of Object.values(job.sources ?? {})) {
+    // Keep the numeric wire format compatible with older linked servers.
+    // Only these fixed provider codes cross the boundary. Job keys may include song names.
+    const byProvider = new Map<number,number[]>();
+    for (const [key,source] of Object.entries(job.sources ?? {})) {
       if (source?.state !== 'failed') continue;
       const message=source.detail??'';
       const category=/\b429\b|rate limit/i.test(message)?0:/\b40[13]\b|forbidden/i.test(message)?1:
         /timeout|timed out|network|ECONN|ENOTFOUND|fetch failed/i.test(message)?2:3;
       breakdown[category] = (breakdown[category]??0)+1;
+      const label = key.split(':',1)[0]!;
+      const id = /^(ytmusic-|seed-ytm-)/.test(label) ? 1 : /^youtube-/.test(label) ? 2 :
+        /^(soundcloud-|star-sc$)/.test(label) ? 3 : /^spotify-/.test(label) ? 4 :
+        /^(deezer-|seed-deezer-|match$)/.test(label) ? 5 : /^apple-/.test(label) ? 6 : 0;
+      if (id) {
+        const counts = byProvider.get(id) ?? [0,0,0,0];
+        counts[category] = counts[category]! + 1;
+        byProvider.set(id,counts);
+      }
     }
+    for (const [id,counts] of byProvider) counts.forEach((n,category) => {
+      if (n) logEvent('status','sources-failed',id,category,n);
+    });
     logEvent('discovery','sources-failed',...breakdown);
   }
   logEvent('discovery', state, ...counts);

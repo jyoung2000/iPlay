@@ -189,7 +189,7 @@ export interface Reason {
 export interface Playback {
   open: { provider: ProviderId; label: string; url: string }[];
   preview: string | null;
-  embed: { provider: 'ytmusic' | 'soundcloud'; url: string } | null;
+  embed: { provider: 'ytmusic' | 'soundcloud' | 'spotify'; url: string } | null;
 }
 
 /** GENRE-ALL-001: something a row lacked of "a main genre and a subgenre", filled in by the engine. */
@@ -821,8 +821,8 @@ export const api = {
     call<{ tracks: Track[]; ids: string[]; index: number }>('/_native/context', { method: 'POST', body: json({ id }) }),
   /** SRC-AUTO-001: `sources` asks only those (the ones that went out); every source by default. */
   search: (q: string, signal?: AbortSignal, sources: readonly string[] = ['ytmusic', 'deezer', 'soundcloud', 'apple', 'spotify'],
-    progress?: (answer: SearchResponse) => void) => {
-    const request = (names: string) => call<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&sources=${names}`, signal ? { signal } : {});
+    progress?: (answer: SearchResponse) => void, background = false) => {
+    const request = (names: string) => call<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&sources=${names}${background ? '&background=1' : ''}`, signal ? { signal } : {});
     return progress && sources.length > 1 ? searchProgress(sources, request, progress, signal) : request(sources.join(','));
   },
   searchLyrics: (q: string, signal?: AbortSignal) => call<IdentifyResponse>(`/api/search/lyrics?q=${encodeURIComponent(q)}`, signal ? { signal } : {}),
@@ -856,7 +856,7 @@ export const api = {
       throw e;
     }
   },
-  completeSpotify: (title: string, artist: string) => call<{ tracks: Track[] }>('/api/complete-spotify', { method: 'POST', body: json({ title, artist }) }),
+  completeSpotify: (title: string, artist: string, signal?: AbortSignal) => call<{ tracks: Track[] }>('/api/complete-spotify', { method: 'POST', body: json({ title, artist }), signal }),
   seeds: () => call<SeedsView>('/api/seeds'),
 /** ARTIST-FAV-ALGO-001: the active algorithm's starred artists, and which algorithm that is. */
   favArtists: () => call<FavArtistsView>('/api/fav-artists'),

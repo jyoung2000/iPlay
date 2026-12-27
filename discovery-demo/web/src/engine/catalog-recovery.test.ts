@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { CatalogRecovery } from './catalog-recovery';
+import { Http, HostPacer, Meter } from './net';
 import { LocalApi } from './local-api';
 import { Store, MemoryBackend } from './store';
 import { YouTubeMusic } from './ytmusic';
@@ -85,4 +87,43 @@ it('stops direct traffic on both hosts during a denial and coalesces public look
  }
  expect(request).toHaveBeenCalledTimes(2);
  expect(publicYouTube).toHaveBeenCalledTimes(2);
+});
+
+it('keeps local background pacing separate from provider health and promotes a playback request',async()=>{
+ const lookup=vi.fn(async()=>[row]);
+ const catalog=new CatalogRecovery(lookup);
+ await Promise.all(['Caf\u00e9','  CAFE\u0301  '].map(q=>catalog.tracks(q,true,true)));
+ expect(lookup).toHaveBeenCalledOnce();
+ expect(await catalog.tracks('Another',true,true)).toEqual([]);
+ expect(catalog.observation().state).toBe('working');
+ const meter=new Meter(500000,500000);
+ meter.foreground=true;
+ const yt=new YouTubeMusic(new Http({request:async()=>({status:403,headers:{},body:new Uint8Array()})}),undefined,true,catalog);
+ expect(await yt.search('Another',5,{meter})).toHaveLength(1);
+ expect(lookup).toHaveBeenCalledTimes(2);
+});
+it('expires real cooldowns on time without refreshing the pause for each tap',async()=>{
+ const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+ const catalog=new CatalogRecovery();
+ const send=vi.spyOn(catalog as any,'request').mockResolvedValueOnce({items:[],status:'cooldown',retryAt:11000})
+   .mockResolvedValue({items:[row],status:'ok'});
+ expect((await catalog.lookup('River',false)).status).toBe('cooldown');
+ clock.mockReturnValue(10999);
+ await catalog.lookup('River',false);
+ expect(send).toHaveBeenCalledOnce();
+ expect(catalog.observation().state).toBe('unavailable');
+ clock.mockReturnValue(11000);
+ expect(catalog.observation().state).toBe('not_tested');
+ expect((await catalog.lookup('River',false)).items).toHaveLength(1);
+ expect(catalog.observation().state).toBe('working');
+});
+it('recovers both YouTube hosts at the advertised retry time even after repeated taps',async()=>{
+ const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+ const request=vi.fn(async()=>({status:429,headers:{'retry-after':'10'},body:new Uint8Array()}));
+ const yt=new YouTubeMusic(new Http({request},new HostPacer({},0)),undefined,true,new CatalogRecovery(async()=>[]));
+ for(const time of [1000,10999,11000]){
+   clock.mockReturnValue(time);
+   for(const method of ['search','searchYouTube'] as const)await expect(yt[method]('test',5,{foreground:true})).rejects.toThrow(/429/);
+   expect(request).toHaveBeenCalledTimes(time===11000?4:2);
+ }
 });

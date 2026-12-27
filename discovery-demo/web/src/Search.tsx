@@ -6,6 +6,8 @@ import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
 import './search-clean.css';
 import { mergeSongs } from './engine/search-progress';
+import { providerPlayer, withSpotifyOrigin } from './engine/provider-player';
+import { shellPlatform } from './engine/shell';
 import { CatalogResults } from './CatalogStatus';
 import { SwipeLi } from './useSwipeRemove';
 import { Glyph } from '@now-playing/aqua-ui/icons';
@@ -25,6 +27,23 @@ import { PROVIDER_LABEL, classNames, fmtDuration, fmtRelease, looksLikeUrl, trac
 import { TypeFilter, toggleType } from './TypeFilter';
 import { Develop, SkeletonList } from './Skeleton';
 import { releaseMatches, songMatches, isAlbumTrack, isByArtist, isFeatureTrack, isSingleRelease, isSingleTrack, namesArtistIn, type ResultType } from './result-types';
+
+// Opening an official web player is an explicit action. Native WebViews keep their
+// existing external link and use the shared recording matcher for in-app playback.
+function LinkPlayer({track}: {track: Track}) {
+  const [show,setShow] = useState(false);
+  const embed = providerPlayer(track.provider,track.url);
+  if (!embed) return null;
+  const name = PROVIDER_LABEL[track.provider];
+  return <div className="choice">
+    <a className="openlink" href={track.url} target="_blank" rel="noopener noreferrer">Open in {name}</a>
+    {shellPlatform()==='browser' && <button type="button" className="push" aria-expanded={show}
+      onClick={()=>setShow(!show)}>{show?'Close':'Show'} {name} player</button>}
+    {show && <iframe title={name+' player'} width="100%" height={embed.provider==='spotify'?152:166}
+      src={embed.url.replace('auto_play=true','auto_play=false')} allow="autoplay; encrypted-media"
+      referrerPolicy="strict-origin-when-cross-origin" />}
+  </div>;
+}
 
 /** RESULT-TYPES-001: the icon menu above search results. */
 // RESULT-ARTIST-001: the one-person icon is for search only; an artist's own page has no Artists icon.
@@ -280,7 +299,8 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         const r = await api.resolve(s, c.signal);
         if (c.signal.aborted) return;
         if (r.kind === 'track') setView({ kind: 'results', tracks: [r.track], sources: { [r.track.provider]: { state: 'ok', count: 1, ms: r.ms } }, query: s, ms: r.ms });
-        else if (r.kind === 'choice') setView({ kind: 'choice', res: r });
+        else if (r.kind === 'choice') setView({ kind: 'choice', res: r.track ?
+          {...r,tracks:withSpotifyOrigin(r.track,r.tracks)} : r });
         else setView({ kind: 'error', message: r.message });
         setRefreshing(false);
         return;
@@ -662,13 +682,17 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
     }
   }, [phase]);
 
-  const fixSpotify = async (title: string) => {
+  const fixSpotify = async (track: Track) => {
     if (!artistFix.trim()) return;
+    const {title} = track;
+    const c = fresh();
     setView({ kind: 'loading', what: 'search' });
     try {
-      const r = await api.completeSpotify(title, artistFix.trim());
-      setView({ kind: 'results', tracks: r.tracks, sources: {}, query: `${artistFix} ${title}`, ms: 0 });
+      const r = await api.completeSpotify(title, artistFix.trim(),c.signal);
+      if (c.signal.aborted) return;
+      setView({ kind: 'results', tracks: withSpotifyOrigin(track,r.tracks), sources: {}, query: `${artistFix} ${title}`, ms: 0 });
     } catch (e) {
+      if (c.signal.aborted) return;
       setView({ kind: 'error', message: e instanceof ApiError ? e.message : 'That search failed.' });
     }
   };
@@ -875,12 +899,13 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
             <p className="state">
               <Glyph name="info" size={14} /> {view.res.message}
             </p>
+            {view.res.track && <LinkPlayer key={view.res.track.id} track={view.res.track} />}
             {view.res.choice === 'artist' && view.res.track && (
               <form
                 className="choice__fix"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void fixSpotify(view.res.track!.title);
+                  void fixSpotify(view.res.track!);
                 }}
               >
                 <label htmlFor="artist-fix">Artist of “{view.res.track.title}”</label>
@@ -896,6 +921,7 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         {view.kind === 'results' && (
           /* SKELETON-001: fresh results develop into focus where the skeleton stood; a new query re-runs it. */
           <Develop key={`results:${view.query}`}>
+            {looksLikeUrl(view.query) && view.tracks.length===1 && <LinkPlayer key={view.tracks[0]!.id} track={view.tracks[0]!} />}
             {q.trim()===view.query && !types.size && view.sources.ytmusic?.state==='failed' &&
               /HTTP (403|429|50[0234])\b|timed? out/i.test(view.sources.ytmusic.detail??'') &&
               <CatalogResults key={view.query} query={view.query} />}

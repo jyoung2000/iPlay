@@ -418,7 +418,9 @@ const DAY = 86400;
 const searchRefusedUntil = new WeakMap<Http, {until:number; code:number}>();
 const siteRefusedUntil = new WeakMap<Http, {until:number; code:number}>();
 function pauseSearch(pauses:typeof searchRefusedUntil, http:Http, error:unknown) {
-  const status = /\bHTTP (403|429)\b/.exec(String(error));
+  // HTTP owns 429 Retry-After per host. Replaying a locally held 429 here
+  // must never extend the provider's deadline by another minute.
+  const status = /\bHTTP (403)\b/.exec(String(error));
   if (!status) return false;
   pauses.set(http,{until:Date.now()+60000,code:Number(status[1])});
   return true;
@@ -429,6 +431,10 @@ export class YouTubeMusic {
   readonly label = 'YouTube Music';
 
   constructor(private readonly http: Http, private readonly store?: Store, private readonly docker = false, private readonly recovery?: CatalogRecovery) {}
+
+  searchPaused(): boolean {
+    return this.http.rateLimited('music.youtube.com') || (searchRefusedUntil.get(this.http)?.until ?? 0) > Date.now();
+  }
 
   /**
    * OPEN-FLOW-001. Measured 2026-11-16: asked a number of things in a row, YouTube Music answers one
@@ -465,7 +471,7 @@ export class YouTubeMusic {
       category: 'metadata',
       // A direct interactive lookup has a second, configured catalog path. Keep the
       // longer retry policy for background work and the other endpoint types.
-      ...(endpoint === 'search' && c.foreground && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
+      ...(endpoint === 'search' && (c.foreground || c.meter?.foreground) && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
       maxBytes,
       method: 'POST',
       body: JSON.stringify({ ...body, ...context }),
@@ -487,17 +493,35 @@ export class YouTubeMusic {
     try {
       return await this.post(endpoint, body, c, MAX_BYTES, parts);
     } catch (e) {
-      if (endpoint === 'search' && c.foreground && this.recovery && refused(e)) throw e;
+      if (endpoint === 'search' && (c.foreground || c.meter?.foreground) && this.recovery && refused(e)) throw e;
       if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP (?:403|429)\b/.test(String((e as Error)?.message ?? ''))) throw e;
       return this.post(endpoint, body, c);
     }
   }
 
-  private watch(videoId: string, limit: number, c: Ctx, radio = false) {
+  // Discovery requests related tracks and radio with the same job context.
+  // Both consume the same next page. Share it before slicing to each caller's limit.
+  private readonly watchPages = new WeakMap<Ctx,Map<string,Promise<ReturnType<typeof parseWatch>>>>();
+  private async watch(videoId: string, limit: number, c: Ctx, radio = false) {
+    c.token?.check();
+    let pages = this.watchPages.get(c);
+    if (!pages) this.watchPages.set(c,pages = new Map());
+    const key = (radio ? 'radio:' : 'song:') + videoId;
+    let pending = pages.get(key);
+    if (!pending) {
+      pending = this.watchPage(videoId,c,radio).finally(() => pages.delete(key));
+      pages.set(key,pending);
+    }
+    const w = await pending;
+    c.token?.check();
+    return { ...w, tracks: w.tracks.slice(0, Math.max(1,limit)) };
+  }
+
+  private watchPage(videoId: string, c: Ctx, radio: boolean) {
     const body: Json = { enablePersistentPlaylistPanel: true, isAudioOnly: true, tunerSettingValue: 'AUTOMIX_SETTING_NORMAL', videoId, playlistId: `RDAMVM${videoId}` };
     if (radio) body['params'] = 'wAEB';
     else body['watchEndpointMusicSupportedConfigs'] = { watchEndpointMusicConfig: { hasPersistentPlaylistPanel: true, musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' } };
-    return this.lean('next', body, c, WATCH_PARTS).then(parseWatch).then((w) => ({ ...w, tracks: w.tracks.slice(0, Math.max(1, limit)) }));
+    return this.lean('next', body, c, WATCH_PARTS).then(parseWatch);
   }
 
   toTrack(x: YtItem, kind?: string): Track {
@@ -586,7 +610,7 @@ export class YouTubeMusic {
   private async recoverSearch(q: string, limit: number, c: Ctx, error: unknown, kind: 'songs'|'videos'|'site'): Promise<Track[]> {
     if (!this.recovery || !refused(error)) throw error;
     // Background recording matches require an artist's Topic channel.
-    const rows = await this.recovery.tracks(q, !c.foreground, kind === 'songs' && !c.foreground, c.meter, c.token);
+    const rows = await this.recovery.tracks(q, !c.foreground && !c.meter?.foreground, kind === 'songs' && !c.foreground, c.meter, c.token);
     if (!rows.length) throw error;
     return rows.slice(0, limit).map(t => kind === 'site' ? {...t, url: 'https://www.youtube.com/watch?v=' + t.platform_id} : t);
   }
@@ -619,7 +643,7 @@ export class YouTubeMusic {
     return cached(c.refresh ? undefined : this.store, `yt:site:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const o: Parameters<Http['getJson']>[1] = {
         maxBytes: MAX_BYTES,
-        ...(c.foreground && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
+        ...((c.foreground || c.meter?.foreground) && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
         method: 'POST',
         body: JSON.stringify({ query: q, params: YT_VIDEOS_ONLY, ...YT_WEB_CONTEXT }),
         headers: { 'user-agent': UA, 'content-type': 'application/json', origin: 'https://www.youtube.com' },
@@ -656,6 +680,7 @@ export class YouTubeMusic {
       try {
         w = await this.watch(vid, 1, c);
       } catch (e) {
+        if (refused(e)) throw e;
         if (e instanceof ProviderError || /HTTP 4\d\d/.test(String((e as Error).message))) {
           throw new ProviderError('YouTube has no video at that link, or it is private or removed.');
         }

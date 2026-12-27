@@ -546,7 +546,7 @@ export class LocalApi {
     this.shazam = new Shazam(this.http);
     this.spotifySearch = deps.spotifySearch ? deps.spotifySearch(this.http, this.store) : null;
     const publicSearch: PublicYouTubeSearch | undefined = deps.publicYouTube ?? (docker ? async (query, limit) => {
-      const result = await hubRequest<{items: PublicYouTubeVideo[]}>('youtube-public', {query,limit});
+      const result = await hubRequest<{items: PublicYouTubeVideo[]}>('youtube-public', {query,limit,background:true});
       return result.items;
     } : undefined);
     this.pipeline = new Pipeline(this.store, this.http, this.dz, this.ytm, this.sc, this.apple, this.spotifySearch,
@@ -680,7 +680,7 @@ export class LocalApi {
       }
       if (m === 'GET' && path === '/api/youtube/catalog') return ok(await this.catalog.lookup(q.get('q') ?? '', false, this.searchMeter(), token));
       if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true', q.get('repair') === '1'));
-      if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12), token));
+      if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12), token, q.get('background') === '1'));
       if (m === 'GET' && path === '/api/search/lyrics') return await this.searchLyrics(q.get('q') ?? '', token);
       if (m === 'GET' && path === '/api/search/albums') return ok(await this.searchAlbums(q.get('q') ?? '', token));
       if (m === 'POST' && path === '/api/album') return await this.album(body ?? {}, token);
@@ -700,7 +700,7 @@ export class LocalApi {
         return ok({ track: cleanTrack(enriched), characteristics });
       }
       if (m === 'POST' && path === '/api/resolve') return await this.resolve(String(body?.['url'] ?? ''), token);
-      if (m === 'POST' && path === '/api/complete-spotify') return ok(await this.completeSpotify(String(body?.['title'] ?? ''), String(body?.['artist'] ?? '')));
+      if (m === 'POST' && path === '/api/complete-spotify') return ok(await this.completeSpotify(String(body?.['title'] ?? ''), String(body?.['artist'] ?? ''), token));
       if (path === '/api/seeds') return m === 'PUT' ? await this.putSeeds(body ?? {}) : ok(this.seedsView());
       if (path === '/api/fav-artists') {
         if (m === 'POST') {
@@ -1019,16 +1019,16 @@ export class LocalApi {
     });
   }
 
-  private async search(qIn: string, sources: string, limitIn: number, token?: CancelToken): Promise<Dict> {
-    const q = qIn.trim().replace(/\s+/g, ' ').slice(0, 200);
+  private async search(qIn: string, sources: string, limitIn: number, token?: CancelToken, background = false): Promise<Dict> {
+    const q = qIn.normalize('NFC').trim().replace(/\s+/g, ' ').slice(0, 200);
     if (!q) return { query: q, results: [], sources: {} };
     if (looksLikeUrl(q)) {
-      const r = await this.resolve(q);
+      const r = await this.resolve(q, token);
       return r.body as Dict;
     }
     const t0 = performance.now();
     const meter = this.searchMeter();
-    meter.search = true;
+    meter.search = !background;
     const wanted = [...new Set(sources.split(',').filter((x) => ['ytmusic', 'youtube', 'deezer', 'soundcloud', 'apple', 'spotify'].includes(x)))];
     if (!wanted.length) wanted.push('ytmusic');
     const limit = Math.max(1, Math.min(25, Number.isFinite(limitIn) ? limitIn : 12));
@@ -1045,8 +1045,8 @@ export class LocalApi {
       wanted.map(async (name) => {
         const t = performance.now();
         try {
-          const res = await this.searchOnce(`${name}:${limit}:${q.toLowerCase()}`, token, shared => {
-            const context = { meter, token: shared, foreground: true };
+          const res = await this.searchOnce(`${background ? 'idle:' : ''}${name}:${limit}:${q.toLowerCase()}`, token, shared => {
+            const context = { meter, token: shared, foreground: !background };
             return prov[name]!.search(q, limit, context);
           });
           status[name] = { state: 'ok', count: res.length, ms: Math.trunc(performance.now() - t) };
@@ -1314,6 +1314,7 @@ export class LocalApi {
   private async resolve(raw: string, token?: CancelToken): Promise<LocalResponse> {
     const meter = this.searchMeter();
     const t0 = performance.now();
+    meter.search = true;
     const c: Ctx = { meter, token };
     let track: Dict;
     try {
@@ -1339,30 +1340,62 @@ export class LocalApi {
     }
     const out: Dict = { kind: 'track', track: cleanTrack(track), ms: Math.round(performance.now() - t0) };
     if (track['incomplete'] || !(track['artists'] as string[] | undefined)?.length) {
-      let options: Dict[] = [];
-      try {
-        options = [...(await this.dz.search(track['title'], 6, c)), ...(await this.ytm.search(track['title'], 6, c))] as Dict[];
-      } catch {
-        options = [];
-      }
+      const options = await this.spotifyOptions(track['title'], '', c);
       return ok({
         kind: 'choice', choice: 'artist',
         message: `Spotify identified “${track['title']}” but not its artist. Pick the matching song or type the artist.`,
-        track: cleanTrack(track), tracks: this.dedupe([options]).slice(0, 10).map(cleanTrack),
+        track: cleanTrack(track), tracks: options,
       });
     }
     if (track['warning']) out['warning'] = track['warning'];
     return ok(out);
   }
 
-  private async completeSpotify(title: string, artist: string): Promise<Dict> {
-    const t = title.slice(0, 200);
-    const a = artist.slice(0, 200);
-    const c: Ctx = { meter: this.searchMeter() };
-    const base = { title: t, artists: [a], duration: null, version: null };
-    const options = [...(await this.dz.search(`${a} ${t}`, 8, c)), ...(await this.ytm.search(`${a} ${t}`, 8, c))] as Dict[];
-    const good = options.filter((x) => matchRecordings(base as never, x as never).verdict !== 'different');
-    return { tracks: this.dedupe([good.length ? good : options]).slice(0, 10).map(cleanTrack) };
+  // Spotify oEmbed often omits the artist. A denied catalog must not erase
+  // another catalog's candidates. Keep selection in the listener's hands.
+  private async spotifyOptions(title: string, artist: string, c: Ctx): Promise<Dict[]> {
+    const q = (artist + ' ' + title).trim();
+    const n = artist ? 8 : 6;
+    const context = { ...c, foreground: true };
+    const base = { title, artists: [artist], duration: null, version: null };
+    const matches = (row: Dict) => artist
+      ? matchRecordings(base as never, row as never).verdict !== 'different'
+      : fold(row['title'] ?? '') === fold(title);
+    // A cold provider must not hold the choices open for a full network timeout.
+    const collect = async (run: (token: CancelToken) => Promise<Dict[]>) => {
+      const token = new CancelToken();
+      const stop = () => token.cancel();
+      c.token?.check();
+      c.token?.signal.addEventListener('abort',stop,{once:true});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([run(token),new Promise<Dict[]>(resolve => {
+          timer = setTimeout(() => { resolve([]); stop(); },3000);
+        })]);
+      } catch {
+        c.token?.check();
+        return [];
+      } finally {
+        clearTimeout(timer);
+        c.token?.signal.removeEventListener('abort',stop);
+      }
+    };
+    const [dz,sc] = await Promise.all([
+      collect(token => this.dz.search(q,n,{...context,token})),
+      collect(token => this.sc.search(q,n,{...context,token})),
+    ]);
+    const rows = [...dz,...sc];
+    c.token?.check();
+    if (!rows.some(matches)) rows.push(...await collect(token => this.ytm.search(q,n,{...context,token})));
+    c.token?.check();
+    const good = rows.filter(matches);
+    return this.dedupe([good.length ? good : rows]).slice(0,10).map(row => ({...cleanTrack(row),also_on:row['also_on']}));
+  }
+
+  private async completeSpotify(title: string, artist: string, token?: CancelToken): Promise<Dict> {
+    const meter = this.searchMeter();
+    meter.search = true;
+    return {tracks:await this.spotifyOptions(title.slice(0,200),artist.slice(0,200).trim(),{meter,token})};
   }
 
   // ---- seeds / settings ----------------------------------------------------------------
@@ -5231,12 +5264,15 @@ export class LocalApi {
     }
     // A selected SoundCloud upload is already a source, not a request to substitute a YouTube recording.
     // Re-read its public policy/identity; SNIP, BLOCK and mismatched edits never become full audio.
-    if (t['provider'] === 'soundcloud' && typeof t['url'] === 'string' && !rejected(t['url'])) {
-      const u = (() => { try { return new URL(t['url'] as string); } catch { return null; } })();
-      if (u?.protocol === 'https:' && ['soundcloud.com', 'www.soundcloud.com', 'on.soundcloud.com'].includes(u.hostname)) {
+    const scUrl = t['provider'] === 'soundcloud' ? t['url'] : t['links']?.soundcloud?.url ??
+      (Array.isArray(t['also_on']) ? t['also_on'].find((link: Dict) => link?.provider === 'soundcloud')?.url : null);
+    if (typeof scUrl === 'string' && scUrl && !rejected(scUrl) && !this.rejectedSource?.(scUrl)) {
+      const u = (() => { try { return new URL(scUrl); } catch { return null; } })();
+      if (u?.protocol === 'https:' && !u.username && !u.password && !u.port && ['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com'].includes(u.hostname)) {
         try {
-          const direct = await checkLink(token => this.sc.resolveLink(t['url'], { ...ctx, token }));
-          if (direct?.url && !rejected(direct.url) && matchRecordings(t as never, direct).verdict === 'same') {
+          const direct = await checkLink(token => this.sc.resolveLink(scUrl, { ...ctx, token }));
+          if (direct?.url && !rejected(direct.url) && !this.rejectedSource?.(direct.url) &&
+              (t['provider'] === 'soundcloud' || !preferExplicit || explicitness(direct) === true) && matchRecordings(t as never, direct).verdict === 'same') {
             const out = { id: null, url: direct.url, source: 'soundcloud' };
             await this.store.cachePut(key, 'meta', out, 7 * 86400);
             return ok(out);
@@ -5255,7 +5291,8 @@ export class LocalApi {
     // songs even when their link once downloaded; refresh the source chain instead.
     // SC-NOLINK-001: a site match is fetched by its link; one cached without a link cannot play.
     const siteWithoutLink = ['soundcloud', 'bandcamp', 'audius', 'hearthis', 'archive'].includes(String(cached?.['source'])) && !cached?.['url'];
-    const cachedPlayable = cached?.['source'] !== 'close' && !siteWithoutLink;
+    const cachedPlayable = cached?.['source'] !== 'close' && !siteWithoutLink &&
+      !(cached?.['source'] === 'soundcloud' && cached['url'] === scUrl);
     // SOURCE-HEARTHIS-002: a cached HearThis link is permission that can be withdrawn. Re-read the
     // creator's own public JSON and re-gate license/download/identity before reusing the link.
     if (!avoidYouTube && cachedPlayable && !exclude.length && hit && cached?.['source'] === 'hearthis' && typeof cached['url'] === 'string') {
@@ -5321,7 +5358,7 @@ export class LocalApi {
         // platform holds the full recording (Apple iTunes first — it answers with no key at all).
         apple: this.apple as never,
         deezer: this.dz as never,
-      }, { ctx, startedAt, exclude, avoidYouTube, preferExplicit });
+      }, { ctx, startedAt, exclude, avoidYouTube, preferExplicit, musicSearchPaused:this.ytm.searchPaused() });
       this.matching.set(request, { work, refresh: ctx.refresh, meter: ctx.meter });
       try { out = await work; }
       finally { this.matching.delete(request); }

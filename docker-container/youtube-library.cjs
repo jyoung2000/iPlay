@@ -271,7 +271,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     if(typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return unavailable('empty');
     const q=query.trim().replace(/\s+/g,' ');
     if(!q||/[\x00-\x1f\x7f]/.test(q))return unavailable('empty');
-    const config=settings,key=createHash('sha256').update((personal?.scope||'shared')+'\n'+q.toLowerCase()).digest('hex');
+    const config=settings,key=createHash('sha256').update((personal?.scope||'shared')+'\n'+q.normalize('NFC').toLowerCase()).digest('hex');
     const hit=catalog.get(key);
     if(hit?.until>now())return {...hit.result,items:hit.result.items.slice(0,limit),cached:true};
     let job=pending.get(key);

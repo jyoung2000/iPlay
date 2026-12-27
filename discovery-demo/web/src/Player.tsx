@@ -3,6 +3,7 @@ import { makePlayhead, Playhead } from './Playhead';
 import { markPlay, markSound } from './engine/perf-marks';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
+import { providerPlayer } from './engine/provider-player';
 import { OpenLinkCycle } from './OpenLinkCycle';
 import { usePlayerSwipe } from './usePlayerSwipe';
 import { heldOverKey } from './engine/player-truth';
@@ -442,7 +443,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
 
   // Which source plays. A song with no YouTube video yet is looked up once; only a confident match is used.
   const knownId = knownVideoId(playing);
-  const scEmbed = playing?.playback.embed?.provider === 'soundcloud' ? playing.playback.embed : null;
+  const widgetProvider = playing?.playback.embed?.provider;
+  const providerEmbed = providerPlayer(widgetProvider,playing?.playback.open?.find(o=>o.provider===widgetProvider)?.url ?? playing?.track.url);
   // A selection token, not merely a key: A → B → A must invalidate the first A's lookup.
   const selectedRequest = useRef({ key, generation: 0 });
   const repairedRange = useRef<{selection:object; url:string; position:number} | null>(null);
@@ -547,7 +549,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
   const heldGuess = guessStatus === 'ready' ? directGuess : null;
   const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
-  const needsLookup = !deferRestored && !checkingRecording && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!scEmbed || downloadsAvailable())) && !stayPreview;
+  const needsLookup = !deferRestored && !checkingRecording && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!providerEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
   const lookingUp = checkingRecording || (needsLookup && !lookedUp);
   const candidate = stayPreview ? null : knownId ?? (lookedUp ? found.id : null);
@@ -572,7 +574,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
    * downloads nothing the listener did not ask for — that is what `local_mix` is for.
    */
   const previewBrowser = !canLocal && !videoId && !lookingUp ? previewSrc : null;
-  const embedPick = !canLocal && !videoId && !previewBrowser && !lookingUp ? scEmbed : null;
+  const embedPick = !canLocal && !videoId && !previewBrowser && !lookingUp ? providerEmbed : null;
   const stranded = !videoId && !foundSource && !previewBrowser && !embedPick && !lookingUp;
   const rescue = stranded
     ? rescueSource({

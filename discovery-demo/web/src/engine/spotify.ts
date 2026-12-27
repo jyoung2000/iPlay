@@ -14,7 +14,8 @@ export interface Ctx {
   token?: CancelToken;
 }
 
-const SP_TRACK = /^\/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?\/)?(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{22})/;
+const SP_URI = /^spotify:track:([A-Za-z0-9]{22})$/i;
+const SP_TRACK = /^\/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:embed\/)?(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{22})\/?$/;
 
 export class Spotify {
   readonly name = 'spotify';
@@ -23,11 +24,12 @@ export class Spotify {
   constructor(private readonly http: Http, private readonly store?: Store) {}
 
   async resolveLink(url: string, c: Ctx = {}): Promise<Track> {
-    let u = new URL(url);
+    let u = new URL(normaliseUrl(url));
     if (u.hostname === 'spotify.link' || u.hostname === 'spotify.app.link') {
-      u = new URL(await this.http.resolveRedirects(url, c));
+      u = new URL(await this.http.resolveRedirects(u.href, c));
       if (u.hostname !== 'open.spotify.com') throw new ProviderError('That Spotify short link did not lead to a Spotify page.');
     }
+    if (u.origin !== 'https://open.spotify.com' || u.username || u.password) throw new ProviderError('That Spotify link is not a track link.');
     const m = SP_TRACK.exec(u.pathname);
     if (!m) throw new ProviderError('That Spotify link is not a track link.');
     const [, kind, sid] = m as unknown as [string, string, string];
@@ -65,21 +67,22 @@ export type ProviderName = 'deezer' | 'spotify' | 'soundcloud' | 'ytmusic';
 
 export function providerForUrl(url: string): ProviderName {
   const host = new URL(url).hostname.toLowerCase();
-  if (host.endsWith('deezer.com') || host === 'deezer.page.link') return 'deezer';
+  if ((host === 'deezer.com' || host.endsWith('.deezer.com')) || host === 'deezer.page.link') return 'deezer';
   if (['open.spotify.com', 'spotify.link', 'spotify.app.link'].includes(host)) return 'spotify';
-  if (host.endsWith('soundcloud.com')) return 'soundcloud';
+  if (['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com'].includes(host)) return 'soundcloud';
   if (['youtu.be', 'www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) return 'ytmusic';
   throw new BlockedUrl('Paste a Spotify, SoundCloud, YouTube, YouTube Music or Deezer link.');
 }
 
 export function looksLikeUrl(text: string): boolean {
   const t = text.trim();
+  if (SP_URI.test(t)) return true;
   return /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/|$)/i.test(t) && !t.includes(' ');
 }
 
 /** Add https://, upgrade http, and refuse anything off the allowlist. */
 export function normaliseUrl(text: string): string {
-  let t = text.trim();
+  let t = text.trim().replace(SP_URI, 'https://open.spotify.com/track/$1');
   if (!/^https?:\/\//i.test(t)) t = 'https://' + t;
   if (t.toLowerCase().startsWith('http://')) t = 'https://' + t.slice(7);
   validateUrl(t);

@@ -1901,7 +1901,7 @@ export function App() {
   useEffect(() => {
     if (!catalogHead) return;
     const timer = window.setTimeout(() => {
-      if (!queueAudio.isReady(catalogHead)) void lookupRecording(catalogHead).catch(() => undefined);
+      if (!queueAudio.isReady(catalogHead)) void lookupRecording(catalogHead,true).catch(() => undefined);
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [catalogHead]);

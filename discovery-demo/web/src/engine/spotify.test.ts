@@ -77,3 +77,18 @@ describe('link routing', () => {
     expect(() => normaliseUrl('evil.example/x')).toThrow(BlockedUrl);
   });
 });
+
+it('normalises Spotify track URIs and embed links and rejects similar hosts and ambiguous ids',async()=>{
+  const {s,seen}=sp();
+  const id='A123456789012345678901';
+  const url='https://open.spotify.com/track/'+id;
+  const uri='spotify:track:'+id;
+  expect(looksLikeUrl(uri)).toBe(true);
+  expect(normaliseUrl(uri)).toBe(url);
+  expect((await s.resolveLink(uri)).url).toBe(url);
+  expect((await s.resolveLink('https://open.spotify.com/intl-fr/embed/track/'+id+'?si=ignored')).url).toBe(url);
+  for(const bad of [url+'x',url+'/another','https://soundcloud.com/track/'+id])
+    await expect(s.resolveLink(bad)).rejects.toThrow();
+  expect(()=>providerForUrl('https://evilsoundcloud.com/a/b')).toThrow();
+  expect(seen).toHaveLength(2);
+});

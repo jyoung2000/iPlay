@@ -192,7 +192,7 @@ describe('Http guard', () => {
     await expect(http.get('https://api.deezer.com/x', { maxBytes: 100 })).rejects.toThrow(BudgetExceeded);
   });
 
-  it('retries 429 and 5xx with backoff, then gives up as a FetchError', async () => {
+  it('retries 5xx with backoff, then gives up as a FetchError', async () => {
     const { port, seen } = scripted(resp(503), resp(503), resp(503));
     const http = new Http(port, fastPacer());
     await expect(http.get('https://api.deezer.com/x', { maxBytes: 1000, retries: 2 })).rejects.toThrow(FetchError);
@@ -298,4 +298,20 @@ it('respects YouTube retry-after without retrying or blocking the other catalog'
     await ask('music');
     expect(seen).toHaveLength(3);
   } finally { clock.mockRestore(); }
+});
+
+it('respects a rate-limited alternate source without delaying other hosts',async()=>{
+ const {port,seen}=scripted(resp(429,'',{'retry-after':'5'}),resp(200,'{}'),resp(200,'{}'));
+ const http=new Http(port,fastPacer());
+ const ask=()=>http.getJson('https://api-v2.soundcloud.com/resolve',{maxBytes:1000});
+ const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+ try {
+   await expect(ask()).rejects.toThrow('HTTP 429');
+   await expect(ask()).rejects.toThrow('HTTP 429');
+   await http.getJson('https://api.deezer.com/search',{maxBytes:1000});
+   expect(seen).toHaveLength(2);
+   clock.mockReturnValue(6000);
+   await ask();
+   expect(seen).toHaveLength(3);
+ } finally {clock.mockRestore()}
 });

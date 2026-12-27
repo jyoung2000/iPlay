@@ -37,7 +37,7 @@ function securityHeaders(res){
     "default-src 'none'","base-uri 'none'","frame-ancestors 'none'","object-src 'none'","form-action 'self'",
     "script-src 'self' 'wasm-unsafe-eval'","style-src 'self' 'unsafe-inline'","worker-src 'self' blob:",
     "connect-src 'self' blob: https:","img-src 'self' data: blob: https:","font-src 'self' data:",
-    "media-src 'self' blob: https:","manifest-src 'self'","frame-src https://www.youtube.com https://www.youtube-nocookie.com https://w.soundcloud.com"
+    "media-src 'self' blob: https:","manifest-src 'self'","frame-src https://www.youtube.com https://www.youtube-nocookie.com https://w.soundcloud.com https://open.spotify.com"
   ].join('; '));
 }
 function allowedHost(host,configured){

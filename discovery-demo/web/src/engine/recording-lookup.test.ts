@@ -141,3 +141,19 @@ it('abandons stale and hung lookups, and leaves private and non-Docker tracks al
   expect((await pending).matched).toBe(false);
   expect(hub).toHaveBeenCalledTimes(2);
 });
+
+it('idle navigation leaves Spotify and SoundCloud alone and only asks the background catalog on a miss',async()=>{
+  await lookup({...song,provider:'spotify',url:'https://open.spotify.com/track/A123456789012345678901'},true);
+  await lookup({...song,provider:'soundcloud',url:'https://soundcloud.com/river/downstream'},true);
+  expect(search).not.toHaveBeenCalled();
+  search.mockResolvedValueOnce({results:[{...song,provider:'ytmusic',platform_id:'abcdefghijk'}]});
+  expect((await lookup(song,true)).matched).toBe(true);
+  expect(hub).not.toHaveBeenCalled();
+  await lookup({...song,title:'Elsewhere'},true);
+  expect(hub).toHaveBeenCalledWith('youtube-public',{query:'River Elsewhere',limit:8,background:true});
+  expect(search).toHaveBeenCalledWith('River Elsewhere',expect.any(AbortSignal),['ytmusic'],undefined,true);
+  await lookup({...song,title:'Elsewhere'});
+  expect(hub).toHaveBeenLastCalledWith('youtube-public',{query:'River Elsewhere',limit:8});
+  await lookup(song);
+  expect(hub).toHaveBeenCalledTimes(2);
+});

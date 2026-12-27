@@ -11,7 +11,9 @@ function catalogHealth({now=Date.now}={}){
     const code=response.status;
     if(code===429){
       health.code=429;
-      health.until=Infinity;
+      const raw=String(response.headers?.['retry-after']??'').trim();
+      const at=now(),until=/^\d+$/.test(raw)?at+Number(raw)*1000:Date.parse(raw);
+      health.until=Math.max(health.until,Number.isFinite(until)&&until>at?until:at+60000);
     } else if(response.error||code>=500){
       const timedOut=/timeout|timed out|ETIMEDOUT/i.test(response.error||'');
       if(++health.errors>=3 && health.until<=now()){

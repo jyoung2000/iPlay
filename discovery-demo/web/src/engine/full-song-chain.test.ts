@@ -589,3 +589,21 @@ describe('prefer the explicit version', () => {
     expect(own).toBeLessThan(off + 40);
   });
 });
+
+it('matches Spotify via SoundCloud before requesting YouTube and rejects an alternate edit and a clip', async()=>{
+  const url='https://soundcloud.com/fixture/track';
+  const full=cand({provider:'soundcloud',url});
+  const search=vi.fn(async()=>[cand()]);
+  const sc={search:vi.fn(async()=>[{...full,duration:30,url:''},{...full,title:'Wallpaper (Remix)',url:url+'-edit'},full])};
+  expect(await findFullSong(track({provider:'spotify'}),{ytm:{search},sc})).toMatchObject({source:'soundcloud',url});
+  expect(search).not.toHaveBeenCalled();
+  expect(sc.search).toHaveBeenCalledOnce();
+  expect(await findFullSong(track({provider:'spotify'}),{ytm:{search},sc},{exclude:[url]})).toMatchObject({source:'match'});
+  expect(search).toHaveBeenCalledOnce();
+});
+
+it('preserves explicit-only matching when a Spotify alternative is clean', async()=>{
+  const sc={search:async()=>[cand({provider:'soundcloud',explicit:false,url:'https://soundcloud.com/fixture/clean'})]};
+  expect(await findFullSong(track({provider:'spotify'}),{ytm:{search:async()=>[]},sc},
+    {preferExplicit:true,explicitOnly:true})).toMatchObject({source:'none'});
+});

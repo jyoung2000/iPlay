@@ -78,7 +78,9 @@ function createPreloadLog(db,onEvent){
       remember(now,action,scope,track,reason);
       if(now-lastTrim>=60000){trim.run(now-day);lastTrim=now}
       save.run(now,action,scope,track,reason,bytes);
-      onEvent?.(now,scope,action,reason);
+      let host;
+      if(details.url)try{host=new URL(details.url).hostname}catch{}
+      onEvent?.(now,scope,action,reason,host);
     }catch{ /* A full diagnostics database must never interrupt playback or a cache write. */ }
   }
   return {event,retryAt,latest:(before=Number.MAX_SAFE_INTEGER,limit=60)=>read.all(Date.now()-day,before,limit).map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==null))),

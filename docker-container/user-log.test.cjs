@@ -281,3 +281,19 @@ test('only unlocked Admin can read all scopes, including linked clients and gues
   await post(admin,'admin',{action:'lock'});
   await post(admin,'admin',{...query,before:read.events[0].id},403);
 });
+
+test('source attribution uses fixed names and categories without search terms, secrets or arbitrary hosts',t=>{
+  const {log,line,preload}=setup(t);
+  log.receive('Shared','android',[line('status sources-failed 3 1 2')]);
+  log.source('Shared','catalog',{status:'cooldown',secret:'PRIVATE'});
+  log.source('Shared','catalog',{status:'PRIVATE'});
+  log.source('Shared','music.youtube.com',{status:403,body:'PRIVATE'});
+  log.source('Shared','api-v2.soundcloud.com',{error:'timeout PRIVATE'});
+  log.source('Shared','api.deezer.com',{status:200});
+  log.source('Shared','PRIVATE.youtube.com',{status:500});
+  preload.event('failed','Shared',{url:'https://www.youtube.com/watch?v=PRIVATE',error:'PRIVATE'});
+  assert.deepEqual(log.latest({}).events.map(e=>e.event),[
+    'preload failed Source unavailable youtube','source soundcloud timeout','source ytmusic failed 403',
+    'source youtube-catalog cooldown','source soundcloud discovery denied 2'
+  ]);
+});
