@@ -11,6 +11,22 @@ import org.junit.Test
  * challenge, and every other failure, stay plain failures. Pure: no yt-dlp is run here.
  */
 class StreamReasonTest {
+  @Test fun youtubeBackoffSharesOnlyFinalChallengeAndQuotaFailuresAcrossYouTubeHosts() {
+    var now = 1L
+    val pause = YouTubeBackoff { now }
+    val yt = "https://www.youtube.com/watch?v=fixture0001"
+    val music = "https://music.youtube.com/watch?v=fixture0002"
+    pause.observe(yt, "WARNING: [youtube] not a bot\nERROR: [youtube] unavailable")
+    assertFalse(pause.active(music))
+    pause.observe(yt, "ERROR: [youtube] Sign in to confirm you're not a bot.")
+    assertTrue(pause.active(music))
+    assertFalse(pause.active("https://soundcloud.com/a/b"))
+    now += 300001
+    assertFalse(pause.active(yt))
+    pause.observe(music, "ERROR: [youtube] HTTP Error 429: Too Many Requests")
+    assertTrue(pause.active(yt))
+  }
+
   private val stream = Streams.Stream("https://rr7---sn-x.googlevideo.com/videoplayback", emptyMap())
   private val url = "https://music.youtube.com/watch?v=KavaUJxnNVU"
 

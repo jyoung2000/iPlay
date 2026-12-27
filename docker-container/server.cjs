@@ -90,7 +90,7 @@ const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
 function downloader(dir,scope='Shared',onEvent){
   const options={
-    queueBudget:queueBudget.open(storage.identity(dir)),
+    youtubeBackoff,queueBudget:queueBudget.open(storage.identity(dir)),
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
     cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),cacheIdentity:retrySource,
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
@@ -112,7 +112,8 @@ function downloader(dir,scope='Shared',onEvent){
 }
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
 // playback starts in seconds instead of waiting for the full file.
-const {createStreams}=require('./streams.cjs');
+const {createStreams,createYoutubeBackoff}=require('./streams.cjs');
+const youtubeBackoff=createYoutubeBackoff();
 const {createHls}=require('./hls.cjs');
 let streams=null,hls=null;
 function spawnTool(exe,args,options){
@@ -124,7 +125,7 @@ function spawnTool(exe,args,options){
   return require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
 }
 const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
-const stream=()=>streams||=createStreams({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
+const stream=()=>streams||=createStreams({youtubeBackoff,toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 const hlsAudio=()=>hls||=createHls({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 async function pipeResponse(res,r){
   const headers={};r.headers.forEach((v,k)=>{headers[k]=v});
@@ -509,7 +510,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.156',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.157',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -566,10 +567,10 @@ const server=http.createServer(async(req,res)=>{
       return json(res,{session:pageSession(session,device||'guest',mode||'guest')});
     }
     if(req.method==='GET'&&route==='/hub/youtube/launch'){
-      if(!secure)fail(403);
+      if(!secure&&!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.host))fail(403);
       throttle('yt-launch:'+address,30);
       const result=youtube.launch(url.searchParams.get('ticket'),req.headers.host,validYoutubeSession);
-      googleCookie(res,result.binding,true);
+      googleCookie(res,result.binding,secure);
       res.writeHead(302,{Location:result.url});
       return res.end();
     }
@@ -711,7 +712,7 @@ const server=http.createServer(async(req,res)=>{
       const alias=heldWatchAlias(u,libraryWorker().hasLocal);
       return alias?exactFile(alias):null;
     };
-    const appleLocate=u=>{
+    const sessionFile=u=>{
       if(!allowed(u)||state.device(secret)!==device)return null;
       return (device==='guest'&&guestStart.lookup(hash(secret))(u)?.file)||locate(u);
     };
@@ -728,8 +729,8 @@ const server=http.createServer(async(req,res)=>{
           ...youtube.matches(user?.id||'shared',s,libraryWorker,false)]);
         return json(res,user?accounts.library(user,list):list(state));
       }
-      const stream=route.match(/^\/hub\/apple-queue\/([a-f0-9]{32})\/([^/]+)$/);
-      if(stream&&!native)return await appleSessions.serve(hash(secret),stream[1],stream[2],appleLocate,req,res);
+      const appleQueue=route.match(/^\/hub\/apple-queue\/([a-f0-9]{32})\/([^/]+)$/);
+      if(appleQueue&&!native)return await appleSessions.serve(hash(secret),appleQueue[1],appleQueue[2],sessionFile,req,res);
       const ticket=route.match(/^\/hub\/queue-zip\/([\w-]{43})$/)?.[1];
       if(ticket){
         if(native||req.method!=='GET'||req.headers['sec-fetch-site']==='cross-site')fail(403);
@@ -764,6 +765,10 @@ const server=http.createServer(async(req,res)=>{
       }
       if(route==='/stream-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
+        // The download can finish after the last status probe and before play.
+        // Reuse this session's file, including the alternate YouTube watch host.
+        const ready=sessionFile(u);
+        if(ready)return await send(req,res,ready);
         const ctrl=new AbortController();req.on('close',()=>ctrl.abort());
         const headers=new Headers();if(req.headers.range)headers.set('range',String(req.headers.range));
         return await pipeResponse(res,await stream().serve({headers,method:req.method||'GET',signal:ctrl.signal},u));
@@ -1042,7 +1047,7 @@ const server=http.createServer(async(req,res)=>{
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/apple-queue'&&!native){
       throttle('apple-queue:'+hash(secret),30);
-      return json(res,await appleSessions.register(hash(secret),p.id,p.urls,appleLocate,{allowPrefix:p.allowPrefix===true}));
+      return json(res,await appleSessions.register(hash(secret),p.id,p.urls,sessionFile,{allowPrefix:p.allowPrefix===true}));
     }
     if(route==='/hub/guest-start'&&device==='guest'){
       throttle('guest-start:'+hash(secret),12);
@@ -1181,7 +1186,7 @@ const server=http.createServer(async(req,res)=>{
       }
       if(p.action==='connect')throttle('google:'+address,8);
       const site=native?'https://'+req.headers.host:new URL(origin).origin;
-      const {binding,...result}=youtube.account(p.action,id,site,session);
+      const {binding,...result}=youtube.account(p.action,id,site,session,p.externalBrowser===true);
       if(binding)googleCookie(res,binding,secure);
       return json(res,result);
     }

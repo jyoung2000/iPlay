@@ -306,6 +306,17 @@ test('only an owner can authorize server-side metadata for a linked APK, only ve
   await post(owner,'admin',{action:'unlock',password:lifecycle.admin});
   assert.deepEqual(await post(owner,'admin',cfg),{key:true,oauth:true,publicCatalog:false});
   await post(other,'youtube',{action:'connect'},403);
+  // Native Windows has a protected jPlay session, independent of the browser.
+  const desktop=await fetch(base+'/hub/youtube',{headers:owner,method:'POST',body:JSON.stringify({action:'connect',externalBrowser:true})});
+  assert.equal(desktop.status,200);
+  const launch=await desktop.json();
+  assert.equal(new URL(launch.url).origin,base);
+  assert.equal(desktop.headers.get('set-cookie'),null);
+  const popup=await fetch(launch.url,{redirect:'manual'});
+  assert.equal(popup.status,302);
+  assert.match(popup.headers.get('set-cookie'),/^jpyt=/);
+  assert.equal(new URL(popup.headers.get('location')).origin,'https://accounts.google.com');
+  assert.equal((await fetch(launch.url,{redirect:'manual'})).status,400);
   const connect=await post(owner,'youtube',{action:'connect'});
   const page=new URL(connect.url);
   assert.equal(page.searchParams.get('prompt'),'select_account consent');

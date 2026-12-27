@@ -12,7 +12,8 @@ const { createDownloads } = require('./downloads.cjs');
 const { saveAudio } = require('./audio-export.cjs');
 const { createFolderImport } = require('./folder-import.cjs');
 const brandFolders = require('./brand-folders.cjs');
-const { createStreams } = require('./streams.cjs');
+const { createStreams, createYoutubeBackoff } = require('./streams.cjs');
+const youtubeBackoff=createYoutubeBackoff();
 const { createHls } = require('./hls.cjs');
 const { createScResolver } = require('./sc-hls.cjs');
 const { createCookieAccounts } = require('./yt-cookies.cjs');
@@ -111,9 +112,10 @@ app.whenReady().then(() => {
 // SC-STREAM-001: SoundCloud's public client id, kept between runs.
 const jsonStore = (file) => ({ load: () => JSON.parse(fs.readFileSync(file, 'utf8')), save: (v) => fs.writeFileSync(file, JSON.stringify(v)) });
 const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS, soundcloud: createScResolver({ store: jsonStore(path.join(app.getPath('userData'), 'soundcloud-client.json')) }) }));
-const stream = () => (streams ||= createStreams({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
+const stream = () => (streams ||= createStreams({ youtubeBackoff, toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
 const dl = () =>
   (downloads ||= createDownloads({
+    youtubeBackoff,
     toolsDir: TOOLS,
     cookies: cookieStore,
     ytdlp,
@@ -166,7 +168,7 @@ ipcMain.handle('aw:http', async (event, json, id) => {
 // Keep the linked browser credential in Windows protected storage. The renderer
 // never receives it and cannot send it to a different host.
 const desktopLink=require('./desktop-hub.cjs').createDesktopHub({
-  file:path.join(app.getPath('userData'),'jplay-linked.bin'),fs,safeStorage,
+  file:path.join(app.getPath('userData'),'jplay-linked.bin'),fs,safeStorage,openExternal:url=>shell.openExternal(url),
 });
 ipcMain.on('aw:library-scope',event=>{
   try { event.returnValue=trusted(event)?desktopLink.scope():''; }
@@ -384,7 +386,11 @@ app.whenReady().then(() => {
     // <audio> element seeks with them and will not report a duration without them.
     if (url.pathname === '/local-audio') return serveLocalAudio(req, url.searchParams.get('u') || '');
     // STREAM-DL-001: the same song from its source, while the download is still running.
-    if (url.pathname === '/stream-audio') return stream().serve(req, url.searchParams.get('u') || '');
+    if (url.pathname === '/stream-audio') {
+      const source = url.searchParams.get('u') || '';
+      const local = await serveLocalAudio(req, source);
+      return local.status === 404 ? stream().serve(req, source) : local;
+    }
     if (url.pathname === '/hls-info') return hlsAudio().info(url.searchParams.get('u') || '');
     if (url.pathname === '/hls-resource') return hlsAudio().resource(req, url.searchParams.get('t') || '', url.searchParams.get('i') || '');
     let file = fileFor(url.pathname);

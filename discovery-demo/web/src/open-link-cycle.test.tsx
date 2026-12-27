@@ -16,6 +16,12 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('OpenLinkCycle', () => {
+  it('repairs a missing platform label in a synced queue before rendering Now Playing', () => {
+    const link = { provider:'ytmusic', url:'https://music.youtube.com/watch?v=fixture0001' };
+    const {container}=render(<OpenLinkCycle links={[link as typeof links[number]]} />);
+    expect(shown(container)).toEqual(['Open in YouTube Music']);
+  });
+
   it('shows one platform at a time and cycles through all of them', () => {
     const { container } = render(<OpenLinkCycle links={links} />);
     expect(shown(container)).toEqual(['Open in Apple Music']);

@@ -80,7 +80,8 @@ async function fixture(t,webDir,lifecycle={}){
     const makeScheduler=require('./background.cjs').background;
     require('./background.cjs').background=options=>{const bg=makeScheduler(options);bg.close();return bg};
   `:`require('./downloads.cjs').createDownloads=require(${JSON.stringify(__filename)}).createDownloads;`;
-  const offline=downloads+'\n'+`require('./bridge.cjs').request=(${catalog});`;
+  const streamStub=lifecycle.streamServe?`require('./streams.cjs').createStreams=()=>({serve:(${lifecycle.streamServe.toString()})});`:'';
+  const offline=downloads+'\n'+streamStub+`require('./bridge.cjs').request=(${catalog});`;
   const mock=lifecycle.youtube?"require('./google-http.cjs').googleRequest=("+lifecycle.youtube.toString()+");":'';
   fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)
@@ -175,6 +176,31 @@ function cookie(reply){
   assert.ok(value?.startsWith('jp='));
   return value;
 }
+
+if(require.main===module)test('progressive audio forwards the song URL and byte range independently of Apple queues',async t=>{
+  const base=await fixture(t,null,{streamServe:async(req,source)=>{
+    if(req.headers.get('range')!=='bytes=0-3'||req.method!=='GET'||req.signal.aborted)return new Response(null,{status:416});
+    return new Response(source.includes('music.youtube.com')?'MUSI':'VIDE',{status:206,headers:{'Content-Range':'bytes 0-3/8'}});
+  }});
+  const headers={...await browser(base),Range:'bytes=0-3'};
+  for(const [source,expected] of [[url,'MUSI'],[url.replace('music.','www.'),'VIDE']]){
+    const r=await fetch(base+'/stream-audio?u='+encodeURIComponent(source),{headers});
+    assert.equal(r.status,206);
+    assert.equal(r.headers.get('content-range'),'bytes 0-3/8');
+    assert.equal(await r.text(),expected);
+  }
+  assert.equal((await fetch(base+'/stream-audio?u='+encodeURIComponent('http://localhost/private'),{headers})).status,400);
+  const first = await browser(base);
+  const prepared = await fetch(base+'/hub/downloads',{method:'POST',headers:first,body:JSON.stringify({op:'start',url,tool:'yt-dlp',cache:true})});
+  assert.equal(prepared.status,200);
+  for (const source of [url,url.replace('music.','www.')]) {
+    const r=await fetch(base+'/stream-audio?u='+encodeURIComponent(source),{headers:{...first,Range:'bytes=8-11'}});
+    assert.equal(r.status,206);
+    assert.equal(await r.text(),'0123');
+  }
+  // A second guest cannot read the prepared file.
+  assert.equal(await (await fetch(base+'/stream-audio?u='+encodeURIComponent(url),{headers})).text(),'MUSI');
+});
 
 if(require.main===module)test('background cooldown reaches the browser without reloading the current session',async t=>{
   const base=await fixture(t),headers=await browser(base);

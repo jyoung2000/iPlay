@@ -75,9 +75,9 @@ it('switching Google accounts waits for a new grant before offering another sele
   expect((screen.getByRole('button',{name:'Import selected'}) as HTMLButtonElement).disabled).toBe(true);
   expect(save).not.toHaveBeenCalled();
 });
-it('opens Android consent via the paired server and resumes the modal when the user returns',async()=>{
+it.each([['Android',{hubAvailable:()=>true}],['Windows',{desktopHub:true}]])('opens %s consent via the paired server and resumes the modal when the user returns',async(_,shell)=>{
   grant='';
-  vi.stubGlobal('AirwaveNative',{hubAvailable:()=>true});
+  vi.stubGlobal('AirwaveNative',shell);
   const popup=vi.spyOn(window,'open');
   open();
   fireEvent.click(await screen.findByText('Continue with Google'));

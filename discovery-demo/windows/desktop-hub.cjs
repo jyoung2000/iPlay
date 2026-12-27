@@ -1,10 +1,10 @@
 'use strict';
 // The renderer can name a server only at login. Later requests use the
 // protected session's origin. Legacy phone-code links contain just a token.
-function createDesktopHub({file,fs,safeStorage,request=fetch}){
+function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal}){
   const defaultOrigin='https://jplay.jymedia.cc';
   const actions=new Set(['info','pair','native-login','unlink','sync','preload','work','profile','password',
-    'youtube-accounts','youtube-public','playhead','queue-work']);
+    'youtube-accounts','youtube-public','youtube','playhead','queue-work']);
   function read(){
     if(!fs.existsSync(file))return null;
     const raw=safeStorage.decryptString(fs.readFileSync(file));
@@ -36,6 +36,9 @@ function createDesktopHub({file,fs,safeStorage,request=fetch}){
     if(pairing)authorizing=true;
     try{
       const body=login?{name:payload.name,password:payload.password,platform:'windows'}:payload;
+      const consent=action==='youtube'&&body.action==='connect';
+      if(action==='youtube'&&(!session?.library||body.library!==session.library))throw Error('Sign in to a personal jPlay library first.');
+      if(consent)body.externalBrowser=true;
       const response=await request(origin+'/hub/'+action,{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(35000)});
       if(session && read()?.secret!==session.secret)throw Error('Music server link changed.');
       if(session&&response.status===401){
@@ -44,6 +47,14 @@ function createDesktopHub({file,fs,safeStorage,request=fetch}){
       }
       if(!response.ok)throw Error('The music server could not complete this request.');
       const result=await response.json();
+      if(consent){
+        const link=new URL(result.url);
+        if(link.origin!==origin||link.username||link.password||link.hash||link.pathname!=='/hub/youtube/launch'||
+           !/^\?ticket=[\w-]{43}$/.test(link.search))throw Error('Update your jPlay server to use browser sign-in.');
+        if(read()?.secret!==session.secret)throw Error('Music server link changed.');
+        await openExternal(link.href);
+        return {enabled:!!result.enabled,connected:!!result.connected};
+      }
       if(pairing){
         const secret=login?result.secret:response.headers.get('set-cookie')?.match(/(?:^|,\s*)jp=([\w-]{43});/)?.[1];
         if(!/^[\w-]{43}$/.test(secret||'') || (login&&(!/^account-[\w-]{43}$/.test(result.mode)||!/^[\w-]{1,100}$/.test(result.library))))

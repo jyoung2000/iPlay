@@ -120,7 +120,10 @@ class NativeSoundTest {
       EngineHub.attachPlayer(player.get())
       // The previous instrumentation class can leave the shared hub at 80% volume. Every amplitude
       // assertion below describes the test's own signal, so give this fresh player a known level.
-      EngineHub.fromPage(settings.put("volume", 1.0).put("op", "settings").toString())
+      // The in-memory recorder measures full-scale samples. The emulator reports a built-in
+      // speaker, which otherwise applies the phone-only 95% reduction before the recorder.
+      EngineHub.fromPage(settings.put("volume", 1.0).put("speakerQuiet", false).put("speakerSilent", false)
+        .put("op", "settings").toString())
       instr.waitForIdleSync()
       instr.runOnMainSync {
         val p = player.get()
@@ -288,15 +291,14 @@ class NativeSoundTest {
     return Triple(span(pcm, 440.0), span(pcm, 880.0), pcm)
   }
 
-  @Test fun theCrossfaderWaitsForTheDecoderConfirmedEndAtEveryPlayThroughSetting() {
+  @Test fun legacyPlayThroughCannotStartTheNextSongEarlyWithDjOff() {
     for (pt in listOf(95, 80)) {
-      val (a, b, pcm) = blend(MIX, pt)
+      val (a, b, pcm) = blend(0, pt)
       val startS = (b.first - a.first) / 48000.0
       val overlapS = (a.last - b.first) / 48000.0
       val bLenS = (b.last - b.first) / 48000.0
       android.util.Log.i("NativeSoundTest", "playThrough $pt: heard B from $startS s, overlap $overlapS s, B lasted $bLenS s")
-      // The slider chooses the length of the transition AFTER A's actual end. It cannot start B
-      // early, even when the old overlap planner would have blended at 80% or 95%.
+      // Old clients can still send playThrough. With DJ off, neither value may overlap songs.
       assertEquals("all of A plays before B enters", SONG_S, startS, 0.12)
       assertTrue("A and B do not overlap before decoder end", b.first >= a.last - 2400)
       assertEquals("B plays whole, from its first frame", SONG_S, bLenS, 0.12)
@@ -314,8 +316,7 @@ class NativeSoundTest {
   @Test fun theCrossfaderStillBlendsAfterTheProgressBarIsMoved() {
     val a = wav("mix-a.wav", 440.0, SONG_S, 0.5)
     val b = wav("mix-b.wav", 880.0, SONG_S, 0.5)
-    // A seek must keep B cued, but A must still render through its actual end. The old overlap
-    // planner's earlier start is no longer permission to cut the ending off.
+    // A seek must keep B cued. The DJ window is bounded by the final 5% of A.
     var seekedAt = 0
     val (pcm, _) = play(listOf("a" to a, "b" to b), JSONObject().put("eq", eq(on = false)).put("mix", MIX).put("playThrough", 95)) { rec ->
       seekedAt = rec.size
@@ -330,12 +331,24 @@ class NativeSoundTest {
       s += 480
     }
     assertTrue("B was heard after the seek", bFirst > 0)
-    // A's decoder-confirmed end, not the old overlap plan, gates B after the seek.
+    // The 50 ms analysis window and the seek command each introduce a small timing tolerance.
     val bInS = (bFirst - seekedAt) / 48000.0 + SEEK_S
     val overlapS = (aSpan.last - bFirst) / 48000.0
     android.util.Log.i("NativeSoundTest", "after a seek to $SEEK_S s: B came in at song time $bInS s, overlap $overlapS s")
-    assertEquals("B enters only after A's decoder end, after the seek", SONG_S, bInS, 0.15)
-    assertTrue("no pre-end overlap after the seek", bFirst >= aSpan.last - 2400)
+    assertTrue("DJ keeps B in the final 5% after a seek", bInS in (SONG_S * 0.95 - 0.15)..SONG_S)
+    assertTrue("DJ blends without a silent handoff", overlapS in 0.05..(SONG_S * 0.05 + 0.15))
+  }
+
+  @Test fun automaticDjBlendsOnlyTheTailAndKeepsTheNextSongPlaying() {
+    val (a, b, pcm) = blend(MIX, 80)
+    val start = (b.first - a.first) / 48000.0
+    val overlap = (a.last - b.first) / 48000.0
+    assertTrue("B starts in the last 5% of A", start in (SONG_S * 0.95 - 0.05)..SONG_S)
+    assertTrue("both tones are audible during the DJ handoff", overlap in 0.05..(SONG_S * 0.05 + 0.05))
+    assertTrue("B continues through the end", (b.last - b.first) / 48000.0 >= SONG_S * 0.95)
+    for (i in (b.first - 4800)..(a.last + 4800) step 480) {
+      assertTrue("no silence in the blend", maxOf(amp(pcm, 440.0, i), amp(pcm, 880.0, i)) > 0.005)
+    }
   }
 
   @Test fun theCrossfaderAtOffPlaysEachSongWholeWithNoOverlap() {

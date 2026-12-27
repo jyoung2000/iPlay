@@ -38,10 +38,24 @@ fun isAgeRestricted(text: String?): Boolean =
 fun terminalLine(text: String?): String =
   text.orEmpty().lines().lastOrNull { it.startsWith("ERROR:") }.orEmpty()
 
+private fun youtubeHost(url:String):Boolean {
+  val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
+  return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+}
+
+internal class YouTubeBackoff(private val now:()->Long) {
+  private val limit = Regex("not a bot|HTTP (?:Error )?429\\b|too many requests",RegexOption.IGNORE_CASE)
+  @Volatile private var until = 0L
+  fun active(url:String) = now() < until && youtubeHost(url)
+  @Synchronized fun observe(url:String,text:String?) {
+    if (youtubeHost(url) && limit.containsMatchIn(terminalLine(text))) until = maxOf(until,now()+300000)
+  }
+}
+internal val youtubeBackoff = YouTubeBackoff { android.os.SystemClock.elapsedRealtime() }
+
 /** True only when a YouTube link ended with YouTube's own age-verification error. */
 fun isYouTubeAgeFailure(url: String, text: String?): Boolean {
-  val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
-  val youtube = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+  val youtube = youtubeHost(url)
   val line = terminalLine(text)
   return youtube && line.startsWith("ERROR: [youtube") && isAgeRestricted(line)
 }
@@ -194,6 +208,7 @@ object Streams {
     // A recent age-verification failure is answered without starting another yt-dlp run.
     if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) return null
     downloads.await(url, 400)?.let { return it }
+    if (youtubeBackoff.active(url)) return null
     val signIn = YtCookies.openFor(url)
     val cookies = signIn?.path
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
@@ -215,7 +230,7 @@ object Streams {
       try {
         // Re-consulted before every attempt: an age failure another resolver stores meanwhile stops this one.
         if (cache.failureReason(url, System.currentTimeMillis()) == FailReason.AGE_VERIFICATION) { alreadyRefused.set(true); return AttemptOutcome.Age }
-        if (id in stopped) return AttemptOutcome.Other
+        if (id in stopped || youtubeBackoff.active(url)) return AttemptOutcome.Other
         val t0 = System.nanoTime()
         var age = false
         val found = runCatching {
@@ -224,6 +239,7 @@ object Streams {
           parse(ExtractorAccess.run { YoutubeDL.getInstance().execute(r, id) }.out)
         }.onFailure {
           if (id in stopped) return@onFailure
+          youtubeBackoff.observe(url,it.message)
           age = isYouTubeAgeFailure(url, it.message)
           if (age) AgeGated.add(url)
           Log.w(TAG, "no stream ($name): ${it.message?.take(200)}")
@@ -301,7 +317,7 @@ object Streams {
     val link = url ?: return
     // A transfer is already looking up this link. Its before_dl callback
     // warms the stream cache without another extractor process.
-    if (!streamable(link) || downloads.active(link)) return
+    if (!streamable(link) || downloads.active(link) || youtubeBackoff.active(link)) return
     val at = System.currentTimeMillis()
     if (!cache.tryClaim(link, at)) return
     runCatching {

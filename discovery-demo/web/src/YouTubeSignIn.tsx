@@ -87,6 +87,7 @@ function NativeYouTubeSignIn(props: YouTubeSignInProps) {
   const [test, setTest] = useState<YtCookieTest | null>(null);
   const [testing, setTesting] = useState(false);
   const available = downloadsAvailable();
+  const systemBrowser = !!(window.AirwaveNative?.desktopHub || window.AirwaveNative?.hubAvailable?.());
 
   useEffect(() => {
     if (!available) return;
@@ -166,16 +167,20 @@ function NativeYouTubeSignIn(props: YouTubeSignInProps) {
     <section className="card ytsign" aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>YouTube sign-in</h2>
       <p className="ytsign__lead">
-        YouTube only plays age-restricted and some explicit songs to a signed-in account. Sign in once and jPlay keeps the
-        sign-in on this device, encrypted, for YouTube songs only.
+        {systemBrowser ? 'Connect Google in your browser for YouTube Music playlists, likes and catalog searches. A Google connection does not unlock restricted audio.' :
+          'Local YouTube sign-ins are encrypted on this device.'}
       </p>
-      <p className={status?.saved ? 'ytsign__state is-ok' : 'ytsign__state'} role="status">{statusLine(status)}</p>
+      {(!systemBrowser || status?.saved) && (
+        <p className={status?.saved ? 'ytsign__state is-ok' : 'ytsign__state'} role="status">{statusLine(status)}</p>
+      )}
 
       <div className="ytsign__actions">
+        {systemBrowser ? <button className="push push--default ytsign__btn" type="button" aria-haspopup="dialog"
+          onClick={() => window.dispatchEvent(new Event('jplay-google-connect'))}>Connect with Google</button> :
         <button className="push push--default ytsign__btn" type="button" disabled={!idle} onClick={() => void signIn()}>
           {busy === 'signin' ? 'Signing in…' : status?.saved ? 'Sign in again' : 'Sign in to YouTube'}
-        </button>
-        {!confirmRemove && (
+        </button>}
+        {!confirmRemove && (!systemBrowser || status?.saved) && (
           <button className="push ytsign__btn" type="button" disabled={!idle || !status?.saved} onClick={() => { setMessage(null); void runTest(); }}>
             {testing ? 'Testing…' : 'Test sign-in'}
           </button>

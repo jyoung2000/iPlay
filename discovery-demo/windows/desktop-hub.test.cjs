@@ -31,3 +31,24 @@ test('Windows retains the native credential outside the renderer and binds playh
   assert.deepEqual(await login('http://127.0.0.1:4546'),{connected:true,library});
   assert.equal(calls[0][0],'http://127.0.0.1:4546/hub/native-login');
 });
+
+test('Google consent opens only a one-time launch link on the linked server in the system browser',async()=>{
+  const library=id(),secret=id(),mode='account-'+id(),origin='https://server.test';
+  const session=JSON.stringify({library,secret,mode,origin}),opened=[];
+  let url=origin+'/hub/youtube/launch?ticket='+id();
+  const hub=createDesktopHub({file:'session',fs:{existsSync:()=>true,readFileSync:()=>session},
+    safeStorage:{isEncryptionAvailable:()=>true,decryptString:b=>b},openExternal:async link=>opened.push(link),
+    request:async(address,options)=>{
+      assert.equal(address,origin+'/hub/youtube');
+      assert.equal(JSON.parse(options.body).externalBrowser,true);
+      return Response.json({enabled:true,connected:false,url});
+    }});
+  const connect=()=>hub.send({action:'youtube',payload:{action:'connect',library}});
+  assert.deepEqual(await connect(),{enabled:true,connected:false});
+  assert.deepEqual(opened,[url]);
+  const ok=url;
+  for(url of [ok.replace(origin,'https://other.test'),ok+'&forward=x',origin+'/other',origin+'/hub/youtube/launch?ticket=bad']){
+    await assert.rejects(connect());
+  }
+  assert.deepEqual(opened,[ok]);
+});

@@ -273,3 +273,25 @@ test('download metadata arriving after stream lookup starts can win without rest
   assert.deepEqual(await streams.resolve(YT), parseStream(PRINTED));
   assert.equal(killed, 1);
 });
+
+test('YouTube verification and 429 pause new extractor work without evicting warm streams',async()=>{
+  const {createYoutubeBackoff}=require('./streams.cjs');
+  let ms=1000,calls=0;
+  const guard=createYoutubeBackoff(()=>ms);
+  const other=YT.replace('music.','www.').replace('KavaUJxnNVU','fixture0002');
+  const s=createStreams({toolsDir:'.',youtubeBackoff:guard,now:()=>ms,log:()=>{},
+    spawnImpl:(...args)=>(++calls===2?failingSpawn("ERROR: [youtube] x: Sign in to confirm you're not a bot.\n"):fakeSpawn(PRINTED))(...args)});
+  await s.resolve(YT);
+  await assert.rejects(s.resolve(other));
+  await assert.rejects(s.resolve(other),/temporarily paused/);
+  assert.equal(guard.until('https://soundcloud.com/artist/song'),0);
+  await s.resolve(YT);
+  assert.equal(calls,2);
+  ms+=300001;
+  await s.resolve(other);
+  assert.equal(calls,3);
+  guard.observe(YT,'WARNING: [youtube] HTTP Error 429\nERROR: [youtube] x: not found');
+  assert.equal(guard.until(YT),0);
+  guard.observe(YT,'ERROR: [youtube] HTTP Error 429: Too Many Requests');
+  assert.ok(guard.until(other)>ms);
+});

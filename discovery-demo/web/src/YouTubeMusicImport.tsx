@@ -15,7 +15,12 @@ const musicInfo = () => hubRequest<{library?:string;connected?:boolean;viewer?:b
 export function YouTubeMusicImport({onImported}:Props) {
   const [open,setOpen] = useState(false);
   const shell = window.AirwaveNative;
-  if (!shell?.docker && (!shell?.hubAvailable?.() || shell.desktopHub)) return null;
+  useEffect(()=>{
+    const show=()=>setOpen(true);
+    window.addEventListener('jplay-google-connect',show);
+    return ()=>window.removeEventListener('jplay-google-connect',show);
+  },[]);
+  if (!shell?.docker && !shell?.desktopHub && !shell?.hubAvailable?.()) return null;
   return <section className="ytm-entry" aria-labelledby="ytm-entry-heading">
     <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Choose playlists and liked music from your Google account, or add listening history.</p></div>
     <button className="push" type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">Import from YouTube Music</button>
@@ -69,7 +74,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       if (!live) return;
       if (!info.connected || !info.library || (docker && typeof info.viewer!=='boolean')) {
         setHint(docker ? 'Sign in to a personal jPlay library to choose a Google account.' :
-          'Link your Android app to your jPlay server to connect Google.');
+          'Sign in to your jPlay server under Settings → Profile to connect Google.');
         return;
       }
       setLibrary(info.library);

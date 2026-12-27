@@ -677,6 +677,7 @@ object Downloads {
     Log.i(TAG, "$tag wait breakdown: queue ${dequeued - job.created} ms, setup ${began - dequeued} ms")
     var problem: String? = null
     // YT-COOKIES-001: the listener's YouTube sign-in for this job's runs (null when none or not a YouTube link).
+    if (youtubeBackoff.active(job.url)) return fail(job, "YouTube requests temporarily paused. Try again in a few minutes.")
     val signIn = YtCookies.openFor(job.url)
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
     val offer = if (signIn == null) Streams.downloading(job.url) else null
@@ -738,9 +739,10 @@ object Downloads {
                 if (t.startsWith("[ExtractAudio]") || t.startsWith("[Merger]") || t.startsWith("[Metadata]")) job.stage = "converting"
               }
             }
-          }.let { resp -> terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
+          }.let { resp -> if (resp.exitCode != 0) youtubeBackoff.observe(job.url,resp.err); terminalAge = isYouTubeAgeFailure(job.url, resp.err); if (resp.exitCode != 0) lastLine(resp.err) ?: "yt-dlp exited with code ${resp.exitCode}." else null }
         } catch (e: Exception) {
           if (job.cancelled) return
+          youtubeBackoff.observe(job.url,e.message)
           terminalAge = isYouTubeAgeFailure(job.url, e.message)
           if (stalled.get()) "Metered download made no progress for 75 seconds; trying the next source."
           else lastLine(e.message ?: "") ?: e.javaClass.simpleName
@@ -753,7 +755,7 @@ object Downloads {
         if (terminalAge) AgeGated.add(job.url)
         problem = exit ?: if (audioFiles(job).isEmpty()) "yt-dlp finished without producing an audio file." else null
         Log.i(TAG, "$tag attempt ${i + 1}/${attempts.size} ${clients ?: "default clients"}: ${android.os.SystemClock.elapsedRealtime() - attemptBegan} ms, ${if (problem == null) "complete" else "failed"}")
-        if (problem == null || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break@clientsLoop
+        if (problem == null || youtubeBackoff.active(job.url) || (terminalAge && Streams.ageIsFinal(clients, signIn?.path))) break@clientsLoop
         break
       }
     } } finally { offer?.invoke(null); YtCookies.close(signIn, keep = problem == null) }

@@ -68,7 +68,7 @@ export function trackSourceLabel(t: { provider?: unknown; url?: unknown } | null
  */
 export function relabelOpenLink<L extends { provider: string; label: string; url: string }>(l: L): L {
   const shown = trackSource({ provider: l.provider, url: l.url });
-  if (shown === (PROVIDER_ALIAS[l.provider] ?? l.provider)) return l;
+  if (shown === (PROVIDER_ALIAS[l.provider] ?? l.provider) && typeof l.label === 'string' && l.label.trim()) return l;
   return { ...l, provider: shown, label: `Open in ${providerLabel(shown)}` };
 }
 

@@ -1,3 +1,12 @@
+# jPlay 0.20.157 for Android, Windows and Docker
+
+Update Docker first. Android uses version code 215.
+
+- Docker can stream a newly selected audio link again. An unrelated queue variable was causing HTTP 400 errors before playback began. Windows and Docker check for a ready local copy before contacting the source.
+- Windows opens Google consent in your regular browser. Sign in to your jPlay server profile first. Google account linking requires OAuth on the server.
+- YouTube and YouTube Music share a five-minute pause after a verification challenge or rate limit. Prepared audio stays available. A Data API key or linked Google account can help catalog searches. YouTube still controls playback availability.
+- Synced tracks with a missing source label now display a fallback label and keep the player usable.
+
 # jPlay 0.20.156 for Android, Windows and Docker
 
 Update Docker first, then update the apps. The server keeps existing libraries and pairing codes. Android version code 214 and both Windows packages use the existing release signing keys.

@@ -255,21 +255,6 @@ export function YouTubeAccounts() {
       .finally(() => { switching.current = false; });
   }, [snap, local, native, platform, busy, mutate]);
 
-  const nativeSignIn = async (accountId: string) => {
-    setBusy('signin'); setError(''); setMessage('');
-    try {
-      const out = await dl.ytSignIn(accountId);
-      if ('cancelled' in out) setMessage('Sign-in closed. Nothing was saved.');
-      else {
-        await loadLocal();
-        setYtSignedIn(out.saved);
-        ytSignInChanged();
-        await report(accountId, { state: out.saved ? 'available' : 'needs_sign_in', scope: 'account' });
-      }
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not sign in.'); }
-    finally { setBusy(''); }
-  };
-
   const nativeClear = async (accountId: string) => {
     setBusy('clear'); setError(''); setMessage('');
     try {
@@ -297,18 +282,25 @@ export function YouTubeAccounts() {
     } finally { setBusy(''); }
   };
 
-  const dockerConnect = async (accountId: string) => {
+  const connectGoogle = async (accountId: string) => {
     setBusy('connect'); setError(''); setMessage('');
     let popup: Window | null = null;
     try {
-      popup = window.open('about:blank', '_blank', 'popup,width=540,height=720');
+      const library=native?(await hubRequest<{library?:string}>('info')).library:undefined;
+      if (native&&!library) throw new Error('Sign in to your jPlay server first.');
+      const scope=native?{library}:{};
+      if (!native) popup = window.open('about:blank', '_blank', 'popup,width=540,height=720');
       if (popup) { popup.opener = null; popup.document.body.textContent = 'Opening Google sign-in…'; }
-      const result = await hubRequest<{ url?: string; connected?: boolean; enabled?: boolean; connectionId?: string }>('youtube', { action: 'connect', accountId });
-      if (!result.url) throw new Error('Google sign-in is not configured on this server.');
-      if (popup) popup.location.replace(result.url); else window.location.assign(result.url);
+      const result = await hubRequest<{ url?: string; connected?: boolean; enabled?: boolean; connectionId?: string }>('youtube', { action: 'connect', accountId, ...scope });
+      if (!native) {
+        const target=new URL(result.url??'');
+        if(target.origin!=='https://accounts.google.com'||target.pathname!=='/o/oauth2/v2/auth'||target.username||target.password)
+          throw new Error('Google sign-in is not configured on this server.');
+        if (popup) popup.location.replace(target.href); else window.location.assign(target.href);
+      }
       for (let i = 0; i < 40; i++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
-        const status = await hubRequest<{ connected?: boolean; connectionId?: string }>('youtube', { action: 'status', accountId });
+        const status = await hubRequest<{ connected?: boolean; connectionId?: string }>('youtube', { action: 'status', accountId, ...scope });
         if (status.connected && (!result.connectionId || status.connectionId && status.connectionId !== result.connectionId)) { popup?.close(); await load(); setMessage('Google account connected.'); return; }
       }
       throw new Error('Google sign-in did not finish. Try again.');
@@ -395,10 +387,10 @@ export function YouTubeAccounts() {
           <div className="yta__actions">
             <button type="button" className="push" disabled={!!busy} onClick={() => startEdit(account)}>Edit label</button>
             {native ? <>
-              <button type="button" className="push" disabled={!!busy} onClick={() => void nativeSignIn(account.id)}>{own?.saved ? 'Sign in again' : 'Sign in on this device'}</button>
+              <button type="button" className="push" disabled={!!busy} onClick={() => void connectGoogle(account.id)}>{account.connected ? 'Reconnect Google' : 'Connect with Google'}</button>
               <button type="button" className="push" disabled={!!busy || !own} onClick={() => void nativeClear(account.id)}>Remove sign-in here</button>
             </> : <>
-              <button type="button" className="push" disabled={!!busy} onClick={() => void dockerConnect(account.id)}>{account.connected ? 'Reconnect Google' : 'Connect with Google'}</button>
+              <button type="button" className="push" disabled={!!busy} onClick={() => void connectGoogle(account.id)}>{account.connected ? 'Reconnect Google' : 'Connect with Google'}</button>
               {account.connected && <button type="button" className="push" disabled={!!busy} onClick={async () => {
                 setBusy('disconnect'); setError('');
                 try { await hubRequest('youtube', { action: 'disconnect', accountId: account.id }); await load(); }

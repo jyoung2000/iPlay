@@ -498,6 +498,7 @@ function createDownloads(cfg) {
 
   async function execute(j) {
     if (j.cancelled) return;
+    if(cfg.youtubeBackoff?.until(j.url))return fail(j,'YouTube requests temporarily paused. Try again in a few minutes.');
     const tool = j.tool;
     if (!fs.existsSync(exe(tool)) || !fs.existsSync(exe('ffmpeg'))) return fail(j, `${tool} is not available in this build.`);
     fs.mkdirSync(j.dir, { recursive: true });
@@ -559,6 +560,7 @@ function createDownloads(cfg) {
     j.child = null;
     cfg.cookies?.()?.close(signIn, code === 0);
     if (j.cancelled) return fail(j, 'cancelled');
+    if(code!==0)cfg.youtubeBackoff?.observe(j.url,j.errText);
     if (code !== 0) return fail(j, lastMeaningfulLine(j.errText) || `${tool} exited with code ${code}.`);
 
     // Only Docker opts in. Convert a private staged download before publishing
@@ -687,6 +689,8 @@ function createDownloads(cfg) {
     }
     // Docker shares a source cooldown across background callers. A manual
     // request can still start immediately or promote a job already running.
+    const pause=cfg.youtubeBackoff?.until(url);
+    if(pause)throw Object.assign(new Error('YouTube requests temporarily paused. Try again in a few minutes.'),{retryAt:pause});
     const retryAt = cache && background && cfg.cacheRetryAt?.(url);
     if (retryAt) throw Object.assign(new Error('Background retry deferred.'), { retryAt });
     const running = [...jobs.values()].filter((x) => x.state === 'queued' || x.state === 'running').length;

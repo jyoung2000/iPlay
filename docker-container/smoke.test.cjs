@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, music import, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:110000},async(t)=>{
-  const name='jplay-check-156';
+  const name='jplay-check-157';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -131,7 +131,17 @@ test('guest, music import, Android ownership, browser linking, private media and
   const adaptive=page.getByRole('checkbox',{name:'Adaptive network speeds',exact:true});
   await adaptive.waitFor();
   assert.equal(await adaptive.isChecked(),false);
-  await adaptive.click();
+  await page.bringToFront();
+  // The checkbox is controlled by the next admin snapshot, so wait for
+  // the write and its server refresh before inspecting the DOM.
+  const changeAdaptive=async enabled=>{
+    const written=page.waitForResponse(r=>r.url()===base+'/hub/admin'&&r.request().postDataJSON()?.adaptive===enabled);
+    await adaptive.click();
+    assert.equal((await written).status(),200);
+    await page.waitForFunction(state=>document.querySelector('[aria-describedby="adaptive-network-help"]')?.checked===state,
+      enabled,{timeout:25000});
+  };
+  await changeAdaptive(true);
   await page.waitForFunction(()=>document.querySelector('#adaptive-network-help')?.textContent.includes('monitor'));
   assert.ok(await adaptive.isChecked());
   const work=async()=> (await api(page,'admin','web',{action:'users'})).value.work;
@@ -139,7 +149,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   await limit.selectOption('50');
   await page.waitForFunction(()=>document.querySelector('.admin-limits select')&&!document.querySelector('.admin-limits select:disabled'));
   assert.equal((await work()).savedGb,50);
-  await adaptive.click();
+  await changeAdaptive(false);
   await page.getByText(/Full speed. jPlay uses/).waitFor();
   assert.equal((await work()).adaptive,false);
   assert.equal((await api(guest,'admin','guest',{action:'work',parallel:1})).status,403);
@@ -147,10 +157,23 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal(changed.parallel,3);
   assert.equal(changed.songs,25);
   assert.deepEqual((await api(guest,'info','guest')).value.plan,{parallel:3,songs:25});
-  // The guest and paired library are both active. The phone and browser share
-  // one library allocation, leaving the second half for the guest.
+  // Reading a guest page reserves no queue space. A phone and its paired
+  // browser share a single allocation until another library becomes active.
   assert.equal(changed.limitGb,2);
+  assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,2*1024**3);
+  const listener=await browser.newPage();
+  await listener.goto(base,{waitUntil:'domcontentloaded'});
+  const joined=await api(listener,'account','guest',{action:'register',name:'Second listener',password:randomBytes(24).toString('hex')});
+  assert.equal(joined.status,200);
+  const other=await api(listener,'downloads',joined.value.mode,{op:'health'});
+  assert.equal(other.status,200);
+  // The linked library has saved music only. A health read does not
+  // reserve queue storage, so the new listener can still use the full pool.
+  assert.equal(other.value.cache_limit_bytes,2*1024**3);
+  // A new allocation for the phone must leave the other active library its half.
   assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,1024**3);
+  await listener.close();
+  await page.bringToFront();
   await post('downloads',{op:'cache-config',limitGb:1,parallel:1});
   assert.equal((await work()).parallel,3);
   await page.reload({waitUntil:'domcontentloaded'});
@@ -158,7 +181,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   await adaptive.waitFor();
   assert.equal(await adaptive.isChecked(),false);
   assert.equal(await limit.inputValue(),'50');
-  await adaptive.click();
+  await changeAdaptive(true);
   await page.waitForFunction(()=>document.querySelector('#adaptive-network-help')?.textContent.includes('monitor'));
   assert.equal((await work()).adaptive,true);
   const replacement=randomBytes(24).toString('hex');

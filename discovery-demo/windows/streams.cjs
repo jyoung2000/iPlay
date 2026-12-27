@@ -92,6 +92,20 @@ function parseStream(stdout) {
 /**
  * @param {{ toolsDir: string, spawnImpl?: typeof spawn, fetchImpl?: (url: string, init: any) => Promise<Response>, lookupImpl?: typeof dns.lookup, requestImpl?: typeof https.request, now?: () => number }} cfg
  */
+// Share the pause between foreground lookups and background downloads on
+// this machine. Already resolved streams and active transfers remain usable.
+function createYoutubeBackoff(now=Date.now) {
+  let until=0;
+  return {
+    observe(url,text) {
+      const last=terminalLine(text);
+      if(isYouTubeUrl(url)&&/not a bot|HTTP (?:Error )?429\b|too many requests/i.test(last))
+        until=Math.max(until,now()+300000);
+    },
+    until(url) { return until>now()&&isYouTubeUrl(url)?until:0; }
+  };
+}
+
 function createStreams(cfg) {
   const run = cfg.spawnImpl || spawn;
   // One line per stream that could not be had, so a song that waited for its download says why.
@@ -182,6 +196,7 @@ function createStreams(cfg) {
   function lookUp(url, signal) {
     return new Promise((resolve, reject) => {
       // YT-COOKIES-001: the listener's YouTube sign-in for an age-restricted song (a private per-run file).
+      if(cfg.youtubeBackoff?.until(url))return reject(new Error('YouTube requests temporarily paused. Try again in a few minutes.'));
       const signIn = cfg.cookies?.()?.openFor(url) ?? null;
       const done = (ok) => cfg.cookies?.()?.close(signIn, ok);
       let child;
@@ -201,6 +216,7 @@ function createStreams(cfg) {
         done(code === 0);
         if (code !== 0) {
           const failure = new Error(String(err).split(/\r?\n/).reverse().find((l) => /error/i.test(l))?.slice(0, 300) || `yt-dlp stopped (${code}).`);
+          if(!signal.aborted)cfg.youtubeBackoff?.observe(url,err);
           if (isYouTubeAgeFailure(url, String(err))) failure.reason = 'age-verification';
           return reject(failure);
         }
@@ -257,4 +273,4 @@ function createStreams(cfg) {
   return { resolve, serve, streamable, downloading, busy: () => [...known.values()].some(entry => entry.pending) };
 }
 
-module.exports = { createStreams, streamArgs, parseStream, streamable, isAgeRestricted, isYouTubeAgeFailure };
+module.exports = { createYoutubeBackoff, createStreams, streamArgs, parseStream, streamable, isAgeRestricted, isYouTubeAgeFailure };
