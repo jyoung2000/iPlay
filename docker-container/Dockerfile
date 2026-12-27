@@ -10,6 +10,7 @@ RUN dd if=/dev/zero bs=16000 count=12 2>/dev/null | ffmpeg -v error -nostdin -f 
 COPY docker-container/apple-check.html docker-container/apple-check.css ./
 COPY discovery-demo/windows/radio.cjs discovery-demo/windows/zip-archive.cjs discovery-demo/windows/bridge.cjs discovery-demo/windows/downloads.cjs discovery-demo/windows/yt-cookies.cjs discovery-demo/windows/hosts.cjs discovery-demo/windows/metered.cjs discovery-demo/windows/streams.cjs discovery-demo/windows/jplay-fallback.cjs discovery-demo/windows/hls.cjs discovery-demo/windows/sc-hls.cjs ./
 COPY docker-container/guard/sitecustomize.py ./guard/sitecustomize.py
+COPY docker-container/resolve-public.py ./
 COPY docker-container/*.cjs docker-container/*.js ./
 COPY docker-container/.geo/city.mmdb ./.geo/city.mmdb
 COPY docker-container/.geo/node_modules/mmdb-lib ./.geo/node_modules/mmdb-lib

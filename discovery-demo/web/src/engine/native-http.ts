@@ -11,6 +11,7 @@ declare global {
       docker?: boolean;
       preloadPlan?: {parallel:number;songs:number};
       desktopHub?: boolean;
+      resumeAfterCrash?: (key: string) => boolean;
       libraryScope?(): string;
       exportAudioAvailable?(): boolean;
       linked?: boolean;

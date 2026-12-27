@@ -82,6 +82,23 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
     try { const s=read(); return s?.library ? s : null; } catch { return null; }
   }
   function serverFirst(source) { return Date.now() >= unavailableUntil && !!linked(source); }
+  // The renderer only sends warm hints when Windows preload is enabled.
+  // Resolve at the signed-in server so a click can reuse the same lookup.
+  let warming = false;
+  async function prepareAudio(source) {
+    if (warming || Date.now()<unavailableUntil) return;
+    const session=linked(source);
+    if (!session) return;
+    warming=true;
+    try {
+      const headers={Cookie:'jp='+session.secret,Origin:session.origin,
+        'X-jPlay':session.mode,'Content-Type':'application/json'};
+      const r=await request(session.origin+'/hub/prepare-stream',{method:'POST',headers,
+        body:JSON.stringify({url:source}),redirect:'error',signal:AbortSignal.timeout(2500)});
+      await r.body?.cancel();
+    } catch { /* A failed warm hint must not disable foreground playback. */ }
+    finally { warming=false; }
+  }
   async function serveAudio(req,source,local,lookup) {
     const range=req.headers.get('range');
     const continuing=range && !range.startsWith('bytes=0-');
@@ -142,6 +159,6 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
       return continuing ? new Response(null,{status:502}) : local();
     } finally { clearTimeout(timer); }
   }
-  return {send,scope,serverFirst,serveAudio};
+  return {send,scope,serverFirst,prepareAudio,serveAudio};
 }
 module.exports={createDesktopHub};

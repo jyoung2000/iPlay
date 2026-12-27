@@ -593,6 +593,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // already listening, so nothing is waiting on this; it is fire-and-forget, costs no transfer
   // allowance, and the engine answers "already" rather than re-running for a song played twice.
   const embeddedRef = useRef<Set<string>>(new Set());
+  const desktopAnalysis = useRef<Promise<unknown> | null>(null);
   useEffect(() => {
     if (!canLocal || !localSrc || !localSource || !playing) return;
     // On Docker this is another full transfer over the network, not a disk read.
@@ -600,12 +601,23 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     if (window.AirwaveNative?.docker && (directAudio() || paused || loading || holdRestored() || !localLibrary.verified(localSource))) return;
     const k = playing.track.key;
     if (!k || embeddedRef.current.has(k)) return;
-    embeddedRef.current.add(k);
-    void api.embedLocal(playing.track, localSource).catch(error => {
-      // This optional analysis reads the full file again. A rejected copy
-      // should not trigger another transfer on every pause/buffering cycle.
-      if (!window.AirwaveNative?.docker || error?.status !== 404) embeddedRef.current.delete(k);
-    });
+    const analyse = () => {
+      embeddedRef.current.add(k);
+      return api.embedLocal(playing.track, localSource).catch(error => {
+        if (!window.AirwaveNative?.docker || error?.status !== 404) embeddedRef.current.delete(k);
+      });
+    };
+    if (!window.AirwaveNative?.desktopHub) { void analyse(); return; }
+    // Windows decodes the entire file into PCM before running the model.
+    // Don't start that second decoder during startup or while switching.
+    if (paused || loading || holdRestored()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      await desktopAnalysis.current;
+      if (cancelled || embeddedRef.current.has(k)) return;
+      desktopAnalysis.current = analyse();
+    }, 3000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
   }, [canLocal, localSrc, localSource, playing, paused, loading]);
 
   // QUEUE-SKIP-WARM-001: the first Next may already be ready, but a second or third quick press used to pay for
@@ -1821,7 +1833,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const syncPlayback = () => queueMicrotask(() => {
     const active = (deckA.current && !deckA.current.paused) ? deckA.current : (deckB.current && !deckB.current.paused) ? deckB.current : null;
     const playingNow = Boolean(active);
-    playbackActive(playingNow, playing?.track.title);
+    playbackActive(playingNow, playing?.track.title, playing?.track.key);
     // MEDIA-NATIVE-001: keep the native session's play/pause + playhead in step with the deck.
     if (mediaNativeAvailable()) {
       const el = active ?? audio.current;

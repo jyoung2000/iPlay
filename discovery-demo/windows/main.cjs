@@ -232,6 +232,13 @@ ipcMain.handle('aw:folders', async (event, json) => {
   }
 });
 let suspensionBlocker = null;
+const recovery = require('./app-page.cjs').playbackRecovery();
+function playbackScope() {
+  try { return desktopLink.scope(); } catch { return null; }
+}
+ipcMain.on('aw:resume-after-crash', (event, key) => {
+  event.returnValue = trusted(event) && recovery.take(key, playbackScope());
+});
 /**
  * FAST-PLAY-002. Owner: "I want to be able to play a song instantly when i click on it on all
  * platforms". Name the source's audio file now so a click does not wait for yt-dlp: the answer goes
@@ -240,12 +247,17 @@ let suspensionBlocker = null;
  */
 ipcMain.on('aw:warm', (event, url) => {
   if (!trusted(event) || typeof url !== 'string' || url.length > 2048) return;
-  if (!stream().streamable(url) || desktopLink.serverFirst(url)) return;
+  if (!stream().streamable(url)) return;
+  if (desktopLink.serverFirst(url)) {
+    void desktopLink.prepareAudio(url);
+    return;
+  }
   void stream().resolve(url).catch(() => {});
 });
 
-ipcMain.on('aw:playback', (event, playing) => {
+ipcMain.on('aw:playback', (event, playing, key) => {
   if (!trusted(event) || typeof playing !== 'boolean') return;
+  recovery.update(playing, key, playing ? playbackScope() : null);
   if (playing && suspensionBlocker === null) suspensionBlocker = powerSaveBlocker.start('prevent-app-suspension');
   else if (!playing && suspensionBlocker !== null) {
     powerSaveBlocker.stop(suspensionBlocker);
@@ -286,13 +298,17 @@ function createWindow() {
   const launch = () => openPage(window, app.getVersion(), () => quitting, () => {
     dialog.showErrorBox('jPlay could not open', 'Restart jPlay. If this continues, reinstall the app to restore its files. Your library and settings are kept.');
   });
-  let restarts = 0;
   win.webContents.on('render-process-gone', (_, details) => {
-    console.warn('[renderer] gone:', details.reason);
-    if (!quitting && restarts < 3) {
+    console.warn('[renderer] gone:', details.reason, details.exitCode);
+    const delay = recovery.lost();
+    for (const controller of httpRequests.values()) controller.abort();
+    httpRequests.clear();
+    if (!quitting && delay !== null) {
       setTimeout(() => {
-        if (!quitting && !window.isDestroyed()) void launch();
-      }, 500 * 2 ** restarts++);
+        if (!quitting && !window.isDestroyed() && window.webContents.isCrashed()) void launch();
+      }, delay);
+    } else if (!quitting) {
+      dialog.showErrorBox('Playback interrupted', 'The player stopped repeatedly. Restart jPlay to reopen your library.');
     }
     if (suspensionBlocker !== null) { powerSaveBlocker.stop(suspensionBlocker); suspensionBlocker = null; }
   });

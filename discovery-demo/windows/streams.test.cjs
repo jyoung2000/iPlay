@@ -308,3 +308,37 @@ test('a queued Music download and a YouTube tap share one answer across public w
   assert.deepEqual(await streams.resolve(music),parseStream(PRINTED));
   assert.equal(calls.length,0);
 });
+
+test('a resident public result is validated and shared across YouTube hosts',async()=>{
+  const calls=[];
+  const streams=createStreams({publicResolver:{lookup:async url=>{calls.push(url);return JSON.parse(PRINTED)}},
+    spawnImpl:()=>assert.fail('duplicate lookup')});
+  const [a,b]=await Promise.all([streams.resolve(YT),streams.resolve(YT.replace('music.','www.'))]);
+  assert.deepEqual(a,b);
+  assert.equal(a.url,parseStream(PRINTED).url);
+  assert.deepEqual(calls,[YT]);
+});
+test('resident provider refusals retain age checks and pause requests without retrying the CLI',async()=>{
+  let reason='age-verification', lookups=0, launches=0;
+  const backoff=require('./streams.cjs').createYoutubeBackoff();
+  const streams=createStreams({publicResolver:{lookup:async()=>{lookups++;return {error:reason}}},
+    youtubeBackoff:backoff,log:()=>{},spawnImpl:()=>{launches++;throw Error('unexpected')}});
+  assert.equal((await streams.serve(req(),YT)).headers.get('x-stream-error'),'age-verification');
+  reason='limited';
+  await assert.rejects(streams.resolve(YT));
+  assert.ok(backoff.until(YT)>Date.now());
+  await assert.rejects(streams.resolve(YT),/temporarily paused/);
+  assert.equal(lookups,2);
+  assert.equal(launches,0);
+});
+test('resident lookup is never given signed-in requests, and busy workers leave the CLI available',async()=>{
+  for(const cookies of [undefined,()=>null]){
+    let lookups=0;
+    const calls=[];
+    const streams=createStreams({publicResolver:{lookup:()=>{lookups++;return null}},cookies,toolsDir:'tools',
+      spawnImpl:fakeSpawn(PRINTED,0,calls)});
+    await streams.resolve(YT);
+    assert.equal(lookups,cookies?0:1);
+    assert.equal(calls.length,1);
+  }
+});

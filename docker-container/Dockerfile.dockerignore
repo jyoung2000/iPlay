@@ -1,5 +1,6 @@
 **
 !docker-container/guard/sitecustomize.py
+!docker-container/resolve-public.py
 !docker-container/apple-check.html
 !docker-container/apple-check.css
 !docker-container/*.js

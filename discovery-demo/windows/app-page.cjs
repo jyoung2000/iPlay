@@ -75,3 +75,34 @@ function watchPage(win) {
 }
 
 module.exports = { APP_HOST, appProtocol, openPage, watchPage };
+
+// No credentials or track metadata cross the bridge. Resume at most once,
+// only after an unexpected renderer loss and a matching local checkpoint.
+function playbackRecovery(now = Date.now) {
+  let active, pending, lastResume = -Infinity;
+  const failures = [];
+  return {
+    update(playing, key, scope) {
+      active = playing && typeof key === 'string' && key.length > 0 && key.length <= 1024 && scope != null
+        ? {key,scope} : null;
+    },
+    lost() {
+      const at = now();
+      while (failures.length && failures[0] <= at-60000) failures.shift();
+      pending = active && at-lastResume>=60000 ? {...active, until:at+30000} : null;
+      active = null;
+      if (failures.length >= 3) return null;
+      const delay = 250 * 2 ** failures.length;
+      failures.push(at);
+      return delay;
+    },
+    take(key, scope) {
+      const snapshot = pending;
+      pending = null;
+      if (!snapshot || now()>=snapshot.until || snapshot.key!==key || snapshot.scope!==scope) return false;
+      lastResume = now();
+      return true;
+    },
+  };
+}
+module.exports.playbackRecovery = playbackRecovery;

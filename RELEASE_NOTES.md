@@ -1,3 +1,11 @@
+# jPlay 0.20.161 for Android, Windows and Docker
+
+Update Docker first. Android uses version code 219.
+
+- Docker keeps its public YouTube resolver ready between requests. The progressive playback path skips unneeded streaming playlists and shares lookups across matching YouTube and YouTube Music links.
+- Windows sends preload hints to the signed-in server and gives playback priority over optional full-song analysis. When a renderer stops unexpectedly, jPlay can resume the same active track from a saved position. Paused tracks stay paused.
+- A new, uncached track can still take time to start when the source or connection is slow.
+
 # jPlay 0.20.160 for Android, Windows and Docker
 
 Update Docker first. Android uses version code 218.

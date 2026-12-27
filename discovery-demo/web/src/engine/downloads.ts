@@ -109,7 +109,7 @@ declare global {
 type Native = {
   docker?: boolean;
   downloads?: (id: number, json: string) => void;
-  playback?: (playing: boolean) => void;
+  playback?: (playing: boolean, key?: string) => void;
   playbackState?: (json: string) => void;
 };
 const native = (): Native | undefined => (typeof window === 'undefined' ? undefined : (window as unknown as { AirwaveNative?: Native }).AirwaveNative);
@@ -117,9 +117,10 @@ const native = (): Native | undefined => (typeof window === 'undefined' ? undefi
 /** True inside the Windows and Android apps. A plain browser has no downloader to talk to. */
 export const downloadsAvailable = (): boolean => typeof native()?.downloads === 'function';
 /** Hints native shells to keep the playback process awake; this is not a native media player. */
-export const playbackActive = (playing: boolean, title = 'jPlay'): void => {
+export const playbackActive = (playing: boolean, title = 'jPlay', key?: string): void => {
   const n = native();
   if (n?.playbackState) n.playbackState(JSON.stringify({ playing, title }));
+  else if (key) n?.playback?.(playing, key);
   else n?.playback?.(playing);
 };
 

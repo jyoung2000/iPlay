@@ -536,7 +536,10 @@ export function App() {
         // installed shells, where the song is a local file: the place is useless without the audio.
         // Restore a paused song only within the same session. A new one fills silently.
         const point = downloadsAvailable() ? readResume() : null;
-        if (point) setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: true });
+        if (point) {
+          const interrupted = window.AirwaveNative?.resumeAfterCrash?.(point.track.key) === true;
+          setPlaying({ track: point.track, playback: point.playback, resumeAt: point.t, restored: !interrupted });
+        }
         // Bring back the last finished queue; it was counted as shown when it was first drawn.
         (lastOnLaunch.current ??= readQueueOnLaunch(api.last)).then(
           (r) => {

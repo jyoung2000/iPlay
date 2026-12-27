@@ -127,7 +127,9 @@ function spawnTool(exe,args,options){
 }
 const plainSpawn=(exe,args,options)=>require('node:child_process').spawn(exe,args,{...options,env:toolEnv(),detached:true});
 const fallback=process.env.JPLAY_HOSTED_FALLBACK==='1'?require('./jplay-fallback.cjs').createFallback():null;
-const stream=()=>streams||=createStreams({youtubeBackoff,toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
+const publicResolver=fs.existsSync('/opt/tools/bin/python3') && fs.existsSync(path.join(__dirname,'resolve-public.py'))
+  ? require('./public-resolver.cjs').resolverPool() : null;
+const stream=()=>streams||=createStreams({publicResolver,youtubeBackoff,toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 const hlsAudio=()=>hls||=createHls({toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',spawnImpl:plainSpawn});
 async function pipeResponse(res,r){
   const headers={};r.headers.forEach((v,k)=>{headers[k]=v});
@@ -513,7 +515,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.160',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.161',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1428,4 +1430,5 @@ server.once('listening',tunnel.start);
 server.once('close',tunnel.close);
 server.once('close',exportsQueue.close);
 server.listen(4546,'0.0.0.0');
-process.once('SIGTERM',()=>{server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});
+publicResolver?.start();
+process.once('SIGTERM',()=>{publicResolver?.close();server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

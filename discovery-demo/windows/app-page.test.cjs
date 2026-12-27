@@ -92,3 +92,29 @@ test('a broken local module or empty startup page retries once and then offers m
     assert.match(page.links[0].textContent, /Reload jPlay/);
   }
 });
+
+test('renderer loss resumes only a playing checkpoint in the same library and avoids a crash loop',()=>{
+  let t=0;
+  const state=require('./app-page.cjs').playbackRecovery(()=>t);
+  assert.equal(state.take('a','one'),false);
+  state.update(true,'a','one');
+  assert.equal(state.lost(),250);
+  assert.equal(state.take('a','one'),true);
+  assert.equal(state.take('a','one'),false);
+  state.update(true,'a','one');
+  assert.equal(state.lost(),500);
+  assert.equal(state.take('a','one'),false);
+  assert.equal(state.lost(),1000);
+  assert.equal(state.lost(),null);
+  t+=61000;
+  state.update(true,'a','one');
+  assert.equal(state.lost(),250);
+  assert.equal(state.take('a','two'),false);
+  state.update(true,'a','one');
+  state.lost();
+  assert.equal(state.take('b','one'),false);
+  state.update(true,'a','one');
+  state.update(false,'a','one');
+  state.lost();
+  assert.equal(state.take('a','one'),false);
+});

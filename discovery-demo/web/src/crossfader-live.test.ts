@@ -444,6 +444,31 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
     expect(embedded).toEqual([`one|${SRC}`]);
   });
 
+  it('delays whole-file Windows analysis during startup and cancels it on pause', async () => {
+    vi.stubGlobal('AirwaveNative', {desktopHub:true});
+    vi.useFakeTimers();
+    try {
+      held.add(SRC);
+      render(createElement(Player, { ...props, playing: withVideo('one'), upNext: [] }));
+      await settle();
+      const a = decks()[0]!;
+      setPaused(a, false);
+      fireEvent.play(a);
+      fireEvent.playing(a);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(embedded).toEqual([]);
+      setPaused(a, true);
+      fireEvent.pause(a);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(embedded).toEqual([]);
+      setPaused(a, false);
+      fireEvent.play(a);
+      fireEvent.playing(a);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3200); });
+      expect(embedded).toEqual(['one|' + SRC]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('asks for that analysis once per song, however often the player re-renders', async () => {
     held.add(SRC);
     const { rerender } = render(createElement(Player, { ...props, playing: withVideo('one'), upNext: [] }));

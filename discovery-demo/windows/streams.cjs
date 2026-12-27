@@ -102,11 +102,13 @@ function parseStream(stdout) {
 // this machine. Already resolved streams and active transfers remain usable.
 function createYoutubeBackoff(now=Date.now) {
   let until=0;
+  const pause = () => { until=Math.max(until,now()+300000); };
   return {
+    pause,
     observe(url,text) {
       const last=terminalLine(text);
       if(isYouTubeUrl(url)&&/not a bot|HTTP (?:Error )?429\b|too many requests/i.test(last))
-        until=Math.max(until,now()+300000);
+        pause();
     },
     until(url) { return until>now()&&isYouTubeUrl(url)?until:0; }
   };
@@ -199,7 +201,26 @@ function createStreams(cfg) {
     }
   }
 
-  function lookUp(url, signal) {
+  async function lookUp(url, signal) {
+    if (cfg.publicResolver && !cfg.cookies && !cfg.youtubeBackoff?.until(url)) {
+      const item = await cfg.publicResolver.lookup(url, signal);
+      if (signal.aborted) throw new Error('Superseded by download.');
+      // A null result means the worker is busy or unavailable. A provider
+      // refusal is final for this lookup, never a reason for a duplicate CLI call.
+      if (item) {
+        if (item.error) {
+          if (item.error === 'limited') cfg.youtubeBackoff?.pause();
+          const error = new Error('YouTube could not provide this audio.');
+          if (item.error === 'age-verification') error.reason = 'age-verification';
+          throw error;
+        }
+        return parseStream(JSON.stringify(item));
+      }
+    }
+    return lookupProcess(url, signal);
+  }
+
+  function lookupProcess(url, signal) {
     return new Promise((resolve, reject) => {
       // YT-COOKIES-001: the listener's YouTube sign-in for an age-restricted song (a private per-run file).
       if(cfg.youtubeBackoff?.until(url))return reject(new Error('YouTube requests temporarily paused. Try again in a few minutes.'));

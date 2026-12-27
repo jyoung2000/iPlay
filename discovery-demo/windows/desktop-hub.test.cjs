@@ -93,3 +93,19 @@ test('desktop keeps a local hit, avoids unrelated requests and cools down a busy
   assert.equal(await hub.serveAudio(req,source,direct),'direct');
   assert.equal(calls,1);
 });
+
+test('preload hints only use the protected server and coalesce while a request is in flight',async()=>{
+  const session={library:id(),origin:'https://server.test',mode:'account-'+id(),secret:id()};
+  let calls=0, options, endpoint;
+  const hub=createDesktopHub({file:'session',fs:{existsSync:()=>true,readFileSync:()=>JSON.stringify(session)},
+    safeStorage:{decryptString:s=>s},request:async(url,init)=>{ calls++;options=init;endpoint=url;return Response.json({ok:true}); }});
+  const source='https://music.youtube.com/watch?v=abcdefghijk';
+  await hub.prepareAudio(source+'&private=yes');
+  assert.equal(calls,0);
+  await Promise.all([hub.prepareAudio(source),hub.prepareAudio(source)]);
+  assert.equal(calls,1);
+  assert.equal(endpoint,session.origin+'/hub/prepare-stream');
+  assert.equal(options.headers.Cookie,'jp='+session.secret);
+  assert.equal(options.redirect,'error');
+  assert.equal(options.body,JSON.stringify({url:source}));
+});

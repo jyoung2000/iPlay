@@ -22,9 +22,10 @@ contextBridge.exposeInMainWorld('AirwaveNative', {
   },
   sendToCodex: (env, events) => ipcRenderer.invoke('aw:codex', env, events),
   cancelRequest: id => { if (Number.isInteger(id)) ipcRenderer.send('aw:http-cancel', id); },
-  playback: (playing) => {
-    if (typeof playing === 'boolean') ipcRenderer.send('aw:playback', playing);
+  playback: (playing, key) => {
+    if (typeof playing === 'boolean') ipcRenderer.send('aw:playback', playing, key);
   },
+  resumeAfterCrash: key => ipcRenderer.sendSync('aw:resume-after-crash', key),
   downloads: (id, json) => {
     const n = Number(id);
     if (!Number.isInteger(n) || typeof json !== 'string') return;
