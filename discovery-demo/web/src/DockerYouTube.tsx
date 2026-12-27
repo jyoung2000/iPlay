@@ -139,9 +139,10 @@ function CredentialForm() {
 }
 
 // The parent admin panel controls access. Closing the section drops all unsaved fields.
-export function DockerYouTubeAdmin() {
+export function DockerYouTubeAdmin({panel=false}:{panel?:boolean}={}) {
   const [expanded, setExpanded] = useState(false);
   if (!window.AirwaveNative?.docker || !window.isSecureContext) return null;
+  if (panel) return <section className="hub-panel"><h3>YouTube sign-in</h3><CredentialForm/></section>;
   return <details className="hub-panel" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary><strong>YouTube sign-in</strong></summary>
     {expanded && <CredentialForm/>}

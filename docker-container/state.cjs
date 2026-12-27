@@ -135,9 +135,13 @@ class State {
       const keys=input.keys;
       if(keys.length>10000 || keys.some(k=>typeof k!=='string'||!k||k.length>512) || new Set(keys).size!==keys.length)
         throw Error('Invalid queue order');
-      if(JSON.stringify(current.keys)!==JSON.stringify(keys)){
+      const shuffle=keys.length===0 && input.shuffle===true ? true : undefined;
+      const repeat=['off','one','once','twice'].includes(input.repeat) ? input.repeat : current.repeat;
+      if(JSON.stringify(current.keys)!==JSON.stringify(keys)||current.shuffle!==shuffle||current.repeat!==repeat){
         current.version++;
         current.keys=keys;
+        if(shuffle)current.shuffle=true;else delete current.shuffle;
+        if(repeat)current.repeat=repeat;
         this.db.prepare("INSERT OR REPLACE INTO meta VALUES('queue_order_v1',?)").run(JSON.stringify(current));
         this.db.prepare("INSERT OR REPLACE INTO meta VALUES('queueOrderVersion',?)").run(String(current.version));
         changed();

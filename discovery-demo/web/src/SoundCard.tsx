@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { TasteSummary } from './api';
 import { classNames } from './util';
-import { SNAPSHOT_MAX, describeSound, generalLabel, gradientOf, listeningTimeline, pushSnapshot, soundChanges, soundView, type Change, type Snapshot, type SoundView } from './taste-view';
+import { SNAPSHOT_MAX, describeSound, generalLabel, spectrumOf, listeningTimeline, pushSnapshot, soundChanges, soundView, type Change, type Snapshot, type SoundView } from './taste-view';
 import { GenreTicker } from './GenreTicker';
 import { TasteHistory } from './TasteHistory';
 import './mobile-refinement.css';
@@ -51,6 +51,7 @@ export function SoundCard({
   hideNote?: boolean;
 }) {
   const view = useMemo(() => soundView(taste), [taste]);
+  const spectrum = useMemo(() => view ? spectrumOf(view.bar) : '', [view]);
   const timeline = useMemo(() => taste?.listening && listeningTimeline(taste.listening), [taste]);
   const [open, setOpen] = useState(defaultOpen);
   const [history, setHistory] = useState<Snapshot[]>(() => loadHistory(historyKey));
@@ -107,7 +108,7 @@ export function SoundCard({
       <GenreTicker entries={view?.leaves ?? []} />
       <div className={classNames('sound__bar', pulse && 'is-pulse')} role="img" aria-label={summary}>
         {view && view.families.length ? (
-          <span className="sound__grad" style={{ backgroundImage: gradientOf(view.bar) }} title={describeSound(view, 8)} />
+          <span className="sound__grad" style={{ backgroundImage: spectrum }} title={describeSound(view, 8)} />
         ) : (
           <span className="sound__grad sound__grad--empty" />
         )}

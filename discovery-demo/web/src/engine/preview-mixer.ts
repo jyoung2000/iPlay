@@ -117,7 +117,10 @@ export class PreviewMixer {
     if (this.joined || this.pending || this.attempted || !this.ready || !this.local || !this.candidate ||
         !bus || a.ended || b.readyState < 3 || b.error || b.seeking || !b.paused || b.ended) return;
     const from = a.currentSrc || a.src, to = b.currentSrc || b.src;
-    if (this.measured !== from + '\n' + to) {
+    // On a hub these are two full extra transfers. A burst of Next
+    // presses must not compete with those decodes on the foreground link.
+    const analyse = !globalThis.window?.AirwaveNative?.docker || a.currentTime >= 6 || a.duration-a.currentTime <= 15;
+    if (analyse && this.measured !== from + '\n' + to) {
       this.measured = from + '\n' + to;
       const generation = this.generation;
       void this.cues.get(from).then(() => { if (generation === this.generation) void this.cues.get(to); });

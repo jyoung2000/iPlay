@@ -23,7 +23,7 @@ import { RadioPlayer } from './RadioPlayer';
 import { radioSession } from './engine/radio-client';
 import type { RadioStation } from './engine/radio';
 import { Glyph } from '@now-playing/aqua-ui/icons';
-import { PlayInOrderGlyph } from './icons';
+import { PlayInOrderGlyph, ShuffleGlyph } from './icons';
 import { api, type Characteristics, type PlaylistMix, newEventId, type FeedbackKind, type JobStatus, type MoodManualState, type Playback, type PlaylistSummary, type RecItem, type RecResult, type SavedItem, type Settings, type TasteSummary, type Track } from './api';
 import { Art } from './Art';
 import { CUSTOM_KEY, readCustom } from './custom-preferences';
@@ -57,7 +57,8 @@ import { useKeptKeys } from './useKeptKeys';
 import { useQueueGenres } from './useQueueGenres';
 import { savedTracks, playbackRows, preparationTracks, withGridPreloads, contextRows, addTargetOf, addedRow, insertAfter, SEARCH_CONTEXT } from './engine/queue-context';
 import { preloadAllowed, setWindowsPreload } from './engine/shell';
-import { preloadOrder } from './engine/runway';
+import { editRepeat } from './engine/linked-order';
+import { orderedHistory, preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { moodMovable } from './engine/mood-apply';
@@ -190,6 +191,7 @@ const NO_EXPIRED = new Set<string>();
 export function App() {
   const [tab, paintTab] = useState<Tab>(() => {
     try {
+      if (window.AirwaveNative?.docker && /^#playlist=[\w-]{32}$/.test(location.hash)) return 'saved';
       if (window.AirwaveNative?.docker && sessionStorage.getItem('jplay.issue-ticket')) return 'settings';
     } catch { /* session storage may be disabled */ }
     return 'discover';
@@ -233,6 +235,17 @@ export function App() {
       window.scrollTo?.({ top: 0 });
     }
   };
+  useEffect(() => {
+    if (!window.AirwaveNative?.docker) return;
+    const openLink = () => {
+      if (!/^#playlist=[\w-]{32}$/.test(location.hash)) return;
+      setPages([]);
+      paintTab('saved');
+      window.scrollTo?.({ top: 0 });
+    };
+    window.addEventListener('hashchange', openLink);
+    return () => window.removeEventListener('hashchange', openLink);
+  }, []);
   useAppBack(albumOpen ? closeAlbum : null, () => {
     const last = history.current.pop();
     if (!last) return false;
@@ -334,19 +347,6 @@ export function App() {
   const [playing, setPlaying] = useState<Playing | null>(null);
   const [transport] = useState(() => new QueueTransport());
   const readyTap = useRef<((track: Track) => void) | null>(null);
-  // Commit a touch selection while Safari still grants playback to the tap.
-  // Passive restoration, handoff and native state updates stay asynchronous.
-  const selectForPlayback = (choice: Playing) => {
-    if (navigator.userActivation?.isActive === false) setPlaying(choice);
-    else {
-      readyTap.current?.(choice.track);
-      playbackSession();
-      // A tap already has the browser's user activation and readyTap has started the
-      // stream; forcing a synchronous full-page render here made every mobile tap wait
-      // for all queue rows before the button responded.
-      setPlaying(choice);
-    }
-  };
   const [songPlaying, setSongPlaying] = useState(false);
   const [unavailableSelection, setUnavailableSelection] = useState<Playing | null>(null);
   const [remoteLive,setRemoteLive]=useState(false);
@@ -1125,7 +1125,7 @@ export function App() {
   const startTokenRef = useRef(0);
   const cancelFiniteFor = (key: string) => {
     if (playing?.track.key !== key && (repeat === 'once' || repeat === 'twice')) {
-      writeFlag(REPEAT_KEY, 'off'); setRepeat('off');
+      changeRepeat('off');
     }
   };
   // A row tap is an explicit play request even when native restore already selected the same paused song.
@@ -1175,7 +1175,7 @@ export function App() {
     if (o?.at !== undefined) historyPosRef.current = o.at;
     else if (!o?.back && !o?.forward) pushHistory(it.track.key);
     if (!o?.back && !o?.forward) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
-    selectForPlayback({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
+    setPlaying({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
     setFocusKey(it.track.key);
   };
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
@@ -1245,6 +1245,11 @@ export function App() {
   // A rapid A → B → A can arrive before the bridge reports B. Always send the
   // new selection in order, even when the last native snapshot still says A.
   const startSelection = (t: Track) => {
+    // Start a held file in the gesture, before queue bookkeeping or storage writes.
+    if (navigator.userActivation?.isActive !== false) {
+      readyTap.current?.(t);
+      playbackSession();
+    }
     const link = String(t.provider) === 'imported' && t.url?.startsWith('imported:')
       ? t.url : queueAudio.readyUrl?.(t);
     markPlay(t.key, Boolean(link) || queueAudio.isReady(t));
@@ -1258,11 +1263,11 @@ export function App() {
       if (!window.AirwaveNative?.docker) { void radioSession.stop().then(() => previewTrack(t)); return; }
       void radioSession.stop();
     }
+    const sent = startSelection(t);
     resumeChosenNative(t.key);
     countSong(t.key);
     startTokenRef.current++; cancelFiniteFor(t.key);
-    const sent = startSelection(t);
-    selectForPlayback({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
+    setPlaying({ track: t, playback: playbackOfTrack(t), ...(sent ? { nativeStarted: true } : {}) });
   };
   const playDiscoverTrack = (t: Track) => {
     // Starting songs already belong to queuePlayRows. Re-adding one moves its row.
@@ -1403,7 +1408,22 @@ export function App() {
   const queuePlayRows = queueOrder;
   const visibleQueue = visibleOrder;
   const queueIdentity = useMemo(() => visibleQueue.map(row => row.track.key).join('\n'), [visibleQueue]);
-  const playRow = (it: RecItem) => play(it);
+  const [walk, setWalk] = useState<string[]>([]);
+  useEffect(() => {
+    if (shuffle || !discoverOnce || !playingKey) setWalk(previous => previous.length ? [] : previous);
+  }, [shuffle, discoverOnce, playingKey, linkedLibrary]);
+  const selectRow = (it: RecItem, keepList = false) => {
+    if (!shuffle && (!keepList || discoverOnce)) {
+      const at = queueOrder.findIndex(x => x.track.key === it.track.key);
+      setWalk(at < 0 ? [] : queueOrder.slice(at).map(x => x.track.key));
+    }
+    play(it, {keepList});
+  };
+  const playRow = (it: RecItem) => selectRow(it);
+  const actualHistory = heardNow();
+  const stepHistory = useMemo(() => !shuffle && discoverOnce
+    ? orderedHistory(actualHistory, walk, playingKey) : actualHistory,
+    [actualHistory, shuffle, discoverOnce, walk, playingKey, heardOnRecord, nativeRoundRevision]);
   const playQueue = () => {
     const select = (t: Track) => {
       const it = queueRows.find((x) => x.track.key === t.key);
@@ -1550,7 +1570,7 @@ export function App() {
   discoverShuffleRef.current = discoverShuffle;
   // ARTIST-RUN-001 (owner, 2026-11-24): the Discover queue's shuffle never plays one artist more than four times in a row
   // while another artist's song is there to play.
-  const queueOpts = { discover: discoverOnce, shuffle, repeat, heard: heardNow(), ready: stepReady, readyLater: laterReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
+  const queueOpts = { discover: discoverOnce, shuffle, repeat, heard: stepHistory, ready: stepReady, readyLater: laterReady, inOrder: discoverShuffle, recentArtists: discoverShuffle ? artistRunRef.current : undefined, mood: discoverShuffle ? null : moodShuffle, prefer: !discoverShuffle && moodOn && shuffle && !moodShuffle ? moodPreferRef.current ?? undefined : undefined };
   /**
    * FORWARD-HISTORY-001: the song one step forward along the trail — the one the listener left behind by pressing
    * Back (Back walks the trail only while shuffled, so Forward does the same). While it exists it IS the queue's next
@@ -1624,13 +1644,17 @@ export function App() {
       askQueueTopUp(playingKey, true);
       return;
     }
-    if (chosen) play(chosen.item, { newRound: chosen.wrapped, keepList: true });
+    if (chosen) {
+      if (walk.length && walk.indexOf(chosen.item.track.key) <= walk.indexOf(playingKey ?? '')) setWalk([]);
+      play(chosen.item, { newRound: chosen.wrapped, keepList: true });
+    }
   };
   const goPrev = () => {
     if (!prevStep || (stepReady && !stepReady(prevStep.item.track))) return;
     // FORWARD-HISTORY-001: Back moves the listener's place in the trail and leaves the songs it passed in place, so
     // the next Forward press returns to exactly the song they were on instead of the shuffle drawing a new one.
-    play(prevStep.item, backStep ? { back: true, at: backStep.at, keepList: true } : { back: false, keepList: true });
+    if (backStep) play(prevStep.item, { back: true, at: backStep.at, keepList: true });
+    else selectRow(prevStep.item, true);
   };
   /**
    * AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
@@ -1683,9 +1707,9 @@ export function App() {
     if (moves(nextPress) && !nextPress!.wrapped) { owedNextRef.current = null; goNext(true); }
   }, [activeItems, playingKey, readySignature, discoverOnce, radioStation, nativeRoundRevision, heardOnRecord]);
   const changeShuffle = (on: boolean, fromCar = false) => {
-    if (linkedLibrary && playingContext === null && !result?.sample) {
-      dealing.current = on;
-      if (!on) editOrder(linkedLibrary,[]);
+    if (linkedLibrary && !result?.sample) {
+      dealing.current = on && playingContext===null && queueBase.length > 0;
+      if (!dealing.current) editOrder(linkedLibrary,[],true,on);
     }
     setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY, on ? 'on' : 'off');
@@ -1699,29 +1723,39 @@ export function App() {
         flash('Reshuffled upcoming songs');
       }
       setShuffleEpoch(n => n + 1);
-    } else forgetOrder();
+    } else {
+      forgetOrder();
+      const at=queueBase.findIndex(row=>row.track.key===playingKey);
+      if (discoverOnce && at>=0) setWalk(queueBase.slice(at).map(row=>row.track.key));
+    }
     setShuffle(on);
   };
-  const cycleRepeat = () =>
-    setRepeat((r) => {
-      const n = nextRepeat(r);
-      writeFlag(REPEAT_KEY, n);
-      return n;
-    });
+  const changeRepeat = (mode:RepeatMode) => {
+    setRepeat(mode);
+    writeFlag(REPEAT_KEY,mode);
+    if (linkedLibrary && !result?.sample) editRepeat(linkedLibrary,mode);
+  };
+  const cycleRepeat = () => changeRepeat(nextRepeat(repeat));
   // The first entry is the song that WILL play next — the player cues, downloads and blends into
   // it (SHUFFLE-NEXT-001). Shuffled, that is the committed pick; the rest are the songs still to come.
   const nextKey = nextStep && !nextStep.wrapped ? nextStep.item.track.key : null;
 
+  const needsDeal = sharedOrder.shuffle===true && !sharedOrder.keys.length && playingContext===null && queueBase.length>0;
   useLayoutEffect(() => {
     if (!linkedLibrary || result?.sample || dealing.current) return;
-    const on=sharedOrder.keys.length>0;
+    const on=sharedOrder.shuffle ?? (sharedOrder.keys.length>0);
+    if (sharedOrder.repeat) {
+      setRepeat(sharedOrder.repeat);
+      writeFlag(REPEAT_KEY,sharedOrder.repeat);
+    }
+    if (needsDeal) dealing.current=true;
     setShuffle(on);
     setShowShuffleOrder(on);
     writeFlag(SHUFFLE_KEY,on?'on':'off');
     shuffleOrderRef.current=sharedOrder.keys;
     shuffleKeptRead.current=true;
     setPlayOrder(sharedOrder.keys);
-  },[linkedLibrary,sharedOrder,result?.sample]);
+  },[linkedLibrary,sharedOrder,result?.sample,needsDeal]);
 
   // Commit a press before paint. It needs neither a new mood answer nor a download.
   useLayoutEffect(() => {
@@ -1833,7 +1867,7 @@ export function App() {
     // for a streaming preview here silently dropped preview-less songs out of the queue, so they
     // were never cued and never blended into.
     const playable = (x: RecItem) => canPlayHere(x.playback);
-    const heard = heardNow();
+    const heard = stepHistory;
     // FORWARD-HISTORY-001: `nextKey` is the song a Back press walked away from — already heard, so the round's own
     // filter would hide it. It still belongs first here: this is the row the player cues and blends into, and it is
     // what the Next button plays, so the queue never promises a song the button will not play (QUEUE-NEXT-001).
@@ -1855,7 +1889,7 @@ export function App() {
       .filter(x => playable(x) && (priority.has(x.track.key) || tier(x) < 2))
       .slice(0, window.AirwaveNative?.docker && appleTouch() ? 23 : 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
-  }, [activeItems, inQueue, playingKey, shuffle, discoverOnce, hidden, nextKey, requested, readySignature, heardOnRecord, stepReady, laterReady, nativeRoundRevision]);
+  }, [activeItems, inQueue, playingKey, shuffle, discoverOnce, hidden, nextKey, requested, readySignature, heardOnRecord, stepReady, laterReady, nativeRoundRevision, stepHistory]);
   const upNext = useMemo(() => projectedNext.slice(0,4), [projectedNext]);
   // Preload from the current position. Cache hits never change the visible order.
   // While idle, check the actual first row even if the UI can already
@@ -1873,8 +1907,8 @@ export function App() {
   }, [catalogHead]);
   const queueTracks = useMemo(() => preloadOrder(queueOrder.map(row => row.track),
     (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null,
-      heard: heardNow(), sequential: !discoverShuffle, skipHeard: discoverOnce }),
-  [queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, discoverOnce, nativeRoundRevision]);
+      heard: stepHistory, sequential: !discoverShuffle, skipHeard: discoverOnce }),
+  [queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, discoverOnce, nativeRoundRevision, stepHistory]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
   // Matching a grid to hundreds of catalog entries can be expensive. Changing
@@ -2019,7 +2053,7 @@ export function App() {
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
   const profileInAlgorithm = isNative() || !!window.AirwaveNative?.docker;
-  const preloaded = usePreloadedCount(profileInAlgorithm && tab !== 'profile' ? [] : queueTracks, cardCache);
+  const preloaded = usePreloadedCount(profileInAlgorithm && tab !== 'profile' && tab !== 'saved' ? [] : queueTracks, cardCache);
   const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
@@ -2031,7 +2065,7 @@ export function App() {
   /** SHUFFLE-ONCE-001: a song of the list playing, marked when the queue's shuffle counts it as heard. */
   const queueSong = (t: Track) => {
     const s = nativeSong(t);
-    return discoverOnce && t.key !== playingKey && heardNow().has(t.key) ? { ...s, heard: true } : s;
+    return discoverOnce && t.key !== playingKey && stepHistory.has(t.key) ? { ...s, heard: true } : s;
   };
   /** A song chosen by its id — a car row (playlist-scoped or not), or the song the engine is playing. */
   /** CAR-RADIO-CONTROLS-001: the song identified on the radio, for a star or playlist pick made in the car. */
@@ -2109,7 +2143,7 @@ export function App() {
           return;
         }
         const inActive = activeItems.find((x) => x.track.key === id);
-        if (inActive) { play(inActive, { keepList: true }); return; }
+        if (inActive) { selectRow(inActive, true); return; }
         const t = trackById(id);
         if (t) playFromSearch(t, [t]);
         else playFromService(id, seq);
@@ -2119,7 +2153,7 @@ export function App() {
     setMediaHandlers({
       next: () => goNext(true),
       prev: goPrev,
-      playIndex: (i) => { const it = activeItems[i]; if (it) play(it, { keepList: true }); },
+      playIndex: (i) => { const it = activeItems[i]; if (it) selectRow(it, true); },
       playId: playById,
       pickSong: (id, track) => {
         pickChain.current = pickChain.current.then(async () => {
@@ -2231,7 +2265,7 @@ export function App() {
       },
       repeat: (mode) => {
         const target: RepeatMode = mode === 1 ? 'one' : mode === 3 ? 'once' : mode === 4 ? 'twice' : 'off';
-        setRepeat(() => { writeFlag(REPEAT_KEY, target); return target; });
+        changeRepeat(target);
       },
     });
   });
@@ -2755,12 +2789,14 @@ export function App() {
     setNativeRoundRevision(n=>n+1);
     // The shared queue also covers idle reshuffles. A delayed playback
     // heartbeat only has a partial order and must never replace it.
-    if (list) {
+    if (list && !sharedOrder.version && !sharedOrder.pending) {
       setShuffle(point.shuffle===true);
       writeFlag(SHUFFLE_KEY,point.shuffle?'on':'off');
     }
-    setRepeat(point.repeat);
-    writeFlag(REPEAT_KEY,point.repeat);
+    if (!sharedOrder.repeat) {
+      setRepeat(point.repeat);
+      writeFlag(REPEAT_KEY,point.repeat);
+    }
     const playback=Array.isArray(row?.playback?.open)?row!.playback:playbackOfTrack(track);
     setPlaying({track,playback,restored:true,
       resumeAt:point.positionMs/1000,handoffAt:point.updatedAt});
@@ -2871,6 +2907,9 @@ export function App() {
       aria-pressed={showHistory} onClick={() => setShowHistory(v => !v)}>
       <Glyph name="history" size={16} />
     </button>
+    {shuffle && <button className="iconbtn" type="button" aria-label="Reshuffle upcoming songs" title="Reshuffle upcoming songs" onClick={()=>changeShuffle(true)}>
+      <ShuffleGlyph />
+    </button>}
     {shuffle && (
       <button className="iconbtn" type="button" aria-label="Turn off shuffle" title="Play in queue order" onClick={() => changeShuffle(false)}>
         <PlayInOrderGlyph />
@@ -3337,6 +3376,9 @@ export function App() {
         {tab === 'saved' && (
           <div className="tabpane" hidden={albumOpen}>
           <TransportContext.Provider value={transport}>
+          <div className="algorithm-space music-profile">
+            <HubSettings overview preloadLabel={profileInAlgorithm ? preloadLabel : undefined} />
+          </div>
           <Suspense fallback={viewLoading}><SavedView
             saved={saved}
             lists={lists}
@@ -3344,6 +3386,7 @@ export function App() {
             initialList={visibleSavedList}
             onVisibleList={setVisibleSavedList}
             onPreview={playFromSaved}
+            onPlayShared={playAll}
             onPlayAll={playAllSaved}
             onRemoveSaved={removeSaved}
             onDownload={dls.on ? (t) => void dls.downloadTrack(t) : undefined}
@@ -3460,7 +3503,8 @@ export function App() {
           readyTap={readyTap} transport={transport} transportList={playingContext}
           onOpenArtist={openArtist}
           allowPreload={autoPreload}
-          idleHead={canStartQueue && !playingKey && loaded && autoPreload && !result?.sample && !discoverShuffle ? queueTracks[0] : undefined}
+          idleHead={canStartQueue && !playingKey && loaded && autoPreload && !result?.sample
+            ? (idleStart ? queueOrder.find(row=>row.track.key===idleStart)?.track : !discoverShuffle ? queueTracks[0] : undefined) : undefined}
           onResumeRestored={() => setPlaying(p => p?.restored ? { ...p, restored: false } : p)}
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
@@ -3498,9 +3542,9 @@ export function App() {
             onSimilar: playing ? () => { void findSimilar(playing.track); } : undefined,
             similarBusy,
           }}
-          onShuffle={() => changeShuffle(true)}
+          onShuffle={() => changeShuffle(!shuffle)}
           onRepeat={cycleRepeat}
-          onRepeatConsumed={(remaining) => setRepeat(() => { writeFlag(REPEAT_KEY, remaining); return remaining; })}
+          onRepeatConsumed={changeRepeat}
           onPrev={goPrev}
           onNext={goNext}
           onListen={onListen}

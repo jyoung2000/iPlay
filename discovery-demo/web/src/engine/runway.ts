@@ -48,6 +48,16 @@ export function runwayLowWater(preloadCount: number, queueSize: number = Number.
   return Math.max(LISTENING_LOW_WATER, Math.min(skipProof, byCount, byShare));
 }
 
+/** A row selection begins an ordered walk. Keep the actual listen history
+ * intact for discovery, sync and shuffle. Only reopen the selected suffix. */
+export function orderedHistory(heard: ReadonlySet<string>, walk: readonly string[], current: string | null) {
+  const at = current ? walk.indexOf(current) : -1;
+  if (at < 0 || at === walk.length - 1) return heard;
+  const skipped = new Set(heard);
+  for (let i = at + 1; i < walk.length; i++) skipped.delete(walk[i]!);
+  return skipped;
+}
+
 /**
  * The order the preloader should want songs in: the song playing, then the unheard songs in PLAY order (the order the
  * player will actually step through), then the heard ones. The preloader takes the first `preload_count` of what it

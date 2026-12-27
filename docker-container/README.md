@@ -16,7 +16,19 @@ The web app requires a connection to Docker. It uses system playback controls wh
 
 A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads while transfers are pending or ineligible. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
 
+## My Music and sharing
+
+Open **My Music** to edit your profile or import local audio. Browsers with folder selection can also import a folder. Keep the original files available on each device. A playlist link never publishes a local audio file.
+
+To share a playlist, link or sign in to the Docker server, open the playlist and select **Share playlist**. **Create public link** publishes a copy of up to 500 catalogue entries. Anyone who can reach that server and has the link can view the titles and artists and save a copy. Use a server address your friends can reach. Playback depends on the recipient's available sources.
+
+Choose **Update shared copy** to publish later edits. **Remove link** stops new visits. Copies already saved by someone else remain in their library. You can also remove links from **Other shared playlists**, even after deleting the original playlist.
+
 ## Playback order and availability
+
+**Shuffle** switches between shuffled and ordinary playback. **Reshuffle upcoming songs** changes the upcoming order while shuffle stays on. Linked sessions share the order and repeat setting. Volume stays local. Picking an earlier song with shuffle off plays forward again from there, including songs you just heard.
+
+Secure, linked web sessions can reuse up to three recently loaded files in memory for two minutes. Replay checks the signed-in session and the current file on the hub first. A cold or unavailable source can still take time to load.
 
 The visible queue holds its order as files arrive. With shuffle off, preparation starts at the current song and follows the list. Matching can overlap. An unresolved match gets up to four seconds of priority before later matches may start. Downloads can finish in any order. Queue Play can start the first available file and a tap on a specific song still selects that song.
 

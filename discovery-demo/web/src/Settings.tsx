@@ -1,3 +1,4 @@
+import { appleTouch } from './engine/apple-touch';
 import { directAudio } from './engine/mobile-browser';
 import { queueAudio } from './engine/queue-audio';
 import { ListeningHistory } from './ListeningHistory';
@@ -513,7 +514,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         <SettingsTopic title="App and devices" icon="gear" hint="Installation, updates and device options">
         {!desktopNetwork && <UpdateSettings />}
         <HomeScreenInstall />
-        {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
+        {window.AirwaveNative?.docker && !androidLinked && !appleTouch() && <AndroidAppDownload />}
         {desktopNetwork && !window.AirwaveNative?.docker && <UpdateSettings />}
         <MicSettings />
         <CarKeep />

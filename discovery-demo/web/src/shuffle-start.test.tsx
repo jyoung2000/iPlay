@@ -143,9 +143,13 @@ describe('Docker Discover queue start', () => {
     expect(order()).toBe('dcba');
     await act(async()=>beginOrderSync('test-linked').receive({version:2,keys:['b','c','d','a']}));
     expect(order()).toBe('bcda');
-    click('Fixture Shuffle');
+    click('Reshuffle upcoming songs');
     await waitFor(()=>expect(readOrder('test-linked').pending).toBe(true));
     expect(order()).toBe(readOrder('test-linked').keys.join(''));
+    click('Fixture Shuffle');
+    expect(order()).toBe('abcd');
+    expect(readOrder('test-linked').keys).toEqual([]);
+    expect(localStorage.getItem('airwave.shuffle')).toBe('off');
   });
 
   it.each([{docker:true,linked:true},{hubAvailable:()=>true}])('starts the shared shuffle at the first unheard ready row on %j',async bridge=>{

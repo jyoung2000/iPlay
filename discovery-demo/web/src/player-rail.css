@@ -5,7 +5,7 @@
   .rail > .np:not(.is-empty) {
     --deck-size: clamp(48px, 4vw, 56px);
     --cover-size: clamp(64px, 6vw, 88px);
-    --step: clamp(0px, calc(3vw - 23px), 13px);
+    --step: clamp(0px, calc(2vw - 16px), 5px);
     grid-template-columns: minmax(220px, 1fr) minmax(224px, 1.236068fr) minmax(220px, 1fr);
     grid-template-rows: minmax(36px, auto) minmax(var(--deck-size), auto);
     column-gap: clamp(5px, calc(4vw - 25px), 34px);
@@ -130,6 +130,19 @@
     padding: 0;
     margin: 0;
     gap: clamp(0px, calc(2vw - 17px), 5px);
+  }
+  .rail .np.np--panel .np__side {
+    justify-self: start;
+    justify-content: flex-start;
+    width: max-content;
+  }
+  @media (min-width: 840px) {
+    /* Anchor the actions just beyond the two buttons to the right of Play. */
+    .rail .np.np--panel .np__side {
+      grid-area: tx;
+      position: relative;
+      inset-inline-start: calc(50% + var(--deck-size) / 2 + 88px + 2 * var(--step) + 8px);
+    }
   }
   .rail .np .np__side .artist-heart { order: 2; }
   .rail .np .np__track-actions { position: relative; }

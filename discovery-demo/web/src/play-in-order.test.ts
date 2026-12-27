@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RecItem, Track } from './api';
 import { followReady, inOrderReady, resetShuffleNextForTests, stepQueue, streamableNow } from './util';
+import { orderedHistory, preloadOrder } from './engine/runway';
 
 const yt = (id: string) => `https://music.youtube.com/watch?v=${id.padEnd(11, 'x')}`;
 const row = (key: string, link: string | null): RecItem => ({
@@ -20,6 +21,22 @@ const held = (...keys: string[]) => {
   return (t: Track) => set.has(t.key);
 };
 const opts = (o: Partial<Parameters<typeof stepQueue>[4]> = {}) => ({ shuffle: false, repeat: 'off' as const, heard: new Set<string>(), ...o });
+
+it('replays the selected suffix in order without clearing discovery or shuffle history', () => {
+  const rows = ['a','b','c','d','e'].map(k => row(k, yt(k)));
+  const played = new Set(['a','b','c','d']);
+  const walk = ['b','c','d','e'];
+  const next = (key:string) => stepQueue(rows, key, 1, new Set(), opts({
+    discover:true, heard:orderedHistory(played, walk, key)
+  }))?.item.track.key;
+  expect(next('b')).toBe('c');
+  expect(next('c')).toBe('d');
+  expect(next('d')).toBe('e');
+  expect(next('e')).toBeUndefined();
+  expect(preloadOrder(['a',...walk], k=>k, {currentKey:'b', sequential:true, skipHeard:true,
+    heard:orderedHistory(played, walk, 'b')})).toEqual([...walk,'a']);
+  expect([...played]).toEqual(['a','b','c','d']);
+});
 
 it('prefers the next held song over a stale source hint in a browser, then falls back before wrapping', () => {
   const rows = [row('a', null), row('b', null), row('c', null), row('d', yt('d'))];

@@ -120,6 +120,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   await page.getByLabel('Admin password',{exact:true}).fill(password);
   await page.getByText('Unlock Admin',{exact:true}).click();
   await admin.click();
+  await page.getByRole('button',{name:'Network & limits',exact:true}).click();
   const shared=page.getByRole('checkbox',{name:'Find and preload the shared queue automatically'});
   await shared.waitFor();
   assert.ok(await shared.isChecked());
@@ -187,6 +188,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal((await work()).parallel,3);
   await page.reload({waitUntil:'domcontentloaded'});
   await admin.click();
+  await page.getByRole('button',{name:'Network & limits',exact:true}).click();
   await adaptive.waitFor();
   assert.equal(await adaptive.isChecked(),false);
   assert.equal(await limit.inputValue(),'50');
@@ -194,6 +196,7 @@ test('guest, music import, Android ownership, browser linking, private media and
   await page.waitForFunction(()=>document.querySelector('#adaptive-network-help')?.textContent.includes('monitor'));
   assert.equal((await work()).adaptive,true);
   const replacement=randomBytes(24).toString('hex');
+  await page.getByRole('button',{name:'Security',exact:true}).click();
   await page.getByLabel('Current admin password',{exact:true}).fill(password);
   await page.getByLabel('New admin password',{exact:true}).fill(replacement);
   await page.getByLabel('Confirm new password',{exact:true}).fill(replacement);

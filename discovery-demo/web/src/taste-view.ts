@@ -9,7 +9,7 @@
  */
 import type { TasteGenre, TasteSummary } from './api';
 import { classify } from './engine/classify';
-import { familyColor as paletteFamily, subColorOf } from './engine/genre-palette';
+import { familyColor as paletteFamily, hueOf, subColorOf } from './engine/genre-palette';
 import { familyIdentity } from './engine/genre-identity';
 import { FAMILIES } from './engine/genre-table';
 import type { Tag } from './engine/genres';
@@ -182,7 +182,34 @@ export function describeSound(v: SoundView | null, max = 3): string {
     .join(', ');
 }
 
-// Centre each short crossfade on the exact cumulative boundary. Even a
+// The spectrum is continuous. Start after the largest gap on the hue wheel
+// and give each distinct colour a single anchor. Square-root weights keep
+// quieter genres visible without creating hard stripes at the small end.
+export function spectrumOf(rows: { color: string; share: number }[]): string {
+  const weights = new Map<string, number>();
+  for (const { color, share } of rows) {
+    if (share > 0 && Number.isFinite(share)) weights.set(color, (weights.get(color) ?? 0) + share);
+  }
+  const colors = Array.from(weights, ([color, share]) => ({ color, share, hue: hueOf(color) }))
+    .sort((a, b) => a.hue - b.hue);
+  if (colors.length < 2) return gradientOf(colors);
+  let start = 0;
+  let gap = colors[0]!.hue + 360 - colors[colors.length - 1]!.hue;
+  for (let i = 1; i < colors.length; i++) {
+    const delta = colors[i]!.hue - colors[i - 1]!.hue;
+    if (delta > gap) { gap = delta; start = i; }
+  }
+  const ordered = colors.slice(start).concat(colors.slice(0, start));
+  let distance = 0;
+  const stops = ordered.map(({ color, share }, i) => {
+    if (i) distance += Math.sqrt(share) + Math.sqrt(ordered[i - 1]!.share);
+    return { color, at: distance };
+  });
+  return 'linear-gradient(90deg, ' + stops.map(({ color, at }) =>
+    color + ' ' + +(at * 100 / distance).toFixed(4) + '%').join(', ') + ')';
+}
+
+// Timeline only. Centre each short crossfade on the exact cumulative boundary. Even a
 // small segment keeps at least 75% solid colour. Stop count is unbounded.
 export function gradientStops(entries: { color: string; share: number }[]) {
   const rows = entries.filter((e) => Number.isFinite(e.share) && e.share > 0);

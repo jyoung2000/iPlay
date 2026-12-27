@@ -123,7 +123,7 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
     click('Queue a');
     const next = () => screen.getByTestId('upnext').textContent!.split(',')[0];
     const before = next();
-    click('Fixture Shuffle');
+    click('Reshuffle upcoming songs');
     expect(current()).toBe('a');
     expect(next()).not.toBe(before);
     expect(localStorage.getItem('airwave.shuffle')).toBe('on');
@@ -173,7 +173,10 @@ describe('SHUFFLE-ROUND-001: real App transitions keep the round', () => {
   });
   it('keeps played songs accounted for when shuffle is turned off and back on', async () => {
     await savedStart(); click('Fixture Next'); expect(current()).toBe('b');
-    click('Fixture Shuffle'); click('Fixture Shuffle');
+    click('Fixture Shuffle');
+    expect(localStorage.getItem('airwave.shuffle')).toBe('off');
+    click('Fixture Shuffle');
+    expect(localStorage.getItem('airwave.shuffle')).toBe('on');
     click('Fixture Next'); expect(current()).toBe('c');
     click('Fixture Next'); expect(current()).toBe('d');
   });

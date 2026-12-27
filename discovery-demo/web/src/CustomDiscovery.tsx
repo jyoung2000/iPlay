@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api } from './api';
 import type { ArtistSummary } from './engine/artists';
-import { CUSTOM_MAX_SONGS, normaliseCriteria, type CustomArtist, type CustomCriteria } from './engine/custom-discovery';
+import { CUSTOM_MAX_ARTISTS, CUSTOM_MAX_GENRES, CUSTOM_MAX_SONGS, normaliseCriteria, type CustomArtist, type CustomCriteria } from './engine/custom-discovery';
 import { FAMILIES, SUBS } from './engine/genre-table';
 import { familyIdentity, subIdentity, subShortName } from './engine/genre-identity';
 import { fold } from './engine/identity';
@@ -52,13 +52,130 @@ export function customSummary(c: CustomCriteria): string {
 
 const famKey = (slug: string) => `family:${slug}`;
 const subKey = (key: string) => `sub:${key}`;
-const subsOf = (slug: string) => SUBS.filter((s) => s.family === slug);
+// Build the searchable text once when this lazy module opens. Slider,
+// progress and artist updates should not scan the whole genre catalogue.
+const groups = new Map<string, (typeof SUBS)[number][]>();
+for (const s of SUBS) {
+  const group = groups.get(s.family) ?? [];
+  group.push(s);
+  groups.set(s.family, group);
+}
+const subsOf = (slug: string) => groups.get(slug) ?? [];
+const genreIndex = FAMILIES.map(f => ({
+  f, name: fold(familyDisplay(f.name)), subs: subsOf(f.slug),
+  labels: subsOf(f.slug).map(s => fold(subShortName(s)) + '\n' + fold(s.name)),
+}));
+
+// A search expands matching families without changing the listener's
+// unfiltered view. A collapsed search result stays collapsed until a new query.
+const GenrePicker = memo(function GenrePicker({ choices, set }: {
+  choices: string[];
+  set: (patch: {genres: string[]}) => void;
+}) {
+  const heading = useId();
+  const [gq, setGq] = useState('');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const atLimit = choices.length >= CUSTOM_MAX_GENRES;
+  const genres = useMemo(() => new Set(choices), [choices]);
+  const toggleGenre = (k: string) => set({ genres: genres.has(k) ? choices.filter((g) => g !== k) : [...choices, k] });
+  const toggleFamily = (slug: string) => {
+    const k = famKey(slug);
+    // A whole family replaces its subgenres; unticking it clears it.
+    const inFam = new Set(subsOf(slug).map((s) => subKey(s.key)));
+    set({ genres: genres.has(k) ? choices.filter((g) => g !== k) : [...choices.filter((g) => !inFam.has(g)), k] });
+  };
+  const q = fold(gq);
+  const visible = useMemo(() => genreIndex.map(({f, name, subs, labels}) => {
+    if (!q || name.includes(q)) return {f, subs};
+    return {f, subs:subs.filter((_, i) => labels[i]!.includes(q))};
+  }).filter(x => x.subs.length || !q), [q]);
+  const selected = useMemo(() => new Map(FAMILIES.map(f =>
+    [f.slug, subsOf(f.slug).filter(s => genres.has(subKey(s.key)))] as const)), [genres]);
+
+  return (
+    <section className="cdisc__sec" aria-labelledby={`${heading}-g`}>
+      <div className="cdisc__sec-head">
+        <h3 id={`${heading}-g`}>Genres</h3>
+        {choices.length > 0 && <button type="button" className="linkbtn" onClick={() => set({ genres: [] })}>Clear genres</button>}
+      </div>
+      <p className="cdisc__help">Choose any families or subgenres. Leave empty for no genre filter.</p>
+      {choices.length > 0 && (
+        <ul className="cdisc__chips" aria-label="Chosen genres">
+          {FAMILIES.map((f) => {
+            const fam = genres.has(famKey(f.slug));
+            const subs = selected.get(f.slug)!;
+            if (!fam && !subs.length) return null;
+            const fc = familyIdentity(f.name)?.color;
+            return (
+              <li key={f.slug} className="cdisc__chipgroup">
+                <span className={`gchip${fam ? ' is-chosen' : ' gchip--context'}`} style={{ ['--c' as string]: fc }}>
+                  {familyDisplay(f.name)}
+                  {fam && <button type="button" aria-label={`Remove ${familyDisplay(f.name)}`} onClick={() => toggleFamily(f.slug)}><Glyph name="close" size={10} /></button>}
+                </span>
+                {subs.map((s) => (
+                  <span key={s.key} className="gchip is-chosen" style={{ ['--c' as string]: subIdentity(s.name)?.color }}>
+                    {subShortName(s)}
+                    <button type="button" aria-label={`Remove ${subShortName(s)}`} onClick={() => toggleGenre(subKey(s.key))}><Glyph name="close" size={10} /></button>
+                  </span>
+                ))}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <input className="cdisc__search" type="search" value={gq} placeholder="Search genres or subgenres" aria-label="Search genres or subgenres" onChange={(e) => { setGq(e.target.value); setCollapsed(new Set()); }} />
+      {atLimit && <p className="cdisc__note" role="status">You can choose up to {CUSTOM_MAX_GENRES} genre tags. Remove one to add another.</p>}
+      {visible.length === 0 && <p className="cdisc__empty">No matching genres.</p>}
+      <ul className="cdisc__fams">
+        {visible.map(({ f, subs }) => {
+          const fam = genres.has(famKey(f.slug));
+          const isOpen = q ? !collapsed.has(f.slug) : expanded.has(f.slug);
+          const shown = familyDisplay(f.name);
+          const picked = selected.get(f.slug)!.length;
+          return (
+            <li key={f.slug} className="cdisc__fam">
+              <div className="cdisc__famrow">
+                <label className="cdisc__check">
+                  <input type="checkbox" checked={fam} disabled={atLimit && !fam && !picked} onChange={() => toggleFamily(f.slug)} aria-label={`Select entire family ${shown}`} />
+                  <span className="gdot" style={{ ['--c' as string]: familyIdentity(f.name)?.color }} aria-hidden="true" />
+                  <span className="cdisc__famname">{shown}</span>
+                  {!fam && picked > 0 && <span className="cdisc__count">{picked} chosen</span>}
+                </label>
+                <button type="button" className="cdisc__expand" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${shown}`}
+                  onClick={() => (q ? setCollapsed : setExpanded)(previous => {
+                  const next = new Set(previous);
+                  if (!next.delete(f.slug)) next.add(f.slug);
+                  return next;
+                })}>
+                  <Glyph name={isOpen ? 'chevron-up' : 'chevron-down'} size={14} />
+                </button>
+              </div>
+              {isOpen && (
+                <ul className="cdisc__subs">
+                  {subs.map((s) => (
+                    <li key={s.key}>
+                      <label className="cdisc__check cdisc__check--sub">
+                        <input type="checkbox" checked={fam || genres.has(subKey(s.key))} disabled={fam || (atLimit && !genres.has(subKey(s.key)))} onChange={() => toggleGenre(subKey(s.key))} />
+                        <span className="gchip" style={{ ['--c' as string]: subIdentity(s.name)?.color }}>{subShortName(s)}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+});
 
 export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRun, onStop }: Props) {
   const [draft, setCrit] = useState<CustomCriteria | null>(null);
-  const crit = draft ?? readCustom(defaults);
-  const [gq, setGq] = useState('');
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [reset,setReset] = useState(0);
+  const initial = useMemo(() => readCustom(defaults), [defaults.count, defaults.adventurous, defaults.era, open, reset]);
+  const crit = draft ?? initial;
   const [aq, setAq] = useState('');
   const [found, setFound] = useState<{ state: 'idle' | 'loading' | 'ready' | 'failed'; list: ArtistSummary[]; why?: string }>({ state: 'idle', list: [] });
   const [retry, setRetry] = useState(0);
@@ -68,8 +185,33 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
   const opener = useRef<Element | null>(null);
   const heading = useId();
 
-  // Saved as it changes, across restarts.
-  useEffect(() => { if (draft) try { window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(draft)); } catch { /* private mode */ } }, [draft]);
+  // Save discrete edits immediately. Coalesce range events during a drag, but
+  // always commit the final value when the dialog or the page goes away.
+  const pending = useRef<CustomCriteria | null>(null);
+  const flush = useCallback(() => {
+    if (!pending.current) return;
+    try { window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(pending.current)); } catch { /* private mode */ }
+    pending.current = null;
+  }, []);
+  useEffect(() => {
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flush);
+      flush();
+    };
+  }, [flush]);
+  const previous = useRef(crit);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = crit;
+    if (!draft) return;
+    pending.current = draft;
+    if (!open || before.artists !== draft.artists || before.genres !== draft.genres) return flush();
+    const timer = window.setTimeout(flush, 120);
+    return () => window.clearTimeout(timer);
+  }, [draft, crit, flush, open]);
 
   // CUSTOM-INPUTS-001: the latest search text and close action, read by the key handler without re-running the
   // focus effect (re-running it on every letter took focus out of the field and closed the phone keyboard).
@@ -97,41 +239,49 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
     return () => { document.removeEventListener('keydown', key); (opener.current as HTMLElement | null)?.focus?.(); };
   }, [open]);
 
-  // Artist search: two letters, 300 ms after typing stops.
+  // Cache successful searches only for this dialog. Some native bridges
+  // complete even after abort, so check ownership before displaying results.
+  const searches = useRef(new Map<string, ArtistSummary[]>());
+  const artistQuery = aq.trim().replace(/\s+/g, ' ');
   useEffect(() => {
-    const q = aq.trim();
-    if (!open || q.length < 2) { setFound({ state: 'idle', list: [] }); return; }
+    if (!open || artistQuery.length < 2) {
+      setFound(previous => previous.state === 'idle' ? previous : { state: 'idle', list: [] });
+      return;
+    }
+    const key = artistQuery.toLowerCase();
+    const cached = searches.current.get(key);
+    if (cached) { setFound({ state: 'ready', list: cached }); return; }
     const ctl = new AbortController();
+    setFound({ state: 'loading', list: [] });
     const t = window.setTimeout(() => {
-      setFound((f) => ({ state: 'loading', list: f.list }));
-      api.searchArtists(q, ctl.signal).then(
-        (r) => setFound(r.why && !r.artists.length ? { state: 'failed', list: [], why: r.why } : { state: 'ready', list: r.artists.slice(0, 8) }),
-        (e) => { if ((e as Error).name !== 'AbortError') setFound({ state: 'failed', list: [] }); },
-      );
-    }, 300);
+      api.searchArtists(artistQuery, ctl.signal).then(r => {
+        if (ctl.signal.aborted) return;
+        if (r.why && !r.artists.length) { setFound({state:'failed', list:[], why:r.why}); return; }
+        const list = r.artists.slice(0, 8);
+        if (list.length) {
+          if (searches.current.size >= 24) searches.current.delete(searches.current.keys().next().value!);
+          searches.current.set(key, list);
+        }
+        setFound({state:'ready', list});
+      }, () => { if (!ctl.signal.aborted) setFound({ state: 'failed', list: [] }); });
+    }, 160);
     return () => { window.clearTimeout(t); ctl.abort(); };
-  }, [open, aq, retry]);
+  }, [open, artistQuery, retry]);
 
-  const genres = useMemo(() => new Set(crit.genres), [crit.genres]);
-  const set = (patch: Partial<CustomCriteria>) => setCrit((c) => normaliseCriteria({ ...(c ?? readCustom(defaults)), ...patch }));
-  const toggleGenre = (k: string) => set({ genres: genres.has(k) ? crit.genres.filter((g) => g !== k) : [...crit.genres, k] });
-  const toggleFamily = (slug: string) => {
-    const k = famKey(slug);
-    // A whole family replaces its subgenres; unticking it clears it.
-    const inFam = new Set(subsOf(slug).map((s) => subKey(s.key)));
-    set({ genres: genres.has(k) ? crit.genres.filter((g) => g !== k) : [...crit.genres.filter((g) => !inFam.has(g)), k] });
-  };
-  const q = fold(gq);
-  const visible = FAMILIES.map((f) => {
-    const famHit = !q || fold(familyDisplay(f.name)).includes(q);
-    const subs = subsOf(f.slug).filter((s) => famHit || fold(subShortName(s)).includes(q) || fold(s.name).includes(q));
-    return { f, subs, show: famHit || subs.length > 0 };
-  }).filter((x) => x.show);
+  const set = useCallback((patch: Partial<CustomCriteria>) => setCrit(previous => {
+    const current = previous ?? initial;
+    // Range inputs already enforce their bounds. Keep the unchanged arrays
+    // stable so slider and artist updates skip rendering the genre catalogue.
+    return patch.artists
+      ? { ...current, artists: normaliseCriteria({ artists: patch.artists }).artists }
+      : { ...current, ...patch };
+  }), [initial]);
 
   const addArtist = (a: ArtistSummary) => {
     if (crit.artists.some((x) => fold(x.name) === fold(a.name))) return;
     const one: CustomArtist = { id: a.id, name: a.name, own: true, features: true, collaborators: false, similar: false };
     set({ artists: [...crit.artists, one] });
+    setNote('');
     setOpenArtist(fold(a.name));
   };
   const patchArtist = (name: string, k: 'own' | 'features' | 'collaborators' | 'similar') => {
@@ -145,7 +295,9 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
     set({ artists: next });
   };
   const pictures = useRef(new Map<string, string | null>());
-  for (const a of found.list) pictures.current.set(fold(a.name), a.picture);
+  useEffect(() => {
+    for (const a of found.list) pictures.current.set(fold(a.name), a.picture);
+  }, [found.list]);
 
   if (!open) return null;
   const running = status.running;
@@ -163,80 +315,12 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
           <fieldset className="cdisc__frozen" disabled={running}>
             <p className="cdisc__intro">Choose what to explore. Your taste helps rank matches without excluding genres you select.</p>
 
-            <section className="cdisc__sec" aria-labelledby={`${heading}-g`}>
-              <div className="cdisc__sec-head">
-                <h3 id={`${heading}-g`}>Genres</h3>
-                {crit.genres.length > 0 && <button type="button" className="linkbtn" onClick={() => set({ genres: [] })}>Clear genres</button>}
-              </div>
-              <p className="cdisc__help">Choose any families or subgenres. Leave empty for no genre filter.</p>
-              {crit.genres.length > 0 && (
-                <ul className="cdisc__chips" aria-label="Chosen genres">
-                  {FAMILIES.map((f) => {
-                    const fam = genres.has(famKey(f.slug));
-                    const subs = subsOf(f.slug).filter((s) => genres.has(subKey(s.key)));
-                    if (!fam && !subs.length) return null;
-                    const fc = familyIdentity(f.name)?.color;
-                    return (
-                      <li key={f.slug} className="cdisc__chipgroup">
-                        <span className={`gchip${fam ? ' is-chosen' : ' gchip--context'}`} style={{ ['--c' as string]: fc }}>
-                          {familyDisplay(f.name)}
-                          {fam && <button type="button" aria-label={`Remove ${familyDisplay(f.name)}`} onClick={() => toggleFamily(f.slug)}><Glyph name="close" size={10} /></button>}
-                        </span>
-                        {subs.map((s) => (
-                          <span key={s.key} className="gchip is-chosen" style={{ ['--c' as string]: subIdentity(s.name)?.color }}>
-                            {subShortName(s)}
-                            <button type="button" aria-label={`Remove ${subShortName(s)}`} onClick={() => toggleGenre(subKey(s.key))}><Glyph name="close" size={10} /></button>
-                          </span>
-                        ))}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              <input className="cdisc__search" type="search" value={gq} placeholder="Search genres or subgenres" aria-label="Search genres or subgenres" onChange={(e) => setGq(e.target.value)} />
-              {visible.length === 0 && <p className="cdisc__empty">No matching genres.</p>}
-              <ul className="cdisc__fams">
-                {visible.map(({ f, subs }) => {
-                  const fam = genres.has(famKey(f.slug));
-                  const isOpen = Boolean(q) || expanded.has(f.slug);
-                  const shown = familyDisplay(f.name);
-                  const picked = subsOf(f.slug).filter((s) => genres.has(subKey(s.key))).length;
-                  return (
-                    <li key={f.slug} className="cdisc__fam">
-                      <div className="cdisc__famrow">
-                        <label className="cdisc__check">
-                          <input type="checkbox" checked={fam} onChange={() => toggleFamily(f.slug)} aria-label={`Select entire family ${shown}`} />
-                          <span className="gdot" style={{ ['--c' as string]: familyIdentity(f.name)?.color }} aria-hidden="true" />
-                          <span className="cdisc__famname">{shown}</span>
-                          {!fam && picked > 0 && <span className="cdisc__count">{picked} chosen</span>}
-                        </label>
-                        <button type="button" className="cdisc__expand" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${shown}`}
-                          onClick={() => setExpanded((s) => { const n = new Set(s); if (n.has(f.slug)) n.delete(f.slug); else n.add(f.slug); return n; })}>
-                          <Glyph name={isOpen ? 'chevron-up' : 'chevron-down'} size={14} />
-                        </button>
-                      </div>
-                      {isOpen && (
-                        <ul className="cdisc__subs">
-                          {subs.map((s) => (
-                            <li key={s.key}>
-                              <label className="cdisc__check cdisc__check--sub">
-                                <input type="checkbox" checked={fam || genres.has(subKey(s.key))} disabled={fam} onChange={() => toggleGenre(subKey(s.key))} />
-                                <span className="gchip" style={{ ['--c' as string]: subIdentity(s.name)?.color }}>{subShortName(s)}</span>
-                              </label>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+            <GenrePicker key={reset} choices={crit.genres} set={set} />
 
             <section className="cdisc__sec" aria-labelledby={`${heading}-a`}>
               <div className="cdisc__sec-head">
                 <h3 id={`${heading}-a`}>Artists</h3>
-                {crit.artists.length > 0 && <button type="button" className="linkbtn" onClick={() => set({ artists: [] })}>Clear artists</button>}
+                {crit.artists.length > 0 && <button type="button" className="linkbtn" onClick={() => { set({ artists: [] }); setNote(''); setOpenArtist(null); }}>Clear artists</button>}
               </div>
               <p className="cdisc__help">Add artists, then choose how each connects to your discoveries.</p>
               {crit.artists.length > 0 && (
@@ -253,7 +337,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
                           <button type="button" className="cdisc__include" aria-expanded={isOpen} onClick={() => setOpenArtist(isOpen ? null : f)}>
                             Include <Glyph name={isOpen ? 'chevron-up' : 'chevron-down'} size={12} />
                           </button>
-                          <button type="button" className="cdisc__remove" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`} onClick={() => set({ artists: crit.artists.filter((x) => x !== a) })}>
+                          <button type="button" className="cdisc__remove" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`} onClick={() => { set({ artists: crit.artists.filter((x) => x !== a) }); setNote(''); }}>
                             <Glyph name="close" size={14} />
                           </button>
                         </div>
@@ -272,6 +356,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
                   })}
                 </ul>
               )}
+              {crit.artists.length >= CUSTOM_MAX_ARTISTS && <p className="cdisc__note" role="status">You can choose up to {CUSTOM_MAX_ARTISTS} artists. Remove one to add another.</p>}
               {note && <p className="cdisc__note" role="status">{note}</p>}
               <input className="cdisc__search" type="search" value={aq} placeholder="Search artists" aria-label="Search artists" onChange={(e) => setAq(e.target.value)} />
               {found.state === 'loading' && <p className="cdisc__empty" role="status">Searching artists{'\u2026'}</p>}
@@ -287,7 +372,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
                       <li key={a.id} className="cdisc__artistrow">
                         {a.picture ? <img className="cdisc__pic" src={a.picture} alt="" /> : <span className="cdisc__pic cdisc__pic--none" aria-hidden="true">{a.name.slice(0, 1)}</span>}
                         <span className="cdisc__aname">{a.name}{a.detail && <small>{a.detail}</small>}</span>
-                        <button type="button" className="push cdisc__add" disabled={added} aria-label={added ? `${a.name} added` : `Add ${a.name}`} onClick={() => addArtist(a)}>{added ? 'Added' : 'Add'}</button>
+                        <button type="button" className="push cdisc__add" disabled={added || crit.artists.length >= CUSTOM_MAX_ARTISTS} aria-label={added ? `${a.name} added` : `Add ${a.name}`} onClick={() => addArtist(a)}>{added ? 'Added' : 'Add'}</button>
                       </li>
                     );
                   })}
@@ -322,7 +407,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
                   <span>Newer</span></div>
                 <p className="cdisc__help">A release-date preference, not a strict year filter.</p>
               </div>
-              <button type="button" className="push cdisc__reset" onClick={() => { try { window.localStorage.removeItem(CUSTOM_KEY); } catch { /* private mode */ } setCrit(null); }}>Reset custom choices</button>
+              <button type="button" className="push cdisc__reset" onClick={() => { pending.current = null; try { window.localStorage.removeItem(CUSTOM_KEY); } catch { /* private mode */ } setCrit(null); setReset(n=>n+1); setAq(''); setOpenArtist(null); setNote(''); }}>Reset custom choices</button>
             </section>
           </fieldset>
         </div>
@@ -331,7 +416,7 @@ export function CustomDiscovery({ open, onClose, defaults, status, blocked, onRu
           {running ? (
             <button type="button" className="push push--big cdisc__go" onClick={onStop}>Stop</button>
           ) : (
-            <button type="button" className="push push--default push--big cdisc__go" disabled={blocked} onClick={() => onRun(crit)}>Find {crit.count} {crit.count === 1 ? 'song' : 'songs'}</button>
+            <button type="button" className="push push--default push--big cdisc__go" disabled={blocked} onClick={() => { flush(); onRun(crit); }}>Find {crit.count} {crit.count === 1 ? 'song' : 'songs'}</button>
           )}
         </footer>
       </div>

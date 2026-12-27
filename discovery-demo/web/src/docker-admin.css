@@ -238,3 +238,54 @@
   .side .account-avatar { width:24px; height:24px; }
   .app .side .account-icon ~ .side__count { text-align:left; }
 }
+
+.app[data-docker] .docker-admin {
+  display:grid; grid-template-columns: minmax(0,1fr);
+  background:var(--panel,white); border:1px solid var(--hair);
+  border-radius:14px; box-shadow:0 4px 16px rgb(20 42 71 / 6%); overflow:hidden;
+}
+.app[data-docker] .docker-admin .admin-toolbar {
+  padding:12px 18px; grid-column:1/-1; border-bottom:1px solid var(--hair);
+}
+.app[data-docker] .docker-admin .admin-toolbar h2 { font-size:22px; }
+.app[data-docker] .admin-toolbar .push {
+  border-radius:9px; border:1px solid var(--hair); background:var(--panel); color:var(--ink);
+  height:38px; padding:0 12px;
+}
+.docker-admin .admin-index { display:none; }
+.docker-admin .admin-picker { margin:14px 14px 0; width:calc(100% - 28px); min-height:44px; font-size:16px; }
+.docker-admin .admin-content { min-width:0; padding:clamp(14px,2vw,26px); overflow-wrap:anywhere; }
+.app[data-docker] .docker-admin .admin-content > .hub-panel {
+  padding:0; margin:0; border:0; background:transparent; border-radius:0; box-shadow:none; max-width:none;
+}
+.app[data-docker] .docker-admin .admin-content h3 { font-size:18px; margin-top:0; }
+.app[data-docker] .docker-admin .admin-security { display:grid; max-width:480px; gap:12px; }
+.app[data-docker] .docker-admin .admin-security button { justify-self:start; }
+.docker-admin .admin-index strong {
+  display:block; font-size:11px; color:var(--ink-2); text-transform:uppercase; letter-spacing:.07em;
+  padding:0 10px 6px;
+}
+.docker-admin .admin-index > div + div { margin-top:20px; }
+.docker-admin .admin-index button {
+  display:flex; gap:9px; padding:8px 10px; width:100%; align-items:center; border:0;
+  border-radius:8px; min-height:42px; background:transparent; font:inherit; font-size:14px;
+  text-align:start; font-weight:550; color:var(--ink); cursor:pointer;
+}
+@media (hover:hover) { .docker-admin .admin-index button:hover { background:rgb(90 114 150 / 9%); } }
+.docker-admin .admin-index button[aria-current] { color:var(--accent); background:var(--accent-soft); font-weight:700; }
+@media (min-width:740px) {
+  .app[data-docker] .docker-admin {
+    grid-template-columns:clamp(162px,17vw,218px) minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr);
+    height:clamp(420px, calc(100dvh - var(--player-space, 128px) - 60px), 1040px);
+  }
+  .docker-admin .admin-index {
+    display:block; border-right:1px solid var(--hair); background:#f6f8fb;
+    padding:18px 8px; overflow-y:auto;
+  }
+  .docker-admin .admin-picker { display:none; }
+  .docker-admin .admin-content { overflow:auto; scrollbar-gutter:stable; }
+}
+@media (pointer:coarse) {
+  .docker-admin .admin-index button, .app[data-docker] .admin-toolbar .push { min-height:44px; }
+}

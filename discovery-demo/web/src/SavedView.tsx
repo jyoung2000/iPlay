@@ -1,3 +1,4 @@
+import { PlaylistLink, SharedPlaylist } from './PlaylistLink';
 import { playlistSearch } from './engine/playlist-search';
 import { usePageBack } from './navigation';
 import { SongCard } from './card-cache-context';
@@ -47,6 +48,7 @@ interface Props {
   /** `listId` is the list the play started from, so the engine can apply that list's rule. */
   onPreview: (track: Track, listId?: string) => void;
   /** SHUFFLE-START-001: play the whole saved album; the app chooses the song it starts on. */
+  onPlayShared?: (tracks:Track[])=>void;
   onPlayAll?: (list: Track[], listId: string) => void;
   onRemoveSaved: (track: Track) => void;
   onDownload?: (track: Track) => void;
@@ -80,7 +82,7 @@ const DEFAULT_NAME = 'All saved';
  * and the owner asked for that control to go. A whole list can become the now playing queue instead,
  * and then every song in it is a starting song (PLAYLIST-QUEUE-001).
  */
-export function SavedView({ initialList, saved, lists, onLists, onPreview, onPlayAll, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
+export function SavedView({ initialList, saved, lists, onLists, onPreview, onPlayAll, onPlayShared, onRemoveSaved, onDownload, cacheOf, onVisibleList, onUseAsQueue, queueListId, onOpenAlbum, onOpenAlbumId, onOpenArtist, onSimilar, similarBusy }: Props) {
   const [query, setQuery] = useState('');
   const [managing, setManaging] = useState<'options' | 'delete' | null>(null);
   const [allRemoved, setAllRemoved] = useState(() => {
@@ -293,6 +295,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       <div className="queue__head">
         <h2 id="saved-h">My Music</h2>
       </div>
+      <SharedPlaylist onPlay={onPlayShared} onSave={(updated,id)=>{onLists(updated);setView(id);setQuery('')}}/>
       <LocalMusicImport lists={lists} disabled={busy} onImported={(updated, id) => {
         onLists(updated);
         setQuery('');
@@ -300,6 +303,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
         setView(id);
       }} />
 
+      {showSongs && <PlaylistLink key={view} list={view} name={current?.name ?? savedName} tracks={playable}/>}
       <input className="field lists__search" type="search" value={query}
         aria-label="Search playlists by name, genre or subgenre" placeholder="Playlist name, genre or subgenre"
         onChange={e => { setQuery(e.target.value); setManaging(null); setRenaming(false); setCreating(false); }} />

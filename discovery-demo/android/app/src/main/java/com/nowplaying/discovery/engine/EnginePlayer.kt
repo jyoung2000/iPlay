@@ -378,6 +378,7 @@ class EnginePlayer(
     // The list itself follows the page's pushes (libraryChanged); the chosen song is placed in it now.
     val items = queue.items
     val at = items.indexOfFirst { it.song.id == song.id }
+    if (play && at >= 0 && at < queue.index && queue.alreadyPlayed(song.id)) queue.beginWalk(at)
     if (at >= 0) queue.set(items.toMutableList().also { it[at] = Entry(song, mediaId ?: items[at].mediaId) }, at)
     else queue.set(items + Entry(song, id), items.size)
     if (play && !requestFocus()) return
@@ -1767,7 +1768,7 @@ class EnginePlayer(
   }
 
   // A stale cue can name a song absent from the latest queue snapshot.
-  private fun alreadyHeard(song: MediaHub.Song) = (queue.shuffle || queue.playsOnce) &&
+  private fun alreadyHeard(song: MediaHub.Song) = (queue.shuffle || queue.playsOnce) && !queue.replaying(song.id) &&
     (song.heard || playedWindow.blocked(song.id) || queue.alreadyPlayed(song.id))
 
   private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !alreadyHeard(it) }

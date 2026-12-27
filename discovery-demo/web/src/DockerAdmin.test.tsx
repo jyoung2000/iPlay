@@ -33,6 +33,10 @@ function AdminPage() {
   const song={key:'dz:1',title:'Example',provider:'deezer',id:'1',platform_id:'1'} as const;
   return <><AdminUnlock/><DockerAdmin queue={[song]} quick={[{...song,key:'dz:2'}]} artists={[{...song,key:'dz:3'}]}/></>;
 }
+async function section(name:string) {
+  const nav=screen.getByRole('navigation',{name:'Admin sections'});
+  await act(async()=>{fireEvent.click(within(nav).getByRole('button',{name}))});
+}
 async function openAdmin() {
   await act(async () => { render(<AdminPage/>) });
   await act(async () => {
@@ -80,7 +84,7 @@ afterEach(async () => {
 
 it('publishes a guest snapshot on explicit opt-in and can refresh or revoke it',async()=>{
   canPublish=true;
-  await openAdmin();
+  await openAdmin(); await section('Guest listening');
   const box=screen.getByRole('checkbox',{name:/start new guests/i}) as HTMLInputElement;
   expect(box.checked).toBe(false);
   expect(hubRequest.mock.calls.some(([,p])=>p.action==='guest-start')).toBe(false);
@@ -99,12 +103,12 @@ it('publishes a guest snapshot on explicit opt-in and can refresh or revoke it',
 });
 
 it('requires a library owner to publish even when the Admin tab is unlocked',async()=>{
-  await openAdmin();
+  await openAdmin(); await section('Guest listening');
   expect((screen.getByRole('checkbox',{name:/start new guests/i}) as HTMLInputElement).disabled).toBe(true);
 });
 
 it('starts with admin-only playlist storage and reflects the server permission after each change',async()=>{
-  await openAdmin();
+  await openAdmin(); await section('Network & limits');
   const box=screen.getByRole('checkbox',{name:/allow guests and non-admins/i}) as HTMLInputElement;
   expect(box.checked).toBe(false);
   for(const next of [true,false]){
@@ -125,7 +129,7 @@ it('grants saved storage to one library without enabling it for guests',async()=
 
 it('controls the shared discovery pool separately from default and individual limits',async()=>{
   users=()=>[{...user,queueGb:8}];
-  await openAdmin();
+  await openAdmin(); await section('Network & limits');
   const change=async(label:string,value:string)=>{
     await act(async()=>{fireEvent.change(screen.getByLabelText(label),{target:{value}})});
   };
@@ -135,11 +139,13 @@ it('controls the shared discovery pool separately from default and individual li
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',guestGb:100});
   await change('Default account queue limit','100');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',personalGb:100});
+  await section('Users');
   fireEvent.click(screen.getByRole('button',{name:/Show details/}));
   await change('Private queue limit','100');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'quota',id:user.id,limitGb:100});
   await change('Private queue limit','');
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'quota',id:user.id,limitGb:null});
+  await section('Network & limits');
   await act(async()=>{fireEvent.click(screen.getByRole('checkbox',{name:/Share discovery storage/}))});
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',sharedDiscovery:true});
   expect(screen.queryByLabelText('Guest queue limit')).toBeNull();
@@ -165,7 +171,7 @@ it('filters user logs and exports all matching pages with short IDs and no priva
     {id:1,at:1730000000000,scope,source:'server',event:'sync failed 403',extra:'private'}];
   userLog=({before})=>({admin:true,events:[entries[before?1:0]],more:!before,
     scopes:before?undefined:[{scope,name:'Test listener'},{scope:'Guest 524abc',name:'Guest 524abc'}]});
-  await openAdmin();
+  await openAdmin(); await section('User logs');
   const list=screen.getByRole('table',{name:'User log events'});
   expect(list.textContent).toContain('Test listener');
   expect(list.textContent).toContain('Android');
@@ -204,7 +210,7 @@ it('switches from one account to Apple checks across guests and users, copies an
   const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
   try {
-    await openAdmin();
+    await openAdmin(); await section('User logs');
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'10'}})});
     fireEvent.click(screen.getByRole('button',{name:'Pause live'}));
@@ -244,7 +250,7 @@ it('starts a gesture-bound clipboard write before fetching every filtered page a
   const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{write}});
   try {
-    await openAdmin();
+    await openAdmin(); await section('User logs');
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log account'),{target:{value:scope}})});
     await act(async()=>{fireEvent.change(screen.getByLabelText('User log period'),{target:{value:'10'}})});
     fireEvent.change(screen.getByLabelText('Search log events'),{target:{value:'playback'}});
@@ -273,7 +279,7 @@ it('offers sanitized manual copy on denial and never copies a partial failed pag
   const prior=Object.getOwnPropertyDescriptor(navigator,'clipboard');
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
   try {
-    await openAdmin();
+    await openAdmin(); await section('User logs');
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Copy to clipboard'}))});
     const fallback=screen.getByLabelText('Filtered logs to copy') as HTMLTextAreaElement;
     expect(fallback.value).toContain('Guest 524abc  web  playback failed');
@@ -298,7 +304,7 @@ it('stops user log polls on pause and discards an export when admin access is re
   userLog=({history})=>history?new Promise(resolve=>{finish=resolve}):reply;
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
   const reads=()=>hubRequest.mock.calls.filter(([,p])=>p.action==='user-log').length;
-  await openAdmin();
+  await openAdmin(); await section('User logs');
   await advance(5300);
   expect(reads()).toBe(2);
   fireEvent.click(screen.getByRole('button',{name:'Pause live'}));
@@ -316,19 +322,20 @@ it('stops user log polls on pause and discards an export when admin access is re
 
 it('shows aggregate and individual queue usage with independent fair allocation and private limits',async()=>{
   users=()=>[{...user,queueUsedBytes:4*1024**3,queueLimitBytes:150*1024**3}];
-  await openAdmin();
+  await openAdmin(); await section('Network & limits');
   expect(screen.getByText('6 GB of 300 GB used')).toBeTruthy();
   const toggle=screen.getByRole('checkbox',{name:'Automatically allocate queue storage'}) as HTMLInputElement;
   expect(toggle.checked).toBe(true);
+  await act(async()=>{fireEvent.click(toggle)});
+  await section('Users');
   fireEvent.click(screen.getByRole('button',{name:/Show details/}));
   expect(screen.getByText(/4 GB used · 150 GB current allowance/)).toBeTruthy();
-  await act(async()=>{fireEvent.click(toggle)});
   expect(hubRequest).toHaveBeenCalledWith('admin',{action:'work',autoAllocate:false});
   expect(hubRequest.mock.calls.some(([,p])=>p.action==='quota')).toBe(false);
 });
 
 it('prepares all songs within a 300 GB queue by default, separately from permanent storage', async () => {
-  await openAdmin();
+  await openAdmin(); await section('Network & limits');
   const queue=screen.getByLabelText('jPlay queue cache') as HTMLSelectElement;
   expect(queue.value).toBe('300');
   const songs=screen.getByLabelText('Upcoming songs to prepare') as HTMLSelectElement;
@@ -488,7 +495,7 @@ it('refreshes users when visible again and drops the profile listener on lock', 
 });
 
 it('shows the latest sixty events and exports only the displayed fields', async () => {
-  await openAdmin();
+  await openAdmin(); await section('Preloads');
   const list = screen.getByRole('list',{name:'Preload events'});
   const events = within(list).getAllByRole('listitem');
   expect(events).toHaveLength(60);
@@ -519,7 +526,7 @@ it('shows the latest sixty events and exports only the displayed fields', async 
 
 it('stops polling on pause, document hide, or admin revocation and refreshes on resume', async () => {
   const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(false);
-  await openAdmin();
+  await openAdmin(); await section('Preloads');
   expect(calls()).toBe(1);
   await advance(4000);
   expect(calls()).toBe(2);
@@ -546,7 +553,7 @@ it('stops polling on pause, document hide, or admin revocation and refreshes on 
 it('never stacks polls and drops an in-flight response after pausing', async () => {
   let finish!:(value:unknown)=>void;
   activity = () => new Promise(resolve => { finish = resolve });
-  await openAdmin();
+  await openAdmin(); await section('Preloads');
   await advance(13000);
   expect(calls()).toBe(1);
   fireEvent.click(screen.getByRole('button',{name:'Pause log'}));
@@ -558,4 +565,18 @@ it('never stacks polls and drops an in-flight response after pausing', async () 
   activity = () => ({...snapshot,events:[]});
   await advance(4000);
   expect(screen.getByText('No recent preload activity.')).toBeTruthy();
+});
+
+it('starts the selected log only and stops polling when switching sections',async()=>{
+  await openAdmin();
+  const calls=()=>hubRequest.mock.calls.filter(([,p])=>p.action==='preload-log').length;
+  expect(calls()).toBe(0);
+  await section('Preloads');
+  expect(calls()).toBe(1);
+  await section('Security');
+  expect(screen.getByLabelText('Current admin password')).toBeTruthy();
+  await advance(12000);
+  expect(calls()).toBe(1);
+  await section('Users');
+  expect(screen.queryByLabelText('Current admin password')).toBeNull();
 });

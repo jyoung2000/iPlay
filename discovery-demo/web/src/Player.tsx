@@ -393,10 +393,11 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       const direct = directAudio();
       if (!direct) resumeEngine();
       let a = direct ? audio.current : (mixer.current?.active === 'b' ? deckB : deckA).current;
-      if (!a || track.key === key || String(track.provider) === 'imported') return;
-      const url = readyLocalUrl(track);
+      if (!a || track.key === key) return;
+      const url = String(track.provider)==='imported' ? track.url :
+        (window.AirwaveNative?.docker ? cachedRecordingUrl(track) : null) ?? readyLocalUrl(track);
       const source = url && localLibrary.src(url);
-      if (!source?.startsWith('/local-audio?')) return;
+      if (!source || !(source.startsWith('/local-audio?') || source.startsWith('blob:'))) return;
       if (direct && repeat==='off' && continuous.current && url &&
           seekBufferedSection(continuous.current, a, track.key, url)) return;
       // On desktop, start the held file inside the press too. A matching standby
@@ -406,7 +407,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
         a = (prepared === 'a' ? deckA : deckB).current!;
         setDeck(prepared);
       } else if (!direct) mixer.current?.interrupt();
-      const nativeQueue=direct && !directOnly.current && repeat==='off' && nativePlaylist(a);
+      const nativeQueue=direct && source.startsWith('/local-audio?') && !directOnly.current && repeat==='off' && nativePlaylist(a);
       // A single held track still needs play() inside the original touch.
       // An idle or stale projection cannot promise a second playable row.
       const ticket = nativeQueue && continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track))
@@ -618,7 +619,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
         if (!window.AirwaveNative?.docker || error?.status !== 404) embeddedRef.current.delete(k);
       });
     };
-    if (!window.AirwaveNative?.desktopHub) { void analyse(); return; }
+    if (!window.AirwaveNative?.desktopHub && !window.AirwaveNative?.docker) { void analyse(); return; }
     // Windows decodes the entire file into PCM before running the model.
     // Don't start that second decoder during startup or while switching.
     if (paused || loading || holdRestored()) return;
@@ -627,7 +628,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       await desktopAnalysis.current;
       if (cancelled || embeddedRef.current.has(k)) return;
       desktopAnalysis.current = analyse();
-    }, 3000);
+    }, window.AirwaveNative?.docker ? 12000 : 3000);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [canLocal, localSrc, localSource, playing, paused, loading]);
 
@@ -1286,6 +1287,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     ? readyLocalUrl(idleHead) ?? hubStream(idleHead.key) ?? knownLocalUrl(idleHead) ?? sourceUrlFor(ownVideoId(idleHead)) : null;
   const idleWatch = idleSource && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(idleSource) ? idleSource : null;
   const idleKey = idleHead?.key;
+  const idleFile = !native && idleSource ? localLibrary.src(idleSource) : null;
   useEffect(() => {
     if (!native || !idleWatch || localLibrary.status(idleWatch) === 'ready') return;
     engineSend({op:'warmHead', source:idleWatch});
@@ -1307,9 +1309,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       setMixNote(null);
       return;
     }
-    if (idleKey && idleWatch && localLibrary.canStream()) {
-      const media = localLibrary.src(idleWatch) ?? streamAudioUrl(idleWatch);
-      cuedSources.current.set(idleKey,idleWatch);
+    if (idleKey && idleSource && (idleFile || (idleWatch && localLibrary.canStream()))) {
+      const media = idleFile ?? streamAudioUrl(idleWatch!);
+      cuedSources.current.set(idleKey,idleSource);
       if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
       void mixer.current?.prepare({key:idleKey,preview:media},true);
       return;
@@ -1328,7 +1330,13 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       const streamCue = canBufferStream && cueSource && localLibrary.status(cueSource) !== 'ready' &&
         localLibrary.canStream() && streamableSource(cueSource) &&
         /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(cueSource) ? streamAudioUrl(cueSource) : null;
+      // A Docker file is still a network transfer. Let the chosen song
+      // reach playing before a second full response can occupy the link.
       const ready = cueSource && (localLibrary.src(cueSource) || streamCue);
+      if (window.AirwaveNative?.docker && key && !canBufferStream && loading && (audio.current?.readyState ?? 0)<2 && !holdRestored()) {
+        void mixer.current?.prepare(null);
+        return;
+      }
       if (cueSource && ready) {
         cuedSources.current.set(nextKey, cueSource);
         if (cuedSources.current.size > 4) cuedSources.current.delete(cuedSources.current.keys().next().value as string);
@@ -1354,7 +1362,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }).catch(preview);
     }
     return () => { live = false; };
-  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, canBufferStream, idleKey, idleWatch, key, promotedSource, localStatus, checkingRecording, src]);
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, canBufferStream, loading, idleKey, idleWatch, idleFile, idleSource, key, promotedSource, localStatus, checkingRecording, src]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;
@@ -1661,7 +1669,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       onClick={onShuffle}
       aria-pressed={shuffle}
       aria-label="Shuffle"
-      title={shuffle ? 'Reshuffle upcoming songs' : 'Shuffle is off'}
+      title={shuffle ? 'Turn off shuffle' : 'Turn on shuffle'}
     >
       <ShuffleGlyph size={16} />
     </button>

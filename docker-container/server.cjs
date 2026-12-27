@@ -17,6 +17,7 @@ const catalogRequest=require('./catalog-pool.cjs').catalogPool(
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
+const playlistLinks=require('./playlist-links.cjs').playlistLinks(db);
 const tunnel=require('./tunnel.cjs').verifiedTunnel({enabled:process.env.JPLAY_VERIFY_TUNNEL==='1'});
 const lookup=require('./city.cjs').cityDatabase();
 const usage=require('./account-usage.cjs').accountUsage(db,{tunnel,lookup});
@@ -266,6 +267,7 @@ function send(req,res,file){
     res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
   }
   res.setHeader('Content-Length',end-start+1);
+  if (mime[ext(file)]?.startsWith('audio/')) res.setHeader('X-Accel-Buffering','no');
   res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
   if(req.method==='HEAD')return res.end();
   return pipeline(fs.createReadStream(file,{start,end}),res);
@@ -494,6 +496,10 @@ const server=http.createServer(async(req,res)=>{
       return json(res,receipt);
     }
     if(read&&['/','/index.html','/page-revision','/page-guard.js','/hub.js'].includes(route))freshPage(res);
+    if(read&&route==='/replay-worker.js'){
+      freshPage(res);
+      return send(req,res,path.join(__dirname,'replay-worker.js'));
+    }
     if(read&&route==='/page-guard.js')return send(req,res,path.join(__dirname,'page-guard.js'));
     // Home Screen installation may request the manifest and icons without a
     // session cookie. Only these public brand files bypass session checks.
@@ -769,6 +775,10 @@ const server=http.createServer(async(req,res)=>{
           if(bytes>0&&[200,206].includes(res.statusCode))preloadLog.event(res.statusCode===206?'android-range':'android-file',
             user?accountScope(user.id):'Shared',{url:u,bytes});
         });
+        if(!native && device!=='guest' && media && fs.existsSync(media)){
+          const stat=fs.statSync(media);
+          res.setHeader('X-jPlay-File',hash(JSON.stringify([hash(secret),media,stat.ino,stat.size,stat.mtimeMs])));
+        }
         return await send(req,res,media);
       }
       if(route==='/stream-audio'){
@@ -962,6 +972,21 @@ const server=http.createServer(async(req,res)=>{
           'Radio session unavailable.';
         return json(res,{error:message},400);
       }
+    }
+    if(route==='/hub/playlist-link'&&req.method==='POST'){
+      if(!native&&!origin)fail(403);
+      throttle('playlist-link:'+hash(secret),40);
+      const input=await body(req,device==='guest'?1024:1024*1024);
+      if(state.device(secret)!==device)fail(401);
+      const owner=user?.id||(['web','android'].includes(device)?'shared-library':null);
+      if(input.action!=='open'){
+        if(!owner)fail(403);
+        const library=user?accounts.library(user,s=>s.library):state.library;
+        if(input.library!==library)fail(409);
+      }
+      const result=playlistLinks(owner,input);
+      if(!result)return json(res,{error:input.action==='open'?'This link has expired or was removed.':'Choose a playlist with public catalogue songs.'},input.action==='open'?404:400);
+      return json(res,result);
     }
     if(route==='/hub/playhead'&&req.method==='POST'){
       if(!user&&device!=='android'&&device!=='web')fail(403);

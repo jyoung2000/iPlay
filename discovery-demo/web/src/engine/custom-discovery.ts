@@ -21,6 +21,8 @@ import { fold, parseTitle } from './identity';
 import { tasteFit, type TasteProfile } from './taste';
 
 export const CUSTOM_MAX_SONGS = 100;
+export const CUSTOM_MAX_GENRES = 40;
+export const CUSTOM_MAX_ARTISTS = 12;
 /** How many collaborators and similar artists each chosen artist lends songs from. */
 export const CIRCLE_ARTISTS = 6;
 /** Songs taken from each of those artists. */
@@ -89,7 +91,7 @@ export function genreKeyLabel(k: string): string {
 
 export function normaliseCriteria(raw: Loose | null | undefined): CustomCriteria {
   const r = raw ?? {};
-  const genres = [...new Set((Array.isArray(r.genres) ? r.genres : []).filter((g): g is string => typeof g === 'string' && knownGenreKey(g)))].slice(0, 40);
+  const genres = [...new Set((Array.isArray(r.genres) ? r.genres : []).filter((g): g is string => typeof g === 'string' && knownGenreKey(g)))].slice(0, CUSTOM_MAX_GENRES);
   const seen = new Set<string>();
   const artists: CustomArtist[] = [];
   for (const a of Array.isArray(r.artists) ? (r.artists as Record<string, unknown>[]) : []) {
@@ -102,7 +104,7 @@ export function normaliseCriteria(raw: Loose | null | undefined): CustomCriteria
     if (typeof a['id'] === 'string' && /^(dz:\d{1,15}|yt:UC[A-Za-z0-9_-]{22})$/.test(a['id'])) one.id = a['id'];
     if (!one.own && !one.features && !one.collaborators && !one.similar) one.own = true;
     artists.push(one);
-    if (artists.length >= 12) break;
+    if (artists.length >= CUSTOM_MAX_ARTISTS) break;
   }
   return {
     genres,

@@ -3512,8 +3512,8 @@ html {
   box-shadow: 0 0 0 3px rgba(29, 127, 60, 0.18);
 }
 .sound__bar {
-  height: 14px;
-  border-radius: 7px;
+  height: 22px;
+  border-radius: 12px;
   overflow: hidden;
   background: var(--pearl-2);
 }

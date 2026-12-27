@@ -5,6 +5,9 @@
   let changed=false;
   const account=mode.startsWith('account-');
   const linked=mode==='web'||account;
+  if(linked && window.isSecureContext && navigator.serviceWorker?.register){
+    void navigator.serviceWorker.register('/replay-worker.js').catch(()=>{});
+  }
   if(linked){
     // Never persist another device's queue, resume point or recommendations into guest storage.
     const memory=new Map(),preferences=window.localStorage;

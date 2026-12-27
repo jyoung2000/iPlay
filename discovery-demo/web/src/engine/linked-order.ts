@@ -1,3 +1,4 @@
+import type { RepeatMode } from '../util';
 import type { RecItem, Track } from '../api';
 import { matchRecordings } from './identity';
 import { pickedCount, playbackRows } from './queue-context';
@@ -15,8 +16,15 @@ export function queueFingerprint(queueIdentity: string) {
   return {count,order:(hash>>>0).toString(16).padStart(8,'0')};
 }
 
-export type QueueOrder = { version: number; keys?: string[] };
-type Snapshot = { version: number; keys: string[]; pending?: boolean };
+type Controls = { shuffle?: boolean; repeat?: RepeatMode };
+export type QueueOrder = Controls & { version: number; keys?: string[] };
+function controls(value:Controls):Controls {
+  const result:Controls={};
+  if (typeof value.shuffle === 'boolean') result.shuffle=value.shuffle;
+  if (value.repeat && ['off','one','once','twice'].includes(value.repeat)) result.repeat=value.repeat;
+  return result;
+}
+type Snapshot = Controls & { version: number; keys: string[]; pending?: boolean };
 const signal = 'jplay-queue-order';
 const storageKey = (library:string) => 'jplay.queue-order.' + library;
 const empty: Snapshot = { version: 0, keys: [] };
@@ -55,15 +63,24 @@ function save(library:string, value:Snapshot) {
   window.dispatchEvent(new Event(signal));
 }
 
-export function editOrder(library:string, keys:string[],notify=true) {
+export function editRepeat(library:string, repeat:RepeatMode) {
+  if (!library || repeat==='all') return;
+  const current=readOrder(library);
+  if (current.repeat===repeat) return;
+  save(library, {...current, repeat, pending:true});
+  window.dispatchEvent(new Event('jplay-queue-edited'));
+}
+
+export function editOrder(library:string, keys:string[],notify=true, shuffle=keys.length>0) {
   if (!library || !valid(keys)) return;
-  save(library, {version:readOrder(library).version, keys, pending:true});
+  const {version,repeat}=readOrder(library);
+  save(library, {version, keys, pending:true, ...(shuffle && !keys.length ? {shuffle:true} : {}), ...(repeat ? {repeat} : {})});
   if(notify)window.dispatchEvent(new Event('jplay-queue-edited'));
 }
 
 export function beginOrderSync(library:string) {
   const before = readOrder(library);
-  const delta:QueueOrder = {version:before.version, ...(before.pending ? {keys:before.keys} : {})};
+  const delta:QueueOrder = {version:before.version, ...(before.pending ? {keys:before.keys,...controls(before)} : {})};
   return {delta, receive(reply?:QueueOrder) {
     if (!reply || !Number.isSafeInteger(reply.version) || reply.version < before.version ||
         (reply.version === before.version && !before.pending)) return;
@@ -74,7 +91,8 @@ export function beginOrderSync(library:string) {
     if (current.pending && JSON.stringify(current) !== JSON.stringify(before)) {
       save(library, {...current,version:reply.version});
     } else if (valid(reply.keys) || reply.version === before.version) {
-      save(library, {version:reply.version,keys:reply.keys ?? before.keys});
+      save(library, {version:reply.version,keys:reply.keys ?? before.keys,
+        ...controls(reply.keys ? reply : before)});
     }
   }};
 }

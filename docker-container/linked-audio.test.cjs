@@ -58,7 +58,7 @@ async function fixture(t,webDir,lifecycle={}){
   for(const name of ['radio','zip-archive','bridge','downloads','yt-cookies','hosts','metered','streams','jplay-fallback','hls','sc-hls'])
     copy(path.join(__dirname,'../discovery-demo/windows'),name+'.cjs');
   for(const file of fs.readdirSync(__dirname))
-    if(['hub.js','recording-id.js','page-guard.js','apple-check.html','apple-check.css','apple-check.js'].includes(file)||(file.endsWith('.cjs')&&!file.endsWith('.test.cjs')&&file!=='engine.dist.cjs'))copy(__dirname,file);
+    if(['hub.js','replay-worker.js','recording-id.js','page-guard.js','apple-check.html','apple-check.css','apple-check.js'].includes(file)||(file.endsWith('.cjs')&&!file.endsWith('.test.cjs')&&file!=='engine.dist.cjs'))copy(__dirname,file);
   fs.writeFileSync(path.join(dir,'engine.dist.cjs'),"require('node:worker_threads').parentPort.postMessage({done:true,result:{items:[]}})");
   fs.mkdirSync(path.join(dir,'data'));
   if(!webDir){
@@ -83,7 +83,15 @@ async function fixture(t,webDir,lifecycle={}){
   const streamStub=lifecycle.streamServe?`require('./streams.cjs').createStreams=()=>({serve:(${lifecycle.streamServe.toString()})});`:'';
   const offline=downloads+'\n'+streamStub+`require('./bridge.cjs').request=(${catalog});`;
   const mock=lifecycle.youtube?"require('./google-http.cjs').googleRequest=("+lifecycle.youtube.toString()+");":'';
-  fs.writeFileSync(entry,offline+'\n'+mock+'\n'+original
+  // Delay only the synthetic fixture body. HEAD, access checks and
+  // Range handling still run through the production server.
+  let source=original;
+  if(lifecycle.silence){
+    fs.writeFileSync(path.join(dir,'silence.wav'),lifecycle.silence);
+    source=source.replaceAll('return await send(req,res,media);',
+      "if(!media)fail(404);if(req.method==='GET')await new Promise(r=>setTimeout(r,950));return await send(req,res,path.join(__dirname,'silence.wav'));");
+  }
+  fs.writeFileSync(entry,offline+'\n'+mock+'\n'+source
     .replace(root,`const root=path.join(__dirname,'data'), web=${JSON.stringify(webDir)};`)
     .replace(listen,"server.listen(0,'127.0.0.1',()=>process.send(server.address().port));"));
   lifecycle.data=path.join(dir,'data');

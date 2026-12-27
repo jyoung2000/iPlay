@@ -221,3 +221,19 @@ body .seg__btn {
     width: var(--btn-touch, 44px);
   }
 }
+
+/* Keep glyph centres independent of inherited text line-height and padding. */
+button:is(.iconbtn, .tbtn) { align-items:center; justify-content:center; padding:0; }
+button > svg { vertical-align: middle; flex-shrink: 0; }
+button:is(.push, .btn):has(> svg) { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+.app .algorithm-space .hub-panel.acct[data-overview] .acct-head .profile-open {
+  min-height: 52px; padding: 4px 8px; align-items: center;
+}
+.app .algorithm-space .acct[data-overview] .profile-action { display:inline-flex; align-items:center; justify-content:center; }
+.app .music-profile .hub-panel.acct { margin-bottom: 16px; }
+.app .profile .tpick__yaxis { font-size: 12px; }
+.app .profile :is(.tpick__xtitle, .tpick__ytitle) { font-size: 11px; }
+.app .profile .tpick .tpick__zoom button { display:inline-flex; align-items:center; justify-content:center; min-height:36px; min-width:40px; }
+@media (pointer:coarse) {
+  .app .profile .tpick .tpick__zoom button { min-height:44px; min-width:44px; }
+}

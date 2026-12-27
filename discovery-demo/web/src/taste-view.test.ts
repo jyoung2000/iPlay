@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { TasteSummary } from './api';
-import { describeSound, generalLabel, gradientOf, gradientStops, pushSnapshot, soundChanges, soundView, SNAPSHOT_MAX } from './taste-view';
+import { describeSound, generalLabel, gradientOf, gradientStops, spectrumOf, pushSnapshot, soundChanges, soundView, SNAPSHOT_MAX } from './taste-view';
+
+it('blends across the entire spectrum, including small and repeated genres', () => {
+  const colors = ['#cc1111', '#1133aa', '#11aa66', '#cc1111', '#ddaa22'];
+  const rows = colors.map((color, i) => ({ color, share:i ? 1 : 94 }));
+  const stops = [...spectrumOf(rows).matchAll(/(#[0-9a-f]+) ([\d.]+)%/g)];
+  expect(stops).toHaveLength(4);
+  expect(new Set(stops.map(s=>s[1]))).toEqual(new Set(colors));
+  const at = stops.map(s=>Number(s[2]));
+  expect(at[0]).toBe(0);
+  expect(at[3]).toBe(100);
+  expect(at.slice(1).every((n,i)=>n-at[i]!>1)).toBe(true);
+  expect(rows.map(r=>r.color)).toEqual(colors);
+  expect(spectrumOf([])).toBe(gradientOf([]));
+  expect(spectrumOf([rows[0]!, {color:'#ffaa11',share:NaN}])).toBe(gradientOf([rows[0]!]));
+});
 
 const g = (name: string, score: number, plays = 2, skips = 0) => ({ name, label: name, score, plays, skips });
 const summary = (genres: ReturnType<typeof g>[], events = 6, bpm: number | null = null): TasteSummary => ({

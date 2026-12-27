@@ -91,6 +91,10 @@ class PlayQueue<T>(
    */
   private fun played(i: Int, at: Int = -1) {
     staged = false
+    if (replay.isNotEmpty()) {
+      if (identityOf(items[i]) !in replay && identityOf(items[i]) != lastPlayedKey) replay.clear()
+      else for (p in 0..i) replay.remove(identityOf(items[p]))
+    }
     // One song is one play, however many paths (set, select, advance) make it current.
     val key = identityOf(items[i])
     // SHUFFLE-WINDOW-001: the ledger is written here, the one place every path (page, car, Next, auto-advance)
@@ -123,6 +127,7 @@ class PlayQueue<T>(
     set(value) {
       if (field == value) return
       field = value
+      replay.clear()
       // WP7-ORDER-001: whose order applies has changed; the round is not restarted. SHUFFLE-TOGGLE-REDRAW-001: but a
       // queue that already owns its order (the listener toggled shuffle on) keeps the order a toggle just dealt — a
       // page push that only now says "this is the now playing queue" must not throw that fresh deal away and put the
@@ -150,7 +155,18 @@ class PlayQueue<T>(
    */
   private var firstRound = true
   /** SHUFFLE-STAY-001: this song has had its turn in this round, so another song goes first. It stays in [items]. */
-  private fun playedThisRound(i: Int): Boolean = i == index || blocked(items[i])
+  private fun playedThisRound(i: Int): Boolean = i == index || (blocked(items[i]) && !replaying(identityOf(items[i])))
+
+  // A listener selecting an earlier row reopens its suffix for this walk
+  // only. Preserve every history marker for future discoveries and shuffle.
+  private val replay = mutableSetOf<String>()
+  fun replaying(id: String): Boolean = !shuffle && playsOnce && id in replay
+  fun beginWalk(at: Int) {
+    replay.clear()
+    if (!shuffle && playsOnce && at in items.indices) {
+      for (i in at until items.size) replay.add(identityOf(items[i]))
+    }
+  }
 
   // Keep the peer's history separately from local plays: stale phone snapshots and new
   // copies from the downloader can omit a Docker heard flag, including across restarts.
@@ -199,6 +215,7 @@ class PlayQueue<T>(
   var shuffle: Boolean = false
     set(value) {
       if (field == value) return
+      replay.clear()
       field = value
       // SHUFFLE-TOGGLE-REDRAW-001 (owner, 2026-12-02): "shuffle should re shuffle the queue in a unique order
       // everytime its turnt on and off". A toggle re-deals a fresh order: for the page's now playing queue the queue
@@ -294,6 +311,7 @@ class PlayQueue<T>(
    * order lacks is appended, drawn at random only under shuffle. Nothing here starts a new round.
    */
   fun restore(items: List<T>, c: Control) {
+    replay.clear()
     peerHeard.clear()
     peerHeard += c.peerHeard
     rememberPeers(items)
@@ -400,6 +418,7 @@ class PlayQueue<T>(
     private set
 
   fun stage(entries: List<T>) {
+    replay.clear()
     check(items.isEmpty() || staged)
     staged = entries.isNotEmpty()
     items = entries
@@ -441,6 +460,7 @@ class PlayQueue<T>(
     val continuing = carriesOn || (old.isNotEmpty() && items.isNotEmpty() && sameList(old, items))
     staged = false
     if (!continuing) {
+      replay.clear()
       peerHeard.clear()
       sessionPlayed.clear()
       trail.clear()
@@ -504,6 +524,7 @@ class PlayQueue<T>(
   /** Explicit replay is allowed, but must not erase what automatic shuffle already played. */
   fun select(i: Int): Boolean {
     if (i !in items.indices) return false
+    if (i < index && !shuffle && playsOnce && playedThisRound(i)) beginWalk(i)
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF
     if (shuffle) {
       // Native natural-end and blend handoffs also select the peek. Commit that prepared round,
@@ -553,7 +574,7 @@ class PlayQueue<T>(
    * such a song back: on the owner's phone a backgrounded page re-sent one stale cue and Next replayed it three times.
    */
   fun alreadyPlayed(identity: String): Boolean {
-    if (!once) return false
+    if (!once || replaying(identity)) return false
     if (identity in heard || identity in sessionPlayed || (firstRound && identity in peerHeard)) return true
     val i = indexOf(identity)
     return i >= 0 && blocked(items[i])
@@ -747,6 +768,7 @@ class PlayQueue<T>(
   fun previous(): Int? {
     val back = trailBack()
     val i = back?.first ?: peekPrevious() ?: return null
+    if (!shuffle) beginWalk(i)
     // FORWARD-HISTORY-001: the walk moves the listener's place in the trail and leaves the songs it passed in place,
     // so the next Next press returns to exactly the song they were on.
     if (i != index && (repeat == Repeat.ONCE || repeat == Repeat.TWICE)) repeat = Repeat.OFF

@@ -20,7 +20,7 @@ async function checkMusic(page) {
   page.setDefaultTimeout(12000);
   const music = () => page.getByRole('button', {name:'My Music', exact:true}).first().click();
   const rows = page.locator('.saved-library .track');
-  const select = files => page.locator('.music-import input[type=file]').setInputFiles(files);
+  const select = files => page.getByLabel('Local audio files',{exact:true}).setInputFiles(files);
   await music();
   await select([fixture('One'), fixture('Two')]);
   await page.getByText('Added 2 songs to My Music.', {exact:true}).waitFor();

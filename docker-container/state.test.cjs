@@ -441,3 +441,16 @@ test('v3 keeps account transfer settings through a v2 edit and discards device v
   assert.deepEqual(first.records.preferences,{daily_mb:20,preload_count:15,mix:3});
   assert.deepEqual(write(first.rev,{mix:4},2).records.preferences,{daily_mb:20,preload_count:15,mix:4});
 });
+
+test('idle shuffle and repeat sync before discovery, survive restart and reject stale button presses',t=>{
+  const db=fixture(t);
+  const sync=queueOrder=>db.state.sync({library:db.state.library,since:0,changes:{},events:[],queueOrder}).queueOrder;
+  const enabled={keys:[],shuffle:true,repeat:'one'};
+  assert.deepEqual(sync({version:0,...enabled,volume:0.1}),{version:1,...enabled});
+  db.restart();
+  assert.deepEqual(sync({version:0}),{version:1,...enabled});
+  assert.deepEqual(sync({version:1,keys:['b','a']}),{version:2,keys:['b','a'],repeat:'one'});
+  const off={version:3,keys:[],repeat:'off'};
+  assert.deepEqual(sync({version:2,keys:[],repeat:'off'}),off);
+  assert.deepEqual(sync({version:1,...enabled}),off);
+});

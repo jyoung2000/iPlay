@@ -3,6 +3,7 @@ import { api, type PlaylistSummary, type Track } from './api';
 import { folderBridge, foldersAvailable, importedTrack, type ImportedSong } from './DownloadsSettings';
 import { audioAccept, describeSong, storeSong, removeBrowserSong } from './engine/browser-music';
 import { PLAYLIST_TRACKS_MAX } from './engine/playlists';
+import { saveImportedList } from './HubSettings';
 import { localLibrary } from './engine/local-audio';
 
 const collection = (lists: PlaylistSummary[]) => lists.find(l => !l.album && l.name.toLowerCase() === 'my music');
@@ -11,9 +12,11 @@ export function LocalMusicImport({ lists, onImported, disabled }: {
   lists: PlaylistSummary[]; onImported: (lists: PlaylistSummary[], id: string) => void; disabled: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const nativeFolders = foldersAvailable();
+  const browserFolders = !nativeFolders && !!window.AirwaveNative?.docker && 'webkitdirectory' in document.createElement('input');
   const android = nativeFolders && !window.AirwaveNative?.desktopHub;
 
   async function load(choice: File[] | 'folder' | 'android') {
@@ -80,6 +83,7 @@ export function LocalMusicImport({ lists, onImported, disabled }: {
       const count = accepted.filter(t => !previous.has(t.key)).length;
       skipped += tracks.size - accepted.length;
       onImported(result.lists, list.id);
+      if (accepted.length && !await saveImportedList()) problem = 'Audio stored locally. Check sync before closing jPlay.';
       for (const t of accepted.slice(0, 2)) if (t.url) void localLibrary.refresh(t.url);
       setNote([count ? 'Added ' + count + (count === 1 ? ' song' : ' songs') + ' to My Music.' : 'Already in My Music.',
         skipped ? 'Skipped ' + skipped + (list.items.length >= PLAYLIST_TRACKS_MAX ? ' (playlist full).' : ' duplicate or unsupported files.') : '', problem].filter(Boolean).join(' '));
@@ -97,8 +101,14 @@ export function LocalMusicImport({ lists, onImported, disabled }: {
         onClick={() => android ? void load('android') : picker.current?.click()}>
         {busy ? 'Importing…' : 'Import files'}
       </button>
-      {nativeFolders && <button className="push" type="button" disabled={disabled || busy}
-        onClick={() => void load('folder')}>Import folder</button>}
+      {(nativeFolders || browserFolders) && <button className="push" type="button" disabled={disabled || busy}
+        onClick={() => nativeFolders ? void load('folder') : folder.current?.click()}>Import folder</button>}
+      {browserFolders && <input ref={folder} hidden type="file" multiple aria-label="Local music folder"
+        {...{webkitdirectory:''}} onChange={e=>{
+          const files=Array.from(e.currentTarget.files??[]);
+          e.currentTarget.value='';
+          if(files.length)void load(files);
+        }}/>}
     </div>
     {!android && <input ref={picker} hidden type="file" accept={audioAccept} multiple aria-label="Local audio files"
       onChange={e => {

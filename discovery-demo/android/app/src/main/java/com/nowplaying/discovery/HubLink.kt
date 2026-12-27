@@ -343,7 +343,7 @@ internal object HubLink {
         }
         return reply
       }
-      "playhead","queue-work" -> {
+      "playhead","queue-work","playlist-link" -> {
         val link=p.all
         require(link["library"]==data.optString("library"))
         if (action=="playhead") require(link["automatic"]!=false)
@@ -352,6 +352,7 @@ internal object HubLink {
         }
         val reply=post(connect(link["url"] as String,"/hub/$action",link["secret"] as String),data)
         check(p.getString("secret",null)==link["secret"]) { "Music server link changed" }
+        if (action=="playlist-link") reply.put("origin",origin(link["url"] as String))
         return reply
       }
       "show" -> return JSONObject().put("code",p.getString("sync",""))

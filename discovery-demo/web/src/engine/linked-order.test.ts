@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from 'vitest';
 import type { RecItem } from '../api';
-import { beginOrderSync, editOrder, linkedRows, readOrder } from './linked-order';
+import { beginOrderSync, editOrder, editRepeat, linkedRows, readOrder } from './linked-order';
 
 const rows=(s:string)=>[...s].map((key,i)=>({track:{key},rank:i+1} as RecItem));
 beforeEach(()=>localStorage.clear());
@@ -36,4 +36,22 @@ it('preserves explicit pick placement regardless of the local current track',()=
   base[0]!.pickedFirst=true;
   base[4]!.queuedAfter='b';base[5]!.queuedAfter='y';
   expect(linkedRows(base,['c','b','a']).map(x=>x.track.key).join('')).toBe('xcbyza');
+});
+
+it('carries idle controls in both directions, even before the queue has a first row',()=>{
+  editOrder('phone',[],true,true);
+  editRepeat('phone','twice');
+  const first=beginOrderSync('phone');
+  expect(first.delta).toEqual({version:0,keys:[],shuffle:true,repeat:'twice'});
+  const shared={...first.delta,version:1};
+  first.receive(shared);
+  beginOrderSync('web').receive(shared);
+  expect(readOrder('web').shuffle).toBe(true);
+  editOrder('web',[]);
+  editRepeat('web','off');
+  const back=beginOrderSync('web');
+  expect(back.delta).toEqual({version:1,keys:[],repeat:'off'});
+  beginOrderSync('phone').receive({...back.delta,version:2});
+  expect(readOrder('phone')).toEqual({version:2,keys:[],repeat:'off'});
+  expect(readOrder('other')).toEqual({version:0,keys:[]});
 });

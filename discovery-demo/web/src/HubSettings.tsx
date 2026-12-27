@@ -64,6 +64,11 @@ async function linkedProfile(action:Change|'read',value?:string|null) {
   notify();
 }
 let syncNow: ((choice?:Choice,manual?:boolean)=>Promise<void>) | undefined;
+let flushLibrary: (()=>Promise<boolean>)|undefined;
+export async function saveImportedList() {
+  if (!window.AirwaveNative?.docker || !info.connected || !automatic()) return true;
+  return flushLibrary ? flushLibrary() : false;
+}
 const syncKey=(library:string)=>'jplay.auto-sync.'+library;
 const syncOverrides=new Map<string,boolean>();
 function automatic(library=info.library){
@@ -127,6 +132,10 @@ function useListeningStatus(activity?:Activity) {
   },[library,enabled]);
 }
 
+export function useShareLibrary() {
+  return useSyncExternalStore(subscribeAccount,()=>info.connected ? info.library??'' : '');
+}
+
 export function useLinkedLibrary() {
   return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
 }
@@ -164,6 +173,11 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
     if(!supported())return;
     let live=true, running=false, previous='', lastWarm=0, pending=false, pendingChoice:Choice, pendingManual=false;
     let revisionSeen=0, recheckView=false;
+    let saves:((ok:boolean)=>void)[]=[];
+    flushLibrary=()=>new Promise<boolean>(resolve=>{
+      saves.push(resolve);
+      void sync();
+    });
     const retry=new SyncRetry();
     const retrySync=(error?:unknown)=>{
       if(!live||!info.connected||!automatic())return;
@@ -182,6 +196,9 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       if(running){pending=true;pendingManual ||= manual;pendingChoice=choice??pendingChoice;return}
       retry.cancel();
       running=true;
+      // An import during a running sync must wait for the next snapshot.
+      const saving=saves.splice(0);
+      let saved=false;
       try{
         const revision=profileRevision;
         const link=await hubRequest<Status>('info');
@@ -225,6 +242,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
         conflicts=status.conflicts;
+        saved=!conflicts.some(k=>k.startsWith('playlist:') || k==='list_tracks');
         // A background owner can consume a server revision before this view
         // has seen it. Compare only against the local committed queue, never
         // use a visual mismatch as permission to overwrite a pending edit.
@@ -274,6 +292,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       }
       finally{
         running=false;
+        for(const resolve of saving)resolve(saved);
         if(live)notify();
         if(live&&pending){const next=pendingChoice,byHand=pendingManual;pending=false;pendingChoice=undefined;pendingManual=false;void sync(next,byHand)}
       }
@@ -365,6 +384,8 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
       window.removeEventListener('storage',storage);
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange',wake);
+      flushLibrary=undefined;
+      for(const resolve of saves)resolve(false);
       syncNow=undefined;
     };
   },[]);

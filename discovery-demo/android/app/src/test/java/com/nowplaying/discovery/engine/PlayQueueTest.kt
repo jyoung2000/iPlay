@@ -28,6 +28,24 @@ class PlayQueueTest {
     }
   }
 
+  @Test fun earlierSelectionReplaysSuffixWithoutClearingShuffleHistory() {
+    val q = queue(S("a"), S("b"), S("c"), S("d"))
+    q.playsOnce = true
+    assertEquals(1, q.advance(false))
+    assertEquals(2, q.advance(true))
+    q.select(0)
+    assertEquals(1, q.peekAfterEnd())
+    assertEquals(1, q.advance(false))
+    q.set(q.items, 1)
+    assertEquals(2, q.advance(true))
+    assertEquals(3, q.advance(false))
+    assertNull(q.advance(false))
+    q.previous()
+    assertEquals(3, q.peekNextPressed())
+    q.shuffle = true
+    assertTrue(q.alreadyPlayed("d"))
+  }
+
   @Test fun inOrderAndStopsAtTheEndWithRepeatOff() {
     val q = queue(S("a"), S("b"), S("c"))
     assertEquals(1, q.advance(pressed = false))

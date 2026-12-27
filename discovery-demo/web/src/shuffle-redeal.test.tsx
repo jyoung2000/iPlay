@@ -102,14 +102,14 @@ const start = async (key: string) => {
   await nextAnswer(even());
 };
 
-it('each Shuffle press immediately shows a different unplayed tail and the actual next song', async () => {
+it('each Reshuffle press immediately shows a different unplayed tail and the actual next song', async () => {
   await start('h');
   click('Fixture Next');
   const current = screen.getByTestId('current').textContent!;
   const ahead = () => screen.getByTestId('upnext').textContent!.split(',')[0];
   for (let press = 0; press < 3; press++) {
     const before = ahead();
-    click('Fixture Shuffle');
+    click('Reshuffle upcoming songs');
     expect(shown().slice(0, 2)).toEqual(['h', current]);
     expect(shown()[2]).toBe(ahead());
     expect(ahead()).not.toBe(before);
@@ -123,7 +123,7 @@ it('keeps the first idle selection when a second pick arrives before playback re
   click('Pick pop');
   expect(screen.getByTestId('current').textContent).toBe('jazz');
   expect(shown().slice(0, 2)).toEqual(['jazz', 'pop']);
-  click('Fixture Shuffle');
+  click('Reshuffle upcoming songs');
   expect(screen.getByTestId('upnext').textContent!.split(',')[0]).toBe('pop');
 });
 
@@ -132,7 +132,7 @@ it('queues grid taps in order through reshuffle and starts a paused pick at the 
   click('Fixture Playing');
   click('Pick jazz');
   click('Pick pop');
-  click('Fixture Shuffle');
+  click('Reshuffle upcoming songs');
   expect(shown().slice(0, 3)).toEqual(['h', 'jazz', 'pop']);
   expect(screen.getByTestId('current').textContent).toBe('h');
   click('Fixture Next');

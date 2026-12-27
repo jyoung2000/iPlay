@@ -1,0 +1,235 @@
+'use strict';
+const {test}=require('node:test'), assert=require('node:assert/strict');
+const {chromium}=require('playwright'),{fixture}=require('./linked-audio.test.cjs');
+const path=require('node:path');
+test('linked desktop starts the queued file once, even on a slow connection, and walks forward after a jump back', {
+  skip:process.env.JPLAY_UI_CHECK!=='1', timeout:70000
+},async t=>{
+  const wave=Buffer.alloc(640044);
+  wave.write('RIFF');wave.writeUInt32LE(wave.length-8,4);wave.write('WAVEfmt ',8);wave.writeUInt32LE(16,16);
+  wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);
+  wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write('data',36);wave.writeUInt32LE(wave.length-44,40);
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'),{silence:wave});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1400,height:920}});
+  page.setDefaultTimeout(8500);
+  const events=[], requests=[];
+  page.on('pageerror',e=>events.push(e.message.slice(0,120)));
+  const id=n=>'fixture'+String(n).padStart(4,'0');
+  const url=n=>'https://music.youtube.com/watch?v='+id(n);
+  const tracks=Array.from({length:464},(_,i)=>({key:'ytmusic:'+id(i),id:'ytmusic:'+id(i),
+    provider:'ytmusic',platform_id:id(i),title:'Fixture '+i,artist:'Test',artists:['Test'],url:url(i),duration:40}));
+  const items=tracks.map((track,i)=>({track,rank:i+1,playback:{open:[{url:track.url,label:'Open'}],preview:null,embed:null}}));
+  const post=async(route,data,headers)=>{
+    const res=await page.request.post(base+'/hub/'+route,{headers,data});
+    assert.equal(res.status(),200,route+' '+res.status());
+    return res.json();
+  };
+  const syncKey=require('crypto').randomBytes(32).toString('base64url');
+  const {library,secret}=await post('pair',{code:'new-private-library',syncKey},{'X-jPlay':'1'});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
+  const web={'X-jPlay':'guest',Origin:base};
+  await post('pair',{code:syncKey},web);
+  web['X-jPlay']='web';
+  await post('sync',{library,since:0,events:[],changes:{queue:{seeds:[],result:{items}},preferences:{discover_while_listening:false}}},phone);
+  for(let i=0;i<8;i++)await post('downloads',{op:'start',url:url(i),tool:'yt-dlp',cache:true},web);
+  page.on('response',response=>{
+    if(!response.url().includes('/local-audio?')||response.request().method()!=='GET')return;
+    const song=Number(new URL(response.url()).searchParams.get('u').slice(-4));
+    requests.push(response.headers()['x-jplay-replay']==='hit'?'replay '+song:song);
+  });
+  await page.addInitScript(()=>{
+    window.timings=[];
+    document.addEventListener('click',()=>window.clickAt=performance.now(),true);
+    document.addEventListener('playing',e=>{
+      if(e.target.tagName==='AUDIO')window.timings.push([Number(e.target.currentSrc.slice(-4)),Math.round(performance.now()-window.clickAt)]);
+    },true);
+  });
+  await page.goto(base);
+  const row=n=>page.locator('.rec').filter({has:page.getByText('Fixture '+n,{exact:true})}).first();
+  try{
+    await row(0).waitFor();
+    await page.waitForFunction(()=>navigator.serviceWorker?.controller);
+    await page.reload();
+    await row(0).waitFor();
+    const ready=n=>page.waitForFunction(k=>[...document.querySelectorAll('audio')].some(a=>a.paused&&a.readyState>=3&&a.currentSrc.endsWith(k)),id(n));
+    const pick=async(n,button)=>{
+      const before=await page.evaluate(()=>window.timings.length);
+      await button.click();
+      await page.waitForFunction(old=>window.timings.length>old,before);
+      const [song,time]=await page.evaluate(()=>window.timings.at(-1));
+      assert.equal(song,n);
+      return time;
+    };
+    await ready(0);
+    const start=await pick(0,row(0).locator('.playbtn').first());
+    const next=page.getByRole('button',{name:'Next song',exact:true}).first();
+    await ready(1);
+    const skip=await pick(1,next);
+    await ready(2);
+    const jump=await pick(2,next);
+    const back=await pick(0,row(0).locator('.playbtn').first());
+    await ready(1);
+    const replay=await pick(1,next);
+    console.log('click to playing (ms)',{start,skip,jump,back,replay},'file requests',requests);
+    assert.ok(Math.max(start,skip,jump,back,replay)<850);
+    assert.ok(requests.includes('replay 0'));
+    const file=await page.evaluate(()=>[...document.querySelectorAll('audio')].find(a=>!a.paused).currentSrc);
+    const range=()=>page.evaluate(async url=>{
+      const response=await fetch(url,{headers:{Range:'bytes=1-5'}});
+      return [response.status,response.headers.get('x-jplay-replay'),(await response.arrayBuffer()).byteLength];
+    },file);
+    assert.deepEqual(await range(),[206,'hit',5]);
+    // A signed-out request must never inherit this tab's credentials.
+    assert.equal(await page.evaluate(async url=>(await fetch(url,{credentials:'omit'})).status,file),401);
+    // Keep the worker controlling this origin without the app's automatic
+    // session-change reload or its background requests issuing guest cookies.
+    await page.goto(base+'/hub.js');
+    await page.evaluate(async url=>(await fetch(url)).arrayBuffer().then(bytes=>bytes.byteLength),file);
+    assert.deepEqual(await range(),[206,'hit',5]);
+    await page.context().clearCookies();
+    const denied=await range();
+    assert.equal(denied[1],null);
+    assert.ok(denied[0]>=400);
+    assert.deepEqual(events,[]);
+  } catch(e){
+    console.log('timings',await page.evaluate(()=>window.timings),'requests',requests.slice(-12),events.slice(-5));
+    console.log((await page.locator('body').innerText()).slice(0,580));
+    throw e;
+  }
+});
+
+test('linked browsers sync shuffle and repeat and a guest can save a public playlist until revoked', {
+  skip:process.env.JPLAY_UI_CHECK!=='1',timeout:95000
+},async t=>{
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage(), other=await browser.newPage(), guest=await browser.newPage();
+  for(const p of [page,other,guest])p.setDefaultTimeout(12000);
+  async function post(p,route,data,headers){
+    const res=await p.request.post(base+'/hub/'+route,{headers,data});
+    assert.equal(res.status(),200,route+' '+res.status());
+    return res.json();
+  }
+  const syncKey=require('crypto').randomBytes(32).toString('base64url');
+  const {library,secret}=await post(page,'pair',{code:'new-private-library',syncKey},{'X-jPlay':'1'});
+  const phone={'X-jPlay':'1',authorization:'Bearer '+secret};
+  const tracks=Array.from({length:6},(_,n)=>({title:'Demo '+n,artist:'Fixture',key:'ytmusic:fixture000'+n,
+    id:'ytmusic:fixture000'+n,platform_id:'fixture000'+n,provider:'ytmusic',url:'https://music.youtube.com/watch?v=fixture000'+n}));
+  const items=tracks.map((track,i)=>({track,rank:i+1,playback:{open:[{url:track.url,label:'Open'}],preview:null,embed:null}}));
+  const entries=tracks.map(track=>({key:track.key,added:100}));
+  await post(page,'sync',{library,since:0,events:[],changes:{
+    queue:{seeds:[],result:{items}},preferences:{discover_while_listening:false},
+    'playlist:demo':{id:'demo',name:'Road trip',created:100,entries},
+    list_tracks:Object.fromEntries(tracks.map(t=>[t.key,t]))
+  }},phone);
+  const button=(p,name)=>p.getByRole('button',{name,exact:true}).first();
+  const order=async p=>{
+    const values=await p.locator('.rec__title').allTextContents();
+    assert.equal(values.length,6);
+    return values;
+  };
+  const shuffle=(p,on)=>p.locator('.transport [aria-label="Shuffle"][aria-pressed="'+on+'"]').first().waitFor({timeout:19000});
+  for(const p of [page,other]){
+    await post(p,'pair',{code:syncKey},{'X-jPlay':'guest',Origin:base});
+    await p.goto(base);
+    await p.getByText('Demo 0',{exact:true}).first().waitFor();
+  }
+  try{
+    await button(page,'My Music').click();
+    await page.locator('.lists__tab').filter({hasText:'Road trip'}).first().click();
+    await button(page,'Share playlist').click();
+    await button(page,'Create public link').click();
+    const link=await page.getByLabel('Playlist link',{exact:true}).inputValue();
+    assert.ok(link.startsWith(base+'/#playlist='));
+    await guest.goto(link);
+    await button(guest,'Save a copy').click();
+    await guest.locator('.lists__tab').filter({hasText:'Road trip'}).first().waitFor();
+    assert.equal(await guest.locator('.saved-library .track').count(),6);
+    await button(page,'Remove link').click();
+    await page.getByText('Link removed.',{exact:true}).waitFor();
+    await guest.goto(link);
+    // Same-tab hash navigation should work without reloading the app.
+    await guest.getByText(/The owner may have removed/).first().waitFor();
+    await button(page,'Discover').click();
+    await page.getByText('Demo 0',{exact:true}).first().waitFor();
+    for(const p of [page,other]){
+      await p.locator('.rec .playbtn').first().click();
+      await shuffle(p,false);
+    }
+    const initial=await order(page);
+    await button(page,'Shuffle').click();
+    await shuffle(other,true);
+    const repeat=page.locator('.transport [aria-label^="Repeat song"]').first();
+    await repeat.click();
+    const label=await repeat.getAttribute('aria-label');
+    await other.locator('.transport [aria-label="'+label+'"]').first().waitFor({timeout:19000});
+    assert.deepEqual(await order(other),await order(page));
+    await button(other,'Shuffle').click();
+    await shuffle(page,false);
+    await shuffle(other,false);
+    assert.deepEqual(await order(other),initial);
+    assert.deepEqual(await order(page),initial);
+  }catch(e){
+    for(const p of [page,other,guest])console.log((await p.locator('body').innerText()).slice(0,410));
+    throw e;
+  }
+});
+
+test('Customize discovery filters and remembers a rapid slider drag without writing on every step', {
+  skip:process.env.JPLAY_UI_CHECK!=='1', timeout:45000
+},async t=>{
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  for(const width of [390,834,1366]){
+    const page=await browser.newPage({viewport:{width,height:820}});
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(()=>{
+      const setItem=Storage.prototype.setItem;
+      window.customWrites=0;
+      Storage.prototype.setItem=function(key,value){
+        if(key==='jplay.custom-discovery')window.customWrites++;
+        return setItem.call(this,key,value);
+      };
+    });
+    await page.goto(base);
+    const open=()=>page.getByRole('button',{name:'Customize discovery',exact:true}).first().click();
+    await open();
+    const search=page.getByRole('searchbox',{name:'Search genres or subgenres'});
+    await search.fill('drill');
+    await page.getByRole('button',{name:'Collapse Hip-hop',exact:true}).click();
+    await page.getByRole('button',{name:'Expand Hip-hop',exact:true}).click();
+    await page.locator('.cdisc__check--sub input').first().check();
+    await search.fill('a');
+    const metrics=await page.evaluate(async()=>{
+      const input=document.querySelector('[aria-label="Number of songs"]');
+      const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+      const rows=document.querySelectorAll('.cdisc__subs li').length;
+      const before=window.customWrites;
+      const start=performance.now();
+      for(let i=1;i<=60;i++){
+        set.call(input,i);
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        await Promise.resolve();
+        void document.body.offsetHeight;
+      }
+      return {rows,ms:Math.round(performance.now()-start),writes:window.customWrites-before};
+    });
+    console.log('Customize discovery, 60 slider updates',width,metrics);
+    assert.ok(metrics.rows>50);
+    assert.equal(metrics.writes,0);
+    await page.locator('.cdisc__close').click();
+    await open();
+    await page.getByRole('button',{name:'Find 60 songs',exact:true}).waitFor();
+    await page.locator('.cdisc__chips').waitFor();
+    const fits=await page.locator('.cdisc').evaluate(async el=>{
+      await Promise.all(el.getAnimations().map(a=>a.finished));
+      return el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().bottom<=innerHeight+1;
+    });
+    assert.ok(fits);
+    await page.close();
+  }
+});

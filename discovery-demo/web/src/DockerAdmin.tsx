@@ -1,3 +1,4 @@
+import { usePageBack } from './navigation';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { hubRequest } from './engine/downloads';
 import { guestOffer, type GuestSelection } from './engine/guest-start';
@@ -230,6 +231,13 @@ async function readUserLog(query: Record<string,unknown>) {
 
 type UserControls = {busy:boolean;run:(action:string,payload:Record<string,unknown>)=>Promise<void>};
 const userIcons = {
+  people:'M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M3 21a8 7 0 0 1 16 0M18 5a4 4 0 0 1 0 7m1 3q3 2 3 6',
+  guest:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21a8 7 0 0 1 16 0',
+  lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3',
+  storage:'M3 15l3-11h12l3 11v5H3zM3 14h18m-4 3h1',
+  video:'M3 5h18v14H3zM10 9l5 3-5 3z',
+  log:'M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3',
+  sources:'M9 15l6-6m-4-2 2-2a4 4 0 1 1 6 6l-2 2M7 11l-2 2a4 4 0 1 0 6 6l2-2',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
   details:'M6 9l6 6 6-6',
   data:'M6 20V10m6 10V4m6 16v-7',
@@ -406,7 +414,18 @@ function AdminUsers({users,...controls}:{users?:User[]} & UserControls) {
   </section>;
 }
 
+const pages = [
+  ['Access', 'Users', 'people'], ['Access', 'Guest listening', 'guest'], ['Access', 'Security', 'lock'],
+  ['Server', 'Network & limits', 'taste'], ['Server', 'Storage', 'storage'], ['Server', 'Sources', 'sources'],
+  ['Server', 'YouTube', 'video'], ['Activity', 'User logs', 'log'], ['Activity', 'Preloads', 'data'],
+] as const;
+type Page = typeof pages[number][1];
+
 function AdminPanel(selection:GuestSelection){
+  const [page,setPage]=useState<Page>('Users');
+  const snapshot = page==='Users' || page==='Guest listening' || page==='Network & limits';
+  const show=(next:Page)=>{setError('');setPage(next)};
+  usePageBack(()=>{if(page==='Users')return false;show('Users');return true});
   const [data,setData]=useState<Snapshot>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -431,6 +450,7 @@ function AdminPanel(selection:GuestSelection){
     }
   },[]);
   useEffect(()=>{
+    if (!snapshot) return;
     // Profile changes and a resumed tab supersede any older snapshot still in flight.
     const update = () => void refresh(true);
     update();
@@ -443,7 +463,7 @@ function AdminPanel(selection:GuestSelection){
       window.removeEventListener('jplay-profile-saved',update);
       document.removeEventListener('visibilitychange',update);
     };
-  },[refresh]);
+  },[refresh,snapshot]);
   async function run(action:string,payload:Record<string,unknown>={}){
     setBusy(true);setError('');generation++;
     try{
@@ -464,25 +484,30 @@ function AdminPanel(selection:GuestSelection){
     </select></label>;
   }
   return <div className="docker-admin">
+    <header className="admin-toolbar">
+      <h2>Admin</h2>
+      <button className="push" type="button" aria-label="Lock admin mode" disabled={busy} onClick={()=>void run('lock')}>
+        <UserIcon kind="lock"/>Lock
+      </button>
+    </header>
     <nav className="admin-index" aria-label="Admin sections">
-      {[
-        ['Users', '.admin-users'], ['Logs', '.admin-logs'], ...(w ? [['Guest listening', '[aria-labelledby="guest-start-title"]'], ['Network', '.admin-network']] : []),
-        ['Storage', '.docker-storage'], ['Sources', '.admin-sources'], ['YouTube', 'details.hub-panel'], ['Preloading', '.preload-activity'], ['Security', '.admin-security'],
-      ].map(([label, selector]) => <button type="button" key={label} onClick={() => {
-        const target = document.querySelector<HTMLElement>('.docker-admin ' + selector);
-        if (target) {
-          if (target instanceof HTMLDetailsElement) target.open = true;
-          target.tabIndex = -1;
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'start' });
-        }
-      }}>{label}</button>)}
+      {['Access','Server','Activity'].map(group=><div key={group}>
+        <strong>{group}</strong>
+        {pages.filter(([g])=>g===group).map(([,label,icon])=>
+          <button type="button" key={label} aria-current={page===label?'page':undefined} onClick={()=>show(label)}>
+            <UserIcon kind={icon}/>{label}
+          </button>)}
+      </div>)}
     </nav>
-    <header><h2>Admin</h2><button className="push" onClick={()=>void run('lock')}>Lock admin mode</button></header>
+    <select className="admin-picker field" aria-label="Admin section" value={page} onChange={e=>show(e.target.value as Page)}>
+      {pages.map(([,label])=><option key={label}>{label}</option>)}
+    </select>
+    <div className="admin-content" key={page}>
     {error&&<p role="alert">{error}</p>}
-    <AdminUsers users={data?.users} busy={busy} run={run}/>
-    <AdminLogs read={readUserLog}/>
-    {w&&<section className="hub-panel" aria-labelledby="guest-start-title">
+    {snapshot&&!data&&!error&&<p role="status">Loading settings…</p>}
+    {page==='Users'&&<AdminUsers users={data?.users} busy={busy} run={run}/>}
+    {page==='User logs'&&<AdminLogs read={readUserLog}/>}
+    {page==='Guest listening'&&w&&<section className="hub-panel" aria-labelledby="guest-start-title">
       <h3 id="guest-start-title">Guest listening</h3>
       <label><input type="checkbox" checked={!!w.guestStart} disabled={busy || (!w.guestStart && !canShare)}
         aria-describedby="guest-start-help" onChange={e=>shareStarter(e.target.checked)}/> Start new guests with my preloaded music</label>
@@ -496,7 +521,7 @@ function AdminPanel(selection:GuestSelection){
         <button type="button" className="btn" disabled={busy||!canShare} onClick={()=>shareStarter(true)}>Update guest music</button>
       </>}
     </section>}
-    {w&&<section className="hub-panel admin-network">
+    {page==='Network & limits'&&w&&<section className="hub-panel admin-network">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
@@ -553,11 +578,12 @@ function AdminPanel(selection:GuestSelection){
       <p>Audio changes apply to new background downloads. AAC is lossy. Lossless preserves the audio samples. jPlay keeps the source format if the conversion saves less than 20%.</p>
       <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering a limit keeps existing files. A full queue pauses new downloads until a song is removed or a played or skipped song can make room.</p>
     </section>}
-    <DockerStorage/>
-    <AdminSources/>
-    <PreloadActivity/>
-    <DockerYouTubeAdmin/>
-    <form className="hub-panel admin-security" onSubmit={e=>{
+    {page==='Storage'&&<DockerStorage/>}
+    {page==='Sources'&&<AdminSources/>}
+    {page==='Preloads'&&<PreloadActivity/>}
+    {page==='YouTube'&&(window.isSecureContext ? <DockerYouTubeAdmin panel/> :
+      <section className="hub-panel"><h3>YouTube sign-in</h3><p>Open jPlay over HTTPS to manage sign-in.</p></section>)}
+    {page==='Security'&&<form className="hub-panel admin-security" onSubmit={e=>{
       e.preventDefault();const form=e.currentTarget,fields=new FormData(form);
       if(fields.get('password')!==fields.get('confirmation')){setError('Passwords must match.');return}
       form.reset();void run('change',{current:fields.get('current'),password:fields.get('password')});
@@ -568,6 +594,7 @@ function AdminPanel(selection:GuestSelection){
       <label>New admin password<input type="password" autoComplete="new-password" name="password" minLength={12} maxLength={256} required/></label>
       <label>Confirm new password<input type="password" autoComplete="new-password" name="confirmation" required/></label>
       <button type="submit" disabled={busy}>Change password</button>
-    </form>
+    </form>}
+    </div>
   </div>;
 }

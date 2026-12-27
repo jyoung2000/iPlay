@@ -10,7 +10,7 @@ import type { NativeSong } from './media-native';
 export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=>NativeSong,
     feedback:ReadonlySet<string>, cleared:boolean, discover=false) {
   const order=readOrder(library);
-  const shuffle=order.keys.length>0;
+  const shuffle=order.shuffle ?? (order.keys.length>0);
   const heard=discover || shuffle ? unionHeard(feedback,startedOnRecord()) : new Set<string>();
   // A full bridge window must leave space for fresh rows appended behind old plays.
   // Drop only as much history as necessary, retaining the order of the remaining rows.
