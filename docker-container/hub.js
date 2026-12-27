@@ -57,6 +57,12 @@
       else if(Number.isFinite(data)&&data>now)catalogUntil=Math.max(catalogUntil,Math.min(data,now+60000));
     };
   }catch{}
+  // Local Docker commonly serves HTTP/1.1. Slow catalog reads must leave
+  // browser connections available for audio, the selected song and controls.
+  const protocol=window.performance?.getEntriesByType?.('navigation')?.[0]?.nextHopProtocol;
+  const serialConnections=protocol==='http/1.1'||protocol==='http/1.0';
+  const waiting=[];
+  let activeReads=0;
   async function catalogRequest(body){
     const now=Date.now(), started=mode, session=stamp;
     const slot=Math.max(now-4000,nextRead);
@@ -72,7 +78,28 @@
       if(started!==mode||session!==stamp)return {error:'Session changed'};
       if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
     }
-    return post('request',body);
+    if(!serialConnections||priority)return post('request',body);
+    if(activeReads>=3){
+      const granted=await new Promise(resolve=>{
+        const grant=()=>{clearTimeout(timer);resolve(true)};
+        const timer=setTimeout(()=>{
+          const index=waiting.indexOf(grant);
+          if(index!==-1)waiting.splice(index,1);
+          resolve(false);
+        },Math.max(0,4000-(Date.now()-now)));
+        waiting.push(grant);
+      });
+      if(!granted)return {status:429,error:'Catalog is busy. Try again shortly.'};
+    }else activeReads++;
+    try{
+      if(started!==mode||session!==stamp)return {error:'Session changed'};
+      if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
+      return await post('request',body);
+    }finally{
+      const next=waiting.shift();
+      if(next)next();
+      else activeReads--;
+    }
   }
   // Share only identical in-flight reads, including the complete headers and
   // limits. Never share a mutation or reuse a response from another session.
@@ -99,7 +126,8 @@
     const options={method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-jPlay':started,
       ...(typeof navigator!=='undefined'&&navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1?{'X-jPlay-Tablet':'1'}:{}),
       ...(stamp?{'X-jPlay-Page':stamp}:{})},
-      body:JSON.stringify(body),priority:plan.length>1?'high':'auto'};
+      body:JSON.stringify(body),priority:route==='request'?(body.foreground?'high':'low'):
+        plan.length>1||['admin','playhead','sync','account'].includes(route)?'high':'auto'};
     for(let attempt=0;;attempt++){
       const ms=plan[attempt];
       let timer;

@@ -31,11 +31,11 @@ test('linked browser only restores local playback for the same library with sync
   assert.equal(open('two').getItem('airwave.volume'),'0.32');
 });
 
-function fixture(session, BroadcastChannel, schedule=setTimeout){
+function fixture(session, BroadcastChannel, schedule=setTimeout, protocol='h2'){
   let time=2000, next=0;
-  const window={BroadcastChannel}, calls=[], callbacks=new Map();
+  const window={BroadcastChannel,performance:{getEntriesByType:()=>[{nextHopProtocol:protocol}]}}, calls=[], callbacks=new Map();
   vm.runInNewContext(script,{
-    window, AbortSignal, setTimeout:schedule, Date:{now:()=>time},
+    window, AbortSignal, clearTimeout, setTimeout:schedule, Date:{now:()=>time},
     document:{currentScript:{dataset:{mode:'guest',session}},documentElement:{classList:{add(){}}}},
     fetch:(route,opts)=>new Promise(resolve=>calls.push({
       route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
@@ -166,6 +166,28 @@ test('paces bursts before the server quota without delaying audio status',async(
   assert.equal(calls.length,35);
   for(const call of calls)if(call.route==='/hub/request')call.finish();
   assert.ok((await Promise.all(batch)).every(r=>r.status===200));
+});
+
+test('HTTP/1.1 keeps slots for the selected song and player while the catalog is slow',async()=>{
+  const {send,calls}=fixture('slow',undefined,setTimeout,'http/1.1');
+  const reads=Array.from({length:5},(_,i)=>send({...item,url:item.url+i}));
+  assert.equal(calls.length,3);
+  const tap=send({...item,url:item.url+'play',foreground:true});
+  const control=send({op:'local'},'downloads');
+  assert.deepEqual(calls.slice(3).map(r=>r.route),['/hub/request','/hub/downloads']);
+  calls[4].finish({ok:true});
+  calls[3].finish();
+  assert.ok((await control).ok);
+  assert.equal((await tap).status,200);
+  calls[0].finish();
+  await reads[0];
+  assert.equal(calls.length,6);
+  calls[1].finish({error:'Busy'},{status:429});
+  calls[2].finish();
+  calls[5].finish();
+  assert.equal((await reads[4]).status,429);
+  await Promise.all(reads);
+  assert.equal(calls.length,6);
 });
 
 test('a stale guest request and a stale cooldown never reach the new account',async()=>{

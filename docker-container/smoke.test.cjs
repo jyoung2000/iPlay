@@ -161,15 +161,18 @@ test('guest, music import, Android ownership, browser linking, private media and
   // browser share a single allocation until another library becomes active.
   assert.equal(changed.limitGb,2);
   assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,2*1024**3);
-  const listener=await browser.newPage();
-  await listener.goto(base,{waitUntil:'domcontentloaded'});
-  const joined=await api(listener,'account','guest',{action:'register',name:'Second listener',password:randomBytes(24).toString('hex')});
-  assert.equal(joined.status,200);
-  const other=await api(listener,'downloads',joined.value.mode,{op:'health'});
-  assert.equal(other.status,200);
+  // The session cookie changes at registration. Use its own request
+  // context so a guest page reload cannot interrupt the health check.
+  const listener=await browser.newContext();
+  await listener.request.get(base);
+  const join=await listener.request.post(base+'/hub/account',{headers:{Origin:base,'X-jPlay':'guest'},
+    data:{action:'register',name:'Second listener',password:randomBytes(24).toString('hex')}});
+  assert.equal(join.status(),200);
+  const other=await listener.request.post(base+'/hub/downloads',{headers:{Origin:base,'X-jPlay':(await join.json()).mode},data:{op:'health'}});
+  assert.equal(other.status(),200);
   // The linked library has saved music only. A health read does not
   // reserve queue storage, so the new listener can still use the full pool.
-  assert.equal(other.value.cache_limit_bytes,2*1024**3);
+  assert.equal((await other.json()).cache_limit_bytes,2*1024**3);
   // A new allocation for the phone must leave the other active library its half.
   assert.equal((await post('downloads',{op:'health'})).cache_limit_bytes,1024**3);
   await listener.close();
