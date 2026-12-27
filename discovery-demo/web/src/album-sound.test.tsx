@@ -98,7 +98,7 @@ describe('an album shows what it sounds like (ALBUM-SOUND-001)', () => {
   it('prints no line under a drawn bar', async () => {
     await open(album(mixWith(3)));
     const card = host.querySelector('.sound')!;
-    expect(card.querySelector('.sound__grad')!.getAttribute('style') ?? '').toMatch(/--c0:/);
+    expect(card.querySelector('.sound__grad')!.getAttribute('style') ?? '').toMatch(/background-image: linear-gradient/);
     expect(card.querySelector('.sound__changes')).toBeNull();
     const note = card.querySelector('p[role="status"]')!;
     expect(note.className).toBe('sr');
@@ -107,10 +107,10 @@ describe('an album shows what it sounds like (ALBUM-SOUND-001)', () => {
 
   it('colours the bar by genre, like the listener\u2019s own sound', async () => {
     await open(album(mixWith(3)));
-    // The gradient bar carries one --cN colour stop per genre share.
+    // The gradient bar carries a colour band per genre share.
     const grad = host.querySelector('.sound__grad') as HTMLElement | null;
     expect(grad).toBeTruthy();
-    expect(grad!.getAttribute('style') ?? '').toMatch(/--c0:/);
+    expect(grad!.getAttribute('style') ?? '').toMatch(/background-image: linear-gradient/);
   });
 
   it('says when no genre is known yet instead of drawing a gradient', async () => {

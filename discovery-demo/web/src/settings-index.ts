@@ -91,7 +91,7 @@ function pathOf(el: Element, root: HTMLElement): string[] {
   }
   for (let s: Element | null = el.parentElement?.closest('section[aria-labelledby], details') ?? null; s && root.contains(s); s = s.parentElement?.closest('section[aria-labelledby], details') ?? null) {
     const h = s.tagName === 'DETAILS' ? s.querySelector(':scope > summary') : root.ownerDocument.getElementById(s.getAttribute('aria-labelledby') ?? '');
-    const t = h && h !== el ? clean(h.textContent) : '';
+    const t = h && h !== el ? h.getAttribute('data-topic') || clean(h.textContent) : '';
     if (t && t !== 'Settings' && !out.includes(t)) out.unshift(t);
   }
   return out;
@@ -122,7 +122,11 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
   const walk = root.querySelectorAll<HTMLElement>(`${HEADINGS}, label, summary, button, input, select, textarea`);
   for (const el of walk) {
     if (el.matches(HEADINGS)) { add('section', el.textContent ?? '', el, null, null); continue; }
-    if (el.tagName === 'SUMMARY') { add('setting', el.textContent ?? '', el, el, null); continue; }
+    if (el.tagName === 'SUMMARY') {
+      const topic = el.dataset.topic;
+      add(topic ? 'section' : 'setting', topic ?? ownText(el), el, el, null);
+      continue;
+    }
     if (el.tagName === 'LABEL') {
       const lab = el as HTMLLabelElement;
       const control = (lab.htmlFor ? root.ownerDocument.getElementById(lab.htmlFor) : null) ?? lab.querySelector<HTMLElement>('input, select, textarea');
@@ -131,7 +135,7 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
     }
     if (el.tagName === 'BUTTON') {
       if (el.closest('label')) continue;
-      add('action', ownText(el) || el.getAttribute('aria-label') || '', el, el, el);
+      add(el.getAttribute('role') === 'switch' ? 'setting' : 'action', ownText(el) || el.getAttribute('aria-label') || '', el, el, el);
       continue;
     }
     // a control with no <label>: its accessible name is the setting
@@ -147,6 +151,11 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
 /** The section menu: the headings the table knows, in page order. */
 export function navSections(root: HTMLElement | null): NavSection[] {
   if (!root) return [];
+  const topics = [...root.querySelectorAll<HTMLElement>('.settings-topic > summary[data-topic]')];
+  if (topics.length) return topics.map(el => {
+    const label = el.dataset.topic!;
+    return { key: label, label, short: label, icon: el.dataset.icon as SettingsIcon, el };
+  });
   const out: NavSection[] = [];
   for (const el of root.querySelectorAll<HTMLElement>(HEADINGS)) {
     if (skipped(el)) continue;

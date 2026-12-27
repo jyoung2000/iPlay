@@ -83,7 +83,7 @@ describe('Profile and queue preload placement', () => {
   it.each([
     ['Android', { hubAvailable: () => true }],
     ['Windows', { desktopHub: true }],
-  ] as const)('keeps the %s navigation clear and shows the count in Settings › Profile', async (_, bridge) => {
+  ] as const)('keeps the %s navigation clear and shows the count in My Algorithm › Profile', async (_, bridge) => {
     vi.stubGlobal('AirwaveNative', { ...bridge, version: () => 'test' });
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('{}', {status:503})));
     const { container } = render(<App />);
@@ -92,6 +92,9 @@ describe('Profile and queue preload placement', () => {
     expect(container.querySelector('.phonebrand .brand-home')).toBeTruthy();
     shell.ready.add('a');
     click('Settings');
+    await screen.findByRole('heading',{name:'Settings'});
+    expect(screen.queryByRole('region',{name:'Profile'})).toBeNull();
+    click('My Algorithm');
     const profile = await screen.findByRole('region', {name:'Profile'});
     expect(profile.querySelector('.profile-preload')?.textContent).toBe('1 song preloaded');
     await act(async () => {
@@ -108,6 +111,9 @@ describe('Profile and queue preload placement', () => {
     await screen.findByRole('button', {name:'Queue a'});
     expect(container.querySelector('.side .account-icon, .phonebrand .account-icon, .side__count, .phonebrand__count')).toBeNull();
     click('Settings');
+    await screen.findByRole('heading',{name:'Settings'});
+    expect(screen.queryByRole('region',{name:'Profile'})).toBeNull();
+    click('My Algorithm');
     await screen.findByRole('region', {name:'Profile'});
   });
 });

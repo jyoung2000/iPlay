@@ -26,12 +26,12 @@ async function verifyProfile(base,admin,restart,{loopback=false}={}){
       if(action==='account')mode=data.mode;
       return data;
     };
-    post.photo=async(token,status=200)=>{
+    post.photo=async(token,status=200,type="image/png")=>{
       const res=await fetch(base+'/hub/avatar/'+token,{headers:{cookie}});
       assert.equal(res.status,status,'avatar image');
       const bytes=Buffer.from(await res.arrayBuffer());
       if(status!==200)return;
-      assert.equal(res.headers.get('content-type'),'image/png');
+      assert.equal(res.headers.get('content-type'),type);
       return bytes;
     };
     return post;
@@ -51,6 +51,13 @@ async function verifyProfile(base,admin,restart,{loopback=false}={}){
     await user('avatar',{avatar},400);
   }
   assert.equal((await user('info')).avatar,'headphones');
+  await user('avatar',{avatar:'jpeg:AA=='},400);
+  await user('avatar',{avatar:'jpeg:'+Buffer.alloc(96*96*4,125).toString('base64')});
+  const jpegToken=(await user('info')).avatar;
+  const jpeg=await user.photo(jpegToken,200,'image/jpeg');
+  assert.equal(jpeg.readUInt16BE(0),0xffd8);
+  assert.equal(jpeg.readUInt16BE(jpeg.length-2),0xffd9);
+  assert.equal((await user('export')).avatar,'data:image/jpeg;base64,'+jpeg.toString('base64'));
   await user('avatar',{avatar:'pixels:'+Buffer.alloc(96*96*4,100).toString('base64')});
   const {avatar}=await user('info');
   assert.match(avatar,/^photo-[\w-]{43}$/);

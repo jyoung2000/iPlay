@@ -481,7 +481,7 @@ function ProfileDialog({profile,settings,close,preloadLabel}:{profile:Status; se
     <button type="button" className="account-close" aria-label="Close" onClick={dismiss}>&times;</button>
     <div className="hub-panel acct">
       <header className="acct-block acct-head">
-        <ProfileIcon name={details.account??'Guest'} avatar={details.avatar} png={phone?.png} size={48}/>
+        <ProfileIcon name={details.account??'Guest'} avatar={details.avatar} png={phone?.png} jpeg={phone?.jpeg} size={48}/>
         <div>
           <h3>Profile</h3>
           <p>{details.account || (profile.connected?'Linked library':'Guest')}</p>
@@ -490,7 +490,7 @@ function ProfileDialog({profile,settings,close,preloadLabel}:{profile:Status; se
       </header>
       {editable ? <AccountEditor profile={details} displayOnly={limited} save={limited?linkedProfile:saveProfile}/> :
         <div className="acct-block"><p>{!profile.connected ? 'Link this phone to your jPlay library to set your name and icon.' :
-          readError || profile.work?.personal===false || !mobile ? 'This server has no editable profile. Check your link in Settings.' : 'Loading profile…'}</p></div>}
+          readError || profile.work?.personal===false || !mobile ? 'This server has no editable profile. Check your link in My Algorithm.' : 'Loading profile…'}</p></div>}
       <footer className="acct-block profile-footer">
         <button type="button" onClick={()=>{if(canClose())settings()}}>{profile.connected?'Sync and devices':'Link to jPlay'}</button>
         <button type="button" className="btn--primary" onClick={dismiss}>Done</button>
@@ -573,7 +573,7 @@ function SyncCode({code, persistent, hide}:{code:string; persistent:boolean; hid
   }
   return <div className="acct-code">
     <p>{persistent ? 'Anyone with this code can edit your library. It stays valid until you rotate it.' :
-      'On Android, open Settings → Accept sync code. Enter this code within five minutes.'}</p>
+      'On Android, open My Algorithm → Sync code. Enter this code within five minutes.'}</p>
     <div className="acct-row">
       <input ref={field} aria-label={persistent ? 'Persistent sync code' : 'One-time Android code'} readOnly value={code} onFocus={e => e.target.select()}/>
       <button type="button" onClick={() => void copy()}>Copy code</button>
@@ -633,13 +633,14 @@ function ProfileGroup({title,id,compact,show,children}:{
 
 function AudioSyncNotice({personal}:{personal?:boolean}) {
   return <p className="profile-transfer">
-    With automatic sync and preloading on, Android downloads missing queue songs from jPlay.{' '}
+    With automatic sync and preloading on, jPlay prepares your queue on the server. Android streams ready songs and takes over if the server stalls.{' '}
     {personal !== false && <>Private libraries also upload songs jPlay lacks. </>}
     Only ready, supported cache files sync. Imports and saved files are excluded. This can use mobile data.
   </p>;
 }
 
-export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
+export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;overview?:boolean}) {
+  const [expanded,setExpanded]=useState(false);
   const [, draw] = useState(0);
   const [url, setUrl] = useState('https://jplay.jymedia.cc');
   const [code, setCode] = useState('');
@@ -649,11 +650,12 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
   const [working, setWorking] = useState(false);
   const [signIn, setSignIn] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
+  useEffect(()=>{if(key)setExpanded(true)},[key]);
   const [total, setTotal] = useState(0);
   const desktop = !!window.AirwaveNative?.desktopHub;
   const docker = !!window.AirwaveNative?.docker;
   const web = docker || desktop;
-  const compact = !web || mobileWeb();
+  const compact = overview || !web || mobileWeb();
   const owner = docker && !!info.account && !info.viewer;
   const needsSignIn = owner && (info.hasPassword === false || (info.signInName === null && !info.email));
   const progress = folderSaves.state('list','All saved',total);
@@ -769,18 +771,18 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
     return null;
   }
   const account = docker && !!info.account;
-  const phone=!web && info.connected ? phoneProfile(info.library) : undefined;
+  const phone=!docker && info.connected ? phoneProfile(info.library) : undefined;
   const secure = !web || window.isSecureContext;
   const displayName = phone?.name || info.account || (info.connected ? 'Linked library' : 'Guest');
   const secondary = owner && info.email ? info.email : info.connected ? 'Linked library' : docker ? 'This browser' : 'This phone';
   const identity = <>
-    <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} size={42}/>
+    <ProfileIcon name={displayName} avatar={phone?.avatar ?? info.avatar} png={phone?.png} jpeg={phone?.jpeg} size={48}/>
     <span className="profile-person">
       {!compact && (owner ? 'Signed in as ' : info.connected ? 'Linked as ' : '')}<strong>{displayName}</strong>
       {preloadLabel && <span className="profile-preload" aria-live="polite">{preloadLabel}</span>}
       {compact && !preloadLabel && secondary !== displayName && <small>{secondary}</small>}
     </span>
-    {compact && <span className="profile-action" aria-hidden="true">
+    {compact && !(desktop && (!info.connected || !accountScope)) && <span className="profile-action" aria-hidden="true">
       {!info.connected ? docker ? 'Sign in' : 'Link' : info.work?.personal === false ? 'View' : 'Edit'}
     </span>}
   </>;
@@ -822,15 +824,21 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
   </>;
 
   return <>
-    <section id="music-server" className="hub-panel acct" data-compact={compact || undefined} tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
+    <section id="music-server" className="hub-panel acct" data-overview={overview || undefined} data-compact={compact || undefined} tabIndex={-1} aria-labelledby="acct-title" aria-busy={working}>
       <header className="acct-block acct-head">
         <div>
-          <h3 id="acct-title" className={compact ? 'sr' : undefined}>Profile</h3>
-          {desktop ? <div className="profile-identity">{identity}</div> :
+          <h3 id="acct-title" className={compact && !overview ? 'sr' : undefined}>Profile</h3>
+          {desktop && (!info.connected || !accountScope) ? <div className="profile-identity">{identity}</div> :
             <button type="button" className="profile-open" data-profile-open="" aria-haspopup={web || info.connected ? 'dialog' : undefined}
               aria-label={compact && !info.connected ? docker ? 'Sign in or create account' : 'Link this phone' : 'Open profile for '+displayName}
               onClick={()=>{
-                if (!web && !info.connected) document.querySelector<HTMLInputElement>('#acct-link-form input')?.focus();
+                if (!web && !info.connected) {
+                  const focus = () => document.querySelector<HTMLInputElement>('#acct-link-form input')?.focus();
+                  if (overview && !expanded) {
+                    setExpanded(true);
+                    requestAnimationFrame(focus);
+                  } else focus();
+                }
                 else if (docker && !info.connected) setSignIn(true);
                 else setEditProfile(true);
               }}>
@@ -843,17 +851,40 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
           </> : info.connected ? <p>{info.url || 'Your library syncs with this device.'}</p> :
             <p>{desktop ? 'Enter the code from Android to sync this PC with jplay.jymedia.cc. Disconnecting keeps a local copy.' :
               docker ? 'You’re listening as a guest. Your music stays in this browser until you sign in or link a device.' :
-              'On your jPlay server, open Settings → Generate Android code. Enter it below to sync your queue and play preloaded songs.'}</p>}
+              'On your jPlay server, open My Algorithm → Sync code → Generate Android code. Enter it below to sync your queue and play preloaded songs.'}</p>}
         </div>
         {!compact && docker && !info.connected && secure && <button onClick={() => setSignIn(true)}>Sign in or create account</button>}
         {signIn && <AccountDialog close={() => setSignIn(false)}/>}
       </header>
       {editProfile && createPortal(<ProfileDialog profile={info} preloadLabel={preloadLabel} close={()=>setEditProfile(false)} settings={()=>{
         setEditProfile(false);
-        const target=document.getElementById('acct-sync') || document.getElementById('acct-link-form');
-        target?.focus();
-        target?.scrollIntoView?.({block:'start'});
+        setExpanded(true);
+        const focus=()=>{
+          const target=document.getElementById('acct-sync') || document.getElementById('acct-link-form');
+          target?.focus();
+          target?.scrollIntoView?.({block:'start'});
+        };
+        if (overview) requestAnimationFrame(focus); else focus();
       }}/>,document.body)}
+      {overview && (!info.connected || owner || !web) && (
+        <button type="button" className="profile-code-shortcut" aria-controls="profile-options"
+          onClick={() => {
+            setExpanded(true);
+            requestAnimationFrame(() => {
+              const target = document.getElementById(!info.connected ? 'acct-link-form' : owner ? 'acct-link-h' : 'acct-devices-h');
+              const group = target?.closest('details');
+              if (group) group.open = true;
+              (target?.querySelector<HTMLInputElement>('input[type=password]') ?? target)?.focus({ preventScroll: true });
+              target?.scrollIntoView?.({block:'center'});
+            });
+          }}>Sync code</button>
+      )}
+      {overview && <button className="profile-expand" type="button"
+        aria-expanded={expanded} aria-controls="profile-options" onClick={()=>setExpanded(open=>!open)}>
+        {info.connected ? 'Sync and devices' : desktop ? 'Sign in or link' : 'Link a device'}
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>}
+      <div id="profile-options" hidden={overview && !expanded}>
       {owner && !compact && <AccountEditor profile={info} save={saveProfile}/>}
       {account && info.viewer && <OwnerAccess claim={!!(info.canClaim ?? info.canSetPassword)}/>}
       {!info.connected ? <>
@@ -979,7 +1010,14 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
         </>}
         {web && accountActions}
       </>}
-      {mobileWeb() && <div className="acct-block profile-playback">
+      </div>
+      {!overview && <BrowserPlaybackSetting/>}
+    </section>
+  </>;
+}
+
+export function BrowserPlaybackSetting(){
+  return mobileWeb() ? <div className="acct-block profile-playback">
         <h4>Screen-off playback</h4>
         <label><input type="checkbox" checked={directAudio()} onChange={e => {
           if (!confirm('Reload jPlay to change the audio output? Playback will stop.')) return;
@@ -987,7 +1025,5 @@ export function HubSettings({preloadLabel}:{preloadLabel?:string}) {
           window.location.reload();
         }}/> Use browser audio</label>
         <p>Direct playback supports the lock screen. Turn it off for the equalizer, boost and crossfade.</p>
-      </div>}
-    </section>
-  </>;
+      </div> : null;
 }

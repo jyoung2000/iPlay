@@ -330,8 +330,19 @@ object Streams {
     val link = url ?: return
     // A transfer is already looking up this link. Its before_dl callback
     // warms the stream cache without another extractor process.
-    if (!streamable(link) || downloads.active(link) || youtubeBackoff.active(link)) return
+    if (!streamable(link) || downloads.active(link)) return
     val at = System.currentTimeMillis()
+    if (youtubeBackoff.active(link)) {
+      if (HostedYouTube.accepts(link) && cache.get(link, at) == null &&
+          cache.failureReason(link, at) != FailReason.AGE_VERIFICATION) {
+        warmers.execute {
+          if (!downloads.active(link) && youtubeBackoff.active(link) &&
+              cache.failureReason(link, System.currentTimeMillis()) != FailReason.AGE_VERIFICATION)
+            HostedYouTube.prepare(link)
+        }
+      }
+      return
+    }
     if (!cache.tryClaim(link, at)) return
     runCatching {
       warmers.execute {
@@ -339,7 +350,9 @@ object Streams {
         // joins it through StreamRuns rather than starting its own.
         if (downloads.active(link)) return@execute
         Log.i(TAG, "warming ahead of a tap")
-        resolve(link)
+        if (resolve(link) == null && youtubeBackoff.active(link) &&
+            cache.failureReason(link, System.currentTimeMillis()) != FailReason.AGE_VERIFICATION)
+          HostedYouTube.prepare(link)
       }
     }
   }

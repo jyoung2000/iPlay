@@ -73,6 +73,32 @@ internal object HostedYouTube {
 
   fun accepts(source: String) = watch.matches(source)
 
+  // Called only by the single low-priority warmer after a provider pause.
+  // Reserve at most one lookup per ten seconds. Playback never waits for this POST.
+  private var nextPreparation = 0L
+  fun prepare(source: String) {
+    val now = SystemClock.elapsedRealtime()
+    if (!accepts(source) || now < paused || now < nextPreparation) return
+    nextPreparation = now + 10000
+    runCatching {
+      val token = session()
+      val c = open("/hub/prepare-stream")
+      try {
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.readTimeout = 2500
+        c.setRequestProperty("Origin", BASE)
+        c.setRequestProperty("Cookie", token)
+        c.setRequestProperty("Content-Type", "application/json")
+        c.setRequestProperty("X-jPlay", "guest")
+        val payload = JSONObject().put("url",source).toString().toByteArray()
+        c.outputStream.use { it.write(payload) }
+        checkStatus(c)
+        if (c.responseCode == 200) c.inputStream.close()
+      } finally { c.disconnect() }
+    }
+  }
+
   fun stream(source: String, local: () -> File?): ProgressiveAudio? {
     if (!watch.matches(source)) return null
     val path = "/stream-audio?u=" + URLEncoder.encode(source,"UTF-8")

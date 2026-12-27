@@ -19,6 +19,14 @@ describe('pickStream', () => {
     expect(pickStream({ ...base, localStatus: 'ready', localSrc: null })).toBeNull();
   });
 
+  it('starts a canonical watch link during the cold disk check only on a library-first route', () => {
+    const cold={...base,checksLibrary:true,localStatus:'unknown' as const};
+    expect(pickStream(cold)).toBe(URL_);
+    expect(pickStream({...cold,source:YT+'&list=private'})).toBeNull();
+    expect(pickStream({...cold,source:'https://soundcloud.com/a/b'})).toBeNull();
+    expect(pickStream({...cold,current:{started:false,failed:true,url:URL_}})).toBeNull();
+  });
+
   it('gives way to a file that lands before the stream has made a sound', () => {
     expect(pickStream({ ...base, localStatus: 'ready', localSrc: 'blob:x', current: { url: URL_, started: false, failed: false } })).toBeNull();
   });

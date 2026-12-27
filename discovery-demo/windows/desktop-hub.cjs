@@ -72,6 +72,76 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
       return result;
     }finally{if(pairing)authorizing=false}
   }
-  return {send,scope};
+  // Keep byte-range seeks on the same server and representation as the first response.
+  // Only account-linked sessions can use their server's private queue cache.
+  const playing = new Map();
+  const watch = /^https:\/\/(?:(?:www|music)\.)?youtube\.com\/watch\?v=[\w-]{11}$/;
+  let unavailableUntil = 0;
+  function linked(source) {
+    if (!watch.test(source)) return null;
+    try { const s=read(); return s?.library ? s : null; } catch { return null; }
+  }
+  function serverFirst(source) { return Date.now() >= unavailableUntil && !!linked(source); }
+  async function serveAudio(req,source,local,lookup) {
+    const range=req.headers.get('range');
+    const continuing=range && !range.startsWith('bytes=0-');
+    const route=playing.get(source);
+    if (lookup && (!continuing || !route)) {
+      const cached=await lookup();
+      if (cached.status!==404) { playing.delete(source); return cached; }
+    }
+    const session=linked(source);
+    if (continuing) {
+      if (!route) return local();
+      if (route.library!==session?.library || route.origin!==session?.origin) return new Response(null,{status:404});
+    } else {
+      playing.delete(source);
+      if (!session || Date.now()<unavailableUntil) return local();
+    }
+    if (req.signal?.aborted || (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range))) return new Response(null,{status:416});
+    const headers={Cookie:'jp='+session.secret,'Accept-Encoding':'identity'};
+    if (range) headers.Range=range;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),continuing?10000:3000);
+    let response;
+    try {
+      response=await request(session.origin+'/stream-audio?u='+encodeURIComponent(source),{
+        method:req.method==='HEAD'?'HEAD':'GET',headers,redirect:'error',
+        signal:req.signal?AbortSignal.any([req.signal,controller.signal]):controller.signal,
+      });
+      if (read()?.secret!==session.secret || req.signal?.aborted) {
+        response.body?.cancel().catch(()=>{});
+        return new Response(null,{status:401});
+      }
+      if (response.headers.get('x-stream-error')==='age-verification') {
+        response.body?.cancel().catch(()=>{});
+        return new Response(null,{status:404,headers:{'x-stream-error':'age-verification'}});
+      }
+      const start=range?.match(/^bytes=(\d+)-/)?.[1];
+      const returned=response.headers.get('content-range')?.match(/^bytes (\d+)-\d+\/\d+$/)?.[1];
+      if (![200,206].includes(response.status) || !/^audio\//i.test(response.headers.get('content-type')||'') ||
+          (response.status===206 && (!returned || (start && start!==returned))) || (continuing && response.status!==206))
+        throw Error('No server audio');
+      if (req.method!=='HEAD' && !continuing) {
+        if (playing.size>=128) playing.delete(playing.keys().next().value);
+        playing.set(source,{library:session.library,origin:session.origin});
+      }
+      const out={'cache-control':'private, no-store','x-jplay-source':'linked'};
+      for (const name of ['content-type','content-length','content-range','accept-ranges'])
+        if (response.headers.has(name)) out[name]=response.headers.get(name);
+      return new Response(response.body,{status:response.status,headers:out});
+    } catch {
+      response?.body?.cancel().catch(()=>{});
+      if (req.signal?.aborted) return new Response(null,{status:499});
+      if (!response) unavailableUntil=Date.now()+15000;
+      if (response?.status===429) {
+        const wait=response.headers.get('retry-after') || '';
+        const ms=/^\d+$/.test(wait) ? Number(wait)*1000 : Date.parse(wait)-Date.now();
+        unavailableUntil=Date.now()+Math.max(1000,Math.min(ms || 60000,86400000));
+      }
+      return continuing ? new Response(null,{status:502}) : local();
+    } finally { clearTimeout(timer); }
+  }
+  return {send,scope,serverFirst,serveAudio};
 }
 module.exports={createDesktopHub};

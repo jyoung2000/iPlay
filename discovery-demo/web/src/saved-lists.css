@@ -249,17 +249,16 @@
   align-items: center;
   gap: 8px 12px;
 }
-.banner--list > span {
-  flex: 1 1 220px;
-  /* UI-POLISH-001: the icon rides in the first line of the words (hanging indent), so it stays level
-     with that line whether the words wrap or sit beside the 44px button. */
-  padding-left: 22px;
-  text-indent: -22px;
+.banner--list > .list-context {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 10px;
+  flex: 1 1 185px;
+  overflow-wrap: anywhere;
 }
-.banner--list > span > .aqua-icon {
-  margin-right: 8px;
-  vertical-align: -2px;
-}
+.list-context svg { flex: none; margin-top: calc((1lh - 17px) / 2); color: var(--accent); }
+.list-context small { display: block; color: var(--ink-2); line-height: 1.4; }
 /* A 44px target, like every other control (the small push is 40px). */
 .banner--list > .push {
   min-height: 44px;

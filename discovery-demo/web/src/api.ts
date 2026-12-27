@@ -245,6 +245,7 @@ export interface TasteGenre {
 
 /** What the engine has learned from listening so far (null until the first finished or skipped song). */
 export interface TasteSummary {
+  listening?: import('./engine/listening-mix').ListeningMix;
   events: number;
   positives: number;
   negatives: number;

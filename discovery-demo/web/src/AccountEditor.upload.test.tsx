@@ -37,7 +37,7 @@ it.each([
 ] as const)('crops %s with MIME "%s" into the existing 96 px upload format',async(name,type,bytes)=>{
   const {save,choose}=editor();
   choose(new File([new Uint8Array(bytes)],name,{type}));
-  await waitFor(()=>expect(save).toHaveBeenCalledWith('avatar','pixels:'+btoa('\0'.repeat(96*96*4))));
+  await waitFor(()=>expect(save).toHaveBeenCalledWith('avatar',(/\.png$/i.test(name)?'pixels:':'jpeg:')+btoa('\0'.repeat(96*96*4))));
 });
 
 it.each([

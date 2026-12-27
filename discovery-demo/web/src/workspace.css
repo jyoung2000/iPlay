@@ -1,0 +1,238 @@
+/* Shared player geometry. The slider track has identical gutters on both sides
+   and across all three rows, regardless of label width or text zoom. */
+.app .go .go__controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.app .go .go__controls .dial {
+  display: grid;
+  grid-template-columns: minmax(6.8em, 1fr) minmax(0, 5fr) minmax(6.8em, 1fr);
+  gap: 8px; font-size: 12px;
+}
+.app .go .go__controls .dial input[type=range] { min-width: 0; width: 100%; margin: 0; box-sizing: border-box; }
+.app .go .dial__end:first-child { text-align: right; }
+.app .side__item .tab-label, .algorithm-space > h1 { white-space: nowrap; }
+@media (max-width: 850px) {
+  .app .side__nav { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(min-content, 1fr); overflow-x: auto; scrollbar-width: none; }
+  .app .side__nav li { flex: 1 0 auto; }
+  .app .side__nav .side__item { min-width: 44px; padding-inline: 4px; }
+  .app .side__item .tab-label { max-width: none; text-overflow: clip; }
+}
+.app .banner--list { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.app :is(.rec__actions, .song-actions, .track__actions, .radio-station__actions, .history-row) :is(button.iconbtn, .playbtn, .whybtn, button[aria-label]:not(.rec__art, .track__title, .radio-station__art)) {
+  --list-button: var(--action-size, 38px);
+  border: 0; background-clip: border-box;
+  width: var(--list-button); height: var(--list-button); min-width: var(--list-button); min-height: var(--list-button);
+  padding: 0; aspect-ratio: 1; flex: none; box-sizing: border-box; border-radius: 50% !important;
+  display: inline-grid; place-items: center;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .app { --action-size: 44px; }
+}
+.recs .rec.is-playing .rec__art .art > svg,
+.recs .rec__art:focus-visible .art > svg { visibility: hidden; }
+@media (hover: hover) {
+  .recs .rec__art:hover .art > svg { visibility: hidden; }
+}
+.app .recs .rec .rec__art .rec__playover { color: white; }
+.app .recs .rec .rec__art .rec__playover svg { fill: currentColor; filter: drop-shadow(0 1px 2px #0005); }
+/* Listing badges are readable at rest. Artist and title marquees are independent. */
+.app :is(.rec, .track, .radio-station) .tag-strip--wrapped {
+  width: 100%; max-width: 100%; height: auto; min-width: 0; display: flex; align-items: center;
+  flex-wrap: wrap; gap: 5px 7px; padding: 0;
+}
+.app :is(.rec, .track, .radio-station) .tag-strip--wrapped > * {
+  flex: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+}
+.algorithm-space > h1 { margin: 0 0 16px; font-size: clamp(22px, 2.2vw, 31px); letter-spacing: -.035em; }
+.algorithm-space .hub-panel.acct[data-overview] .acct-head p { max-width: 55ch; }
+.algorithm-space .profile { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
+.algorithm-space .profile > * { margin: 0; min-width: 0; }
+.profile-fold { background: var(--panel, white); border: 1px solid var(--hair); border-radius: 13px; }
+.profile-fold > summary, .profile-counts summary { min-height: 44px; padding: 13px 16px; color: var(--ink); font-weight: 600; cursor: pointer; }
+.profile-fold > summary::marker, .profile-counts summary::marker { color: var(--accent); }
+.profile-fold > .card { margin: 0; border: none; background: transparent; box-shadow: none; }
+.profile-find .pfilter { padding: 0 16px 12px; }
+.profile-counts summary { padding-inline: 0; color: var(--accent); }
+.profile-counts:not([open]) { margin-bottom: -10px; }
+.algorithm-space .profile .tiles { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(44%,125px),1fr)); }
+.algorithm-space .profile .tile { border: 0; box-shadow: none; background: transparent; padding: 8px; }
+.algorithm-space .tile__v { color: var(--accent); font-variant-numeric: tabular-nums; font-size: clamp(19px,2vw,26px); }
+.profile-technical:not(:has(> section)) { display: none; }
+.admin-index { display: none; }
+.settings-layout, .settings-content { display: contents; }
+
+/* Desktop and tablet browser. The primary and secondary panes follow a
+   1 : .618 division where there is room. Controls keep their intrinsic size. */
+@media (min-width: 740px) {
+  .app[data-docker] {
+    --inset: clamp(16px, 1.6vw, 28px);
+    --chrome: linear-gradient(#fcfdff, #edf2f7);
+    --rule: 1px solid #ced7e1;
+    --workspace: min(100%, 1440px);
+    --surface: 0 1px 3px #233b5810, 0 6px 18px #233b5806;
+  }
+  .app[data-docker] .main :is(.algorithm-space, .settings, .docker-admin, .radio-page) {
+    max-width: var(--workspace); margin-inline: auto; width: 100%; min-width: 0;
+  }
+  .app[data-docker] :is(.algorithm-space, .settings, .docker-admin) :is(.card, .hub-panel),
+  .app[data-docker] .radio-page {
+    border: var(--rule); box-shadow: var(--surface); border-radius: 14px;
+  }
+  .app[data-docker] :is(.algorithm-space, .settings, .docker-admin) :is(h2, h3) { letter-spacing: -.019em; }
+  .app[data-docker] :is(.settings #set-h, .docker-admin > header h2, .radio-page .radio-page__title) {
+    font-size: clamp(24px, 2.2vw, 31px); letter-spacing: -.035em; line-height: 1.16; margin: 0;
+  }
+  .app[data-docker] .algorithm-space .profile {
+    grid-template-columns: minmax(0, 1fr) minmax(270px, .618fr); align-items: start; gap: 14px;
+  }
+  .app[data-docker] .algorithm-space .profile > * { grid-column: 1 / -1; }
+  .app[data-docker] .algorithm-space .profile > .profile-fold:not([open]) { grid-column: auto; background: var(--chrome); }
+  .app[data-docker] .algorithm-space .profile > .profile-find:not([open]) { grid-column: 1 / -1; }
+  .app[data-docker] .algorithm-space .profile > [aria-labelledby="pf-h"] { grid-row: 1; }
+  .app[data-docker] .algorithm-space .profile > [aria-labelledby="pf-taste"] { grid-row: 2; }
+  .app[data-docker] .algorithm-space .profile-fold > .card { border: 0; box-shadow: none; }
+  .app[data-docker] .algorithm-space .acct[data-overview] { background: var(--chrome); }
+  .app[data-docker] .algorithm-space .acct[data-overview]:not(:has(#profile-options:not([hidden]))) {
+    display: flex; align-items: center; padding: 0 var(--inset) 0 0; gap: 16px;
+  }
+  .app[data-docker] .algorithm-space .acct[data-overview] .acct-head { flex: 1; min-width: 0; background: transparent; }
+  .app[data-docker] .algorithm-space .acct[data-overview] .acct-head > div { flex: 1; }
+  .app[data-docker] .algorithm-space .acct[data-overview] .acct-head p { max-width: none; }
+  .app[data-docker] .algorithm-space .acct[data-overview] .profile-expand { border: var(--rule); background: var(--panel, white); border-radius: 10px; padding: 10px 13px; }
+  .app[data-docker] .algorithm-space .acct[data-overview] .profile-expand { width: auto; margin: 0; gap: 12px; flex: none; }
+  .app[data-docker] .settings > .card:first-of-type { padding: 0; }
+  .app[data-docker] .settings #set-h { border-bottom: var(--rule); background: var(--chrome); padding: var(--inset); border-radius: 14px 14px 0 0; }
+  .app[data-docker] .settings-layout { display: grid; grid-template-columns: clamp(190px, 22vw, 285px) minmax(0,1fr); align-items: start; }
+  .app[data-docker] .settings .snav {
+    position: sticky; top: 14px; margin: 0; padding: 16px 12px; overflow-y: auto;
+    max-height: calc(100dvh - 158px); min-width: 0; background: #f3f6fa; border-radius: 0 0 0 14px;
+  }
+  .app[data-docker] .settings .snav__menu ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .app[data-docker] .settings .snav__menu button.snav__tile {
+    display: flex; align-items: center; justify-content: flex-start; flex-direction: row; text-align: left; gap: 10px;
+    padding: 7px 9px; border-radius: 8px; font-size: 14px; min-height: 42px; height: auto; width: 100%;
+  }
+  .app[data-docker] .settings .snav__tile svg { width: 21px; height: 21px; flex: none; }
+  .app[data-docker] .settings .snav__tile span { font-size: 13px; }
+  .app[data-docker] .settings .snav__tile:focus-visible { background: var(--accent-soft); }
+  .app[data-docker] .settings-content { display: block; min-width: 0; padding: var(--inset); border-left: var(--rule); }
+  .app[data-docker] .settings-content > section:first-child { margin-top: 0; padding-top: 0; border: 0; }
+  .app[data-docker] .settings-content :is(.note,p) { max-width: 76ch; }
+  .app[data-docker] .radio-page {
+    display: grid; grid-template-columns: minmax(180px, .618fr) minmax(0, 1fr); align-items: center;
+    gap: 14px 20px; padding: var(--inset); background: linear-gradient(#f1f5fa, white 170px);
+  }
+  .app[data-docker] .radio-page > * { grid-column: 1 / -1; min-width: 0; }
+  .app[data-docker] .radio-page > .radio-page__header { grid-column: 1; margin: 0; }
+  .app[data-docker] .radio-page > .radio-search { grid-column: 2; margin: 0; }
+  .app[data-docker] .radio-page__header p { margin: 5px 0 0; }
+  .app[data-docker] .radio-page .radio-sections { justify-self: start; width: auto; padding: 3px; background: #e5ebf1; border-radius: 12px; }
+  .app[data-docker] .radio-sections .btn { min-width: 115px; border-radius: 9px; }
+  .app[data-docker] .radio-page .radio-alphabet { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+  .app[data-docker] .radio-page .radio-alphabet button { flex: 1 0 28px; min-height: 36px; }
+  .app[data-docker] .radio-page .radio-stations { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 455px),1fr)); gap: 12px; }
+  .app[data-docker] .radio-page .radio-station { margin: 0; min-width: 0; --row-cover: 80px; }
+  .app[data-docker] .docker-admin { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+  .app[data-docker] .docker-admin > header { grid-row: 1; }
+  .app[data-docker] .docker-admin > * { margin: 0; min-width: 0; grid-column: 1 / -1; scroll-margin-top: 84px; }
+  .app[data-docker] .docker-admin > .admin-index {
+    grid-row: 2; display: flex; gap: 4px; overflow-x: auto; padding: 5px; background: var(--chrome); border: var(--rule);
+    border-radius: 12px; position: sticky; top: 8px; z-index: 5; box-shadow: var(--surface);
+  }
+  .app[data-docker] .admin-index button {
+    flex: 1 0 auto; background: transparent; color: var(--ink); border: 0; font: inherit; font-weight: 600; border-radius: 8px;
+    min-height: 40px; padding-inline: 10px; cursor: pointer;
+  }
+  .app[data-docker] .admin-index button:focus-visible { background: var(--accent); color: white; }
+}
+@media (min-width: 740px) and (hover: hover) {
+  .app[data-docker] .settings .snav__tile:hover { background: var(--accent-soft); }
+  .app[data-docker] .admin-index button:hover { background: var(--accent); color: white; }
+  .app[data-docker] .docker-admin .hub-panel { padding: var(--inset); }
+  .app[data-docker] .docker-admin .admin-security { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .app[data-docker] .admin-security > :is(h3,p) { grid-column: 1 / -1; }
+  .app[data-docker] .admin-security > button { justify-self: start; }
+}
+@media (min-width: 1190px) {
+  .app[data-docker] .docker-admin { grid-template-columns: minmax(0,1fr) minmax(325px,.618fr); }
+  .app[data-docker] .docker-admin > .admin-network { grid-column: 1; }
+  .app[data-docker] .docker-admin > .docker-storage { grid-column: 2; }
+  .app[data-docker] .algorithm-space .profile > [aria-labelledby="pf-h"] { grid-column: 1; align-self: stretch; }
+  .app[data-docker] .algorithm-space .profile > [aria-labelledby="pf-taste"] { grid-column: 2; grid-row: 1; align-self: stretch; }
+}
+
+@media (min-width:740px) and (max-width:1090px) {
+  .app[data-docker] .radio-page > .radio-search { grid-column: 1 / -1; grid-row: 2; }
+  .app[data-docker] .radio-page > .radio-sections { grid-column: 2; grid-row: 1; justify-self: end; }
+  .app[data-docker] .radio-page .radio-alphabet { display: grid; grid-template-columns: repeat(15,minmax(0,1fr)); }
+  .app[data-docker] .radio-page .radio-alphabet button { min-width: 0; width: 100%; padding-inline: 0; }
+}
+@media (max-width: 739px) {
+  .app .side__nav { display: flex; justify-content: space-between; gap: 0; }
+  .app .side__nav > li { flex: 1 0 auto; }
+  .app .side__nav > li .side__item { width: 100%; }
+  .algorithm-space .profile > [aria-labelledby="pf-h"] { grid-row: 1; }
+}
+
+.app .algorithm-space .acct[data-overview] .profile-code-shortcut {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; flex: none;
+  padding: 0 16px; color: var(--accent); border-radius: 10px; background: var(--accent-soft);
+  border: 0; font-weight: 600; cursor: pointer;
+}
+@media (max-width:739px) {
+  .app .algorithm-space .acct[data-overview] .profile-code-shortcut { margin: 10px 16px; }
+}
+
+/* Settings uses the same topics in search, in the sidebar and on narrow screens. */
+.settings-topic { border-block-end: 1px solid var(--hair); min-width: 0; }
+.settings-topic:last-child { border: 0; }
+.settings-topic > summary {
+  display: flex; align-items: center; gap: 13px; list-style: none; cursor: pointer;
+  padding: 16px 4px; min-height: 54px; scroll-margin-block-start: 15px;
+}
+.settings-topic > summary::-webkit-details-marker { display: none; }
+.settings-topic > summary > svg { flex: none; color: var(--accent); }
+.settings-topic > summary strong { display: block; font-size: 15px; font-weight: 650; letter-spacing: -.012em; }
+.settings-topic > summary small { display: block; font-size: 12px; margin-top: 3px; color: var(--ink-2); }
+.settings-topic .topic-indicator {
+  width: 8px; height: 8px; border: solid var(--ink-2); border-width: 0 1.5px 1.5px 0;
+  margin: 0 4px 0 auto; transform: rotate(-45deg); flex: none;
+}
+.settings-topic[open] > summary .topic-indicator { transform: rotate(45deg); }
+.settings-topic[open] > summary strong { color: var(--accent); }
+.settings-topic .topic-body { padding: 0 0 12px; min-width: 0; }
+.settings-topic .topic-body > :first-child { border-top: 0; margin-top: 0; padding-top: 5px; }
+.settings-topic .topic-body p { max-width: 72ch; line-height: 1.45; }
+.settings .snav__menu .snav__tile[aria-current=true] { color: white; background: var(--accent); }
+.settings .snav__menu .snav__tile[aria-current=true] :is(svg, span) { color: inherit; }
+.settings-content .settings-topic .card { box-shadow: none; border: 0; padding-inline: 0; }
+.settings .audio-settings__section .blend-switch { min-height: 44px; }
+@media (max-width: 739px) {
+  .settings:has(.settings-topic) .snav__menu { display: none; }
+  .settings .snav { margin-block-end: 4px; }
+  .settings-topic .topic-body { padding-inline: 2px; }
+}
+@media (min-width: 740px) {
+  .app .settings-layout { display: grid; grid-template-columns: clamp(185px, 22vw, 275px) minmax(0, 1fr); align-items: start; }
+  .app .settings .snav { position: sticky; top: 14px; margin: 0; padding: 14px 12px; min-width: 0; }
+  .app .settings .snav__menu ul { grid-template-columns: minmax(0,1fr); gap: 5px; }
+  .app .settings .snav__menu button.snav__tile {
+    display: flex; flex-direction: row; gap: 10px; justify-content: flex-start; align-items: center;
+    width: 100%; min-height: 44px; height: auto; border: 0; background: transparent;
+    padding: 9px 10px; box-shadow: none; border-radius: 9px;
+  }
+  .app .settings .snav__menu button.snav__tile[aria-current=true] { background: var(--accent); color: white; }
+  .app .settings .snav__menu button.snav__tile > span { font-weight: 550; font-size: 13px; }
+  .app .settings-content { display: block; padding: 15px 20px; min-width: 0; border-left: 1px solid var(--hair); }
+  .settings-content .settings-topic[open] > summary strong { font-size: 20px; color: var(--ink); }
+  .settings-content .settings-topic[open] > summary { padding-block-start: 6px; }
+  .settings-content .settings-topic[open] > summary svg { display: none; }
+  .settings-content .settings-topic[open] > summary small { margin-top: 4px; }
+  .settings-content .settings-topic { border: none; }
+  .settings-content:has(.settings-topic[open]) .settings-topic:not([open]) { display: none; }
+}
+
+@media (min-width:740px) and (max-width:1090px) {
+  .app .side__item .tab-label { font-size: 11px; letter-spacing: -.02em; }
+}
+@media (hover:hover) {
+  .app .settings .snav__menu button.snav__tile:hover:not([aria-current=true]) { background: var(--accent-soft); }
+}

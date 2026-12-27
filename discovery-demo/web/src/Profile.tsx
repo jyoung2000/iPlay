@@ -136,7 +136,8 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
     window.addEventListener('focus', again);
     return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again); };
   }, []);
-  const filter = <ProfileFilter query={q} onQuery={setQ} selected={sections} onToggle={(s) => setSections((cur) => toggleSection(cur, s))} />;
+  const filtering = !!q || sections.size > 0;
+  const filter = <details className="profile-fold profile-find"><summary>Search and filter{filtering && ' · Active'}</summary><ProfileFilter query={q} onQuery={setQ} selected={sections} onToggle={(s) => setSections((cur) => toggleSection(cur, s))} /></details>;
   // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
   const algorithmMatches = matchesQuery(q, 'algorithm', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
   const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} /> : null;
@@ -147,10 +148,9 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
         {/* PROFILE-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
         <QueueTop headingId="pf-h" />
         {filter}
-        {manager}
         <section className="card" aria-labelledby="pf-h">
-          <div className="card__head"><CardIcon section="activity" /><h2 id="pf-h">Your algorithm</h2></div>
-          {err ? <p className="state state--bad">{err}</p> : <p className="state">Loading what the recommender knows…</p>}
+          <div className="card__head"><CardIcon section="activity" /><h2 id="pf-h">Listening overview</h2></div>
+          {err ? <p className="state state--bad">{err}</p> : <p className="state">Loading listening history…</p>}
         </section>
       </div>
     );
@@ -294,7 +294,6 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       {/* PROFILE-TOP-001: the same button once the Your algorithm heading has scrolled away. */}
       <QueueTop headingId="pf-h" />
       {filter}
-      {manager}
       {!anyShown && q && <p className="pfilter__none" role="status">Nothing in your algorithm matches “{q}”.</p>}
       {emptyKinds.map((k) => (
         <section className="card" key={k} aria-labelledby={`pf-empty-${k}`}>
@@ -305,12 +304,11 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       {summaryShown && (
       <section className="card" aria-labelledby="pf-h">
         <div className="card__head">
-          <CardIcon section="activity" /><h2 id="pf-h">Your algorithm</h2>
-          <span className="note">On this device only</span>
+          <CardIcon section="activity" /><h2 id="pf-h">Listening overview</h2>
         </div>
         {tiles.length > 0 && (
         <div className="tiles" role="list" aria-label="What is tracked">
-          {tiles.map(([k, v]) => (
+          {tiles.filter(([k]) => filtering || ['Songs played', 'Listening time', 'Artists heard', 'Heard on radio'].includes(k)).map(([k, v]) => (
             <div className="tile" role="listitem" key={k}>
               <span className="tile__v">{v}</span>
               <span className="tile__k">{k}</span>
@@ -318,7 +316,11 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
           ))}
         </div>
         )}
+        <details className="profile-counts" open={filtering}>
+          <summary>Listening details</summary>
         <dl className="kv">
+          {!filtering && tiles.filter(([k]) => !['Songs played', 'Listening time', 'Artists heard', 'Heard on radio'].includes(k)).map(([k, v]) =>
+            <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           {kinds.map(([k, l]) => (
             <div key={k}>
               <dt>{l}</dt>
@@ -342,6 +344,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
             </>
           )}
         </dl>
+        </details>
       </section>
       )}
 
@@ -400,6 +403,8 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       </section>
       )}
 
+      {manager && <details className="profile-fold" open={filtering}><summary>Customize recommendations</summary>{manager}</details>}
+      {mapShown && <details className="profile-fold" open={filtering}><summary>Explore your taste map</summary>
       {mapShown && (
       <section className="card" aria-labelledby="pf-map">
         <div className="card__head">
@@ -443,6 +448,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
 
       {/* ARTIST-FAV-ALGO-001 / ARTIST-LIST-PROFILE-001: the active algorithm's starred artists live here, as rows
           that open the artist's page. */}
+      </details>}
       {favShown && <FavArtistsCard query={q} onOpenArtist={onOpenArtist} />}
 
       {(artistsShown.length > 0 || albumsShown.length > 0 || songsShown.length > 0) && (
@@ -524,6 +530,8 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
         </section>
       )}
 
+      <details className="profile-fold profile-technical" open={filtering}>
+        <summary>How recommendations work</summary>
       {formulaShown && (
       <section className="card algo" aria-labelledby="pf-formula">
         <div className="card__head">
@@ -787,6 +795,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
 
       )}
 
+      </details>
       {activityShown && (
       <section className="card" aria-labelledby="pf-recent">
         <div className="card__head">
@@ -814,6 +823,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       </section>
       )}
 
+      {rawShown && <details className="profile-fold" open={filtering}><summary>Export listening data</summary>
       {rawShown && (
       <section className="card" aria-labelledby="pf-raw">
         <div className="card__head">
@@ -830,6 +840,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
         </details>
       </section>
       )}
+      </details>}
     </div>
   );
 }

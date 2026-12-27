@@ -1,3 +1,4 @@
+import { listeningMix } from './listening-mix';
 /**
  * The app's own API (port of server/airwave_discovery/app.py), answered in-process so the Android APK
  * needs no server. `handle()` takes what the UI would have sent to /api/* and returns what the server
@@ -4510,7 +4511,11 @@ export class LocalApi {
   }
 
   taste(rows = this.historyRows()): TasteProfile {
-    return buildTaste(rows.map((r) => ({ key: r.key, kind: r.kind, ts: r.ts, track: r.track })), unixNow());
+    const events = rows.map((r) => ({ key: r.key, kind: r.kind, ts: r.ts, track: r.track }));
+    const taste = buildTaste(events, unixNow());
+    // Only summaries need the chart. Ranking itself stays independent of presentation.
+    let mix: ReturnType<typeof listeningMix> | undefined;
+    return { ...taste, get listening() { return mix ??= listeningMix(events); } };
   }
 
   /** v2 three-horizon taste (long / recent / this session), confidence-aware. */

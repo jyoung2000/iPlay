@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, music import, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:110000},async(t)=>{
-  const name='jplay-check-159';
+  const name='jplay-check-160';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -59,6 +59,9 @@ test('guest, music import, Android ownership, browser linking, private media and
   // A local export also works on a phone-sized guest view with no OAuth grant.
   await guest.setViewportSize({width:375,height:740});
   await guest.getByRole('button',{name:'Settings',exact:true}).first().click();
+  const historyNav = guest.getByRole('button',{name:'Go to Listening history'});
+  if (await historyNav.isVisible()) await historyNav.click();
+  else await guest.locator('summary[data-topic="Listening history"]').click();
   await guest.getByRole('button',{name:'Import from YouTube Music'}).click();
   const importer=guest.getByRole('dialog',{name:'Import from YouTube Music'});
   await importer.waitFor();
@@ -77,12 +80,16 @@ test('guest, music import, Android ownership, browser linking, private media and
   assert.equal(await page.getByText('Adaptive network speeds').count(),0);
   assert.equal(await page.getByText(/mobile data/i).count(),0);
   assert.equal(await page.getByRole('button',{name:'Admin',exact:true}).count(),0);
+  assert.equal(await page.locator('#music-server').count(),0);
+  await page.getByRole('button',{name:'My Algorithm',exact:true}).first().click();
+  await page.getByRole('button',{name:'Link a device',exact:true}).click();
   await page.locator('#music-server input[type=password]').fill(syncKey);
   await page.locator('#music-server form button').click();
   await page.waitForFunction(()=>window.AirwaveNative?.linked);
-  await page.getByRole('button',{name:'Settings',exact:true}).first().click();
+  await page.getByRole('button',{name:'My Algorithm',exact:true}).first().click();
   // Docker shows the linked library's sync controls. The text "Synced
   // with Android" is specific to the Windows desktop shell.
+  await page.getByRole('button',{name:'Sync and devices',exact:true}).click();
   await page.locator('#acct-sync').getByRole('button',{name:'Sync now',exact:true}).waitFor();
   const linked=await api(page,'info','web');
   assert.equal(linked.status,200);

@@ -306,19 +306,18 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
    * exactly once: a re-render must not make the song jump back to it a second time.
    */
   const resumeAtRef = useRef<number | null>(playing?.resumeAt ?? null);
-  const resumeKey = useRef<string | null>(playing?.resumeAt ? playing.track.key : null);
-  if (playing?.resumeAt && resumeKey.current !== playing.track.key) {
-    resumeKey.current = playing.track.key;
-    resumeAtRef.current = playing.resumeAt;
-  }
-  // RESUME-PAUSED-001 (owner, 2026-12-05: "opening the app on a fresh listening session didnt start with the song
-  // paused"): a restored song waits for Play. The listener's own Play on it is remembered here, by song.
+  // A paused restore can leave its seek pending until the next deck loads. It
+  // belongs to this selection only, including when the next song has no seek.
+  const resumeKey = useRef(playing?.track.key);
   const playedRestored = useRef<string | null>(null);
-  const handoffAt=useRef<number | undefined>(undefined);
-  if(playing?.handoffAt && playing.restored && playing.handoffAt!==handoffAt.current){
-    handoffAt.current=playing.handoffAt;
-    resumeAtRef.current=playing.resumeAt??0;
-    playedRestored.current=null;
+  const handoffAt = useRef(playing?.handoffAt);
+  if (resumeKey.current !== playing?.track.key ||
+      (playing?.restored && playing.handoffAt && playing.handoffAt !== handoffAt.current)) {
+    resumeKey.current = playing?.track.key;
+    handoffAt.current = playing?.handoffAt;
+    resumeAtRef.current = playing?.resumeAt ?? null;
+    playedRestored.current = null;
+    savedAt.current = 0;
   }
   const holdRestored = () => Boolean(playing?.restored) && playedRestored.current !== (playing?.track.key ?? null);
   const instance = useRef('');
@@ -511,7 +510,11 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const readySource = playing && downloadsAvailable() && !importedSource ? recording ?? readyLocalUrl(playing.track) : null;
   const deferRestored = (!allowPreload || (!native && !!playing?.handoffAt)) && holdRestored();
   const [checkedRecording, setCheckedRecording] = useState<Playing | null>(null);
-  const checkingRecording = !deferRestored && !promotedSource && !readySource && !!aliases.length && checkedRecording !== playing;
+  // The Docker stream route atomically checks the same watch aliases in
+  // this session. Do not hold an explicit YouTube tap behind a batch probe.
+  const libraryFirst = !!(window.AirwaveNative?.docker || window.AirwaveNative?.desktopHub);
+  const exactWatch = !!knownId && aliases.some(url=>url.endsWith('='+knownId));
+  const checkingRecording = !deferRestored && !(libraryFirst && exactWatch && localLibrary.canStream()) && !promotedSource && !readySource && !!aliases.length && checkedRecording !== playing;
   useEffect(() => {
     if (!playing || !checkingRecording) return;
     let current = true;
@@ -741,7 +744,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // YouTube's own player is never used where songs download, so a stream never meets it.
   // SC-STREAM-001: a SoundCloud song has no single file to stream, so it starts on HLS straight away.
   const streamNow = streamOf?.key === key ? streamOf : !native && key && canLocal && localSource && localLibrary.canStream() && hlsFirst(localSource) ? { key, url: hlsInfoUrl(localSource), started: false, failed: false, hls: true } : null;
-  const streamSrc = native || !key ? null : streamNow?.hls && !streamNow.failed ? (streamNow.started || !localSrc ? streamNow.url : null) : pickStream({ canStream: canLocal && localLibrary.canStream(), source: localSource, localStatus, localSrc, current: streamNow });
+  const streamSrc = native || !key ? null : streamNow?.hls && !streamNow.failed ? (streamNow.started || !localSrc ? streamNow.url : null) : pickStream({ canStream: canLocal && localLibrary.canStream(), checksLibrary:libraryFirst, source: localSource, localStatus, localSrc, current: streamNow });
   // In the Android app the engine streams for itself and says so in its state.
   const [dockerStreamKey, setDockerStreamKey] = useState<string | null>(null);
   const streaming = Boolean(streamSrc) || (native && engineStreams !== null && engineStreams === key);
@@ -1078,7 +1081,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           resumeAtRef.current = null;
           savedAt.current = at;
           const seekOnce = () => {
-            if (!live) return;
+            if (!live || selectedRequest.current !== selection) return;
             try {
               a.currentTime = at;
             } catch {
@@ -1247,13 +1250,12 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // Spend one spare deck on the ordered head while the listener is deciding.
   // Never touch shuffled recommendations, an opt-out, or an account's restored playhead.
   const idleSource = idleHead && !playing && canLocal && allowPreload
-    ? readyLocalUrl(idleHead) ?? knownLocalUrl(idleHead) ?? sourceUrlFor(ownVideoId(idleHead)) : null;
+    ? readyLocalUrl(idleHead) ?? hubStream(idleHead.key) ?? knownLocalUrl(idleHead) ?? sourceUrlFor(ownVideoId(idleHead)) : null;
   const idleWatch = idleSource && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(idleSource) ? idleSource : null;
   const idleKey = idleHead?.key;
   useEffect(() => {
     if (!native || !idleWatch || localLibrary.status(idleWatch) === 'ready') return;
-    const timer = setTimeout(() => engineSend({op:'warmHead', source:idleWatch}), 120);
-    return () => clearTimeout(timer);
+    engineSend({op:'warmHead', source:idleWatch});
   }, [native, idleWatch]);
   useEffect(() => {
     if (!native && !continuous.current && directAudio() && allowPreload && nextReady && onDeck && !paused && !repeatingThis) {

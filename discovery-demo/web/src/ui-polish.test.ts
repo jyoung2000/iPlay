@@ -53,9 +53,10 @@ describe('UI-POLISH-001 layout contract', () => {
     // first line, between the two lines of words.
     expect(rule(styles, '.state:not(:has(> button))')).toMatch(/align-items:\s*flex-start/);
     expect(rule(styles, '.state:not(:has(> button)) > svg:first-child')).toMatch(/margin-top:\s*calc\(\(1lh - 14px\) \/ 2\)/);
-    // The list banner also holds a 44px button, so its icon moves into the words as a hanging indent.
-    expect(app).toMatch(/<div className="banner banner--list" role="note">\s*<span>\s*<Glyph name="info"/);
-    expect(rule(lists, '.banner--list > span')).toMatch(/text-indent:\s*-22px/);
+    expect(app).toMatch(/<span className="list-context">\s*<svg aria-hidden="true"/);
+    expect(rule(lists, '.banner--list > .list-context')).toMatch(/align-items:\s*flex-start/);
+    expect(rule(lists, '.list-context svg')).toContain('calc((1lh - 17px) / 2)');
+    expect(app).not.toContain('All {visibleSeeds.length} of its songs');
   });
 
   it('the small icon before a row reason sits level with its words', () => {

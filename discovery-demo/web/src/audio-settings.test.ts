@@ -102,14 +102,14 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
   it('defaults safely without writing on mount, then reflects saved settings', () => {
     const onSettings = vi.fn();
     const { rerender } = render(panel(null, onSettings));
-    expect(checkbox('Blend songs').checked).toBe(false);
+    expect(screen.getByRole('switch', {name:'Blend songs'}).getAttribute('aria-checked') === 'true').toBe(false);
     expect(slider('Intensity').disabled).toBe(true);
     expect([slider('Intensity').min, slider('Intensity').max, slider('Intensity').step, slider('Intensity').value]).toEqual(['1', '100', '1', '50']);
     expect(checkbox('Equalizer on').checked).toBe(false);
     expect(checkbox('Safety limiter').checked).toBe(true);
     rerender(panel({ ...saved, mix: 67, eq: { ...EQ_DEFAULTS, on: true, preampDb: -3 } }, onSettings));
     expect(slider('Intensity').value).toBe('67');
-    expect(checkbox('Blend songs').checked).toBe(true);
+    expect(screen.getByRole('switch', {name:'Blend songs'}).getAttribute('aria-checked') === 'true').toBe(true);
     expect(slider('Preamp').value).toBe('-3');
     expect(checkbox('Equalizer on').checked).toBe(true);
     expect(onSettings).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
   it('has one toggle and one intensity control with a linked readout', () => {
     render(panel({ ...saved, mix: 100 }));
     const section = screen.getByRole('region', { name: 'DJ crossfade' });
-    expect(within(section).getAllByRole('checkbox')).toHaveLength(1);
+    expect(within(section).getAllByRole('switch')).toHaveLength(1);
     expect(within(section).getAllByRole('slider').map((s) => s.getAttribute('aria-label') ?? s.id.split('-').pop())).toEqual(['mix']);
     expect(slider('Intensity').getAttribute('aria-valuetext')).toBe('100%');
     const ids = slider('Intensity').getAttribute('aria-describedby')!.split(' ');
@@ -186,18 +186,19 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
     const {rerender} = render(panel({...saved,mix:100,play_through:70},onSettings));
     expect(screen.queryByRole('slider',{name:'Play before blending'})).toBeNull();
     expect(screen.queryByRole('slider',{name:'Transition length'})).toBeNull();
-    fireEvent.click(checkbox('Blend songs'));
+    fireEvent.click(screen.getByRole('switch', {name:'Blend songs'}));
     expect(onSettings).toHaveBeenLastCalledWith({mix:0,dj_intensity:100});
     rerender(panel({...saved,mix:0,dj_intensity:100,play_through:95},onSettings));
     expect(slider('Intensity').disabled).toBe(true);
-    fireEvent.click(checkbox('Blend songs'));
+    fireEvent.click(screen.getByRole('switch', {name:'Blend songs'}));
     expect(onSettings).toHaveBeenLastCalledWith({mix:100});
   });
 
-  it('explains mandatory local full-song playback and never offers an iframe fallback switch', () => {
+  it('describes full-song transitions without offering a fallback switch', () => {
     render(panel({ ...saved, local_mix: false }, vi.fn()));
     expect(screen.queryByLabelText(/Download full songs/i)).toBeNull();
-    expect(screen.getByText(/Listening waits for the file instead of starting an iframe/i)).toBeTruthy();
+    expect(screen.getByText(/ready full songs/i)).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: /iframe|fallback/i })).toBeNull();
   });
 
   it('preserves complete EQ state when toggling on or limiter', () => {

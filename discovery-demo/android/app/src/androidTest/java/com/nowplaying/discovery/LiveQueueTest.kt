@@ -9,6 +9,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nowplaying.discovery.engine.EnginePlayer
+import com.nowplaying.discovery.engine.AudioBlocks
+import com.nowplaying.discovery.engine.DecodedSource
+import com.nowplaying.discovery.engine.ProgressiveAudio
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,7 +42,8 @@ class LiveQueueTest {
 
   @Test fun playsTwoSourcesInOrder() {
     val mode = InstrumentationRegistry.getArguments().getString("liveQueue")
-    val library = mode == "library"
+    val cold = mode == "libraryHttp"
+    val library = mode == "library" || cold
     assumeTrue(library || mode == "head" || mode == "early" || mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
     val instr = InstrumentationRegistry.getInstrumentation()
     val context = instr.targetContext
@@ -71,10 +75,24 @@ class LiveQueueTest {
     instr.runOnMainSync {
       player = EnginePlayer(context, Looper.getMainLooper(),
         lookup = { key -> rows.firstOrNull { it.id == key } }, manageFocus = false, hostedFallback = !library && mode != "prepared",
-        // Exercise the real service path with a deterministic direct lookup failure.
-        streamResult = if (mode == "recovery") ({ _ -> StreamResult.Failed(FailReason.OTHER) }) else null,
+        // A caller-supplied library on adb reverse. No media is placed in
+        // the queue cache and no outside provider is contacted in this mode.
+        hubSource = { id -> if (cold) rows.find { it.id == id }?.source else null },
+        hubStream = if (!cold) null else ({ url, file ->
+          val endpoint = java.net.URL("http://127.0.0.1:14551/" + url.substringAfterLast('='))
+          val data = ProgressiveAudio(AudioBlocks(file) { start ->
+            (endpoint.openConnection() as java.net.HttpURLConnection).apply {
+              instanceFollowRedirects = false
+              connectTimeout = 3000
+              readTimeout = 5000
+              setRequestProperty("Range", "bytes=$start-")
+            }
+          })
+          DecodedSource(context, android.net.Uri.parse(url), data = data)
+        }),
+        streamResult = if (mode == "recovery" || cold) ({ _ -> StreamResult.Failed(FailReason.OTHER) }) else null,
         resolve = { song ->
-          if (library || mode == "prepared") {
+          if (cold) null else if (library || mode == "prepared") {
             val file = java.io.File(context.cacheDir, song.source!!.substringAfterLast('=') + ".opus")
             check(file.isFile && file.length() > 0)
             android.net.Uri.fromFile(file)

@@ -54,6 +54,7 @@ export interface GenreTaste {
 }
 
 export interface TasteProfile {
+  listening?: import('./listening-mix').ListeningMix;
   genres: Record<string, GenreTaste>;
   /** Weighted mean BPM of songs the user kept listening to; null until there is any. */
   bpm: number | null;
@@ -169,6 +170,7 @@ export function tasteSummary(taste: TasteProfile | null | undefined): Record<str
   const avoided = list.filter((g) => g.score < -0.15).sort((a, b) => a.score - b.score).slice(0, 3);
   const r = (x: number) => Math.round(x * 100) / 100;
   return {
+    ...(taste.listening && { listening: taste.listening }),
     events: taste.events,
     positives: taste.positives,
     negatives: taste.negatives,

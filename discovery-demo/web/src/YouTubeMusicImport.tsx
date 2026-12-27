@@ -74,7 +74,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       if (!live) return;
       if (!info.connected || !info.library || (docker && typeof info.viewer!=='boolean')) {
         setHint(docker ? 'Sign in to a personal jPlay library to choose a Google account.' :
-          'Sign in to your jPlay server under Settings → Profile to connect Google.');
+          'Sign in to your jPlay server under My Algorithm → Profile to connect Google.');
         return;
       }
       setLibrary(info.library);

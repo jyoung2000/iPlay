@@ -6,6 +6,7 @@ import { ARTIST_TITLE, PickGridFrame, QUICK_TITLE } from './QuickPicksSkeleton';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
 import { guest, guestPicks, readyGrids, rememberGuestPicks } from './engine/guest-start';
+import { warmer } from './engine/warm-shell';
 import { queueAudio } from './engine/queue-audio';
 import { localLibrary } from './engine/local-audio';
 import { outsideGrid, releaseArtists, artistGrid, type ArtistGrid, artistReleases, discoveryPool, moodPicks, selectPicks, fillPicks, pickLibrary, searchChoices, gridAlternatives, pairReady, pickYear } from './engine/quick-picks';
@@ -30,7 +31,10 @@ function Grid({ title, detail, empty, rows, busy, refresh, playingKey, onPick, e
         const year = releases && pickYear(t);
         return <button type="button" key={t.key} className="pick-song" aria-current={playing || undefined}
           aria-label={enqueue ? `Queue ${t.title} by ${artist} next` : `Play ${t.title} by ${artist} first in Now playing`}
-          title={t.title + ' · ' + artist} onClick={() => onPick(t)}>
+          title={t.title + ' · ' + artist}
+          onPointerDown={()=>warmer().warm(t)} onFocus={()=>warmer().warm(t)}
+          onPointerEnter={event=>{if(event.pointerType==='mouse')warmer().warm(t)}}
+          onClick={() => onPick(t)}>
           <span className="pick-song__cover">
             <Art src={t.artwork} size={120} />
             {newSongs?.has(t.key) && <span className="pick-song__year">New</span>}
@@ -112,7 +116,7 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
   const source = manual.length?'Your choices & discoveries':visible.some(t => freshKeys.has(t.key)) ? (pool.length ? 'Playlists & discoveries' : 'Discoveries') : 'Your playlists';
-  return <Grid {...player} title={QUICK_TITLE} rows={visible} newSongs={freshKeys} busy={busy || !reveal || (!!pending && !visible.length)}
+  return <Grid {...player} title={QUICK_TITLE} rows={visible} newSongs={freshKeys} busy={busy || !reveal || (!!pending && visible.length < 9)}
     refresh={() => refresh(n => n + 1)}
     detail={moodLabel ? source + ' · ' + moodLabel : source}
     empty="Save a playlist or listen to music to get quick picks." />;
@@ -223,7 +227,7 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     : source === 'library' ? 'Based on your saved songs, searches and listening'
     : artists.length ? 'Artists in your queue until you choose favorites' : 'Latest releases you haven’t played';
   return {visible,extras:selection.extras,reveal:selection.show||visible.length>0,grid:<Grid playingKey={playingKey} onPick={onPick} enqueue={enqueue} title={ARTIST_TITLE}
-    releases rows={visible} busy={busy || (!visible.length && (status === 'loading' || !!pending))}
+    releases rows={visible} busy={busy || (visible.length < 9 && (!selection.show || status === 'loading' || !!pending))}
     refresh={() => { if (status === 'error' || !stars.length) void favArtistsStore.reload(); refresh(n => n + 1); }}
     detail={visible.length && visible.length < 9 ? visible.length+' of 9 · '+detail : detail}
     empty={artists.length ? 'No unheard releases found. Try refreshing.' : 'Favorite an artist or save a song to get started.'} />};
@@ -251,6 +255,26 @@ function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKe
   // A full pair only needs the eighteen visible file checks. Probe the
   // remaining queue lazily when a tile goes missing or Refresh is tapped.
   const pair=useMemo(()=>readyGrids({...selected,queue},playable),[selected,queue,blocked,revision]);
+  // Published guest rows still need verification in the active session.
+  const checking=useMemo(()=>{
+    if(pair.quick.length===9 && pair.artists.length===9)return [];
+    return [...selected.quick,...selected.artists,...queue.slice(0,18)].flatMap(t=>{
+      if (blocked.has(t.key)) return [];
+      const url=queueAudio.sourceHint(t);
+      if (!url) return [];
+      const state=localLibrary.status(url);
+      return state==='unknown'||state==='running'||(state==='ready'&&!localLibrary.verified(url)) ? [url] : [];
+    });
+  },[selected,queue,pair,blocked,revision]);
+  const [timedOut,timeout]=useState(false);
+  const hasChecks=checking.length>0;
+  useEffect(()=>{
+    if(!hasChecks){timeout(false);return;}
+    const limit=window.setTimeout(()=>timeout(true),8000);
+    return ()=>window.clearTimeout(limit);
+  },[hasChecks]);
+  useEffect(()=>{if(checking.length && !timedOut)localLibrary.observe(checking)},[checking,timedOut]);
+  const loading=!!pending || (hasChecks && !timedOut);
   useGridPreload(pair.quick,onQuickRows);
   useGridPreload(pair.artists,onArtistRows);
   const rotate=(side:keyof typeof pair)=>{
@@ -270,8 +294,8 @@ function GuestPicks({ discoveries, blocked, onQuickRows, onArtistRows, playingKe
   const common={playingKey,onPick,enqueue,empty:'Songs will appear here as they finish loading.'};
   const detail=(rows:Track[])=>rows.length ? 'Guest picks · Ready to play' : 'Guest picks';
   return <div className="discover-picks">
-    <Grid {...common} title={QUICK_TITLE} rows={pair.quick} busy={!!pending && !pair.quick.length} detail={detail(pair.quick)} refresh={()=>rotate('quick')} />
-    <Grid {...common} title={ARTIST_TITLE} releases rows={pair.artists} busy={!!pending && !pair.artists.length} detail={detail(pair.artists)} refresh={()=>rotate('artists')} />
+    <Grid {...common} title={QUICK_TITLE} rows={pair.quick} busy={loading && pair.quick.length < 9} detail={detail(pair.quick)} refresh={()=>rotate('quick')} />
+    <Grid {...common} title={ARTIST_TITLE} releases rows={pair.artists} busy={loading && pair.artists.length < 9} detail={detail(pair.artists)} refresh={()=>rotate('artists')} />
   </div>;
 }
 

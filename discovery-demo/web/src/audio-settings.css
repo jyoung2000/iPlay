@@ -240,3 +240,32 @@
 @media (pointer: coarse) {
   .audio-settings .audio-settings__preset { font-size: 16px; }
 }
+
+.audio-settings button.blend-switch {
+  display: flex; width: 100%; gap: 12px; justify-content: space-between;
+  padding: 0; border: 0; background: transparent; box-shadow: none;
+  font: inherit; color: var(--ink); text-align: left;
+}
+.blend-switch__track {
+  display: flex; align-items: center; flex: 0 0 46px; height: 27px; padding: 3px;
+  border-radius: 20px; background: #8a929c; box-sizing: border-box;
+  box-shadow: inset 0 1px 2px #0002;
+}
+.blend-switch__track::after {
+  content: ''; display: block; width: 21px; height: 21px; border-radius: 50%;
+  background: white; box-shadow: 0 1px 3px #0004;
+}
+.blend-switch[aria-checked=true] .blend-switch__track { background: var(--accent, #0071e3); }
+.blend-switch[aria-checked=true] .blend-switch__track::after { transform: translateX(19px); }
+@media (prefers-reduced-motion: no-preference) {
+  .blend-switch__track::after { transition: transform 140ms ease-out; }
+}
+@media (forced-colors: active) {
+  .blend-switch__track { outline: 1px solid ButtonText; }
+  .blend-switch__track::after { forced-color-adjust: none; background: ButtonText; }
+}
+.audio-equalizer summary { cursor: pointer; min-height: 44px; padding-block: 13px; color: var(--accent); font-weight: 600; }
+
+@media (hover: hover) {
+  .audio-settings .blend-switch:hover .blend-switch__track { filter: brightness(.91); }
+}

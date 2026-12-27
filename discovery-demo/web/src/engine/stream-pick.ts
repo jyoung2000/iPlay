@@ -17,6 +17,8 @@ import { urlAllowedFor } from './downloads';
 export interface StreamInputs {
   /** The shell serves /stream-audio and this player plays through its own deck. */
   canStream: boolean;
+  /** /stream-audio checks the private library before contacting a provider. */
+  checksLibrary?: boolean;
   /** The download link the player would fetch (null when there is none yet). */
   source: string | null;
   localStatus: LocalStatus;
@@ -39,6 +41,8 @@ export function pickStream(i: StreamInputs): string | null {
   if (i.current?.url && i.current.started) return i.current.url;
   if (!i.source || !streamableSource(i.source)) return null;
   // A held file is 'ready', so this also lets a file that landed first win.
+  if (i.localStatus === 'unknown' && i.checksLibrary && !i.localSrc &&
+      /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(i.source)) return streamAudioUrl(i.source);
   if (i.localStatus !== 'running' && i.localStatus !== 'missing') return null;
   return streamAudioUrl(i.source);
 }

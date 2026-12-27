@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { historyStops } from './TasteHistory';
-import type { Snapshot } from './taste-view';
+import { listeningTimeline } from './taste-view';
 
 const css = readFileSync(new URL('./mobile-refinement.css', import.meta.url), 'utf8');
 const ticker = readFileSync(new URL('./GenreTicker.tsx', import.meta.url), 'utf8');
@@ -9,39 +8,14 @@ const actions = readFileSync(new URL('./PlayerActions.tsx', import.meta.url), 'u
 const history = readFileSync(new URL('./TasteHistory.tsx', import.meta.url), 'utf8');
 const card = readFileSync(new URL('./SoundCard.tsx', import.meta.url), 'utf8');
 
-const snap = (segs: { slug: string; share: number; label?: string; color?: string }[]): Snapshot => ({ t: 1, events: 3, segs });
-
-describe('taste history is a blended field, not columns', () => {
-  it('places each colour at the middle of its share so neighbours blend', () => {
-    const stops = historyStops(snap([
-      { slug: 'hip-hop', share: 0.5, color: '#a' },
-      { slug: 'pop', share: 0.5, color: '#b' },
-    ]));
-    expect(stops.map((s) => s.color)).toEqual(['#a', '#b']);
-    // Outer stops are pulled to the ends so no flat block reads as a box.
-    expect(stops[0]!.at).toBeLessThanOrEqual(8);
-    expect(stops[1]!.at).toBeGreaterThanOrEqual(92);
+describe('listening timeline', () => {
+  it('maps synced timestamps and genres to chronological, labelled colours', () => {
+    const rows = listeningTimeline({ count: 2, genres: [{ name: 'rage', label: 'Rage', plays: 1 }, { name: 'house', label: 'House', plays: 1 }],
+      recent: [{ ts: 10, genres: [0] }, { ts: 22, genres: [1] }] });
+    expect(rows.map(r => r.t)).toEqual([10000, 22000]);
+    expect(rows[0]!.segs[0]!.label).toBe('Rage');
+    expect(rows[0]!.segs[0]!.color).not.toBe(rows[1]!.segs[0]!.color);
   });
-
-  it('ignores zero and non-finite shares rather than drawing an invisible band', () => {
-    const stops = historyStops(snap([
-      { slug: 'hip-hop', share: 1, color: '#a' },
-      { slug: 'pop', share: 0, color: '#b' },
-      { slug: 'rock', share: Number.NaN, color: '#c' },
-    ]));
-    expect(stops).toHaveLength(1);
-  });
-
-  it('falls back to the family colour for updates saved before labels were recorded', () => {
-    expect(historyStops(snap([{ slug: 'hip-hop', share: 1 }]))[0]!.color).toMatch(/^(#|hsl|oklch|rgb)/);
-  });
-
-  it('blurs across columns and keeps the exact shares in a readout, not in the picture', () => {
-    expect(history).toMatch(/feGaussianBlur/);
-    expect(history).toContain('Blended colours; exact saved shares below.');
-    expect(history).toMatch(/Math\.round\(s\.share \* 100\)/);
-  });
-
   it('lets the user inspect an update, and follows the newest state until they do', () => {
     expect(history).toMatch(/type="range"/);
     expect(history).toMatch(/aria-label="Inspect taste history"/);

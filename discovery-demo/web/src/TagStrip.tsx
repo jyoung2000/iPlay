@@ -14,6 +14,14 @@ export function twoTagCap(rects: readonly Pick<DOMRect, 'left' | 'right'>[]): nu
  * the row is), and the rest glide into view with the same marquee as cut-off song names (paused under reduced motion).
  */
 export function TagStrip({ children, className, label = 'Song details', title }: { children: ReactNode; className?: string; label?: string; title?: string }) {
+  // Wrapped listing badges need neither duplicate marquee content nor layout reads.
+  if (className === 'rec__facts' || className === 'radio-station__tags' || className === 'track__facts') {
+    return <span className={(className + ' tag-strip tag-strip--wrapped')} aria-label={label} title={title}>{children}</span>;
+  }
+  return <MovingTags className={className} label={label} title={title}>{children}</MovingTags>;
+}
+
+function MovingTags({ children, className, label = 'Song details', title }: { children: ReactNode; className?: string; label?: string; title?: string }) {
   const box = useRef<HTMLSpanElement>(null);
   const [cap, setCap] = useState<number | null>(null);
   // PLAY-FAST-WIN-001 (owner, 2026-12-06: starting a downloaded song took too long): this used to re-measure every

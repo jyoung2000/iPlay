@@ -209,11 +209,21 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
    * state and feedback - and it carries the starting-song marker and controls. The same recording
    * from another service counts as the same song, not a second one.
    */
-  const sameSong = (a: Track, b: Track): boolean => a.key === b.key || sameRecording(a, b);
-  const seedOf = (t: Track): Track | null => seeds.find((s) => sameSong(s, t)) ?? null;
-  const seedRows = seeds.filter((s) => !items.some((it) => sameSong(it.track, s)));
-  const head = pickedCount(items);
-
+  // Focus, progress and playback changes leave the row membership alone.
+  // Reconcile once per list and prefer the original seed for exact matches.
+  const { seedRows, markers, head } = useMemo(() => {
+    const byKey = new Map(seeds.map(seed => [seed.key, seed]));
+    const keys = new Set(items.map(item => item.track.key));
+    const markers = new Map<string, Track>();
+    if (seeds.length) {
+      for (const { track } of items) {
+        const seed = byKey.get(track.key) ?? seeds.find(s => sameRecording(s, track));
+        if (seed) markers.set(track.key, seed);
+      }
+    }
+    const seedRows = seeds.filter(s => !keys.has(s.key) && !items.some(it => sameRecording(it.track, s)));
+    return { seedRows, markers, head: pickedCount(items) };
+  }, [items, seeds]);
   const move = (from: number, dir: 1 | -1) => {
     const next = items[from + dir];
     if (!next) return;
@@ -241,7 +251,7 @@ export function Results({ seeds, onRemoveSeed, onEmphasis, items: liveItems, foc
     watchWarmRow: useRowAction(watchWarmRow),
   };
   const slots = items.map((it, i) => (
-    <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={seedOf(it.track)} f={flags[it.track.key]}
+    <QueueSlot key={it.track.key} viewport={viewport} {...row} it={it} i={i} seed={markers.get(it.track.key) ?? null} f={flags[it.track.key]}
       focused={focusKey === it.track.key} tabStop={focusKey === it.track.key || (focusKey == null && i === 0)}
       playing={playingKey === it.track.key} saving={saving === it.track.key} plays={plays?.[it.track.key] ?? 0} />
   ));

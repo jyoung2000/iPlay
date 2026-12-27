@@ -8,10 +8,10 @@
  * TAGS-COLOR-001). Every colour is paired with a label in the UI, never used alone.
  */
 import type { TasteGenre, TasteSummary } from './api';
-import { classify, familyHue } from './engine/classify';
+import { classify } from './engine/classify';
 import { familyColor as paletteFamily, subColorOf } from './engine/genre-palette';
 import { familyIdentity } from './engine/genre-identity';
-import { FAMILIES, SUBS } from './engine/genre-table';
+import { FAMILIES } from './engine/genre-table';
 import type { Tag } from './engine/genres';
 
 export interface SubView {
@@ -58,7 +58,7 @@ export interface SoundView {
   families: FamilyView[];
   /** Every row of the breakdown, strongest first. The header names the top three. */
   leaves: LeafView[];
-  /** What the bar blends: each subgenre (and each family's general share) with its own colour, by hue. */
+  /** What the bar blends: each subgenre (and each family's general share) with its own colour, in legend order. */
   bar: { color: string; share: number }[];
   avoided: AvoidView[];
   bpm: number | null;
@@ -76,38 +76,22 @@ export const plainLabel = (s: string) => s.replace(/\s*\/\s*/g, ' & ');
 const FAMILY_NAME = new Map(FAMILIES.map((f) => [f.slug, f.name] as const));
 const familyColor = (slug: string) => paletteFamily(slug);
 
-const SUB_ORDER = new Map<string, { i: number; n: number }>();
-for (const f of FAMILIES) {
-  const list = SUBS.filter((x) => x.family === f.slug);
-  list.forEach((x, i) => SUB_ORDER.set(x.key, { i, n: list.length }));
-}
-/** Half-width, in degrees of hue, that a family's subgenres spread across inside its own band. */
-const SUB_SPREAD = 70;
-
 /** A subgenre's colour: the same one its tag bubble and the picker show (genre-palette.ts). */
 export function subColor(slug: string, key: string | null): string {
   return (key ? subColorOf(key) : null) ?? familyColor(slug);
 }
 
-function tagOf(g: TasteGenre): Tag {
+function tagOf(g: Pick<TasteGenre, 'name' | 'label'>): Tag {
   return { name: g.name, label: g.label || g.name, source: 'taste', scope: 'track', confidence: 1, inferred: false };
-}
-
-function hueOf(slug: string, key: string): number {
-  const o = SUB_ORDER.get(key);
-  const base = familyHue(slug);
-  return o && o.n > 1 ? base + (o.i / (o.n - 1) - 0.5) * 2 * SUB_SPREAD : base;
 }
 
 /** The taste summary as families and subgenres. Null until the engine has learned anything. */
 export function soundView(taste: TasteSummary | null | undefined): SoundView | null {
   if (!taste || !taste.events) return null;
   const all: TasteGenre[] = taste.genres ?? [...taste.likes, ...taste.avoids];
-  const liked = all.filter((g) => g.score > 0.05);
-  // Share is the kept listening a genre accounts for: its plays (songs kept), out of all kept plays.
-  // Plays count each song once per genre, so the numbers match what the chips and the header say.
-  // Falls back to score when a profile carries no plays (older summaries).
-  const weightOf = (g: TasteGenre) => (g.plays ?? 0) > 0 ? (g.plays ?? 0) : g.score;
+  // Older summaries and album/list mixes carry positive evidence instead of a play ledger.
+  const liked = taste.listening?.genres ?? all.filter((g) => g.score > 0.05);
+  const weightOf = (g: TasteGenre | { plays: number }) => g.plays || ('score' in g ? g.score : 0);
   const total = liked.reduce((a, g) => a + weightOf(g), 0);
 
   const fam = new Map<string, FamilyView>();
@@ -180,16 +164,8 @@ export function soundView(taste: TasteSummary | null | undefined): SoundView | n
       return { label: plainLabel((c?.subgenre ?? g.label) || g.name), family: c?.family ?? null, skips: g.skips ?? 0 };
     });
 
-  // The bar: one entry per subgenre plus each family's general share, in spectrum order, at most 8
-  // (the stylesheet animates eight stops). Smaller ones fold into the nearest kept neighbour's share.
-  const leaves = families.flatMap((f) => [
-    ...f.subs.map((x) => ({ color: x.color, share: x.share, hue: hueOf(f.slug, x.key) })),
-    ...(f.broad > 0.005 || !f.subs.length ? [{ color: f.color, share: f.broad || (f.subs.length ? 0 : f.share), hue: familyHue(f.slug) }] : []),
-  ]);
-  const keep = [...leaves].sort((a, b) => b.share - a.share).slice(0, 8);
-  const kept = keep.reduce((a, l) => a + l.share, 0) || 1;
-  const bar = keep.sort((a, b) => a.hue - b.hue).map((l) => ({ color: l.color, share: l.share / kept }));
-
+  // Same order, rounding and colours as the visible legend. Do not drop tail genres.
+  const bar = topRows.filter((l) => l.pct > 0).map((l) => ({ color: l.color, share: l.pct / 100 }));
   return { families, leaves: topRows, bar, avoided, bpm: taste.bpm, events: taste.events, unplaced };
 }
 
@@ -206,39 +182,31 @@ export function describeSound(v: SoundView | null, max = 3): string {
     .join(', ');
 }
 
-/**
- * One continuous gradient for the whole bar. Each family's colour sits at the middle of its share and
- * fades into its neighbours, so no segment edges exist; the ends hold their own colour. Stop positions
- * are percentages so CSS can animate them.
- */
-/** Percent of the bar at each end that stays one flat colour. */
-const END_HOLD = 8;
-
-export function gradientStops(families: { color: string; share: number }[]): { color: string; at: number }[] {
-  if (!families.length) return [];
-  if (families.length === 1) return [{ color: families[0]!.color, at: 50 }];
-  const total = families.reduce((a, f) => a + f.share, 0) || 1;
-  const out: { color: string; at: number }[] = [];
+// Centre each short crossfade on the exact cumulative boundary. Even a
+// small segment keeps at least 75% solid colour. Stop count is unbounded.
+export function gradientStops(entries: { color: string; share: number }[]) {
+  const rows = entries.filter((e) => Number.isFinite(e.share) && e.share > 0);
+  const total = rows.reduce((n, r) => n + r.share, 0);
+  const stops: { color: string; at: number }[] = [];
   let edge = 0;
-  for (const f of families) {
-    const w = (f.share / total) * 100;
-    out.push({ color: f.color, at: edge + w / 2 });
-    edge += w;
-  }
-  // A family's colour is only held at its stop, so a wide first or last share would paint a flat block
-  // that reads as a box. Pull the outer stops in so the blend spans nearly the whole bar; the exact
-  // shares stay in the rows below.
-  const last = out.length - 1;
-  out[0]!.at = Math.min(out[0]!.at, END_HOLD);
-  out[last]!.at = Math.max(out[last]!.at, 100 - END_HOLD);
-  return out;
+  rows.forEach((row, i) => {
+    const next = rows[i + 1];
+    if (!i) stops.push({ color: row.color, at: 0 });
+    edge += row.share;
+    if (!next) {
+      stops.push({ color: row.color, at: 100 });
+      return;
+    }
+    const x = edge * 100 / total;
+    const fade = Math.min(0.35, Math.min(row.share, next.share) * 12.5 / total);
+    stops.push({ color: row.color, at: x - fade }, { color: next.color, at: x + fade });
+  });
+  return stops;
 }
 
-export function gradientOf(families: { color: string; share: number }[]): string {
-  const st = gradientStops(families);
-  if (!st.length) return 'linear-gradient(90deg, transparent, transparent)';
-  const stops = st.map((x) => `${x.color} ${x.at.toFixed(1)}%`);
-  return `linear-gradient(90deg in oklch, ${st[0]!.color} 0%, ${stops.join(', ')}, ${st[st.length - 1]!.color} 100%)`;
+export function gradientOf(rows: { color: string; share: number }[]): string {
+  const stops = gradientStops(rows).map(({ color, at }) => color + ' ' + +at.toFixed(4) + '%');
+  return 'linear-gradient(90deg, ' + (stops.join(', ') || 'transparent, transparent') + ')';
 }
 
 export interface Change {
@@ -292,3 +260,17 @@ export function pushSnapshot(list: Snapshot[], v: SoundView | null, now: number)
 
 export const snapshotColor = familyColor;
 export const familyLabel = (slug: string) => FAMILY_NAME.get(slug) ?? slug;
+
+/** The same recent plays reconstruct the same timeline on a newly linked device. */
+export function listeningTimeline(mix: NonNullable<TasteSummary['listening']>): Snapshot[] {
+  return mix.recent.map(({ ts, genres }, i) => ({
+    t: ts * 1000,
+    events: i + 1,
+    segs: genres.flatMap((id) => {
+      const genre = mix.genres[id];
+      const c = genre && classify([tagOf(genre)], null);
+      return c ? [{ slug: c.familySlug, label: c.subgenre ? plainLabel(c.subgenre) : generalLabel(c.family),
+        color: subColor(c.familySlug, c.key), share: 1 / genres.length }] : [];
+    }),
+  })).filter((s) => s.segs.length);
+}

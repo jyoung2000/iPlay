@@ -334,7 +334,8 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
     let radio=await beginRadioSync(info.library,!!phone);
     const send=async (delta:Delta)=>{
       const order=beginOrderSync(info.library);
-      const avatar=phone ? phoneProfile(info.library) : undefined;
+      const nativeProfile=phone || (typeof window!=='undefined' && window.AirwaveNative?.desktopHub);
+      const avatar=nativeProfile ? phoneProfile(info.library) : undefined;
       // Keep a failed batch for the next call, scoped to the same pairing.
       // Any diagnostics arriving while sending belong to the next exchange.
       const batch=unsent.get(store);
@@ -344,7 +345,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         ...(queueProbe?{queueProbe}:{}),
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
         ...(radio?{radio:radio.delta}:{}),
-        ...(phone?{profileIcon:avatar?.png?avatar.avatar:''}:{}),
+        ...(nativeProfile?{profileIcon:avatar?.png||avatar?.jpeg?avatar.avatar:''}:{}),
         ...delta,preferencesVersion:3,
         queueWork:phone ? {automatic,preload:!!info.preload,discovering} :
           info.web && typeof info.viewer==='boolean' && typeof window!=='undefined' && (window.AirwaveNative?.account || window.AirwaveNative?.desktopHub) ?
@@ -359,7 +360,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       // Order has its own server version. An unrelated playlist conflict
       // must not suppress a shuffle, even on a preferences retry.
       if(!reply.conflicts.includes('queue')||reply.queueCleared)order.receive(reply.queueOrder);
-      if(phone && reply.profile)receiveProfile(info.library,reply.profile);
+      if(nativeProfile && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
       plan=reply.queueAudio;
       if(radio){

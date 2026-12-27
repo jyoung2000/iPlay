@@ -1,3 +1,15 @@
+# jPlay 0.20.160 for Android, Windows and Docker
+
+Update Docker first. Android uses version code 218.
+
+- A new song starts at the beginning, even when another device left a paused song waiting to resume. Returning to that same song still restores its position.
+- jPlay reuses queue matches when you switch songs and checks for a local copy in the playback path. Android prepares the next stream in order. Windows checks the signed-in Docker server for YouTube playback before falling back to a direct connection. Docker and Android limit background requests for YouTube and YouTube Music. First playback still depends on the connection and provider availability.
+- My Algorithm brings the profile, sync code, listening time, songs and artists together. With automatic sync and preload on, Android primes a ready server track and leaves bulk work on Docker while the queue is filling. Search, recommendation controls and detailed data expand when needed. Fixed-size profile icons keep their PNG or JPEG format.
+- Your sound uses the same percentages and colors for the spectrum and its labels. Each play with known genres counts once, shared across those genres. Scrub through the last 16 classified plays in the listening timeline.
+- Radio, My Algorithm, Settings and Admin use desktop and tablet layouts in the browser. Listing controls are circular, cover controls are white, genre labels wrap and the three discovery sliders line up after Reset.
+- Settings groups controls by task. Search opens the matching section, and the DJ crossfade switch keeps its intensity when turned off.
+- Quick picks and New from artists keep their placeholders while results load.
+
 # jPlay 0.20.159 for Android, Windows and Docker
 
 Update Docker first. Android uses version code 217.

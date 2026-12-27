@@ -39,6 +39,20 @@ function Icon({ name, size = 20 }: { name: keyof typeof ICONS; size?: number }) 
   );
 }
 
+export function SettingsTopic({title, icon, hint, initial, children}: {
+  title: string; icon: SettingsIcon; hint: string; initial?: boolean; children: React.ReactNode;
+}) {
+  const [startOpen] = useState(() => initial && !window.matchMedia?.('(max-width: 739px)').matches);
+  return <details className="settings-topic" name="settings-topic" open={startOpen}>
+    <summary data-topic={title} data-icon={icon}>
+      <Icon name={icon} size={21} />
+      <span><strong>{title}</strong><small>{hint}</small></span>
+      <span className="topic-indicator" aria-hidden="true" />
+    </summary>
+    <div className="topic-body">{children}</div>
+  </details>;
+}
+
 export function SettingsNav() {
   const host = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -47,6 +61,14 @@ export function SettingsNav() {
   const [q, setQ] = useState('');
   const [sections, setSections] = useState<NavSection[]>([]);
   const [tick, setTick] = useState(0);
+  const [active, setActive] = useState('Playback');
+  useEffect(() => {
+    const r = root();
+    if (!r) return;
+    const track = () => setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
+    r.addEventListener('toggle', track, true);
+    return () => r.removeEventListener('toggle', track, true);
+  }, []);
   const root = () => host.current?.closest<HTMLElement>('.settings') ?? null;
 
   // The page fills in after it opens (storage, sources, the car card), so the menu is read again when it changes.
@@ -156,7 +178,7 @@ export function SettingsNav() {
             <ul>
               {sections.map((s) => (
                 <li key={s.key}>
-                  <button type="button" className="snav__tile" aria-label={`Go to ${s.label}`} title={s.label} onClick={() => {
+                  <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={() => {
                     const opener = s.icon === 'account' && s.el.closest('#music-server')?.querySelector<HTMLButtonElement>('[data-profile-open]');
                     if (opener) { opener.click(); return }
                     returnTo.current = window.scrollY;

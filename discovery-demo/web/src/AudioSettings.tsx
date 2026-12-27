@@ -77,12 +77,12 @@ export function AudioSettings({ settings, onSettings }: Props) {
       </p>
       <section className="audio-settings__section" aria-labelledby={`${id}-mix-heading`}>
         <h4 id={`${id}-mix-heading`}>DJ crossfade</h4>
-        <label className="chk audio-settings__toggle">
-          <input type="checkbox" checked={mix > 0} aria-describedby={`${id}-mix-help`}
-            onChange={(event) => onSettings(event.target.checked ? { mix: intensity } : { mix: 0, dj_intensity: intensity })} />
-          <span className="box" aria-hidden="true" />
+        <button type="button" role="switch" aria-checked={mix > 0} aria-describedby={`${id}-mix-help`}
+          className="audio-settings__toggle blend-switch"
+          onClick={() => onSettings(mix > 0 ? { mix: 0, dj_intensity: intensity } : { mix: intensity })}>
           <span>Blend songs</span>
-        </label>
+          <span className="blend-switch__track" aria-hidden="true" />
+        </button>
         <div className="audio-settings__heading">
           <label htmlFor={`${id}-mix`}>Intensity</label>
           <output id={`${id}-mix-output`} htmlFor={`${id}-mix`}>
@@ -107,15 +107,8 @@ export function AudioSettings({ settings, onSettings }: Props) {
         </p>
       </section>
 
-      <section className="audio-settings__section" aria-labelledby={`${id}-local-heading`}>
-        <h4 id={`${id}-local-heading`}>Full songs</h4>
-        <p className="note" id={`${id}-local-help`}>
-          In the installed apps, songs added to the player load as full local audio in a bounded queue cache,
-          whether the equalizer or mixer is on or off. Listening waits for the file instead of starting an iframe.
-          The Download button keeps a separate copy outside the cache.
-        </p>
-      </section>
-
+      <details className="audio-equalizer">
+        <summary>Equalizer and presets</summary>
       <section className="audio-settings__section" aria-labelledby={`${id}-eq-heading`}>
         <h4 id={`${id}-eq-heading`}>10-band equalizer</h4>
         <label className="chk audio-settings__toggle">
@@ -197,6 +190,7 @@ export function AudioSettings({ settings, onSettings }: Props) {
         </p>
         <p className="note">Headroom trim: {(eq.on ? headroomTrimDb(eq) : 0).toFixed(1)} dB</p>
       </section>
+      </details>
     </section>
   );
 }

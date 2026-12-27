@@ -544,3 +544,13 @@ it('keeps New from favorite artists from filling all nine tiles with one artist'
   expect(quick.getAllByRole('button', { name: /^Play / })).toHaveLength(9);
   expect(new Set([...labelsOf(releases), ...labelsOf(quick)]).size).toBe(18);
 });
+
+it('keeps both guest skeleton grids while the queue is restoring', () => {
+  vi.stubGlobal('AirwaveNative', {docker:true, hubMode:'guest', linked:false});
+  try {
+    const { container } = render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} pending
+      discoveries={[]} heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null}/>);
+    expect(container.querySelectorAll('.pick-grid[aria-busy=true]')).toHaveLength(2);
+    expect(container.querySelectorAll('.pick-song--skeleton[aria-hidden=true]')).toHaveLength(18);
+  } finally { vi.unstubAllGlobals(); }
+});

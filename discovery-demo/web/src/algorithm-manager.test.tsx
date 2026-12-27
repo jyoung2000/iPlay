@@ -59,17 +59,19 @@ afterEach(cleanup);
 
 async function renderProfile() {
   render(<ProfileView />);
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your algorithm', level: 2 })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Listening overview', level: 2 })).toBeTruthy());
   await waitFor(() => expect(profileSelect().disabled).toBe(false));
 }
 
 describe('Profile algorithm toolbar', () => {
-  it('sits at the very top, lists the built-in first and shows its read-only data and formula', async () => {
+  it('opens from Customize recommendations, lists the built-in first and shows its read-only data and formula', async () => {
     await renderProfile();
     const page = document.querySelector('.profile')!;
-    // PROFILE-FILTER-001: the search bar and icon row come first; the algorithm form is the first card under them.
-    expect(page.firstElementChild!.className).toBe('pfilter');
-    expect(page.children[1]).toBe(manager());
+    expect(page.firstElementChild!.classList.contains('profile-find')).toBe(true);
+    const panel = manager().closest('details')!;
+    expect(panel.open).toBe(false);
+    fireEvent.click(panel.querySelector('summary')!);
+    expect(panel.open).toBe(true);
     expect(optionNames(profileSelect())).toEqual(['jPlay default (built-in)']);
     expect(profileSelect().value).toBe(BUILT_IN_ID);
     expect(within(manager()).queryAllByRole('spinbutton')).toHaveLength(0);

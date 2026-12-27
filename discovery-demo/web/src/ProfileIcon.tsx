@@ -11,12 +11,12 @@ const icons = {
 
 export const profilePresets = Object.entries(icons).map(([value,[label]]) => ({value,label}));
 
-export function ProfileIcon({avatar,name,size=36,png}:{avatar?:string|null; name:string; size?:number;png?:string}) {
+export function ProfileIcon({avatar,name,size=36,png,jpeg}:{avatar?:string|null; name:string; size?:number;png?:string;jpeg?:string}) {
   const icon=avatar && Object.hasOwn(icons,avatar) ? icons[avatar as keyof typeof icons] : undefined;
   const photo=avatar && /^photo-[\w-]{43}$/.test(avatar);
   const initials=name.trim().split(/\s+/).slice(0,2).map(s=>Array.from(s)[0]).join('').toUpperCase();
   return <span className="jplay-avatar" aria-hidden="true" style={{width:size,height:size,fontSize:size*.38,backgroundColor:icon?.[1]}}>
-    {photo && (png || window.AirwaveNative?.docker) ? <img alt="" src={png?'data:image/png;base64,'+png:'/hub/avatar/'+avatar}/> : icon ?
+    {photo && (png || jpeg || window.AirwaveNative?.docker) ? <img alt="" width={size} height={size} draggable={false} src={jpeg?'data:image/jpeg;base64,'+jpeg:png?'data:image/png;base64,'+png:'/hub/avatar/'+avatar}/> : icon ?
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={icon[2]}/></svg> :
       initials || <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="5"/><path d="M2 24c0-13 20-13 20 0Z"/></svg>}
   </span>;

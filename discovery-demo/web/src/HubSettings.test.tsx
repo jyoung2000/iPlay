@@ -68,7 +68,7 @@ it('syncs the Android queue immediately on pairing and offers cache playback for
   expect(sync).toHaveBeenCalled();
   expect(hubRequest).toHaveBeenCalledWith('connect',{url:'https://jplay.jymedia.cc',code:'a-one-time-code'});
   expect((screen.getByRole('checkbox',{name:/Preload upcoming music/}) as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByText(/Android downloads missing queue songs/).textContent).toContain('Imports and saved files are excluded.');
+  expect(screen.getByText(/Android streams ready songs/).textContent).toContain('Imports and saved files are excluded.');
   const devices = screen.getByText('Manage linked devices').closest('details')!;
   expect(devices.open).toBe(false);
   fireEvent.click(within(devices).getByText('Manage linked devices'));

@@ -28,7 +28,7 @@ describe('Settings search and section menu on the real page', () => {
     const { container } = show();
     const nav = container.querySelector('.snav')!;
     const title = screen.getByRole('heading', { level: 2, name: 'Settings' });
-    expect(title.nextElementSibling).toBe(nav);
+    expect(title.nextElementSibling?.firstElementChild).toBe(nav);
     expect(nav.compareDocumentPosition(screen.getByRole('heading', { name: 'Volume' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -36,13 +36,13 @@ describe('Settings search and section menu on the real page', () => {
     show();
     const tiles = within(screen.getByRole('navigation', { name: 'Settings sections' })).getAllByRole('button');
     const names = tiles.map((t) => t.textContent);
-    for (const want of ['Volume', 'Discovery', 'Similar sound', 'Audio', 'Equalizer', 'Algorithm', 'Data allowance', 'History import', 'Live logs', 'Sources']) expect(names).toContain(want);
-    expect(new Set(names).size).toBe(names.length);
-    const audio = screen.getByRole('heading', { name: 'Audio' });
-    audio.scrollIntoView = vi.fn();
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Audio' }));
-    expect(audio.scrollIntoView).toHaveBeenCalled();
-    expect(document.activeElement).toBe(audio);
+    expect(names).toEqual(['Playback','Discovery','Listening history','App and devices','Music sources','Advanced']);
+    const topic = document.querySelector<HTMLElement>('summary[data-topic="Discovery"]')!;
+    topic.scrollIntoView = vi.fn();
+    fireEvent.click(screen.getByRole('button', {name:'Go to Discovery'}));
+    expect(topic.closest('details')?.open).toBe(true);
+    expect(topic.scrollIntoView).toHaveBeenCalled();
+    expect(document.activeElement).toBe(topic);
   });
 
   it('finds real settings by name, by section and by what their help says', () => {
@@ -68,6 +68,8 @@ describe('Settings search and section menu on the real page', () => {
     const { container } = show();
     const all = collectSettings(container.querySelector<HTMLElement>('.settings'));
     expect(all.length).toBeGreaterThan(40);
+    expect(all.find(e => e.label === 'Playback')?.kind).toBe('section');
+    expect(all.find(e => e.label === 'Blend songs')?.path).toEqual(['Playback', 'Audio', 'DJ crossfade']);
     const settingsOnly = all.filter((e) => e.kind === 'setting');
     expect(settingsOnly.filter((e) => e.path.length === 0).map((e) => e.label)).toEqual([]);
     expect(all.some((e) => /Off358|Off 3 5 8/.test(e.label))).toBe(false);

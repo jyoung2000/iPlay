@@ -423,7 +423,10 @@ internal object HubLink {
   internal fun warm(context:Context,source:String) {
     val link=session(context) ?: return
     if (!link.preload || !held(source) || android.os.SystemClock.elapsedRealtime()<unavailableUntil) return
-    synchronized(sourceLock) { if (first?.source==source && first?.client==link.client) return }
+    synchronized(sourceLock) {
+      if (first?.let { it.source==source && it.client==link.client && it.library==link.library &&
+          android.os.SystemClock.elapsedRealtime()-it.created in 0L until 600000L } == true) return
+    }
     val p=prefs(context)
     val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true) ?: return
     blocks.keepPrefix()

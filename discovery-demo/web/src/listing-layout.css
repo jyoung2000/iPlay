@@ -44,6 +44,13 @@ ul.radio-stations .radio-station__body { align-self: start; }
 }
 .recs .rec__art .rec__playover { border-radius: inherit; }
 .recs .rec__playover svg { width: 27%; height: 27%; }
+/* Keep the transport mark bright over covers in every palette. */
+.recs .rec__art .rec__playover { background: rgb(0 0 0 / 46%); }
+.recs .rec__art .rec__playover svg,
+.recs .rec__art .rec__playover svg path {
+  color: #fff !important;
+  fill: #fff !important;
+}
 .recs .rec__dl-mark { width: 19px; height: 19px; }
 .radio-stations .radio-station__art > span { font-size: calc(var(--row-cover) / 3); color: var(--ink-3); }
 

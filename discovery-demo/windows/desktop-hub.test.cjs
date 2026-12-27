@@ -52,3 +52,44 @@ test('Google consent opens only a one-time launch link on the linked server in t
   }
   assert.deepEqual(opened,[ok]);
 });
+
+test('linked playback uses the account cache, preserves ranges and strips credential headers',async()=>{
+  const session={library:id(),secret:id(),mode:'account-'+id(),origin:'https://server.test'};
+  const source='https://music.youtube.com/watch?v=abcdefghijk';
+  let current=session, calls=0;
+  const hub=createDesktopHub({file:'session',fs:{existsSync:()=>!!current,readFileSync:()=>JSON.stringify(current)},
+    safeStorage:{decryptString:b=>b},request:async(url,options)=>{
+      calls++;
+      assert.equal(url,session.origin+'/stream-audio?u='+encodeURIComponent(source));
+      assert.equal(options.redirect,'error');
+      const n=calls-1;
+      assert.deepEqual(options.headers,{Cookie:'jp='+session.secret,Range:'bytes='+n+'-','Accept-Encoding':'identity'});
+      return new Response('x',{status:206,headers:{'content-type':'audio/mp4','content-range':'bytes '+n+'-'+n+'/8','set-cookie':'ignored'}});
+    }});
+  const play=n=>hub.serveAudio(new Request('https://app.test',{headers:{range:'bytes='+n+'-',Cookie:'untrusted'}}),source,()=>assert.fail('unexpected fallback'));
+  for(const n of [0,1]){
+    const r=await play(n);
+    assert.equal(r.status,206);
+    assert.equal(r.headers.get('x-jplay-source'),'linked');
+    assert.equal(r.headers.get('set-cookie'),null);
+    assert.equal(await r.text(),'x');
+  }
+  current={...session,library:id(),secret:id()};
+  assert.equal((await play(2)).status,404);
+  assert.equal(calls,2);
+});
+
+test('desktop keeps a local hit, avoids unrelated requests and cools down a busy linked server',async()=>{
+  const session=JSON.stringify({library:id(),secret:id(),origin:'https://server.test'});
+  let calls=0;
+  const hub=createDesktopHub({file:'session',fs:{existsSync:()=>true,readFileSync:()=>session},safeStorage:{decryptString:s=>s},
+    request:async()=>{calls++;return new Response(null,{status:429,headers:{'retry-after':'20'}})}});
+  const req=new Request('https://app.test'),source='https://www.youtube.com/watch?v=abcdefghijk';
+  const direct=()=>'direct';
+  assert.equal(await hub.serveAudio(req,source,direct,async()=>({status:200})).then(r=>r.status),200);
+  assert.equal(await hub.serveAudio(req,source+'&extra=1',direct),'direct');
+  assert.equal(calls,0);
+  assert.equal(await hub.serveAudio(req,source,direct),'direct');
+  assert.equal(await hub.serveAudio(req,source,direct),'direct');
+  assert.equal(calls,1);
+});

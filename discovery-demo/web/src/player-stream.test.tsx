@@ -292,6 +292,21 @@ it('Windows waits for Play before fetching a restored song with preloading off',
   expect(view.container.querySelector('audio')!.paused).toBe(false);
 });
 
+it('drops a deferred handoff position when a different song is selected before Play', async () => {
+  const first = { ...song('old'), restored: true, resumeAt: 42, handoffAt: 100 };
+  const source = 'https://music.youtube.com/watch?v=chosennow01';
+  sourceHints.set('pick', source);
+  const view = render(createElement(Player, { ...props, playing: first, allowPreload: false }));
+  await settle();
+  expect(deckSrc()).toBeNull();
+  view.rerender(createElement(Player, { ...props, playing: song('pick'), allowPreload: false }));
+  await settle(); await settle();
+  const a = view.container.querySelector('audio')!;
+  expect(deckSrc()).toBe(streamAudioUrl(source));
+  await act(async () => { a.dispatchEvent(new Event('loadedmetadata')); });
+  expect(a.currentTime).toBe(0);
+});
+
 it('a song chosen now (not restored) still starts at once', async () => {
   const SRC = 'https://music.youtube.com/watch?v=chosennow01';
   sourceHints.set('pick', SRC);

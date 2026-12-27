@@ -57,3 +57,60 @@
   .acct .avatar-swatches { gap: 1px; }
   .hub-panel.acct .avatar-swatches button { width: 36px; height: 36px; min-height: 36px; }
 }
+
+/* Profile sits above the listening history on My Algorithm. */
+.hub-panel.acct[data-overview] {
+  margin: 0 0 16px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.hub-panel.acct[data-overview] .acct-head { padding: 16px 18px; }
+.hub-panel.acct[data-overview] #acct-title,
+.profile-dialog .acct-head h3 {
+  font-size: 11px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--ink-2); margin: 0 0 7px;
+}
+.hub-panel.acct[data-overview] .acct-head .profile-open {
+  border-radius: 12px; gap: 14px; padding-block: 4px;
+}
+.hub-panel.acct[data-overview] .profile-person strong,
+.profile-dialog .acct-head p {
+  font-size: 17px; font-weight: 680; line-height: 1.3; margin: 0;
+  color: var(--ink); overflow-wrap: anywhere;
+}
+.hub-panel.acct[data-overview] .profile-action {
+  background: var(--accent-soft); border-radius: 99px; padding: 8px 13px; font-size: 13px;
+}
+.hub-panel.acct[data-overview] .profile-action::after { display: none; }
+.hub-panel.acct[data-overview] .profile-expand {
+  margin: 0; display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 46px; padding: 10px 18px;
+  border: 0; border-top: 1px solid var(--hair); border-radius: 0;
+  color: var(--ink); font-size: 14px; background: transparent;
+}
+.profile-expand[aria-expanded=true] svg { transform: rotate(180deg); }
+#profile-options[hidden] { display: none; }
+.acct[data-overview] #profile-options .acct-block { border-top: 1px solid var(--hair); }
+.acct[data-overview] .profile-pairing { font-size: 12px; color: var(--ink-2); }
+.account-dialog.profile-dialog { width: min(450px,94vw); border-radius: 22px; color: var(--ink); }
+.account-dialog.profile-dialog .acct-head { background: var(--accent-soft); gap: 14px; flex-wrap: nowrap; }
+.account-dialog.profile-dialog .acct-head > div { min-width: 0; }
+.profile-dialog .acct .edit-profile { padding-block: 16px; }
+.profile-dialog .acct .icon-choices { gap: 8px 12px; }
+.profile-dialog .acct .icon-choices h4 { margin: 0; font-size: 14px; }
+.profile-dialog .acct .icon-choices small { display: block; font-size: 12px; color: var(--ink-2); }
+.profile-dialog .acct .avatar-swatches { width: 100%; gap: 2px; justify-content: space-between; }
+.profile-dialog .acct .avatar-swatches button { margin: 0; }
+.profile-dialog .acct .acct-fields { grid-template-columns: minmax(0,1fr); gap: 6px; }
+.profile-dialog .acct .acct-fields label { font-weight: 600; }
+.profile-dialog .acct .acct-fields input { border-radius: 12px; font-weight: 400; }
+.profile-dialog .edit-profile form p { font-size: 12px; line-height: 1.4; color: var(--ink-2); }
+.profile-dialog .profile-footer { position: sticky; bottom: 0; background: var(--panel); padding-block: 12px; }
+.profile-dialog .profile-footer button { margin: 0; }
+@media (hover:hover) {
+  .hub-panel.acct[data-overview] .profile-expand:hover,
+  .hub-panel.acct[data-overview] .profile-open:hover { background: var(--accent-soft); }
+}

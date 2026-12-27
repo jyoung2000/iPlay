@@ -1040,6 +1040,34 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   await queue.getByText('Fixture 2',{exact:true}).first().waitFor({timeout:12000});
   await queue.locator('button[data-ready="true"][aria-label="Play Fixture 2"]').first().waitFor({timeout:12000});
   assert.match(await queue.innerText(),/Fixture 1[\s\S]*Fixture 2[\s\S]*Fixture 3/);
+  // Measure the painted face. A square hit target with transparent vertical
+  // borders used to draw a flattened oval even with a 50% radius.
+  const originalViewport = page.viewportSize();
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({width,height:860});
+    const buttons = await queue.locator('.rec:first-child .rec__actions button.iconbtn').evaluateAll(nodes =>
+      nodes.map(b => {
+        const s = getComputedStyle(b);
+        return [b.clientWidth, b.clientHeight, s.borderRadius, b.offsetWidth, b.offsetHeight];
+      }));
+    assert.ok(buttons.length >= 2);
+    for (const [w,h,r,x,y] of buttons) {
+      assert.equal(w,h);
+      assert.equal(x,y);
+      assert.equal(r,'50%');
+      assert.ok(w >= (width === 390 ? 44 : 38));
+    }
+    const reset = page.getByRole('button',{name:'Reset discovery sliders'});
+    await reset.click({timeout:5000});
+    await page.waitForFunction(() => [...document.querySelectorAll('.dial input')].every(n => n.valueAsNumber === .5));
+    const centers = await page.locator('.dial input').evaluateAll(nodes => nodes.map(n => {
+      const box = n.getBoundingClientRect();
+      return box.x + box.width / 2;
+    }));
+    assert.equal(centers.length,3);
+    assert.ok(Math.max(...centers) - Math.min(...centers) < .5);
+  }
+  if (originalViewport) await page.setViewportSize(originalViewport);
   await queue.getByRole('button',{name:'Play Fixture 1',exact:true}).first().click({timeout:5000});
   const fallback=page.getByRole('button',{name:'Play first ready song',exact:true});
   await fallback.waitFor({timeout:12000});
@@ -1053,6 +1081,9 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   assert.deepEqual(sync.cachedSources,[['test-2',media(2)]]);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click({timeout:5000});
   await page.locator('.listen-log + .ytm-entry + [aria-label="Listening history import"]').waitFor({state:'attached',timeout:5000});
+  const historyNav = page.getByRole('button',{name:'Go to Listening history'});
+  if (await historyNav.isVisible()) await historyNav.click();
+  else await page.locator('summary[data-topic="Listening history"]').click();
   await page.getByRole('button',{name:'Import from YouTube Music',exact:true}).click({timeout:5000});
   const dialog=page.getByRole('dialog',{name:'Import from YouTube Music'});
   await dialog.getByRole('button',{name:'Close import'}).click({timeout:5000});

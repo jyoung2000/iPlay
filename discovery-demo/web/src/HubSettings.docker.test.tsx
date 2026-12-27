@@ -26,7 +26,7 @@ afterEach(() => {
   sessionStorage.removeItem('jplay.issue-ticket');
 });
 
-it('places the Android update action immediately before the compact mobile profile', async () => {
+it('keeps Android updates in Settings and the compact profile in My Algorithm', async () => {
   vi.stubGlobal('AirwaveNative', {
     hubAvailable: () => true,
     updateInfo: () => JSON.stringify({ version: '0.20.153', code: 213, kind: 'arm64' }),
@@ -36,9 +36,14 @@ it('places the Android update action immediately before the compact mobile profi
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false}));
   render(<SettingsView settings={null} onSettings={vi.fn()} onReset={vi.fn()} onResetTaste={vi.fn()}/>);
   const updates = await screen.findByRole('region', { name: 'App updates' });
+  expect(screen.queryByRole('region', {name:'Profile'})).toBeNull();
+  render(<HubSettings overview/>);
   const profile = screen.getByRole('region', { name: 'Profile' });
-  expect(updates.nextElementSibling).toBe(profile);
   expect(profile.dataset.compact).toBe('true');
+  expect(profile.querySelector('#profile-options')?.hasAttribute('hidden')).toBe(true);
+  fireEvent.click(within(profile).getByRole('button', { name:'Sync code' }));
+  expect(profile.querySelector('#profile-options')?.hasAttribute('hidden')).toBe(false);
+  expect(within(profile).getByLabelText('Sync code')).toBeTruthy();
   expect(within(updates).getByRole('button', { name: 'Check for updates' })).toBeTruthy();
   expect(within(profile).getByText(/Private libraries also upload/)).toBeTruthy();
 });
@@ -396,7 +401,7 @@ function linkedViewer(claim=false) {
   return profile;
 }
 
-it('opens the linked profile from Settings, hides the Android download and requires the owner password for account access',async()=>{
+it('opens the linked profile from My Algorithm, hides the Android download and requires the owner password for account access',async()=>{
   linkedViewer();
   const onSettings=vi.fn();
   vi.spyOn(api,'health').mockImplementation(()=>new Promise(()=>{}));
@@ -404,13 +409,13 @@ it('opens the linked profile from Settings, hides the Android download and requi
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false}));
   function LinkedSettings(){
     useHubSync(async()=>{},[],()=>false);
-    return <SettingsView settings={null} onSettings={onSettings} onReset={vi.fn()} onResetTaste={vi.fn()}/>;
+    return <><HubSettings overview/><SettingsView settings={null} onSettings={onSettings} onReset={vi.fn()} onResetTaste={vi.fn()}/></>;
   }
   render(<LinkedSettings/>);
   await screen.findByRole('button',{name:'Open profile for Android library'});
   expect(screen.queryByText('Download Android app')).toBeNull();
-  const tile=await screen.findByRole('button',{name:'Go to Profile'});
-  expect(tile.querySelector('svg')).toBeTruthy();
+  const tile=await screen.findByRole('button',{name:'Open profile for Android library'});
+  expect(tile.querySelector('.jplay-avatar')).toBeTruthy();
   fireEvent.click(tile);
   const modal=within(await screen.findByRole('dialog',{name:'Account settings'}));
   fireEvent.change(modal.getByLabelText('Display name'),{target:{value:'New listener'}});
@@ -425,6 +430,7 @@ it('opens the linked profile from Settings, hides the Android download and requi
   const admin=screen.getByRole('heading',{name:'Admin mode'});
   expect(admin.closest('section')).toBe(admin.closest('.settings')?.lastElementChild);
   expect(editor.queryByText('Admin mode')).toBeNull();
+  fireEvent.click(editor.getByRole('button',{name:'Sync and devices'}));
   fireEvent.click(editor.getByText('Sign in as owner'));
   const password=editor.getByLabelText('Owner password');
   fireEvent.change(password,{target:{value:'incorrect-test'}});
@@ -434,8 +440,11 @@ it('opens the linked profile from Settings, hides the Android download and requi
   expect(editor.queryByText('Change password')).toBeNull();
   fireEvent.change(password,{target:{value:'test-owner-pass'}});
   fireEvent.click(editor.getByRole('button',{name:'Sign in'}));
-  await editor.findByLabelText('Add email (optional)');
-  expect(editor.getByText('Change password')).toBeTruthy();
+  fireEvent.click(await editor.findByRole('button',{name:/Open profile for/}));
+  const owner=within(await screen.findByRole('dialog',{name:'Account settings'}));
+  await owner.findByLabelText('Add email (optional)');
+  expect(owner.getByText('Change password')).toBeTruthy();
+  fireEvent.click(owner.getByRole('button',{name:'Done'}));
   expect(screen.queryByText('Download Android app')).toBeNull();
   const versions=await screen.findByRole('checkbox',{name:'Include artist previews, demos, unreleased songs, leaks, remixes and mashups'});
   expect((versions as HTMLInputElement).checked).toBe(false);

@@ -13,12 +13,17 @@ const src = (f: string) => readFileSync(resolve(process.cwd(), 'src', f), 'utf8'
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
 describe('the tag strip', () => {
-  it('is one line: every tag inside one marquee, never wrapped', async () => {
+  it('wraps listing tags without clipping, duplicating or measuring them', async () => {
     const host = document.createElement('div'); document.body.append(host);
     await act(async () => createRoot(host).render(<TagStrip className="rec__facts">{['Hip-hop', 'Trap', 'NY drill', 'Chicago drill', 'Chicago rap'].map((t) => <span key={t} className="genre">{t}</span>)}</TagStrip>));
     const strip = host.querySelector('.tag-strip.rec__facts')!;
     expect(strip.getAttribute('aria-label')).toBe('Song details');
-    expect(strip.querySelectorAll(':scope > .mq > .mq__inner > .genre')).toHaveLength(5);
+    expect(strip.querySelectorAll(':scope > .genre')).toHaveLength(5);
+    expect(strip.querySelector('.mq')).toBeNull();
+    expect(strip.classList.contains('tag-strip--wrapped')).toBe(true);
+    expect(src('workspace.css')).toMatch(/\.tag-strip--wrapped \{[^}]*flex-wrap: wrap;/);
+  });
+  it('keeps non-listing marquees on one line', () => {
     const css = src('tag-strip.css');
     expect(css).toMatch(/\.tag-strip \.mq__inner(?:,\s*\.tag-strip \.mq__echo)? \{[^}]*display: inline-flex;[^}]*flex-wrap: nowrap;/);
     expect(css).toMatch(/max-width: min\(100%, var\(--tag-cap, 100%\)\)/);

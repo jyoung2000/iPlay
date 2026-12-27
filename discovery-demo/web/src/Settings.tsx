@@ -8,9 +8,9 @@ import './settings-rhythm.css';
 import { UpdateSettings } from './UpdateSettings';
 import { AndroidAppDownload } from './AndroidAppDownload';
 import { HomeScreenInstall } from './HomeScreenInstall';
-import { HubSettings, useAndroidLinked } from './HubSettings';
+import { BrowserPlaybackSetting, useAndroidLinked } from './HubSettings';
 import { AdminUnlock } from './DockerAdmin';
-import { SettingsNav } from './SettingsNav';
+import { SettingsNav, SettingsTopic } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
 import { api, type Health, type Settings as S, type Status } from './api';
@@ -53,7 +53,6 @@ const STATE_LABEL: Record<string, string> = {
 
 interface Props {
   settings: S | null;
-  preloadLabel?: string;
   onSettings: (patch: Partial<S>) => void;
   onReset: () => void;
   onResetTaste: () => void;
@@ -94,7 +93,7 @@ function SavedMusicLimit() {
   </>;
 }
 
-export function SettingsView({ settings, preloadLabel, onSettings, onReset, onResetTaste, onMusicImported, onFormulaSaved, beforeExport, sources, downloads }: Props) {
+export function SettingsView({ settings, onSettings, onReset, onResetTaste, onMusicImported, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   const androidLinked = useAndroidLinked();
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
@@ -282,14 +281,17 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
       <section className="card" aria-labelledby="set-h">
         <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
+        <div className="settings-layout">
         <SettingsNav />
-        {!desktopNetwork && <UpdateSettings />}
-        <HubSettings preloadLabel={preloadLabel} />
-        <HomeScreenInstall />
-        {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
-        {desktopNetwork && !window.AirwaveNative?.docker && <UpdateSettings />}
+        <div className="settings-content">
+        <SettingsTopic title="Playback" icon="audio" hint="Volume, transitions and equalizer" initial>
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
+        <BrowserPlaybackSetting />
+        {directAudio() ? <p className="note">Turn off “Use browser audio” in Screen-off playback to enable the equalizer and crossfade.</p>
+          : <AudioSettings settings={settings} onSettings={onSettings} />}
+        </SettingsTopic>
+        <SettingsTopic title="Discovery" icon="discover" hint="Queue size, listening mood and similar songs">
         <section className="discovery-settings" aria-labelledby="discovery-h">
           <h3 id="discovery-h">Discovery</h3>
           <div className="discovery-settings__heading">
@@ -312,9 +314,9 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
             />
           </div>
           <p className="note" id="discovery-size-help">
-            Each batch of automatic discovery may add up to this many songs. Startup can run several batches.
-            Find new music requests at least 50 songs. If you’ve listened until your now playing queue ran low, a top-up adds up to 10.
-            If sources have fewer matches, existing songs are never removed.
+            Each discovery may add up to this many songs. Find new music requests at least 50.
+            If you’ve listened until your now playing queue ran low, jPlay adds up to 10.
+            With fewer matches, existing songs are never removed.
           </p>
           {!window.AirwaveNative?.docker && <>
           <div className="discovery-settings__heading">
@@ -453,98 +455,8 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
           </div>
           <p className="note">The “Find similar sound” button on any song in the now playing list adds only new songs whose analysed sound scores at least this much. It searches all seven full-song services, then compares available audio; songs without analysed audio never pass. The percentage is an audio-model match score, not a guarantee you’ll hear them as alike. Uses the discovery transfer allowance.</p>
         </section>
-        {directAudio() ? <p className="note">Turn off “Use browser audio” in Screen-off playback to enable the equalizer and crossfade.</p>
-          : <AudioSettings settings={settings} onSettings={onSettings} />}
-        <RankingFormulaSettings settings={settings} onSaved={onFormulaSaved} />
-        <div className="pref">
-          <span className="k">Ranking engine</span>
-          <label className="chk">
-            <input
-              type="checkbox"
-              checked={settings?.rank_v2 ?? true}
-              onChange={(e) => onSettings({ rank_v2: e.target.checked })}
-            />
-            <span className="box" aria-hidden="true" />
-            Improved ranking (v2): corroboration across services, bounded repeat feedback and fairer
-            evidence. In-app ranking also blends long, recent and session taste. Turn off to use the
-            original engine.
-          </label>
-          <span className="k">Audio matching</span>
-          <label className="chk">
-            <input
-              type="checkbox"
-              checked={settings?.audio ?? true}
-              onChange={(e) => onSettings({ audio: e.target.checked })}
-            />
-            <span className="box" aria-hidden="true" />
-            Compare how songs sound, using 30-second Deezer previews
-            {window.AirwaveNative?.docker && ' for local matching. jPlay uses song metadata for background discovery.'}
-          </label>
-          {/* ALLOWANCE-ARCH-001 (owner, 2026-11-20): the allowance does not apply on Wi-Fi, and never to searching,
-              playing or full-song downloads. It limits background work on mobile data only, and refills all day. */}
-          {desktopNetwork ? <>
-            <span className="k">Data allowance</span>
-            <div>
-              {window.AirwaveNative?.docker ? <p className="note">Discovery uses the server connection. The batch limit below applies to your searches.</p> : <>
-                <label className="numrow"><NumberField className="field field--num" min={5} max={2000} step={5} value={settings?.daily_mb ?? 100} onValue={n=>onSettings({daily_mb:n})}/> MB per day for background discovery on metered connections</label>
-                <p className="note">{allowance?.unmetered?'Your connection is unmetered.':'Playback and manual searches are separate from this allowance.'}</p>
-              </>}
-            </div>
-          </> : <>
-          <span className="k">Mobile data allowance</span>
-          {/* One value cell: the settings grid pairs each label with exactly one item. */}
-          <div>
-            <label className="numrow">
-              <NumberField
-                className="field field--num"
-                min={5}
-                max={2000}
-                step={5}
-                value={settings?.daily_mb ?? 100}
-                onValue={(n) => onSettings({ daily_mb: n })}
-              />{' '}
-              MB a day on mobile data, for finding new songs and tags in the background. It refills through the day.
-            </label>
-            {allowance && (
-              <p className="note" role="status" aria-label="Mobile data allowance now">
-                {allowance.unmetered
-                  ? 'This connection is not metered (Wi-Fi or cable): nothing is limited.'
-                  : allowance.paused
-                    ? `On mobile data now: finding new songs is paused to save data and resumes by itself in about ${resumeMinutes(allowance.resumes_at)} min.`
-                    : `On mobile data now: ${fmtBytes(allowance.level)} of ${fmtBytes(allowance.capacity)} left for background work.`}{' '}
-                Searching, playing and downloading songs are never limited.
-              </p>
-            )}
-          </div>
-          </>}
-          <span className="k">Discovery allowance</span>
-          <label className="numrow">
-            <NumberField
-              className="field field--num"
-              min={2}
-              max={200}
-              step={1}
-              value={settings?.request_mb ?? 20}
-              onValue={(n) => onSettings({ request_mb: n })}
-            />{' '}
-            MB for each discovery batch
-          </label>
-          {!window.AirwaveNative?.docker && <>
-          <span className="k">Sample data</span>
-          <label className="chk">
-            <input
-              type="checkbox"
-              checked={settings?.sample_mode ?? false}
-              onChange={(e) => onSettings({ sample_mode: e.target.checked })}
-            />
-            <span className="box" aria-hidden="true" />
-            Offer a labelled, recorded sample queue for looking at the interface offline
-          </label>
-          </>}
-        </div>
-        {!window.AirwaveNative?.docker && <p className="note">
-          In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
-        </p>}
+        </SettingsTopic>
+        <SettingsTopic title="Listening history" icon="history" hint="Recent plays and history imports">
         <ListeningHistory />
         <YouTubeMusicImport onImported={onMusicImported}/>
         <div className="pref" aria-label="Listening history import">
@@ -597,85 +509,18 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
             </p>
           )}
         </div>
+        </SettingsTopic>
+        <SettingsTopic title="App and devices" icon="gear" hint="Installation, updates and device options">
+        {!desktopNetwork && <UpdateSettings />}
+        <HomeScreenInstall />
+        {window.AirwaveNative?.docker && !androidLinked && <AndroidAppDownload />}
+        {desktopNetwork && !window.AirwaveNative?.docker && <UpdateSettings />}
         <MicSettings />
-        <div className="panefoot">
-          <button type="button" className="push" disabled={exportBusy} onClick={() => void exportData()}>
-            {exportBusy ? 'Exporting…' : 'Export my data'}
-          </button>
-          {exportMessage && <span className="note" role="status">{exportMessage}</span>}
-          {confirmTaste ? (
-            <>
-              <span className="note">
-                Forget learned taste (plays, likes, skips)? Starting songs and settings stay.
-              </span>
-              <button
-                className="push push--danger"
-                type="button"
-                onClick={() => (setConfirmTaste(false), onResetTaste())}
-              >
-                Reset taste
-              </button>
-              <button className="push" type="button" onClick={() => setConfirmTaste(false)}>
-                Keep
-              </button>
-            </>
-          ) : (
-            <button
-              className="push"
-              type="button"
-              onClick={() => (setConfirm(false), setConfirmTaste(true))}
-            >
-              Reset what the ranking learned…
-            </button>
-          )}
-          {/*
-            * RESET-APP-001 — owner: "ensure the settings has a reset app icon that resets
-            * everything back to default". The old control was labelled "Reset…", carried no icon,
-            * and deliberately kept the downloaded songs, so it did not put the app back to how it
-            * shipped. Songs you chose to keep in your Music folder are yours and are never touched.
-            */}
-          {confirm ? (
-            <>
-              <span className="note">
-                Put everything back to default? Your now playing queue, starting songs, likes, dislikes, settings, saved
-                YouTube sign-in and downloaded songs in the app cache are cleared. Songs kept in your Music folder stay.
-              </span>
-              <button
-                className="push push--danger"
-                type="button"
-                onClick={() => (setConfirm(false), onReset())}
-              >
-                Reset everything
-              </button>
-              <button className="push" type="button" onClick={() => setConfirm(false)}>
-                Keep
-              </button>
-            </>
-          ) : (
-            <button
-              className="push"
-              type="button"
-              title="Put the app back to how it shipped. Songs kept in your Music folder stay."
-              onClick={() => (setConfirmTaste(false), setConfirm(true))}
-            >
-              <RefreshGlyph size={13} /> Reset the app to defaults
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
-      {!window.AirwaveNative?.docker && downloads && <DownloadsSettings downloads={downloads} />}
-      <Diagnostics />
-
-      {/* YT-ACCOUNTS-001: shared YouTube account list and bounded failover. */}
-      <YouTubeAccounts />
-
-      {/* YT-COOKIES-001: the YouTube sign-in for age-restricted songs; Windows and Android apps only. */}
-      <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />
-
-      {/* CAR-KEEP-001: Android only; renders nothing where the phone bridge is absent. */}
-      <CarKeep />
+        <CarKeep />
+        </SettingsTopic>
+        <SettingsTopic title="Music sources" icon="sources" hint="YouTube accounts and source status">
+        <YouTubeAccounts />
+        <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />
 
       {!window.AirwaveNative?.docker && <section className="card" aria-labelledby="src-h">
         <div className="card__head">
@@ -780,6 +625,10 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
         )}
       </section>}
 
+        </SettingsTopic>
+        {!window.AirwaveNative?.docker && (downloads || status) && <SettingsTopic title="Storage" icon="storage" hint="Downloads, local music and cache">
+      {/* FOLDER-IMPORT-001: the Downloads section — download queue plus local folder imports. */}
+      {!window.AirwaveNative?.docker && downloads && <DownloadsSettings downloads={downloads} />}
       {!window.AirwaveNative?.docker && status && (
         <section className="card" aria-labelledby="st-h">
           <h2 id="st-h">Storage and downloads</h2>
@@ -858,6 +707,167 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
           </dl>
         </section>
       )}
+        </SettingsTopic>}
+        <SettingsTopic title="Advanced" icon="gear" hint="Ranking, diagnostics, export and reset">
+        <RankingFormulaSettings settings={settings} onSaved={onFormulaSaved} />
+        <div className="pref">
+          <span className="k">Ranking engine</span>
+          <label className="chk">
+            <input
+              type="checkbox"
+              checked={settings?.rank_v2 ?? true}
+              onChange={(e) => onSettings({ rank_v2: e.target.checked })}
+            />
+            <span className="box" aria-hidden="true" />
+            Improved ranking (v2): corroboration across services, bounded repeat feedback and fairer
+            evidence. In-app ranking also blends long, recent and session taste. Turn off to use the
+            original engine.
+          </label>
+          <span className="k">Audio matching</span>
+          <label className="chk">
+            <input
+              type="checkbox"
+              checked={settings?.audio ?? true}
+              onChange={(e) => onSettings({ audio: e.target.checked })}
+            />
+            <span className="box" aria-hidden="true" />
+            Compare how songs sound, using 30-second Deezer previews
+            {window.AirwaveNative?.docker && ' for local matching. jPlay uses song metadata for background discovery.'}
+          </label>
+          {/* ALLOWANCE-ARCH-001 (owner, 2026-11-20): the allowance does not apply on Wi-Fi, and never to searching,
+              playing or full-song downloads. It limits background work on mobile data only, and refills all day. */}
+          {desktopNetwork ? <>
+            <span className="k">Data allowance</span>
+            <div>
+              {window.AirwaveNative?.docker ? <p className="note">Discovery uses the server connection. The batch limit below applies to your searches.</p> : <>
+                <label className="numrow"><NumberField className="field field--num" min={5} max={2000} step={5} value={settings?.daily_mb ?? 100} onValue={n=>onSettings({daily_mb:n})}/> MB per day for background discovery on metered connections</label>
+                <p className="note">{allowance?.unmetered?'Your connection is unmetered.':'Playback and manual searches are separate from this allowance.'}</p>
+              </>}
+            </div>
+          </> : <>
+          <span className="k">Mobile data allowance</span>
+          {/* One value cell: the settings grid pairs each label with exactly one item. */}
+          <div>
+            <label className="numrow">
+              <NumberField
+                className="field field--num"
+                min={5}
+                max={2000}
+                step={5}
+                value={settings?.daily_mb ?? 100}
+                onValue={(n) => onSettings({ daily_mb: n })}
+              />{' '}
+              MB a day on mobile data, for finding new songs and tags in the background. It refills through the day.
+            </label>
+            {allowance && (
+              <p className="note" role="status" aria-label="Mobile data allowance now">
+                {allowance.unmetered
+                  ? 'This connection is not metered (Wi-Fi or cable): nothing is limited.'
+                  : allowance.paused
+                    ? `On mobile data now: finding new songs is paused to save data and resumes by itself in about ${resumeMinutes(allowance.resumes_at)} min.`
+                    : `On mobile data now: ${fmtBytes(allowance.level)} of ${fmtBytes(allowance.capacity)} left for background work.`}{' '}
+                Searching, playing and downloading songs are never limited.
+              </p>
+            )}
+          </div>
+          </>}
+          <span className="k">Discovery allowance</span>
+          <label className="numrow">
+            <NumberField
+              className="field field--num"
+              min={2}
+              max={200}
+              step={1}
+              value={settings?.request_mb ?? 20}
+              onValue={(n) => onSettings({ request_mb: n })}
+            />{' '}
+            MB for each discovery batch
+          </label>
+          {!window.AirwaveNative?.docker && <>
+          <span className="k">Sample data</span>
+          <label className="chk">
+            <input
+              type="checkbox"
+              checked={settings?.sample_mode ?? false}
+              onChange={(e) => onSettings({ sample_mode: e.target.checked })}
+            />
+            <span className="box" aria-hidden="true" />
+            Offer a labelled, recorded sample queue for looking at the interface offline
+          </label>
+          </>}
+        </div>
+        {!window.AirwaveNative?.docker && <p className="note">
+          In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
+        </p>}
+        <Diagnostics />
+        <div className="panefoot">
+          <button type="button" className="push" disabled={exportBusy} onClick={() => void exportData()}>
+            {exportBusy ? 'Exporting…' : 'Export my data'}
+          </button>
+          {exportMessage && <span className="note" role="status">{exportMessage}</span>}
+          {confirmTaste ? (
+            <>
+              <span className="note">
+                Forget learned taste (plays, likes, skips)? Starting songs and settings stay.
+              </span>
+              <button
+                className="push push--danger"
+                type="button"
+                onClick={() => (setConfirmTaste(false), onResetTaste())}
+              >
+                Reset taste
+              </button>
+              <button className="push" type="button" onClick={() => setConfirmTaste(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              className="push"
+              type="button"
+              onClick={() => (setConfirm(false), setConfirmTaste(true))}
+            >
+              Reset what the ranking learned…
+            </button>
+          )}
+          {/*
+            * RESET-APP-001 — owner: "ensure the settings has a reset app icon that resets
+            * everything back to default". The old control was labelled "Reset…", carried no icon,
+            * and deliberately kept the downloaded songs, so it did not put the app back to how it
+            * shipped. Songs you chose to keep in your Music folder are yours and are never touched.
+            */}
+          {confirm ? (
+            <>
+              <span className="note">
+                Put everything back to default? Your now playing queue, starting songs, likes, dislikes, settings, saved
+                YouTube sign-in and downloaded songs in the app cache are cleared. Songs kept in your Music folder stay.
+              </span>
+              <button
+                className="push push--danger"
+                type="button"
+                onClick={() => (setConfirm(false), onReset())}
+              >
+                Reset everything
+              </button>
+              <button className="push" type="button" onClick={() => setConfirm(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              className="push"
+              type="button"
+              title="Put the app back to how it shipped. Songs kept in your Music folder stay."
+              onClick={() => (setConfirmTaste(false), setConfirm(true))}
+            >
+              <RefreshGlyph size={13} /> Reset the app to defaults
+            </button>
+          )}
+        </div>
+        </SettingsTopic>
+        </div>
+        </div>
+      </section>
       {window.AirwaveNative?.docker && <AdminUnlock/>}
     </div>
   );

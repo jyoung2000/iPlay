@@ -240,7 +240,7 @@ let suspensionBlocker = null;
  */
 ipcMain.on('aw:warm', (event, url) => {
   if (!trusted(event) || typeof url !== 'string' || url.length > 2048) return;
-  if (!stream().streamable(url)) return;
+  if (!stream().streamable(url) || desktopLink.serverFirst(url)) return;
   void stream().resolve(url).catch(() => {});
 });
 
@@ -343,6 +343,12 @@ async function serveLocalAudio(req, sourceUrl) {
   let file, size;
   try {
     file = dl().localFile(sourceUrl) || folderImport.importedFile(sourceUrl);
+    if (!file && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(sourceUrl)) {
+      for (const host of ['music.youtube.com','www.youtube.com','youtube.com']) {
+        const alias = 'https://' + host + '/watch?v=' + sourceUrl.slice(-11);
+        if (alias !== sourceUrl && (file = dl().localFile(alias))) break;
+      }
+    }
     if (file) size = (await fs.promises.stat(file)).size;
   } catch { /* file removed between lookup and stat */ }
   if (!size) return new Response('Not Found', { status: 404 });
@@ -390,8 +396,8 @@ app.whenReady().then(() => {
     // STREAM-DL-001: the same song from its source, while the download is still running.
     if (url.pathname === '/stream-audio') {
       const source = url.searchParams.get('u') || '';
-      const local = await serveLocalAudio(req, source);
-      return local.status === 404 ? fallback.serve(req, source, () => stream().serve(req, source)) : local;
+      const direct = () => fallback.serve(req, source, () => stream().serve(req, source));
+      return desktopLink.serveAudio(req, source, direct, () => serveLocalAudio(req, source));
     }
     if (url.pathname === '/hls-info') return hlsAudio().info(url.searchParams.get('u') || '');
     if (url.pathname === '/hls-resource') return hlsAudio().resource(req, url.searchParams.get('t') || '', url.searchParams.get('i') || '');

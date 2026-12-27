@@ -141,3 +141,17 @@ it('negotiates the transfer only on a confirmed automatic Android sync and stops
   expect(phoneQueueAudio.priority('track1',Date.now())).toBeUndefined();
   expect(rows).toHaveBeenCalledOnce();
 });
+
+it('lets Docker finish an advancing queue, then gives a stalled queue one backup lane', () => {
+  const {transfer} = setup();
+  const rows = () => [song(1), song(2), song(3)];
+  receiveSources('lib',{sourceVersion:'empty',cachedSources:[]});
+  transfer.update('lib',plan,rows,100);
+  receiveSources('lib',{sourceVersion:'playing',cachedSources:[['track1',url(1)]]});
+  transfer.update('lib',plan,rows,39000);
+  expect(transfer.priority('track2',47000)).toBe('wait');
+  transfer.update('lib',plan,rows,64000);
+  expect(transfer.priority('track2',85000)).toBe('backup');
+  transfer.reset();
+  expect(transfer.priority('track2',85001)).toBeUndefined();
+});

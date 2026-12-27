@@ -21,6 +21,7 @@ export class PhoneQueueAudio {
   private pending = false;
   private cursor = '';
   private firstSeen = new Map<string,number>();
+  private lastProgress = 0;
   private rows: Pair[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -36,6 +37,7 @@ export class PhoneQueueAudio {
     this.unsubscribe = undefined;
     this.library = this.cursor = '';
     this.firstSeen.clear();
+    this.lastProgress = 0;
     this.rows = [];
     this.pending = false;
     this.nextAt = this.checkedAt = 0;
@@ -49,7 +51,11 @@ export class PhoneQueueAudio {
   priority(key: string, now: number): 'wait' | 'backup' | undefined {
     if (!this.active(now)) return;
     const since = this.firstSeen.get(key);
-    if (since !== undefined) return now-since < 45_000 ? 'wait' : 'backup';
+    if (since === undefined) return;
+    // Keep bulk work on Docker while it is actually filling this queue.
+    // Heartbeats alone must never keep a stalled queue waiting indefinitely.
+    const advancing = this.lastProgress > 0 && now - this.lastProgress < 45_000;
+    return now - since < 45_000 || (advancing && now - since < 180_000) ? 'wait' : 'backup';
   }
 
   private schedule(delay: number) {
@@ -69,6 +75,7 @@ export class PhoneQueueAudio {
     // Freeze only the authorized identities. A later cache event must never
     // offer an unsynced edit or a different library through a live callback.
     const current = new Map<string, number>();
+    const previousMissing = this.rows;
     this.rows = [];
     const urls: string[] = [];
     const links = readySources.snapshot();
@@ -83,6 +90,8 @@ export class PhoneQueueAudio {
       const resolved = readySources.get(t.key,links);
       if (shareable(resolved)) urls.push(resolved);
     }
+    if (!this.rows.some(([key]) => this.firstSeen.has(key))) this.lastProgress = 0;
+    else if (previousMissing.some(([key]) => current.has(key) && hubSource(key))) this.lastProgress = now;
     this.firstSeen = current;
     if (!this.rows.length) {
       this.unsubscribe?.();

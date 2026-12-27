@@ -3511,23 +3511,6 @@ html {
   background: #1d7f3c;
   box-shadow: 0 0 0 3px rgba(29, 127, 60, 0.18);
 }
-@property --c0 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c1 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c2 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c3 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c4 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c5 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c6 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --c7 { syntax: '<color>'; inherits: false; initial-value: transparent; }
-@property --p0 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p1 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p2 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p3 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p4 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p5 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p6 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-@property --p7 { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-
 .sound__bar {
   height: 14px;
   border-radius: 7px;
@@ -3541,31 +3524,9 @@ html {
   from { filter: brightness(1.08); }
   to { filter: none; }
 }
-/* One gradient across the whole bar. Colours and stop positions come from CSS variables set from the
-   taste, so a change transitions the gradient itself. */
 .sound__grad {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg,
-    var(--c0) var(--p0),
-    var(--c1) var(--p1),
-    var(--c2) var(--p2),
-    var(--c3) var(--p3),
-    var(--c4) var(--p4),
-    var(--c5) var(--p5),
-    var(--c6) var(--p6),
-    var(--c7) var(--p7));
-  /* Blended in OKLCH so the middle passes through real hues, not grey; the line above is the fallback. */
-  background: linear-gradient(90deg in oklch,
-    var(--c0) var(--p0),
-    var(--c1) var(--p1),
-    var(--c2) var(--p2),
-    var(--c3) var(--p3),
-    var(--c4) var(--p4),
-    var(--c5) var(--p5),
-    var(--c6) var(--p6),
-    var(--c7) var(--p7));
-  transition: --c0 900ms ease, --p0 900ms ease, --c1 900ms ease, --p1 900ms ease, --c2 900ms ease, --p2 900ms ease, --c3 900ms ease, --p3 900ms ease, --c4 900ms ease, --p4 900ms ease, --c5 900ms ease, --p5 900ms ease, --c6 900ms ease, --p6 900ms ease, --c7 900ms ease, --p7 900ms ease;
 }
 .sound__grad--empty {
   background: repeating-linear-gradient(90deg, var(--hair-2) 0 8px, transparent 8px 14px);

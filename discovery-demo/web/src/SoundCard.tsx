@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { TasteSummary } from './api';
 import { classNames } from './util';
-import { SNAPSHOT_MAX, describeSound, generalLabel, gradientStops, pushSnapshot, soundChanges, soundView, type Change, type Snapshot, type SoundView } from './taste-view';
+import { SNAPSHOT_MAX, describeSound, generalLabel, gradientOf, listeningTimeline, pushSnapshot, soundChanges, soundView, type Change, type Snapshot, type SoundView } from './taste-view';
 import { GenreTicker } from './GenreTicker';
 import { TasteHistory } from './TasteHistory';
 import './mobile-refinement.css';
@@ -51,6 +51,7 @@ export function SoundCard({
   hideNote?: boolean;
 }) {
   const view = useMemo(() => soundView(taste), [taste]);
+  const timeline = useMemo(() => taste?.listening && listeningTimeline(taste.listening), [taste]);
   const [open, setOpen] = useState(defaultOpen);
   const [history, setHistory] = useState<Snapshot[]>(() => loadHistory(historyKey));
   const bodyId = `sound-body-${historyKey.replace(/[^a-z0-9]+/gi, '-')}`;
@@ -66,6 +67,7 @@ export function SoundCard({
       setPulse(true);
     }
     prev.current = view;
+    if (timeline) return;
     setHistory((h) => {
       const next = pushSnapshot(h, view, Date.now());
       if (next !== h) {
@@ -77,7 +79,7 @@ export function SoundCard({
       }
       return next;
     });
-  }, [view, historyKey]);
+  }, [view, historyKey, timeline]);
 
   // The pulse is a short class, not a remount, so the segments keep their elements and their widths animate.
   useEffect(() => {
@@ -105,7 +107,7 @@ export function SoundCard({
       <GenreTicker entries={view?.leaves ?? []} />
       <div className={classNames('sound__bar', pulse && 'is-pulse')} role="img" aria-label={summary}>
         {view && view.families.length ? (
-          <span className="sound__grad" style={barVars(view)} title={describeSound(view, 8)} />
+          <span className="sound__grad" style={{ backgroundImage: gradientOf(view.bar) }} title={describeSound(view, 8)} />
         ) : (
           <span className="sound__grad sound__grad--empty" />
         )}
@@ -121,7 +123,7 @@ export function SoundCard({
             ))}
           </>
         ) : view ? (
-          idleText
+          taste?.listening ? (taste.listening.count ? (taste.listening.count === 1 ? "1 play with a known genre" : taste.listening.count + " plays with known genres") : "Play music to see your mix.") : idleText
         ) : (
           emptyText ?? 'Finish or skip a few songs and your sound appears here.'
         )}
@@ -156,7 +158,7 @@ export function SoundCard({
               ))}
             </ul>
           ) : (
-            <p className="sound__empty">Nothing kept yet. Songs you finish, replay or like pull your sound toward them.</p>
+            <p className="sound__empty">Your mix will appear as you listen.</p>
           )}
 
           {view && (view.avoided.length > 0 || view.bpm) && (
@@ -170,7 +172,7 @@ export function SoundCard({
             </div>
           )}
 
-          <TasteHistory history={history} />
+          <TasteHistory history={timeline ?? history} plays={!!timeline} />
           {view && view.unplaced.length > 0 && <p className="sound__note">Also liked, outside the eight families: {view.unplaced.slice(0, 4).join(', ')}.</p>}
           <p className="sound__note">Learned from {view?.events ?? 0} {view?.events === 1 ? 'song' : 'songs'} you played. Recent listening counts most; it halves every two weeks.</p>
         </div>
@@ -178,17 +180,3 @@ export function SoundCard({
     </section>
   );
 }
-
-/** CSS custom properties for the bar: stop colours and positions, so a change animates the gradient itself. */
-function barVars(view: SoundView): CSSProperties {
-  const st = gradientStops(view.bar);
-  const v: Record<string, string> = {};
-  for (let i = 0; i < 8; i++) {
-    const x = st[Math.min(i, st.length - 1)]!;
-    v[`--c${i}`] = x.color;
-    v[`--p${i}`] = i < st.length ? `${x.at.toFixed(1)}%` : '100%';
-  }
-  return v as CSSProperties;
-}
-
-

@@ -10,7 +10,7 @@ import { QueueTop } from './QueueTop';
 import { QueueHistory } from './QueueHistory';
 import { searchChoices } from './engine/quick-picks';
 import { guestDiscoveryRequested, guestQueueItems, guestQueueReady, temporaryGuest } from './engine/guest-start';
-import { AccountMenu, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
+import { AccountMenu, HubSettings, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
 import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
@@ -1368,9 +1368,13 @@ export function App() {
   // order, then the songs discovered from them. Otherwise the queue is the discovered songs, as before.
   const queueRows = useMemo(() => linkedPlaylistRows(items, visibleSeeds, !!queueList), [items, visibleSeeds, queueList]);
   const queueBase = useMemo(() => linkedQueueBase(queueRows, visibleSeeds), [queueRows, visibleSeeds]);
-  const queueOrder = useMemo(() => linkedQueue ? linkedRows(queueBase,sharedOrder.keys) :
+  // Selecting a song does not change the linked order. Keep the row array
+  // stable so each transport press can reuse seed matching and queue projections.
+  const sharedRows = useMemo(() => linkedQueue ? linkedRows(queueBase, sharedOrder.keys) : null,
+    [linkedQueue, queueBase, sharedOrder.keys]);
+  const queueOrder = useMemo(() => sharedRows ??
     withRequestedNext(shuffle && playOrder.length ? restoreOrder(queueBase, playOrder) : queueBase, playingKey, requested),
-    [linkedQueue,sharedOrder,queueBase, shuffle, playOrder, playingKey, requested]);
+    [sharedRows, queueBase, shuffle, playOrder, playingKey, requested]);
   // Readiness selects a starting point. It must never rewrite the order:
   // a slower device may have a completely different set of cached files.
   const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
@@ -2008,8 +2012,8 @@ export function App() {
   // button turns blue (and its ring fills) as the download runs and finishes, with nothing else asked of the listener.
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
-  const profileInSettings = isNative() || !!window.AirwaveNative?.docker;
-  const preloaded = usePreloadedCount(profileInSettings && tab !== 'settings' ? [] : queueTracks, cardCache);
+  const profileInAlgorithm = isNative() || !!window.AirwaveNative?.docker;
+  const preloaded = usePreloadedCount(profileInAlgorithm && tab !== 'profile' ? [] : queueTracks, cardCache);
   const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
@@ -2870,7 +2874,7 @@ export function App() {
   const standaloneTools = <div className="queue__actions queue__actions--standalone">{queueTools}</div>;
 
   return (
-    <div className={classNames('app', docked && 'app--docked', (playing || radioStation) && docked && 'has-dock', !docked && 'has-strip')}>
+    <div data-docker={window.AirwaveNative?.docker || undefined} className={classNames('app', docked && 'app--docked', (playing || radioStation) && docked && 'has-dock', !docked && 'has-strip')}>
       <PullRefresh />
       <a className="skip" href="#main">
         Skip to content
@@ -2885,14 +2889,14 @@ export function App() {
               ['discover', 'Discover', 'discover'],
               ['radio', 'Radio', 'note'],
               ['saved', 'Saved', tab === 'saved' ? 'heart-filled' : 'heart'],
-              ['profile', 'Algorithm', 'eq'],
+              ['profile', 'My Algorithm', 'eq'],
               ['settings', 'Settings', 'gear'],
             ] as const
           ).map(([id, label, g]) => (
             <li key={id}>
               <button className={classNames('side__item', tab === id && 'is-on')} type="button" aria-label={label} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
                 {g === 'gear' ? <GearGlyph size={15} /> : <Glyph name={g} size={15} />}
-                <span>{label}</span>
+                <span className="tab-label">{label}</span>
                 {/* DOWNLOADS-IN-SETTINGS-001: the download list lives in Settings now; its running count shows here. */}
                 {id === 'settings' && dls.activeCount > 0 && <span className="count">{dls.activeCount}</span>}
               </button>
@@ -2900,8 +2904,8 @@ export function App() {
           ))}
           {admin&&<li><button type="button" className={classNames('side__item',tab==='admin'&&'is-on')} aria-current={tab==='admin'?'page':undefined} aria-label="Admin" onClick={()=>setTab('admin')}><GearGlyph size={15}/><span>Admin</span></button></li>}
         </ul>
-        {!profileInSettings && <>
-          <AccountMenu openSettings={()=>setTab('settings')}/>
+        {!profileInAlgorithm && <>
+          <AccountMenu openSettings={()=>setTab('profile')}/>
           <p className="side__count" aria-live="polite">{preloadLabel}</p>
         </>}
       </nav>
@@ -2912,8 +2916,8 @@ export function App() {
           <button className="brand-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
             <BrandLogo tint={logoTint} />
           </button>
-          {!profileInSettings && <>
-            <AccountMenu openSettings={()=>setTab('settings')}/>
+          {!profileInAlgorithm && <>
+            <AccountMenu openSettings={()=>setTab('profile')}/>
             <span className="phonebrand__count" aria-live="polite">{preloadLabel}</span>
           </>}
         </header>
@@ -3144,7 +3148,7 @@ export function App() {
               />
             )}
 
-            {!sample && (loaded ? <Suspense fallback={<QuickPicksSkeleton />}><QuickPicks pending={running || similarBusy} onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
+            {!sample && (loaded ? <Suspense fallback={<QuickPicksSkeleton />}><QuickPicks pending={queueRestoring || checkingLink || running || similarBusy} onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
               discoveries={items} taste={taste}
               follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense> : <QuickPicksSkeleton />)}
             </div>
@@ -3155,9 +3159,10 @@ export function App() {
               {showHistory ? <QueueHistory items={queueBase} play={playHistory} actions={standaloneTools} /> : <>
               {queueList && (
                 <div className="banner banner--list" role="note">
-                  <span>
-                    <Glyph name="info" size={14} />
-                    Playing your list <strong>“{queueList.name}”</strong>. All {visibleSeeds.length} of its songs are starting songs, and new music is found from them.
+                  <span className="list-context">
+                    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M2 4h9M2 8h7M2 12h4M14 14V5l4-1"/><ellipse cx="11.5" cy="14.5" rx="2.5" ry="2" fill="currentColor" /></svg>
+                    <span><strong>{queueList.name}</strong>{visibleSeeds.length > 0 &&
+                      <small>{visibleSeeds.length} {visibleSeeds.length === 1 ? 'song shapes' : 'songs shape'} your recommendations</small>}</span>
                   </span>
                   {canRestore && (
                     <button className="push push--small" type="button" onClick={restoreQueue}>
@@ -3350,14 +3355,17 @@ export function App() {
           </div>
         )}
 
-        {tab === 'profile' && <div className="tabpane" hidden={albumOpen}><Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense></div>}
+        {tab === 'profile' && <div className="tabpane algorithm-space" hidden={albumOpen}>
+          <h1>My Algorithm</h1>
+          <HubSettings overview preloadLabel={profileInAlgorithm ? preloadLabel : undefined} />
+          <Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense>
+        </div>}
 
         {tab === 'admin' && admin && <div className="tabpane"><DockerAdmin queue={visibleQueue.map(row=>row.track)} quick={quickRows} artists={artistRows}/></div>}
         {tab === 'settings' && (
           <div className="tabpane" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><SettingsView
             key={settingsEpoch}
-            preloadLabel={profileInSettings ? preloadLabel : undefined}
             beforeExport={() => settingWrites.current}
             onMusicImported={() => {
               void refreshTaste();

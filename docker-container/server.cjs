@@ -1,4 +1,5 @@
 'use strict';
+const {imageType,syncPhoto}=require('./profile-icon.cjs');
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const {Transform}=require('node:stream');
 const {pipeline}=require('node:stream/promises');
@@ -457,6 +458,7 @@ function cookie(res,secret,secure){
   res.setHeader('Set-Cookie','jp='+secret+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':''));
 }
 const buckets=new Map();
+const preparingStreams=new Set();
 function throttle(id,limit,cost=1){
   const minute=Math.floor(Date.now()/60000);
   const old=buckets.get(id); const value=old?.minute===minute?old.count+cost:cost;
@@ -511,7 +513,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.159',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.160',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -740,10 +742,10 @@ const server=http.createServer(async(req,res)=>{
       const photo=route.match(/^\/hub\/avatar\/(photo-[\w-]{43})$/)?.[1];
       if(photo){
         if(user?.avatar!==photo&&!admin.has(secret))fail(403);
-        const png=accounts.photo(photo);
-        if(!png)fail(404);
-        res.writeHead(200,{'Content-Type':'image/png','Content-Length':png.byteLength,'Cross-Origin-Resource-Policy':'same-origin'});
-        return res.end(req.method==='HEAD'?undefined:png);
+        const icon=accounts.photo(photo);
+        if(!icon)fail(404);
+        res.writeHead(200,{'Content-Type':imageType(icon),'Content-Length':icon.byteLength,'Cross-Origin-Resource-Policy':'same-origin'});
+        return res.end(req.method==='HEAD'?undefined:icon);
       }
       if(route==='/local-audio'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
@@ -1031,7 +1033,7 @@ const server=http.createServer(async(req,res)=>{
       }
     }
     if(personal){
-      if(!['/hub/info','/hub/work','/hub/mp3','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
+      if(!['/hub/info','/hub/work','/hub/mp3','/hub/prepare-stream','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
          !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/password','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
@@ -1046,8 +1048,20 @@ const server=http.createServer(async(req,res)=>{
       return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
     }
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
+    const p=await body(req,route==='/hub/prepare-stream'?256:route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/prepare-stream'&&!native){
+      // No remote media is returned. Gate this exactly like the authenticated
+      // queue and cap speculative work independently of actual play requests.
+      if(typeof p.url!=='string'||!/^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(p.url))fail();
+      const key=hash(secret);
+      if(preparingStreams.size<2 && !preparingStreams.has(key) && !youtubeBackoff.until(p.url) && !sessionFile(p.url)){
+        throttle('prepare-stream:'+key,8);
+        preparingStreams.add(key);
+        void stream().resolve(p.url).catch(()=>{}).finally(()=>preparingStreams.delete(key));
+      }
+      return json(res,{ok:true});
+    }
     if(route==='/hub/apple-queue'&&!native){
       throttle('apple-queue:'+hash(secret),30);
       return json(res,await appleSessions.register(hash(secret),p.id,p.urls,sessionFile,{allowPrefix:p.allowPrefix===true}));
@@ -1095,13 +1109,13 @@ const server=http.createServer(async(req,res)=>{
         if(!accounts.displayName(user.id,p.name))return json(res,{error:'Enter a display name up to 80 characters.'},400);
       }else if(p.action==='avatar'){
         throttle('avatar:'+user.id,40);
-        if(!accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose a profile icon or a valid photo.'},400);
+        if(!await accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose a profile icon or a valid photo.'},400);
       }else if(p.action!=='read')fail(403);
       if(p.action==='name'||p.action==='avatar')accounts.library(user,s=>queueWatch.refresh(s.library));
       const updated=accounts.profile(secret);
       const avatar=updated.avatar||null;
-      const photo=device==='phone'&&avatar?.startsWith('photo-')?accounts.photo(avatar):null;
-      return json(res,{name:updated.displayName,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})});
+      const photo=(device==='phone'||!!req.headers.authorization)&&avatar?.startsWith('photo-')?accounts.photo(avatar):null;
+      return json(res,{name:updated.displayName,avatar,...syncPhoto(photo)});
     }
     if(route==='/hub/youtube-accounts'){
       if(!user)fail(403);
@@ -1200,7 +1214,7 @@ const server=http.createServer(async(req,res)=>{
       if(route==='/hub/email')return accounts.email(user.id,p.email)?json(res,{ok:true}):json(res,{error:p.email===''?'Keep an email address so you can sign in.':'Enter an available email address.'},400);
       if(route==='/hub/avatar'){
         throttle('avatar:'+user.id,40);
-        if(!accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose an icon or a supported photo.'},400);
+        if(!await accounts.avatar(user.id,p.avatar))return json(res,{error:'Choose an icon or a supported photo.'},400);
         accounts.library(user,s=>queueWatch.refresh(s.library));
         return json(res,{ok:true});
       }
@@ -1256,7 +1270,7 @@ const server=http.createServer(async(req,res)=>{
       return json(res,accounts.library(user,s=>{
         const {records,feedback}=s.sync({since:0,library:s.library,changes:{},events:[]});
         const photo=user.avatar?.startsWith('photo-')?accounts.photo(user.avatar):null;
-        return {name:user.name,displayName:user.displayName,avatar:photo?'data:image/png;base64,'+Buffer.from(photo).toString('base64'):user.avatar,
+        return {name:user.name,displayName:user.displayName,avatar:photo?'data:'+imageType(photo)+';base64,'+Buffer.from(photo).toString('base64'):user.avatar,
           ...(device==='account'?{email:user.email}:{}),records,feedback,radio:s.radio()};
       }));
     }
@@ -1315,10 +1329,10 @@ const server=http.createServer(async(req,res)=>{
       queueActivity(snapshot);
       if(device==='phone')snapshot.queueAudio=queueAudio.policy(hash(secret));
       if(p.wantSources&&!snapshot.conflicts.includes('queue'))libraryWorker().watchSources(s.library);
-      if(device==='phone' && typeof p.profileIcon==='string'){
+      if(user && (device==='phone'||!!req.headers.authorization) && typeof p.profileIcon==='string'){
         const avatar=user.avatar||null;
         const photo=avatar?.startsWith('photo-') && p.profileIcon!==avatar ? accounts.photo(avatar) : null;
-        snapshot.profile={name:user.displayName||user.name,avatar,...(photo?{png:Buffer.from(photo).toString('base64')}:{})};
+        snapshot.profile={name:user.displayName||user.name,avatar,...syncPhoto(photo)};
       }
       const matched=p.wantSources&&!snapshot.conflicts.includes('queue')?[
         ...(libraryWorker().savedSources?.()||[]),

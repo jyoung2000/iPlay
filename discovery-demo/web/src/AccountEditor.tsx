@@ -34,7 +34,7 @@ async function pixels(file:File) {
     let text='';
     for(let start=0;start<bytes.length;start+=4096)
       text+=String.fromCharCode(...bytes.subarray(start,start+4096));
-    return 'pixels:'+btoa(text);
+    return (png?'pixels:':'jpeg:')+btoa(text);
   } catch { throw Error('This photo could not be opened. Choose another image.') }
   finally { URL.revokeObjectURL(url) }
 }
@@ -120,7 +120,7 @@ export function AccountEditor({profile,save,displayOnly=false}:{profile:AccountD
             <path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>
           </svg>{profile.avatar?.startsWith('photo-')?'Change photo':'Upload photo'}
         </button>
-        <small id={formats}>PNG, JPG or JPEG · Up to 10 MB</small>
+        <small id={formats}>PNG, JPG or JPEG · Up to 10 MB · Fixed square crop</small>
       </div>
       {status('avatar')}
       <div className={displayOnly?'profile-display-only':'acct-fields'}>

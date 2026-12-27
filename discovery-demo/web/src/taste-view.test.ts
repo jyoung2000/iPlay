@@ -83,28 +83,25 @@ describe('bar blends subgenres', () => {
     expect(v.bar.reduce((a, b) => a + b.share, 0)).toBeCloseTo(1, 5);
   });
 
-  it('never has more than the eight stops the stylesheet animates', () => {
-    const names = ['trap', 'boom-bap', 'drill', 'house', 'techno', 'dubstep', 'trance', 'indie-rock', 'punk', 'jazz', 'blues'];
+  it('keeps every genre in the legend, including those beyond eight', () => {
+    const names = ['trap', 'boom-bap', 'drill', 'house', 'techno', 'dubstep', 'trance', 'indie-rock', 'punk', 'jazz', 'blues', 'rage', 'pop', 'ambient', 'country', 'soul', 'reggae', 'classical', 'metal'];
     const v = soundView(summary(names.map((n) => g(n, 1))))!;
-    expect(v.bar.length).toBeLessThanOrEqual(8);
+    expect(v.bar).toHaveLength(v.leaves.length);
+    expect(v.bar.length).toBeGreaterThan(8);
   });
 });
 
 describe('gradient and words', () => {
-  it('blends smoothly: the ends hold only a sliver so no flat block reads as a box', () => {
-    const css = gradientOf([
-      { color: 'red', share: 0.6 },
-      { color: 'blue', share: 0.4 },
-    ]);
-    expect(css).toBe('linear-gradient(90deg in oklch, red 0%, red 8.0%, blue 92.0%, blue 100%)');
+  it('centres narrow transitions on the exact genre boundaries including small shares', () => {
+    const st = gradientStops([94, 2, 2, 2].map((share, i) => ({ color: String(i), share })));
+    expect([1, 3, 5].map(i => (st[i]!.at + st[i + 1]!.at) / 2)).toEqual([94, 96, 98]);
+    expect(st[1]!.at).toBeGreaterThan(93);
+    expect(st[6]!.at).toBeLessThan(99);
+    expect(gradientOf([{ color: 'red', share: 1 }])).toBe('linear-gradient(90deg, red 0%, red 100%)');
   });
-  it('holds one family as a plain colour', () => {
-    expect(gradientOf([{ color: 'red', share: 1 }])).toBe('linear-gradient(90deg in oklch, red 0%, red 50.0%, red 100%)');
-  });
-  it('gives animatable stops for the single bar', () => {
-    expect(gradientStops([{ color: 'red', share: 0.5 }, { color: 'blue', share: 0.5 }])).toEqual([
-      { color: 'red', at: 8 },
-      { color: 'blue', at: 92 },
+  it('ignores invalid weights and always covers both edges', () => {
+    expect(gradientStops([{ color: 'red', share: NaN }, { color: 'blue', share: 1 }])).toEqual([
+      { color: 'blue', at: 0 }, { color: 'blue', at: 100 },
     ]);
   });
   it('says when it is still learning', () => {

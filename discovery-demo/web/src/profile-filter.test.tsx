@@ -61,7 +61,7 @@ const headings = () => screen.getAllByRole('heading', { level: 2 }).map((x) => x
 
 async function open() {
   render(<ProfileView />);
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Your algorithm', level: 2 })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Listening overview', level: 2 })).toBeTruthy());
   await waitFor(() => expect(screen.getByText('OsamaSon')).toBeTruthy());
 }
 
@@ -69,7 +69,8 @@ describe('the Profile tab’s search bar and icon menu', () => {
   it('sits first, drawn as the Search tab’s bar and icon row; there is no Refresh button (the tab reads itself afresh)', async () => {
     await open();
     const page = document.querySelector('.profile')!;
-    expect(page.firstElementChild!.className).toBe('pfilter');
+    expect(page.firstElementChild!.matches('details.profile-find:not([open])')).toBe(true);
+    fireEvent.click(page.querySelector('.profile-find summary')!);
     expect(page.querySelector('.pfilter form.search__form .search__field input.field[type="search"]')).toBe(search());
     const group = screen.getByRole('group', { name: 'Show only' });
     expect(group.className.split(' ')[0]).toBe('typefilter');
@@ -112,7 +113,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
   it('nothing chosen shows every card; a chosen kind shows only its cards; tapping again shows everything', async () => {
     await open();
     const all = headings();
-    expect(all).toEqual(expect.arrayContaining(['Recommendation algorithm', 'Your algorithm', 'Listening taste', 'Taste map', 'Your artists', 'Recommendation formula', 'How songs are scored', 'Starting songs', 'Last discovery run', 'Recent activity', 'Raw data']));
+    expect(all).toEqual(expect.arrayContaining(['Recommendation algorithm', 'Listening overview', 'Listening taste', 'Taste map', 'Your artists', 'Recommendation formula', 'How songs are scored', 'Starting songs', 'Last discovery run', 'Recent activity', 'Raw data']));
     fireEvent.click(icon(/^Artists/));
     expect(icon(/^Artists/).getAttribute('aria-pressed')).toBe('true');
     expect(headings()).toEqual(['Your artists', 'Artists']);
@@ -126,7 +127,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
     fireEvent.click(icon(/^Activity/));
     expect(headings()).toContain('Recent activity');
     expect(headings()).toContain('Raw data');
-    expect(headings()).toContain('Your algorithm');
+    expect(headings()).toContain('Listening overview');
   });
 
   it('typed words narrow every list to the rows that carry them and hide a card with nothing left', async () => {

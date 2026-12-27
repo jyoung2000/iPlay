@@ -4,7 +4,7 @@ const {promisify}=require('node:util');
 const fs=require('node:fs');
 const path=require('node:path');
 const {State,hash}=require('./state.cjs');
-const {presets,thumbnail}=require('./profile-icon.cjs');
+const {presets,thumbnail,jpeg}=require('./profile-icon.cjs');
 const {youtubeAccounts:createYoutubeAccounts}=require('./youtube-accounts.cjs');
 const derive=promisify(scrypt);
 const random=()=>randomBytes(32).toString('base64url');
@@ -157,11 +157,11 @@ function accounts(state,root){
     if(value==='')return !!db.prepare("UPDATE accounts SET email=NULL WHERE id=? AND disabled=0 AND handle IS NOT NULL AND handle!=''").run(id).changes;
     return validEmail(address)&&!!db.prepare('UPDATE OR IGNORE accounts SET email=? WHERE id=? AND disabled=0').run(address,id).changes;
   }
-  function avatar(id,value){
-    const png=thumbnail(value);
-    if(!png&&value!==null&&!presets.has(value))return false;
+  async function avatar(id,value){
+    const photo=thumbnail(value) || await jpeg(value);
+    if(!photo&&value!==null&&!presets.has(value))return false;
     return !!db.prepare('UPDATE accounts SET avatar=?,avatar_png=? WHERE id=? AND disabled=0')
-      .run(png?'photo-'+random():value,png,id).changes;
+      .run(photo?'photo-'+random():value,photo,id).changes;
   }
   const photo=token=>db.prepare('SELECT avatar_png AS png FROM accounts WHERE avatar=?').get(token)?.png;
   function ticket(id){

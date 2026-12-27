@@ -464,6 +464,20 @@ function AdminPanel(selection:GuestSelection){
     </select></label>;
   }
   return <div className="docker-admin">
+    <nav className="admin-index" aria-label="Admin sections">
+      {[
+        ['Users', '.admin-users'], ['Logs', '.admin-logs'], ...(w ? [['Guest listening', '[aria-labelledby="guest-start-title"]'], ['Network', '.admin-network']] : []),
+        ['Storage', '.docker-storage'], ['Sources', '.admin-sources'], ['YouTube', 'details.hub-panel'], ['Preloading', '.preload-activity'], ['Security', '.admin-security'],
+      ].map(([label, selector]) => <button type="button" key={label} onClick={() => {
+        const target = document.querySelector<HTMLElement>('.docker-admin ' + selector);
+        if (target) {
+          if (target instanceof HTMLDetailsElement) target.open = true;
+          target.tabIndex = -1;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'start' });
+        }
+      }}>{label}</button>)}
+    </nav>
     <header><h2>Admin</h2><button className="push" onClick={()=>void run('lock')}>Lock admin mode</button></header>
     {error&&<p role="alert">{error}</p>}
     <AdminUsers users={data?.users} busy={busy} run={run}/>
@@ -482,7 +496,7 @@ function AdminPanel(selection:GuestSelection){
         <button type="button" className="btn" disabled={busy||!canShare} onClick={()=>shareStarter(true)}>Update guest music</button>
       </>}
     </section>}
-    {w&&<section className="hub-panel">
+    {w&&<section className="hub-panel admin-network">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
@@ -543,7 +557,7 @@ function AdminPanel(selection:GuestSelection){
     <AdminSources/>
     <PreloadActivity/>
     <DockerYouTubeAdmin/>
-    <form className="hub-panel" onSubmit={e=>{
+    <form className="hub-panel admin-security" onSubmit={e=>{
       e.preventDefault();const form=e.currentTarget,fields=new FormData(form);
       if(fields.get('password')!==fields.get('confirmation')){setError('Passwords must match.');return}
       form.reset();void run('change',{current:fields.get('current'),password:fields.get('password')});

@@ -144,7 +144,8 @@ class EnginePlayer(
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
   private var resolvingStream = -1
   private var streamingHosted = false
-  private var preparedHosted = false
+  private enum class Origin { FILE, HUB, PROVIDER, HOSTED }
+  private var preparedOrigin = Origin.FILE
   private var streamingKey: String? = null
   private var streamingFromHub = false
   private var radioLive = false
@@ -1457,7 +1458,7 @@ class EnginePlayer(
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
-    val reuse = !preparedHosted && startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
+    val reuse = preparedOrigin == Origin.FILE && startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
     val gen = ++loadGeneration
     openingGeneration = gen
     previousPress.clear()
@@ -1592,8 +1593,14 @@ class EnginePlayer(
     main.postDelayed(expireHead, 90000)
     preparer.execute {
       val first = runCatching {
-        if (job.result.isDone || HubLink.held(url) ||
-            com.nowplaying.discovery.Downloads.localFile(context,url) != null) return@runCatching null
+        if (job.result.isDone || com.nowplaying.discovery.Downloads.localFile(context,url) != null)
+          return@runCatching null
+        // A synced queue can be ready before the first selection. Prime the
+        // authenticated range cache instead of running the phone extractor.
+        if (HubLink.canStreamInstead(url)) {
+          HubLink.warm(context, url)
+          return@runCatching null
+        }
         val outcome = Streams.resolveResult(url)
         if (job.result.isDone || outcome is StreamResult.Failed && outcome.reason == FailReason.AGE_VERIFICATION)
           return@runCatching null
@@ -1766,7 +1773,7 @@ class EnginePlayer(
     if (next.id == preparedNextKey && next.source == preparedSource) return
     // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
     if (preparedNextKey != null) engine.setNext(null, null)
-    preparedHosted = false
+    preparedOrigin = Origin.FILE
     preparedNextKey = next.id
     preparedSource = next.source
     engine.takePrevious(next.id, next.source)?.let { back ->
@@ -1774,16 +1781,51 @@ class EnginePlayer(
       return
     }
     val gen = loadGeneration
-    val warmHosted = streamingHosted && streamingKey == loadedKey
+    val playingStream = streamingKey == loadedKey
+    val warmHosted = streamingHosted && playingStream
+    val linked = if (playingStream) hubSource(next.id) else null
     preparer.execute {
       if (gen != loadGeneration) return@execute
       val local = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
-      val source = local ?: if (warmHosted) hostedSource(next) else null
+      var origin = Origin.FILE
+      var source: PcmSource? = local
+      val link = next.source
+      // Keep a single decoder ahead on the same authorized transport. The
+      // current queue selection alone determines which song may be prepared.
+      if (source == null && playingStream && link != null && gen == loadGeneration) {
+        val onDisk = {
+          resolve(next)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) }
+        }
+        if (linked == link && hubStream != null) {
+          origin = Origin.HUB
+          source = runCatching { hubStream?.invoke(link, onDisk) }.getOrNull()
+        }
+        if (source == null && hostedFallback && HostedYouTube.accepts(link) && gen == loadGeneration) {
+          if (!warmHosted) {
+            val result = runCatching { streamResult?.invoke(next) ?: Streams.resolveResult(link) }.getOrNull()
+            if (result is StreamResult.Ok && gen == loadGeneration) {
+              origin = Origin.PROVIDER
+              source = runCatching {
+                val data = ProgressiveAudio.open(result.stream, onDisk) ?: return@runCatching null
+                try { DecodedSource(context, Uri.parse(result.stream.url), result.stream.headers, data) }
+                catch (e: Exception) { data.close(); throw e }
+              }.getOrNull()
+            }
+            if (result is StreamResult.Failed && result.reason != FailReason.AGE_VERIFICATION && gen == loadGeneration) {
+              origin = Origin.HOSTED
+              source = hostedSource(next)
+            }
+          } else {
+            origin = Origin.HOSTED
+            source = hostedSource(next)
+          }
+        }
+      }
       main.post {
         if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
-        preparedHosted = local == null
-        engine.setNext(next.id, source, if (preparedHosted) null else next.source)
+        preparedOrigin = origin
+        engine.setNext(next.id, source, if (origin == Origin.FILE) next.source else null)
       }
     }
   }
@@ -1822,9 +1864,11 @@ class EnginePlayer(
     val promoted = cue?.takeIf { it.id == key } ?: lookup(key)
     if (!queue.selectIdentity(key)) promoted?.let { queue.set(queue.items + Entry(it), queue.items.size) }
     if (queue.current?.song?.id != key) return
-    streamingHosted = preparedHosted && key == preparedNextKey
-    streamingFromHub = false
-    streamingKey = if (streamingHosted) key else null
+    val origin = if (key == preparedNextKey) preparedOrigin else Origin.FILE
+    streamingHosted = origin == Origin.HOSTED
+    streamingFromHub = origin == Origin.HUB
+    if (streamingFromHub) HubLink.transfers.streamed()
+    streamingKey = if (origin == Origin.FILE) null else key
     waitingFor = null
     loadedKey = key
     preparedNextKey = null

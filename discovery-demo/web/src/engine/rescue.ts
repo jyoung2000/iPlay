@@ -26,7 +26,11 @@ const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
  * video and a download of it fails, which would read to the listener as the app breaking rather
  * than as a song it cannot get.
  */
+// The same canonical watch links are checked for every queue badge and
+// preloader notification. Parse all other link shapes with the full URL rules.
+const canonicalWatch = /^https:\/\/(?:music\.|www\.)?youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}$/;
 export const downloadableTrack = (url: string): boolean => {
+  if (canonicalWatch.test(url)) return true;
   let u: URL;
   try {
     u = new URL(url);
