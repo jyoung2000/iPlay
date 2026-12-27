@@ -35,10 +35,10 @@ function fixture(session, BroadcastChannel, schedule=setTimeout, protocol='h2'){
   let time=2000, next=0;
   const window={BroadcastChannel,performance:{getEntriesByType:()=>[{nextHopProtocol:protocol}]}}, calls=[], callbacks=new Map();
   vm.runInNewContext(script,{
-    window, AbortSignal, clearTimeout, setTimeout:schedule, Date:{now:()=>time},
+    window, AbortSignal, AbortController, clearTimeout, setTimeout:schedule, Date:{now:()=>time},
     document:{currentScript:{dataset:{mode:'guest',session}},documentElement:{classList:{add(){}}}},
     fetch:(route,opts)=>new Promise(resolve=>calls.push({
-      route,mode:opts.headers['X-jPlay'],finish:(data=answer,init)=>resolve(Response.json(data,init))
+      route,mode:opts.headers['X-jPlay'],signal:opts.signal,finish:(data=answer,init)=>resolve(Response.json(data,init))
     })),
   });
   window.__awDl=window.__awHttp=(id,json)=>{
@@ -51,8 +51,44 @@ function fixture(session, BroadcastChannel, schedule=setTimeout, protocol='h2'){
       window.AirwaveNative[method](next,JSON.stringify(body));
     });
   }
-  return {calls,send,advance:ms=>{time+=ms}};
+  return {calls,send,advance:ms=>{time+=ms},cancel:id=>window.AirwaveNative.cancelRequest(id)};
 }
+
+test('edits cancel only the last reader, remove abandoned work and never join a cancelled request',async()=>{
+  const {send,calls,cancel}=fixture();
+  const first=send(), follower=send();
+  cancel(1);
+  assert.equal(calls[0].signal.aborted,false);
+  calls[0].finish();
+  assert.deepEqual(await follower,answer);
+  await first;
+  const gone=send();
+  cancel(3);
+  assert.equal(calls[1].signal.aborted,true);
+  const fresh=send();
+  assert.equal(calls.length,3);
+  calls[1].finish();
+  calls[2].finish();
+  await gone;
+  assert.deepEqual(await fresh,answer);
+});
+
+test('HTTP/1.1 removes cancelled queue entries and prioritizes search without taking the play slot',async()=>{
+  const {send,calls,cancel}=fixture('test',undefined,setTimeout,'http/1.1');
+  const reads=Array.from({length:5},(_,i)=>send({...item,url:item.url+i}));
+  const typed=send({...item,url:item.url+'typed',search:true});
+  cancel(4);
+  assert.equal(calls.length,3);
+  const play=send({...item,foreground:true});
+  assert.equal(calls.length,4);
+  calls[0].finish();await reads[0];
+  calls[4].finish();
+  assert.equal((await typed).status,200);
+  assert.equal(calls.length,6);
+  for(const call of calls)call.finish();
+  await Promise.all([...reads,play]);
+  assert.equal(calls.length,6);
+});
 
 test('simultaneous identical catalogue reads share one request and one charge, with no persistent response cache',async()=>{
   const {send,calls}=fixture();

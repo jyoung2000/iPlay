@@ -12,6 +12,29 @@ export function nativePlaylist(a: HTMLAudioElement): boolean {
 }
 
 type Entry = {key:string;url:string};
+
+/** Switch inside the existing native playlist only when WebKit has already buffered
+ * the selected file's opening. An unknown boundary still uses the normal tap path. */
+export function seekBufferedSection(q:ReturnType<typeof openQueue>, a:HTMLAudioElement, key:string, url:string):boolean {
+  if(q.adopting || q.paused || a.paused || a.ended || a.error || a.seeking || a.getAttribute('src')!==q.src)return false;
+  const index=q.rows.findIndex(row=>row.key===key && row.url===url);
+  if(index<0 || index===q.index || index>=q.durations.length)return false;
+  const offset=q.durations.slice(0,index).reduce((sum,seconds)=>sum+seconds,0);
+  try {
+    const buffered=a.buffered;
+    for(let i=0;i<buffered.length;i++){
+      if(buffered.start(i)>offset || buffered.end(i)<offset+0.25)continue;
+      a.currentTime=offset;
+      q.index=index;
+      q.offset=offset;
+      q.adopting=key;
+      q.seeked(a);
+      return true;
+    }
+  } catch { /* A disappearing range must not prevent a normal selection. */ }
+  return false;
+}
+
 export function contiguous<T extends {key:string}>(first:Entry, next:readonly T[], ready:(item:T)=>string|null) {
   const rows=[first];
   for(const item of next){

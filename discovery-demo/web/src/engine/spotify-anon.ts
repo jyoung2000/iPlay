@@ -60,7 +60,9 @@ export class SpotifySearch {
   async searchTracks(query: string, limit: number, c: Ctx = {}): Promise<Track[]> {
     const q = query.trim().slice(0, 200);
     if (!q) return [];
-    const access = await this.accessToken(c);
+    // The anonymous token setup is shared. Cancelling a prefix must only cancel its own query.
+    const access = await this.accessToken({ meter: c.meter });
+    c.token?.check();
     const url = new URL(PARTNER);
     url.searchParams.set('operationName', 'searchDesktop');
     url.searchParams.set('variables', JSON.stringify({ searchTerm: q, offset: 0, limit: Math.max(1, Math.min(10, limit)), numberOfTopResults: 5 }));

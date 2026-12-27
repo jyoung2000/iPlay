@@ -243,6 +243,22 @@ internal object HubLink {
     return address
   }
 
+  /** Give typed searches a shorter wait than a sync transfer. Keep the pairing attached to
+   * the request, including while deciding whether the existing hosted fallback is allowed. */
+  internal fun pairedCatalog(
+    data: JSONObject, base: String, secret: String, stillPaired: () -> Boolean,
+    openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+  ): JSONObject {
+    val connection = connect(base, "/hub/youtube-public", secret, openConnection)
+    if (!data.optBoolean("background")) {
+      connection.connectTimeout = 2500
+      connection.readTimeout = 12000
+    }
+    val result = post(connection, data)
+    check(stillPaired()) { "Music server link changed" }
+    return result
+  }
+
   fun handle(context: Context, req: JSONObject): JSONObject {
     val p = prefs(context)
     val data = req.optJSONObject("payload") ?: JSONObject()
@@ -253,7 +269,7 @@ internal object HubLink {
       val secret = link["secret"] as? String
       val response = if (secret == null) HostedYouTube.search(data) else {
         val base = link["url"] as String
-        val own = post(connect(base,"/hub/youtube-public",secret),data)
+        val own = pairedCatalog(data, base, secret, { p.getString("secret", null) == secret })
         if (own.optString("status") == "disabled" && base != "https://jplay.jymedia.cc") HostedYouTube.search(data) else own
       }
       check(p.getString("secret",null) == secret) { "Music server link changed" }

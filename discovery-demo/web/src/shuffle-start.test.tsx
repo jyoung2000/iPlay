@@ -163,6 +163,17 @@ describe('Docker Discover queue start', () => {
     expect(current()).toBe('d');
   });
 
+  it('lets an idle Windows player start the first ready song without reordering the queue',async()=>{
+    vi.stubGlobal('AirwaveNative',{desktopHub:true,localRanges:true});
+    render(<App />);
+    await screen.findByRole('button',{name:'Queue a'});
+    expect(screen.queryByRole('button',{name:'Play first ready song'})).toBeNull();
+    await update('b','c');
+    click('Play first ready song');
+    expect(current()).toBe('b');
+    expect(order()).toBe('abcd');
+  });
+
   it('keeps linked Docker rows in Android order even when the second song is the first playable one',async()=>{
     vi.stubGlobal('AirwaveNative',{docker:true,linked:true});
     shell.ready.add('b');

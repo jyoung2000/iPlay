@@ -1,3 +1,13 @@
+# jPlay 0.20.164 for Android, Windows and Docker
+
+Update Docker first if you use a paired server. Android uses version code 222.
+
+- The empty desktop player now has a centered Play button and a shortcut to search. On Windows, Play becomes available when a song in the queue is ready.
+- Search shows matching songs as each source answers. Repeated searches share work, and editing your query cancels outdated requests.
+- Paired Android searches can reach the server while syncing or filling the queue. Android Auto starts longer searches sooner and handles spoken artist, album and lyrics requests more precisely.
+- Android and Android Auto reuse the prepared stream when you skip. Windows and web start a ready song on the press and keep its existing preload.
+- iPhone and iPad can jump to a buffered song in the same playlist. Songs that still need a source or a download can take longer to start.
+
 # jPlay 0.20.163 for Android, Windows and Docker
 
 - Click the My Algorithm or Settings title to return to its default view. The category row scrolls on smaller screens.

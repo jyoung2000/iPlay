@@ -29,6 +29,31 @@ class HubDiscoveryTest {
     override fun getOutputStream() = sent
   }
 
+  @Test fun pairedCatalogUsesTheLinkedServerAndBoundsOnlyInteractiveWaits() {
+    for (background in listOf(false, true)) {
+      val data = JSONObject().put("query", "Sade").put("limit", 10).put("background", background)
+      lateinit var connection: Reply
+      HubLink.pairedCatalog(data, link["url"] as String, "test-key", { true }) { Reply(it).also { c -> connection = c } }
+      assertEquals("https://server.invalid/hub/youtube-public", connection.url.toString())
+      assertFalse(connection.instanceFollowRedirects)
+      assertEquals("Bearer test-key", connection.getRequestProperty("Authorization"))
+      assertEquals(data.toString(), connection.sent.toString())
+      assertEquals(if (background) 8000 else 2500, connection.connectTimeout)
+      assertEquals(if (background) 25000 else 12000, connection.readTimeout)
+      assertTrue(connection.closed)
+    }
+  }
+
+  @Test fun changingThePairingDropsTheCatalogReplyBeforeFallback() {
+    var paired = true
+    assertThrows(IllegalStateException::class.java) {
+      HubLink.pairedCatalog(JSONObject().put("query", "Sade"), "https://server.invalid", "test-key", { paired }) {
+        paired = false
+        Reply(it)
+      }
+    }
+  }
+
   @Test fun usesPinnedHttpsAndOnlyReturnsTheCatalogResult() {
     lateinit var connection: Reply
     val result = HubLink.discover(request("start"),{link}) { Reply(it).also { c -> connection = c } }

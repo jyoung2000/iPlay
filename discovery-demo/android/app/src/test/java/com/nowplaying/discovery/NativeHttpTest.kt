@@ -23,6 +23,14 @@ class NativeHttpTest {
 
   @After fun reset() { NativeHttp.metered = null }
 
+  @Test fun shortConnectionWaitIsOnlyForInteractiveSearch() {
+    assertEquals(15000, NativeHttp.connectWait(JSONObject().put("foreground", true)))
+    assertEquals(15000, NativeHttp.connectWait(JSONObject().put("timeoutMs", 3000)))
+    val query = JSONObject().put("search", true)
+    assertEquals(4500, NativeHttp.connectWait(query.put("timeoutMs", 18000)))
+    assertEquals(3000, NativeHttp.connectWait(query.put("timeoutMs", 3000)))
+  }
+
   @Test fun aGzipAnswerIsUnpackedAndCountedAsWhatTheNetworkCarried() {
     val plain = ("{\"title\":\"Song\",\"artist\":\"Someone\"},".repeat(500)).toByteArray()
     val packed = gzip(plain)

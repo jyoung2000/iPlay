@@ -44,6 +44,10 @@ object NativeHttp {
 
   fun allowed(host: String): Boolean = host in HOSTS || SUFFIXES.any { host.endsWith(it) }
 
+  // A stalled handshake must not occupy a search worker past the short provider timeout.
+  internal fun connectWait(req: JSONObject): Int = if (req.optBoolean("search"))
+    req.optInt("timeoutMs", 4500).coerceIn(1000, 4500) else 15000
+
   /**
    * ALLOWANCE-ARCH-001: whether the connection is metered (mobile data), or null when the phone cannot tell.
    * Set by [attach]; the app's mobile data allowance applies only on a metered connection.
@@ -143,7 +147,7 @@ object NativeHttp {
       if (url.protocol != "https" || !allowed(url.host)) throw SecurityException("host not allowed: ${url.host}")
       val c = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = req.optString("method", "GET")
-        connectTimeout = 15000
+        connectTimeout = connectWait(req)
         readTimeout = req.optInt("timeoutMs", 30000)
         instanceFollowRedirects = false // the page re-checks each hop against the allow-list
         // Asking for gzip by name turns off the platform's silent unpacking, so the packed bytes can be counted.

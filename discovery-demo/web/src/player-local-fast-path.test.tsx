@@ -139,6 +139,21 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); resetEngineForTests(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('offers search from the empty desktop strip and enables Play only when the queue is ready',()=>{
+  const onMenu=vi.fn(), onPlayReady=vi.fn();
+  const view=render(createElement(Player,{...props,playing:null,onMenu}));
+  const panel=view.container.querySelector('.np--panel.is-empty')!;
+  const play=panel.querySelector<HTMLButtonElement>('button[aria-label="Play"]')!;
+  expect(play.disabled).toBe(true);
+  panel.querySelector<HTMLButtonElement>('.np__idle-search')!.click();
+  expect(onMenu).toHaveBeenCalledOnce();
+  view.rerender(createElement(Player,{...props,playing:null,onMenu,onPlayReady}));
+  expect(play.disabled).toBe(false);
+  play.click();
+  expect(onPlayReady).toHaveBeenCalledOnce();
+  expect(panel.querySelectorAll('audio')).toHaveLength(2);
+});
+
 it('advances once after a timed-out Docker lookup even with an unusable preview',async()=>{
   vi.useFakeTimers();
   vi.stubGlobal('AirwaveNative',{docker:true,localRanges:true,hubMode:'guest'});
@@ -413,6 +428,28 @@ function ipadQueue() {
   return {list,upNext,register};
 }
 
+it.each(['tap','transport'])('reuses a buffered iPad section for a %s without opening another playlist',async how=>{
+  const {list,upNext,register}=ipadQueue();
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const view=render(createElement(Player,{...props,readyTap,playing:list[0]!,upNext}));
+  await settle();
+  const a=document.querySelector('audio')!, original=a.src, play=vi.spyOn(a,'play');
+  Object.defineProperty(a,'buffered',{configurable:true,value:{length:1,start:()=>0,end:()=>18}});
+  expect(original).toContain('/hub/apple-queue/');
+  a.currentTime=4;
+  if (how==='tap') readyTap.current!(list[1]!.track);
+  view.rerender(createElement(Player,{...props,readyTap,playing:list[1]!,upNext:upNext.slice(1)}));
+  await settle();
+  expect(a.currentTime).toBe(12);
+  expect(a.src).toBe(original);
+  expect(play).not.toHaveBeenCalled();
+  expect(register).toHaveBeenCalledTimes(1);
+  // The third section has a known duration but none of its bytes are here.
+  readyTap.current!(list[2]!.track);
+  expect(a.src).not.toBe(original);
+  expect(play).toHaveBeenCalledOnce();
+});
+
 it.each(['silent','premature end','paused'])('protects the second iPad section after a healthy first song (%s)',async action=>{
   vi.useFakeTimers();
   const {list,upNext}=ipadQueue();
@@ -632,6 +669,34 @@ it('falls back to the held range file on refused iOS playlist registration',asyn
   await settle();
   const a=document.querySelector('audio')!;
   expect(a.src).toContain('/local-audio?');expect(a.paused).toBe(false);
+});
+
+it.each([false,true])('starts a prepared desktop selection inside the press, with no second play after render (Docker %s)', async docker => {
+  vi.stubGlobal('AirwaveNative',{docker,localRanges:true});
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const first = song('desktop-first'), next = song('desktop-next');
+  for (const item of [first,next]) {
+    const source = 'https://soundcloud.com/fixture/' + item.track.key;
+    held.add(source); readyUrls.set(item.track.key,source); localLibrary.markReady(source);
+  }
+  const upNext = [{key:next.track.key,title:next.track.title,artist:'A',track:next.track}];
+  const view=render(createElement(Player,{...props,readyTap,playing:first,upNext}));
+  await settle();
+  const [a,b] = [...document.querySelectorAll('audio')] as [HTMLAudioElement, HTMLAudioElement];
+  const original = b.src;
+  expect(original).toContain('desktop-next');
+  const play = vi.spyOn(b,'play'), load = vi.spyOn(b,'load');
+  act(() => {
+    readyTap.current!(next.track);
+    expect(play).toHaveBeenCalledOnce();
+    expect(a.paused).toBe(true);
+    view.rerender(createElement(Player,{...props,readyTap,playing:next}));
+  });
+  await settle();
+  expect(b.src).toBe(original);
+  expect(b.paused).toBe(false);
+  expect(play).toHaveBeenCalledOnce();
+  expect(load).not.toHaveBeenCalled();
 });
 
 it('starts a blue iPad row before rendering its selection and adopts the one play request', async () => {

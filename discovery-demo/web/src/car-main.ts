@@ -13,7 +13,7 @@ import { START_QUEUE_TARGET } from './engine/local-api';
  */
 import { api, newEventId, type Track } from './api';
 import { radioSession } from './engine/radio-client';
-import { CarCatalog } from './engine/car-catalog';
+import { CarCatalog, carSongSearch } from './engine/car-catalog';
 import { openIdbBackend } from './engine/idb';
 import { LocalApi } from './engine/local-api';
 import { runCarSimilar } from './engine/car-similar';
@@ -90,7 +90,7 @@ export function savedLibrary(n: ServiceBridge): LibrarySnapshot {
 
 function catalogFor(ready: (track: Track) => boolean): CarCatalog {
   return new CarCatalog(
-    api.search, ready, api.searchLyrics, api.searchAlbums, (id) => api.album({ id }),
+    carSongSearch, ready, api.searchLyrics, api.searchAlbums, (id, signal) => api.album({ id }, signal),
     (signature, ms) => api.identifyAudio(signature, ms), () => import('./engine/listen'),
   );
 }

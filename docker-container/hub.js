@@ -37,6 +37,7 @@
   }
   let switching=false;
   const catalogReads=new Map();
+  const readers=new Map();
   let catalogUntil=0;
   // Leave room below the server's 600/minute limit. Pace metadata bursts
   // without queuing controls, sync or media requests behind searches.
@@ -63,7 +64,8 @@
   const serialConnections=protocol==='http/1.1'||protocol==='http/1.0';
   const waiting=[];
   let activeReads=0;
-  async function catalogRequest(body){
+  async function catalogRequest(body,controller){
+    const signal=controller.signal;
     const now=Date.now(), started=mode, session=stamp;
     const slot=Math.max(now-4000,nextRead);
     // Spend an earlier slot on the selected song. Every request still
@@ -75,26 +77,34 @@
     share('slot');
     if(delay>0){
       await new Promise(resolve=>setTimeout(resolve,delay));
+      if(signal.aborted)return {error:'Cancelled'};
       if(started!==mode||session!==stamp)return {error:'Session changed'};
       if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
     }
-    if(!serialConnections||priority)return post('request',body);
+    if(!serialConnections||priority)return post('request',body,controller);
     if(activeReads>=3){
       const granted=await new Promise(resolve=>{
-        const grant=()=>{clearTimeout(timer);resolve(true)};
-        const timer=setTimeout(()=>{
+        const grant=()=>{clearTimeout(timer);signal.removeEventListener('abort',drop);resolve(true)};
+        const drop=()=>{
+          clearTimeout(timer);
+          signal.removeEventListener('abort',drop);
           const index=waiting.indexOf(grant);
           if(index!==-1)waiting.splice(index,1);
           resolve(false);
-        },Math.max(0,4000-(Date.now()-now)));
-        waiting.push(grant);
+        };
+        const timer=setTimeout(drop,Math.max(0,4000-(Date.now()-now)));
+        signal.addEventListener('abort',drop,{once:true});
+        grant.search=body.search===true;
+        const index=grant.search?waiting.findIndex(other=>!other.search):-1;
+        if(index<0)waiting.push(grant);else waiting.splice(index,0,grant);
       });
       if(!granted)return {status:429,error:'Catalog is busy. Try again shortly.'};
     }else activeReads++;
     try{
+      if(signal.aborted)return {error:'Cancelled'};
       if(started!==mode||session!==stamp)return {error:'Session changed'};
       if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
-      return await post('request',body);
+      return await post('request',body,controller);
     }finally{
       const next=waiting.shift();
       if(next)next();
@@ -103,24 +113,39 @@
   }
   // Share only identical in-flight reads, including the complete headers and
   // limits. Never share a mutation or reuse a response from another session.
-  async function catalog(json){
+  function cancelRequest(id){
+    const flight=readers.get(id);
+    if(!flight)return;
+    readers.delete(id);
+    if(--flight.count===0)flight.controller.abort();
+  }
+  async function catalog(id,json){
     const body=JSON.parse(json);
     const read=body.url&&!body.body&&['GET','HEAD'].includes(body.method||'GET');
-    if(read&&catalogReads.has(json)){
-      const result=await catalogReads.get(json);
-      return result.error?result:{...result,wire:0};
-    }
     if(Date.now()<catalogUntil)return {status:429,error:'Catalog is busy. Try again shortly.'};
-    const result=catalogRequest(body);
-    if(!read||json.length>16384||catalogReads.size>=128)return result;
-    catalogReads.set(json,result);
-    try{return await result}
-    finally{if(catalogReads.get(json)===result)catalogReads.delete(json)}
+    let flight=read&&catalogReads.get(json);
+    if(!flight||flight.controller.signal.aborted){
+      const controller=new AbortController();
+      flight={controller,count:0,charged:false,result:catalogRequest(body,controller)};
+      if(read&&json.length<=16384&&catalogReads.size<128)catalogReads.set(json,flight);
+    }
+    readers.set(id,flight);
+    flight.count++;
+    try{
+      const result=await flight.result;
+      if(readers.get(id)!==flight)return {error:'Cancelled'};
+      if(flight.charged&&!result.error)return {...result,wire:0};
+      flight.charged=true;
+      return result;
+    }finally{
+      if(readers.get(id)===flight)readers.delete(id);
+      if(catalogReads.get(json)===flight)catalogReads.delete(json);
+    }
   }
   // Safari can leave a request suspended when the tablet goes to sleep.
   // Only repeat reads and the idempotent cache plan, inside the UI's own
   // deadlines (6s for the guest offer, 30s for downloader commands).
-  async function request(route,body,started){
+  async function request(route,body,started,controller){
     const plan=route==='guest-start'?[2400,3200]:
       route==='downloads'&&['local','local-batch','cache-config'].includes(body.op)?[6000,10000]:[60000];
     const options={method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-jPlay':started,
@@ -133,11 +158,15 @@
       let timer;
       try{
         // Some WebKit versions have AbortController but no AbortSignal.timeout.
-        const signal=typeof AbortSignal.timeout==='function'?AbortSignal.timeout(ms):(()=>{
-          const controller=new AbortController();
-          timer=setTimeout(()=>controller.abort(),ms);
-          return controller.signal;
-        })();
+        let signal;
+        if(controller&&typeof AbortSignal.any==='function'&&typeof AbortSignal.timeout==='function'){
+          signal=AbortSignal.any([controller.signal,AbortSignal.timeout(ms)]);
+        }else if(!controller&&typeof AbortSignal.timeout==='function')signal=AbortSignal.timeout(ms);
+        else{
+          const abort=controller||new AbortController();
+          timer=setTimeout(()=>abort.abort(),ms);
+          signal=abort.signal;
+        }
         const result=await fetch('/hub/'+route,{...options,signal});
         if(started!==mode)throw Error('Session changed');
         if(!switching&&((result.status===401&&!['pair','account'].includes(route))||
@@ -185,26 +214,27 @@
       }finally{if(timer!==undefined)clearTimeout(timer)}
     }
   }
-  async function post(route, body) {
+  async function post(route, body, controller) {
     // While a guest becomes an account, older discovery requests can return
     // after the cookie has changed. They must not reload over the queue import.
     const started=mode;
     const transition=started==='guest'&&['ticket','account','pair'].includes(route);
     if(transition)switching=true;
     try{
-      return await request(route,body,started);
+      return await request(route,body,started,controller);
     }finally{if(transition)switching=false}
   }
   const send=(id,cb,answer)=>answer.then(data=>window[cb]?.(id,JSON.stringify(data)),()=>window[cb]?.(id,JSON.stringify({error:'Music server unavailable'})));
   window.AirwaveNative={
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.163',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.164',
     // Metadata only. The foreground stream handler owns delivery and range checks.
     warmStream(url){
       if(switching||changed||!/^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url))return;
       void post('prepare-stream',{url}).catch(()=>{});
     },
-    request(id,json){send(id,'__awHttp',catalog(json))},
+    request(id,json){send(id,'__awHttp',catalog(id,json))},
+    cancelRequest,
     downloads(id,json){
       const p=JSON.parse(json);
       if(p.op==='export-json'){

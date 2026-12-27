@@ -1291,6 +1291,7 @@ class EnginePlayer(
   private val pageTransport = PageTransport(
     later = { delay, run -> main.postDelayed(Runnable(run), delay); Unit },
     pageLive = { pageLive },
+    cuedNext = { preparedNextKey != null && preparedNextKey == currentCue()?.id },
     // AA-SHUFFLE-NO-REPEAT-001: the press token goes with the command; the page's load that answers it echoes it.
     send = { forward -> page?.command(JSONObject().put("type", if (forward) "next" else "prev").also { c -> pageTransportRef?.activePress?.let { c.put("press", it) } }) },
     fallback = { forward -> queueSkip(forward) },
@@ -1458,7 +1459,9 @@ class EnginePlayer(
     if (queue.current?.song?.id != owedNextFrom) owedNextFrom = null
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
-    val reuse = preparedOrigin == Origin.FILE && startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource
+    val origin = preparedOrigin
+    val reuse = startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource &&
+      (origin != Origin.HUB || hubSource(song.id) == preparedSource)
     val gen = ++loadGeneration
     openingGeneration = gen
     previousPress.clear()
@@ -1483,16 +1486,19 @@ class EnginePlayer(
       Log.i(TAG, "playing previous deck")
       prepareNext()
     } else if (reuse) {
-      engine.playPrepared(song.id, playWhenReady, song.source) { ok ->
+      // Only file decks have a localSource. Network decoders stay on the audio thread,
+      // and must never enter the previous-file cache when the listener skips again.
+      engine.playPrepared(song.id, playWhenReady, song.source.takeIf { origin == Origin.FILE }) { ok ->
         main.post {
           if (gen != loadGeneration) return@post
           if (!ok) { openSelected(song, gen, chosen); return@post }
           openingGeneration = -1
           loadedKey = song.id
+          markOrigin(song.id, origin)
           Log.i(TAG, "playing prepared deck")
           invalidateState()
           prepareNext()
-          if (!playWhenReady) emitSoon()
+          if (!playWhenReady || origin != Origin.FILE) emitSoon()
         }
       }
     } else openSelected(song, gen, chosen)
@@ -1749,10 +1755,11 @@ class EnginePlayer(
         Log.i(TAG, if (fromHub) "stream origin=docker" else if (hosted) "stream origin=hosted" else "stream origin=provider")
         engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
         loadedKey = song.id
-        streamingKey = song.id
-        streamingHosted = hosted
-        streamingFromHub = fromHub
-        if (fromHub) HubLink.transfers.streamed()
+        markOrigin(song.id, when {
+          fromHub -> Origin.HUB
+          hosted -> Origin.HOSTED
+          else -> Origin.PROVIDER
+        })
         invalidateState()
         prepareNext()
         emitSoon()
@@ -1802,7 +1809,7 @@ class EnginePlayer(
     val gen = loadGeneration
     val playingStream = streamingKey == loadedKey
     val warmHosted = streamingHosted && playingStream
-    val linked = if (playingStream) hubSource(next.id) else null
+    val linked = hubSource(next.id)
     preparer.execute {
       if (gen != loadGeneration) return@execute
       val local = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
@@ -1811,7 +1818,7 @@ class EnginePlayer(
       val link = next.source
       // Keep a single decoder ahead on the same authorized transport. The
       // current queue selection alone determines which song may be prepared.
-      if (source == null && playingStream && link != null && gen == loadGeneration) {
+      if (source == null && link != null && (playingStream || linked == link) && gen == loadGeneration) {
         val onDisk = {
           resolve(next)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) }
         }
@@ -1819,7 +1826,7 @@ class EnginePlayer(
           origin = Origin.HUB
           source = runCatching { hubStream?.invoke(link, onDisk) }.getOrNull()
         }
-        if (source == null && hostedFallback && HostedYouTube.accepts(link) && gen == loadGeneration) {
+        if (source == null && playingStream && hostedFallback && HostedYouTube.accepts(link) && gen == loadGeneration) {
           if (!warmHosted) {
             val result = runCatching { streamResult?.invoke(next) ?: Streams.resolveResult(link) }.getOrNull()
             if (result is StreamResult.Ok && gen == loadGeneration) {
@@ -1877,6 +1884,13 @@ class EnginePlayer(
     loadCurrent(0, chosen = fetching || requested, automatic = !requested)
   }
 
+  private fun markOrigin(key: String, origin: Origin) {
+    streamingHosted = origin == Origin.HOSTED
+    streamingFromHub = origin == Origin.HUB
+    if (streamingFromHub) HubLink.transfers.streamed()
+    streamingKey = if (origin == Origin.FILE) null else key
+  }
+
   private fun blendPromoted(key: String, outgoing: AudioEngine.Heard) {
     // The engine has ended the old source and begun this one; never reload or restart its fade.
     if (queue.current?.song?.id != outgoing.key) return
@@ -1884,10 +1898,7 @@ class EnginePlayer(
     if (!queue.selectIdentity(key)) promoted?.let { queue.set(queue.items + Entry(it), queue.items.size) }
     if (queue.current?.song?.id != key) return
     val origin = if (key == preparedNextKey) preparedOrigin else Origin.FILE
-    streamingHosted = origin == Origin.HOSTED
-    streamingFromHub = origin == Origin.HUB
-    if (streamingFromHub) HubLink.transfers.streamed()
-    streamingKey = if (origin == Origin.FILE) null else key
+    markOrigin(key, origin)
     waitingFor = null
     loadedKey = key
     preparedNextKey = null

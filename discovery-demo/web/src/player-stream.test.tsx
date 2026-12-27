@@ -140,6 +140,30 @@ it('plays a song from its source while its download runs, through this page\u201
   expect(note()).toContain('equaliser');
 });
 
+it('buffers just the ordered next stream while a held file is playing and reuses it on a tap', async () => {
+  const a = 'https://music.youtube.com/watch?v=aaaaaaaaaaa';
+  const b = 'https://music.youtube.com/watch?v=bbbbbbbbbbb';
+  held.add(a);
+  sourceHints.set('one', a);
+  sourceHints.set('two', b);
+  const first = song('one'), second = song('two');
+  const upNext = [{key:second.track.key, title:second.track.title, artist:'A', track:second.track}];
+  const view = render(createElement(Player, {...props, playing:first, upNext}));
+  await settle();
+  await settle();
+  const decks = [...document.querySelectorAll('audio')];
+  expect(decks[0]!.getAttribute('src')).toBe(LOCAL);
+  expect(decks[1]!.getAttribute('src')).toBeNull();
+  await fire('playing');
+  await settle();
+  expect(decks[1]!.getAttribute('src')).toBe(streamAudioUrl(b));
+  expect(decks[1]!.paused).toBe(true);
+  view.rerender(createElement(Player, {...props, playing:second}));
+  await settle();
+  expect(decks[1]!.paused).toBe(false);
+  expect(decks[0]!.paused).toBe(true);
+});
+
 it('does not start a paused deck when its download lands before the stream sounds', async () => {
   const SRC = 'https://music.youtube.com/watch?v=keeptwo02';
   sourceHints.set('three', SRC);

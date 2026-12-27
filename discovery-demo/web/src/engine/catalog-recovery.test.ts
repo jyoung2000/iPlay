@@ -12,6 +12,17 @@ async function setup(){
   return {api,query,publicYouTube};
 }
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals()});
+it('hands a timed-out foreground music search to the configured catalog without repeated direct reads',async()=>{
+ const request=vi.fn(async(_req: {timeoutMs?:number})=>{throw new Error('Socket timed out')});
+ const publicYouTube=vi.fn(async()=>[row]);
+ const local=new LocalApi({store:await Store.open(new MemoryBackend()),encoder:null,publicYouTube,
+   port:{request,delay:async()=>{}}});
+ const answer:any=(await local.handle('GET','/api/search?sources=ytmusic&q=River')).body;
+ expect(answer.results[0].platform_id).toBe(row.id);
+ expect(request).toHaveBeenCalledOnce();
+ expect(request.mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(5000);
+ expect(publicYouTube).toHaveBeenCalledOnce();
+});
 it('shows catalog hits separately, coalesces queries and never spends catalog quota on health reads',async()=>{
  const {query,publicYouTube}=await setup();
  const h=await query('/api/health');expect(publicYouTube).not.toHaveBeenCalled();

@@ -59,6 +59,38 @@ const paste = async (text: string) => {
   await edit(text);
 };
 
+it('shows a ready song even when the normally quick group is still pending', async () => {
+  search.mockImplementation((_q, _s, sources) => sources?.includes('spotify')
+    ? Promise.resolve({ ...emptySongs('singer'), results: [track] }) : new Promise(() => {}));
+  await act(async () => root.render(<Search {...props} />));
+  await edit('singer');
+  await submit();
+  expect(host.querySelector('[aria-label="Results for singer"]')?.textContent).toContain(track.title);
+});
+
+it('keeps the same live request on Enter and immediately restores a completed query on backspace', async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = deferred<SearchResponse>();
+    search.mockReturnValue(pending.promise);
+    await act(async () => root.render(<Search {...props} />));
+    await edit('singer');
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(search).toHaveBeenCalledTimes(2);
+    await submit();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls[0]![1]?.aborted).toBe(false);
+    await settle(() => pending.resolve({ ...emptySongs('singer'), results: [track] }));
+    search.mockResolvedValue(emptySongs('singers'));
+    await edit('singers');
+    await submit();
+    expect(host.textContent).not.toContain(track.title);
+    await edit('singer');
+    expect(host.textContent).toContain(track.title);
+    expect(search).toHaveBeenCalledTimes(4);
+  } finally { vi.useRealTimers(); }
+});
+
 it('publishes lyric matches for a five-word query while both title waves remain unanswered', async () => {
   const lyrics = deferred<typeof lyricReply>();
   searchLyrics.mockReturnValue(lyrics.promise);

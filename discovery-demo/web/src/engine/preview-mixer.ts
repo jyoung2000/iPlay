@@ -71,12 +71,13 @@ export class PreviewMixer {
     this.bus()?.cut(this.active);
   }
 
-  /** An explicit selection may reuse an exact local cue. Never play a stale or partly consumed deck. */
+  /** Keep an exact full-song load in flight on a tap, even before the first frame arrives. */
   takePrepared(key: string, url: string): DeckId | null {
     const target = this.other, incoming = this.decks[target];
+    const loading = this.local && incoming.networkState === 2; // HTMLMediaElement.NETWORK_LOADING
     if (this.pending || !this.ready || this.candidate?.key !== key || this.candidate.preview !== url ||
         incoming.error || incoming.ended || incoming.seeking || !incoming.paused || incoming.currentTime !== 0 ||
-        incoming.readyState < 2) return null;
+        (incoming.readyState < 2 && !loading)) return null;
     this.active = target;
     this.clear(true); // stop the old deck and cut directly to the selected song
     return target;

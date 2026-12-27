@@ -12,6 +12,7 @@ import { spotifySearchAvailable, spotifySearchRaw } from './downloads';
 import { searchSpotify } from './spotify-search';
 import { SpotifySearch } from './spotify-anon';
 import type { Http } from './net';
+import type { Ctx } from './deezer';
 import { MemoryBackend, Store } from './store';
 import { localLibrary } from './local-audio';
 import { rejectedLink } from './queue-preload';
@@ -125,10 +126,11 @@ export function startLocal(): Promise<LocalApi> {
  */
 export function spotifySearchFor(http: Http, store?: Store) {
   const anon = new SpotifySearch(http, store);
-  return async (q: string, limit: number) => {
+  return async (q: string, limit: number, context: Ctx = {}) => {
     try {
-      return await anon.searchTracks(q, limit);
+      return await anon.searchTracks(q, limit, context);
     } catch (e) {
+      context.token?.check();
       if (!spotifySearchAvailable()) throw e;
       // Android has a native downloader too, but no spotDL: its shell rejects the request, and
       // the anonymous search's own error is the one worth showing.

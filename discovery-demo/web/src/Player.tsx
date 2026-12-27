@@ -46,7 +46,7 @@ import { ownVideoId } from './engine/explicit-pref';
 import { rejectedLink, SWAP_SOURCE_AFTER } from './engine/queue-preload';
 import { songSources } from './engine/song-sources';
 import { recordingLinks } from './engine/recording-links';
-import { contiguous, nativePlaylist, openQueue, queueTicket, section } from './engine/apple-queue';
+import { contiguous, nativePlaylist, openQueue, queueTicket, section, seekBufferedSection } from './engine/apple-queue';
 import { appleTouch } from './engine/apple-touch';
 import { lookupRecording } from './engine/recording-lookup';
 import { logEvent } from './engine/diagnostics';
@@ -237,6 +237,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   useEffect(() => localLibrary.subscribe(() => setLibraryTick((n) => n + 1)), []);
   const meter = useRef(new ListenMeter());
   const [paused, setPaused] = useState(true);
+  const [soundingFile, setSoundingFile] = useState<string | null>(null);
   const rangePlayer = useRef<ReturnType<typeof rangePlayback> | null>(null);
   /**
    * TRANSPORT-INTENT-001: what the listener last asked for, from the tap to the moment the engine
@@ -384,18 +385,28 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   useLayoutEffect(()=>()=>{continuous.current?.close();continuous.current=null;},[]);
   const tappedFile = useRef<{key:string;src:string;play:Promise<void>;ticket?:ReturnType<typeof queueTicket>} | null>(null);
   useLayoutEffect(() => {
-    if (!readyTap || !window.AirwaveNative?.docker) return;
+    if (!readyTap || native || !(window.AirwaveNative?.docker || window.AirwaveNative?.localRanges)) return;
     readyTap.current = track => {
       // The native stream has already crossed this boundary. The same
       // selection handler also runs when Safari wakes without a fresh tap.
-      if (continuous.current?.adopting===track.key) return;
-      if (!directAudio()) { resumeEngine(); return; }
-      const a = audio.current;
+      if (continuous.current?.adopting===track.key || promoted.current===track.key) return;
+      const direct = directAudio();
+      if (!direct) resumeEngine();
+      let a = direct ? audio.current : (mixer.current?.active === 'b' ? deckB : deckA).current;
       if (!a || track.key === key || String(track.provider) === 'imported') return;
       const url = readyLocalUrl(track);
       const source = url && localLibrary.src(url);
       if (!source?.startsWith('/local-audio?')) return;
-      const nativeQueue=!directOnly.current && repeat==='off' && nativePlaylist(a);
+      if (direct && repeat==='off' && continuous.current && url &&
+          seekBufferedSection(continuous.current, a, track.key, url)) return;
+      // On desktop, start the held file inside the press too. A matching standby
+      // element already owns its range request and should never get a second src.
+      const prepared = !direct && mixer.current?.takePrepared(track.key, source);
+      if (prepared) {
+        a = (prepared === 'a' ? deckA : deckB).current!;
+        setDeck(prepared);
+      } else if (!direct) mixer.current?.interrupt();
+      const nativeQueue=direct && !directOnly.current && repeat==='off' && nativePlaylist(a);
       // A single held track still needs play() inside the original touch.
       // An idle or stale projection cannot promise a second playable row.
       const ticket = nativeQueue && continuousNext.some(row=>row.key!==track.key && row.track && readyLocalUrl(row.track))
@@ -404,13 +415,13 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       // deck now and adopt this play promise at commit without reopening it.
       playbackSession();
       rangePlayer.current?.cancel();
-      a.src = ticket?.src ?? source;
+      if (!prepared) a.src = ticket?.src ?? source;
       const play = a.play();
       void play.catch(() => undefined); // handled by the owning player after commit
       tappedFile.current = {key:track.key,src:source,play,ticket};
     };
     return () => { readyTap.current = null; };
-  }, [readyTap, audio, key, repeat, continuousNext]);
+  }, [readyTap, audio, key, repeat, continuousNext, native]);
   const mixer = useRef<PreviewMixer | null>(null);
   if (!mixer.current)
     mixer.current = new PreviewMixer(
@@ -747,7 +758,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   };
   const [engineStreams, setEngineStreams] = useState<string | null>(null);
   // An independent cache job can fail even while a public stream is playing.
-  const liveStream = !!key && (native ? engineStreams === key : streamOf?.key === key && streamOf.started && !streamOf.failed);
+  const canBufferStream = !!key && !native && ((soundingFile === key && !!localSrc) ||
+    streamOf?.key === key && streamOf.started && !streamOf.failed);
   const [engineOpening, setEngineOpening] = useState<string | null>(null);
   // STREAM-DL-001: the song plays from its source while it downloads, on this page's own deck (the
   // Android engine streams for itself). Whichever is playable first wins; a stream that has started
@@ -942,6 +954,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
 
   useLayoutEffect(() => {
     meter.current = new ListenMeter();
+    setSoundingFile(null);
     ended.current = false;
     instance.current = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     endsThisInstance.current = 0;
@@ -954,6 +967,12 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     // A single native HLS element keeps its place even if iPadOS suspends JS.
     // Adopt the measured section without touching its src or play promise.
     const previous=continuous.current;
+    // A lock-screen skip may arrive without a touch gesture. Use the same measured
+    // section boundary as an on-screen tap when the exact held file is buffered.
+    if (previous && audio.current && !previous.adopting && !tappedFile.current && !playing?.restored &&
+        !deferRestored && repeat==='off' && key && localSource && src===localSrc && localSrc) {
+      seekBufferedSection(previous,audio.current,key,localSource);
+    }
     if(previous && previous.adopting===key && audio.current && !deferRestored){
       previous.adopting='';
       const a=audio.current;
@@ -1305,7 +1324,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     }
     if (canLocal) {
       // Only one standby deck. Let the current stream start before competing for bandwidth.
-      const streamCue = liveStream && cueSource && localLibrary.canStream() && streamableSource(cueSource) &&
+      const streamCue = canBufferStream && cueSource && localLibrary.status(cueSource) !== 'ready' &&
+        localLibrary.canStream() && streamableSource(cueSource) &&
         /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(cueSource) ? streamAudioUrl(cueSource) : null;
       const ready = cueSource && (localLibrary.src(cueSource) || streamCue);
       if (cueSource && ready) {
@@ -1333,7 +1353,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       }).catch(preview);
     }
     return () => { live = false; };
-  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, liveStream, idleKey, idleWatch, key, promotedSource, localStatus, checkingRecording, src]);
+  }, [mix, onDeck, nextKey, nextPreview, cueSource, repeatingThis, canLocal, libraryTick, native, allowPreload, canBufferStream, idleKey, idleWatch, key, promotedSource, localStatus, checkingRecording, src]);
 
   const retryPreviewForFullSong = () => {
     if (!playing || !previewPick || !canLocal) return;
@@ -2084,6 +2104,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             publishProgress(e.currentTarget);
             logSound();
             if (key && mode === 'local') markSound(key, !!streamSrc);
+            setSoundingFile(localSrc && !streamSrc ? key : null);
             setLoading(false);
             // STREAM-DL-001: once the stream sounds, it is this song's source to the end.
             if (streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key && !streamNow?.started) setStreamOf({ key, url: streamSrc, started: true, failed: false, hls: streamNow?.hls });
@@ -2193,11 +2214,21 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       ))}
       {!playing ? (
         <div className="np__idle">
+          {!docked && <div className="np__idle-info">
+            <span className="np__idleart" aria-hidden="true"><Glyph name="note" size={24} /></span>
+            <div>
+              <strong>Nothing playing</strong>
+              <span>{onPlayReady ? 'Press Play to start your queue' : 'Choose a song to start listening'}</span>
+            </div>
+          </div>}
           <button className="tbtn tbtn--main np__idleplay" type="button" onClick={onPlayReady} disabled={!onPlayReady}
             aria-label="Play" title={onPlayReady ? 'Play the first ready song in your queue' : 'Nothing ready to play yet'}>
             <Glyph name="play" size={docked ? 18 : 20} />
           </button>
-          <span>Nothing playing. Press play on any song.</span>
+          {docked ? <span>Nothing playing. Press play on any song.</span> :
+            <button className="np__idle-search" type="button" onClick={onMenu}>
+              <Glyph name="search" size={16} /> Find a song
+            </button>}
         </div>
       ) : (
         <>

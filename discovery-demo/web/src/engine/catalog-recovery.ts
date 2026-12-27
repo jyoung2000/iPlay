@@ -13,7 +13,7 @@ const messages:Record<Status,string>={
   unavailable:'Could not reach the public catalog.',
 };
 export function refused(error:unknown){
-  return !(error instanceof Cancelled||error instanceof BudgetExceeded)&&/\bHTTP (?:403|429|50[0234])\b|timed? out|failed to fetch|network error/i.test(String(error));
+  return !(error instanceof Cancelled||error instanceof BudgetExceeded)&&/\bHTTP (?:403|429|50[0234])\b|timed? ?out|failed to fetch|network error/i.test(String(error));
 }
 // Per engine session, memory only. Never cache or forward session credentials or private links.
 export class CatalogRecovery {

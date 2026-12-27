@@ -8,6 +8,24 @@ const enc = (s: string) => new TextEncoder().encode(s);
 const resp = (status: number, body = '', headers: Record<string, string> = {}): HttpResponse => ({ status, headers, body: enc(body) });
 const fastPacer = () => new HostPacer({}, 0);
 
+it('keeps playback ahead of interactive searches and lets background reads progress', async () => {
+  vi.useFakeTimers();
+  try {
+    const pacer = new HostPacer({}, 0.1);
+    const search = new Meter(1000, 1000), play = new Meter(1000, 1000);
+    search.search = true;
+    play.foreground = true;
+    await pacer.wait('catalog.test');
+    const order: string[] = [];
+    const enter = (label: string, meter?: Meter) =>
+      pacer.wait('catalog.test', undefined, undefined, meter).then(() => order.push(label));
+    const jobs = [enter('background'), enter('search', search), enter('next', search), enter('play', play)];
+    await vi.advanceTimersByTimeAsync(400);
+    await Promise.all(jobs);
+    expect(order).toEqual(['play', 'search', 'background', 'next']);
+  } finally { vi.useRealTimers(); }
+});
+
 it('prioritizes the selected recording while preserving host spacing and progress for background work', async () => {
   vi.useFakeTimers();
   try {

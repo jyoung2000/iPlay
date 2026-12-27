@@ -7,6 +7,22 @@ import org.junit.Test
 
 /** CAR-SEARCH-TYPES-001: the spoken lead words and the kinds of result the car's icons narrow to. */
 class CarSearchTest {
+  @Test fun shortCarKeyboardPrefixesWaitButCompleteWordsStartSooner() {
+    assertTrue(CarSearch.typingDelay("Sa") >= 900)
+    assertTrue(CarSearch.typingDelay("Sade") in 250L..400L)
+    assertTrue(CarSearch.typingDelay("Sade love") in 200L..300L)
+  }
+
+  @Test fun spokenSearchUsesTheRequestedCategoryWithoutSendingTheCommandToProviders() {
+    assertEquals(CarSearchType.ARTISTS to "Sade", CarSearch.voiceQuery("songs by Sade", false))
+    assertEquals(CarSearchType.LYRICS to "the words I know", CarSearch.voiceQuery("lyrics the words I know", false))
+    assertEquals(CarSearchType.ALBUMS to "Lovers Rock", CarSearch.voiceQuery("album Lovers Rock", false))
+    assertEquals(CarSearchType.ALBUMS to "The Singles", CarSearch.voiceQuery("The Singles", true))
+    assertEquals(CarSearchType.ALL to "Listen", CarSearch.voiceQuery("Listen", false))
+    assertEquals(CarSearchType.ALL to "Single Ladies", CarSearch.voiceQuery("Single Ladies", false, "Single Ladies"))
+    assertEquals(CarSearchType.ALL to "Love", CarSearch.voiceQuery("song called Love", false))
+    assertEquals(CarSearchType.SINGLES to "Love Song", CarSearch.voiceQuery("single Love Song", false))
+  }
   @Test fun directStationCallSignsAndFrequenciesAreRecognizedWithoutHijackingExplicitMusicKinds() {
     for (q in listOf("WGCI", "wgci", "W G C I", "play WGCI")) assertEquals("WGCI", CarSearch.radioQuery(q))
     for (q in listOf("107", "107.5", "107.5 WGCI", "WGCI 107.5")) assertEquals(q, CarSearch.radioQuery(q))

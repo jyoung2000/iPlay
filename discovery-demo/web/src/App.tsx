@@ -91,7 +91,7 @@ import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canP
 import { queueAudio } from './engine/queue-audio';
 import { lookupRecording } from './engine/recording-lookup';
 import { setPreferExplicit } from './engine/explicit-pref';
-import { CarCatalog } from './engine/car-catalog';
+import { CarCatalog, carSongSearch } from './engine/car-catalog';
 import { BrandLogo } from './BrandLogo';
 import { GearGlyph } from './GearGlyph';
 import { moodTint, type MoodLead } from './brand-tint';
@@ -500,7 +500,7 @@ export function App() {
   const [listMix, setListMix] = useState<PlaylistMix | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const [carCatalog] = useState(() => new CarCatalog(
-    api.search, track => queueAudio.isReady(track), api.searchLyrics, api.searchAlbums, (id) => api.album({ id }),
+    carSongSearch, track => queueAudio.isReady(track), api.searchLyrics, api.searchAlbums, (id, signal) => api.album({ id }, signal),
     // CAR-SEARCH-TYPES-001: the car's Identify icon uses the phone's own fingerprinting.
     (signature, ms) => api.identifyAudio(signature, ms), () => import('./engine/listen'),
   ));
@@ -1380,7 +1380,9 @@ export function App() {
     [sharedRows, queueBase, shuffle, playOrder, playingKey, requested]);
   // Readiness selects a starting point. It must never rewrite the order:
   // a slower device may have a completely different set of cached files.
-  const dockerStart = !!window.AirwaveNative?.docker && !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
+  const mayStartHeld = !queueList && !result?.sample && !queueBase[0]?.pickedFirst;
+  const dockerStart = !!window.AirwaveNative?.docker && mayStartHeld;
+  const idleDesktop = !playingKey && !!window.AirwaveNative?.desktopHub && mayStartHeld;
   const discoverOnce = playingContext === null && !queueList && !result?.sample;
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase;
@@ -1397,7 +1399,7 @@ export function App() {
   // Never make that row the queue's start merely because it is selected.
   const blocked = !!playing && playing === unavailableSelection && playingContext === null;
   const canStartQueue = !playingKey || blocked || (!!playing?.restored && !songPlaying);
-  const idleStart = useSyncExternalStore(subscribeQueue, () => dockerStart && canStartQueue ? firstHeld() : null);
+  const idleStart = useSyncExternalStore(subscribeQueue, () => (dockerStart || idleDesktop) && canStartQueue ? firstHeld() : null);
   const queuePlayRows = queueOrder;
   const visibleQueue = visibleOrder;
   const queueIdentity = useMemo(() => visibleQueue.map(row => row.track.key).join('\n'), [visibleQueue]);
@@ -1414,7 +1416,8 @@ export function App() {
       flash('Every song in this queue has played. Waiting for new songs.');
       return;
     }
-    if (!(linkedQueue && discoverShuffle) && (!dockerStart || !canStartQueue)) {
+    const preferReady = canStartQueue && (dockerStart || (idleDesktop && !!idleStart));
+    if (!(linkedQueue && discoverShuffle) && !preferReady) {
       const rows = startRows();
       return startList(rows.map(x => x.track), select);
     }

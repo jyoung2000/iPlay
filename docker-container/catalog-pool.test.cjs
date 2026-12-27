@@ -10,6 +10,17 @@ const input={url:dz,method:'GET',headers:{'User-Agent':'AirwaveDiscovery/0.18.13
 const answer=(n,headers={})=>({status:200,headers:{'content-type':'application/json',...headers},
   body:Buffer.from(JSON.stringify({data:[{id:n}]})).toString('base64'),wire:20,metered:false});
 
+test('a disconnected tab stops its own provider POST without cancelling a shared read',async()=>{
+  const controller=new AbortController(), signals=[];
+  const request=catalogPool(async(_,signal)=>{signals.push(signal);return answer(1)});
+  await Promise.all([request('a',{...input,method:'POST'},{signal:controller.signal}),
+    request('a',input,{signal:controller.signal}),request('b',input)]);
+  controller.abort();
+  assert.equal(signals.length,2);
+  assert.equal(signals[0].aborted,true);
+  assert.equal(signals[1].aborted,false);
+});
+
 test('100 concurrent listeners share one matching public search with individual replies and no persistent cache',async()=>{
   let count=0;
   const request=catalogPool(async()=>answer(++count));

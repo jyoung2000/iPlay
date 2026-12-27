@@ -9,6 +9,7 @@ declare global {
   interface Window {
     AirwaveNative?: {
       docker?: boolean;
+      localRanges?: boolean;
       preloadPlan?: {parallel:number;songs:number};
       desktopHub?: boolean;
       resumeAfterCrash?: (key: string) => boolean;

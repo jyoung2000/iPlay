@@ -8,6 +8,7 @@ internal class PageTransport(
   private val pageLive: () -> Boolean,
   private val send: (Boolean) -> Unit,
   private val fallback: (Boolean) -> Unit,
+  private val cuedNext: () -> Boolean = { false },
 ) {
   private val waiting = ArrayDeque<Boolean>()
   private var serial = 0L
@@ -64,7 +65,9 @@ internal class PageTransport(
       active = token
       activeForward = forward
       // Install the deadline before sending: a synchronous page answer is safe too.
-      later(1200) {
+      // The page has already named this Next. A stalled WebView need not make the
+      // car wait the full selection timeout for a choice the engine can honor.
+      later(if (forward && cuedNext()) 180L else 1200L) {
         if (active == token) { active = null; fallback(forward); schedule() }
       }
       send(forward)

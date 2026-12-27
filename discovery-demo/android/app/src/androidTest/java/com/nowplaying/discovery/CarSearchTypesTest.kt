@@ -2,6 +2,7 @@ package com.nowplaying.discovery
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.media3.session.legacy.MediaBrowserCompat as MediaBrowser
 import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
@@ -84,6 +85,7 @@ class CarSearchTypesTest {
 
   @After fun tearDown() {
     CarListener.fixture = null
+    CarVoice.fixture = null
     CarSearch.pick(CarSearchType.ALL, 0)
     main { browser?.disconnect() }
     MediaHub.clearCommandSink(sink)
@@ -137,17 +139,20 @@ class CarSearchTypesTest {
   @Test fun searchTabOffersAllArtistsSinglesAlbumsFeaturesLyricsAndIdentifyAsIcons() {
     val b = connect()
     val tabs = children(b, b.root)
-    assertEquals("Search is the last tab", "Search", tabs.last().title)
-    assertTrue(tabs.size <= 4)
-    val tiles = children(b, "search")
+    assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), tabs.map { it.title })
+    val library = tabs.single { it.mediaId == "playlists" }
+    val search = children(b, library.mediaId!!).single { it.mediaId == "search" }
+    assertEquals("Search", search.title)
+    assertTrue(search.isBrowsable && !search.isPlayable)
+    val tiles = children(b, search.mediaId!!)
     assertEquals(listOf("All", "Artists", "Singles", "Albums", "Features", "Lyrics", "Identify"), tiles.map { it.title })
-    assertEquals("car_type_artist", tiles[1].description.iconUri?.lastPathSegment)
-    for (t in tiles) {
+    val icons = listOf(R.drawable.car_type_all, R.drawable.car_type_artist, R.drawable.car_type_singles,
+      R.drawable.car_type_albums, R.drawable.car_type_features, R.drawable.car_type_lyrics, R.drawable.car_type_identify)
+    for ((index, t) in tiles.withIndex()) {
       assertTrue("${t.title} opens", t.isBrowsable)
-      val icon = t.description.iconUri
-      assertNotNull("${t.title} has an icon", icon)
-      assertEquals("android.resource", icon!!.scheme)
-      assertTrue("${t.title} icon resolves", ctx.resources.getIdentifier(icon.lastPathSegment, "drawable", ctx.packageName) != 0)
+      val bytes = CarArt.bytes(ctx, icons[index])
+      val expected = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+      assertTrue("${t.title} carries its rendered icon", expected.sameAs(t.description.iconBitmap))
       assertEquals("${t.title} is drawn as an icon tile", 4, t.description.extras?.getInt("android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT"))
     }
   }
@@ -233,7 +238,9 @@ class CarSearchTypesTest {
     assertEquals("Ken Carson $tag", req.getString("query"))
     assertEquals("Artists is showing", "Showing now", chooser(b, items).first { it.title == "Artists" }.description.subtitle?.toString())
     assertEquals(listOf("Overseas", "Green Room", "Fell In Love", "Rock N Roll"), songsOf(items))
-    // Picked on the Search tab, Artists applies to the next plain voice search.
+    // The Artists tile reuses its last reply for two seconds. Keep both Artists
+    // tests independent of microphone permission and the service's lifetime.
+    CarVoice.fixture = CarVoice.Outcome.NothingHeard
     children(b, "stype/artists")
     asked.clear()
     search(b, "ken carson again $tag")

@@ -1096,7 +1096,7 @@ class PlaybackService : MediaLibraryService() {
     if (type == CarSearchType.IDENTIFY) return identifyItems()
     if (words.isBlank()) return Futures.immediateFuture(emptyList())
     CarSearch.lastWords = words
-    return Futures.transform(typedResults(words, type, 650) { it.title }, { it.orEmpty() + chooserRow(type, words) }, MoreExecutors.directExecutor())
+    return Futures.transform(typedResults(words, type, CarSearch.typingDelay(words)) { it.title }, { it.orEmpty() + chooserRow(type, words) }, MoreExecutors.directExecutor())
   }
 
   /** The one row after a search's results: opens [chooserTiles]. Browsable, never playable. */
@@ -1743,12 +1743,17 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resolveMusicQuery(item: MediaItem, query: String): ListenableFuture<MediaItem> {
-      val album = asksForAlbum(item.requestMetadata.extras)
-      return Futures.transform(MediaHub.searchCatalog(query, album = album), { hits ->
-        MediaHub.albumToPlay(query, album)?.let { id ->
+      val extras = item.requestMetadata.extras
+      val (type, words) = CarSearch.voiceQuery(query, asksForAlbum(extras), extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_TITLE))
+      val album = type == CarSearchType.ALBUMS
+      // Album playback has its own lookup key, separate from browsing the Albums filter.
+      val mode = if (album) CarSearchType.ALL else type
+      return Futures.transform(MediaHub.searchCatalog(words, album = album, mode = mode), { hits ->
+        if (mode == CarSearchType.ALL) MediaHub.albumToPlay(words, album)?.let { id ->
           (scopedSong(id) ?: MediaHub.findSong(id))?.let { return@transform songItem(it, id) }
         }
-        val song = hits?.firstOrNull { it.ready } ?: hits?.firstOrNull() ?: throw IllegalArgumentException("No songs found")
+        val matches = hits.orEmpty().filter { CarSearch.matches(mode, MediaHub.kindsOf(it, words)) }
+        val song = matches.firstOrNull { it.ready } ?: matches.firstOrNull() ?: throw IllegalArgumentException("No songs found")
         singlePick(song)
       }, MoreExecutors.directExecutor())
     }

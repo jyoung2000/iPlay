@@ -21,6 +21,24 @@ function setup() {
 const next = { key: 'b', preview: 'b.wav' };
 
 describe('post-completion transition lifecycle', () => {
+  it('adopts an exact full song even while the first frame is arriving without fetching it twice', async () => {
+    const {m,b} = setup();
+    await m.prepare(next, true);
+    Object.assign(b, {readyState: 0, networkState: 2});
+    const loads = b.load.mock.calls.length;
+    expect(m.takePrepared('b', 'changed.wav')).toBeNull();
+    expect(m.takePrepared('b', 'b.wav')).toBe('b');
+    expect(b.load).toHaveBeenCalledTimes(loads);
+    expect(b.src).toBe('b.wav');
+  });
+  it('never adopts an unfinished preview, failed load or disconnected standby deck', async () => {
+    for (const [full, state, error] of [[false, 2, null], [true, 3, null], [true, 2, {}]] as const) {
+      const {m,b} = setup();
+      await m.prepare(next, full);
+      Object.assign(b, {readyState: 0, networkState: state, error});
+      expect(m.takePrepared('b', 'b.wav')).toBeNull();
+    }
+  });
   it('preloads quietly and identifies the resolved full song rather than its catalogue locator', async () => {
     const {m,a,b,resolve,status}=setup();resolve.mockResolvedValueOnce('blob:full-song');
     await m.prepare({key:'b',preview:'/api/preview/deezer/1'});

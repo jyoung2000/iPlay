@@ -376,8 +376,7 @@ export class LocalLibrary {
   src(url: string): string | null {
     if (this.status(url) !== 'ready') return null;
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
-    if (this.api === shellApi && typeof window !== 'undefined' &&
-        (window as unknown as { AirwaveNative?: { localRanges?: boolean } }).AirwaveNative?.localRanges) {
+    if (this.api === shellApi && typeof window !== 'undefined' && window.AirwaveNative?.localRanges) {
       const apple=window.AirwaveNative?.docker && appleBrowser();
       const pass=apple && guestAudioPass();
       return localAudioUrl(url)+(pass?'&jp_guest='+pass:'')+(apple?'&apple=1':'');

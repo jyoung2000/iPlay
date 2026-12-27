@@ -518,7 +518,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.163',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.164',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1423,11 +1423,15 @@ const server=http.createServer(async(req,res)=>{
       for(const [k,v] of Object.entries(p.headers||{}))if(/^(accept(-language)?|content-type|user-agent|origin|referer|authorization|range|x-[\w-]+|client-token|app-platform|cookie)$/i.test(k)&&typeof v==='string'&&v.length<=8192&&!/[\n\r]/.test(v)&&!/^x-(forwarded|real-ip|original|rewrite|http-method|proxy)/i.test(k))headers[k]=v;
       // Session throttling, usage and authorization remain per caller. A
       // stripped request header also disqualifies a request from sharing.
+      const ctrl=new AbortController();
+      res.once('close',()=>ctrl.abort());
+      const timeoutMs=p.search===true&&Number.isInteger(p.timeoutMs)?Math.max(1000,Math.min(20000,p.timeoutMs)):20000;
       const answer=await catalogRequest(user?.id||hash(secret),{url:u.href,method:p.method,body:p.body,headers,
-        maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs:20000},
-        {foreground:p.foreground===true,allHeadersAccepted:Object.keys(p.headers||{}).length===Object.keys(headers).length});
+        maxBytes:Math.min(personal?4000000:16000000,Number(p.maxBytes)||8000000),timeoutMs},
+        {signal:ctrl.signal,foreground:p.foreground===true,allHeadersAccepted:Object.keys(p.headers||{}).length===Object.keys(headers).length});
+      if(ctrl.signal.aborted)return;
       if(state.device(secret)!==device)fail(401);
-      if(answer.error)return json(res,{error:'Catalog request failed.'});
+      if(answer.error)return json(res,{error:/timed out/i.test(answer.error)?'Catalog request timed out.':'Catalog request failed.'});
       // Never expose infrastructure headers or the provider's session cookies.
       answer.headers=Object.fromEntries(Object.entries(answer.headers||{}).filter(([k])=>
         /^(content-(type|length|range)|location|retry-after|etag|last-modified|cache-control|date|accept-ranges|x-ratelimit-[\w-]+)$/i.test(k)));

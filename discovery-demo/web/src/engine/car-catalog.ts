@@ -1,5 +1,6 @@
 import { api, type AlbumSearchResponse, type AlbumView, type IdentifyResponse, type SearchResponse, type Track } from '../api';
 import { namesAlbum } from './album-key';
+import { phoneTimer } from './native-http';
 import { carAlbumTrackId, decodeCarAlbumId, songFromTrack, type CarKind, type CarSearchMode, type CatalogAnswer, type NativeAlbum, type NativeSong } from './media-native';
 import { isAlbumTrack, isByArtist, isFeatureTrack, isSingleTrack } from '../result-types';
 
@@ -34,13 +35,45 @@ const CAR_ALBUM_SONGS = 60;
  * CAR-AUX-BOUND-001: how long a car search waits for its lyric matches and album bodies. The song
  * matches are the answer; these only add to it and must never hold it past the car's deadline.
  */
-export const CAR_AUX_MS = 6_000;
+export const CAR_AUX_MS = 1_100;
 
-/** [p], or [fallback] once [ms] pass first (the work itself is left to finish or fail on its own). */
-function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
-  let t: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<T>((resolve) => { t = setTimeout(() => resolve(fallback), ms); });
-  return Promise.race([p, late]).finally(() => clearTimeout(t));
+// The service WebView can be hidden for the entire drive. Use its native clock for deadlines.
+function within<T>(p: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  let cancel: () => void;
+  const late = new Promise<T>(resolve => { cancel = phoneTimer(() => resolve(fallback()), ms); });
+  return Promise.race([p, late]).finally(() => cancel());
+}
+
+/** Auto announces one immutable list. Give the other providers a short chance to join a useful hit. */
+export async function carSongSearch(query: string, mode: CarSearchMode = 'all'): Promise<SearchResponse> {
+  const controller = new AbortController();
+  let latest: SearchResponse | undefined;
+  let cancel: (() => void) | undefined;
+  const relevant = (t: Track) => {
+    switch (mode) {
+      case 'artists': return isByArtist(t, query);
+      case 'singles': return isSingleTrack(t);
+      case 'features': return isFeatureTrack(t);
+      case 'albums': return isAlbumTrack(t);
+      default: return true;
+    }
+  };
+  let finish: (answer: SearchResponse) => void;
+  const ready = new Promise<SearchResponse>(resolve => { finish = resolve; });
+  const all = api.search(query, controller.signal, undefined, answer => {
+    latest = answer;
+    if (!cancel && !controller.signal.aborted && answer.results.some(relevant)) {
+      cancel = phoneTimer(() => finish(latest!), 450);
+    }
+  });
+  try {
+    const answer = await within(Promise.race([all, ready]), 12_000, () => latest);
+    if (!answer) throw new Error('Music search timed out.');
+    return answer;
+  } finally {
+    cancel?.();
+    controller.abort();
+  }
 }
 
 /** Bounded catalogue search for car queries. Search is metadata discovery, never automatic queue
@@ -52,13 +85,13 @@ export class CarCatalog {
   private readonly albumTracks = new Map<string, Track[]>();
   private latest = '';
   constructor(
-    private readonly lookup: (query: string) => Promise<SearchResponse> = api.search,
+    private readonly lookup: (query: string, mode?: CarSearchMode) => Promise<SearchResponse> = carSongSearch,
     private readonly ready: (track: Track) => boolean = () => false,
     /** VOICE-SEARCH-001: the car asks for lyrics too, as the phone's search box does. */
-    private readonly lyrics: ((query: string) => Promise<IdentifyResponse>) | null = null,
+    private readonly lyrics: ((query: string, signal?: AbortSignal) => Promise<IdentifyResponse>) | null = null,
     /** ALBUM-CAR-001: the car asks for albums too, and opens the first few. */
-    private readonly albums: ((query: string) => Promise<AlbumSearchResponse>) | null = null,
-    private readonly openAlbum: ((id: string) => Promise<{ album: AlbumView }>) | null = null,
+    private readonly albums: ((query: string, signal?: AbortSignal) => Promise<AlbumSearchResponse>) | null = null,
+    private readonly openAlbum: ((id: string, signal?: AbortSignal) => Promise<{ album: AlbumView }>) | null = null,
     /** CAR-SEARCH-TYPES-001: Shazam-style naming of the music the phone heard. */
     private readonly identify: ((signature: string, ms: number) => Promise<IdentifyResponse>) | null = null,
     private readonly fingerprint: (() => Promise<Fingerprinter>) | null = null,
@@ -123,18 +156,36 @@ export class CarCatalog {
     // CAR-AUX-BOUND-001: lyrics and album bodies are bounded, except where they ARE the answer.
     // CAR-LYRICS-TRUTH-001: in Lyrics mode the lyric answer IS the answer, so a lookup that could not run
     // (no connection, the daily transfer allowance used up) is reported with its reason, not as "none".
+    const mode = opts.mode ?? 'all';
+    const extras = new AbortController();
+    const empty: SearchResponse = { results: [], sources: {}, ms: 0, bytes: 0 };
+    let titleFailure: unknown;
+    const titles = mode === 'lyrics' ? Promise.resolve(empty)
+      : (mode === 'all' ? this.lookup(query) : this.lookup(query, mode)).catch(error => { titleFailure = error; return empty; });
     let lyricFailure: string | null = null;
-    const asked = this.lyrics && opts.mode !== 'artists'
-      ? this.lyrics(query).then(r => r.results, (e: unknown) => { lyricFailure = e instanceof Error ? e.message : String(e); return [] as Track[]; })
-      : Promise.resolve([] as Track[]);
-    const words = opts.mode === 'lyrics' ? asked : within(asked, CAR_AUX_MS, [] as Track[]);
-    const wantAlbums = opts.mode === undefined || opts.mode === 'all' || opts.mode === 'albums';
+    let byWords: Track[] = [];
+    const asked = this.lyrics && !opts.album && (mode === 'all' || mode === 'lyrics')
+      ? this.lyrics(query, extras.signal).then(r => { byWords = r.results; }, (e: unknown) => { lyricFailure = e instanceof Error ? e.message : String(e); })
+      : Promise.resolve();
+    const wantAlbums = mode === 'all' || mode === 'albums';
     const found = this.albums && this.openAlbum && wantAlbums
-      ? this.albums(query).then(r => r.albums.filter(a => a.kind !== 'single').slice(0, CAR_ALBUMS), () => [])
+      ? this.albums(query, extras.signal).then(r => r.albums.filter(a => a.kind !== 'single').slice(0, CAR_ALBUMS), () => [])
       : Promise.resolve([]);
-    const opened = found.then(list => Promise.all(list.map(a => this.openAlbum!(a.id).then(r => r.album, () => null))));
-    const bodiesIn = opts.mode === 'albums' ? opened : within(opened, CAR_AUX_MS, [] as Awaited<typeof opened>);
-    const [result, byWords, bodies] = await Promise.all([this.lookup(query), words, bodiesIn]);
+    const bodies: AlbumView[] = [];
+    const opened = found.then(list => Promise.all(list.map(async (a, i) => {
+      if (extras.signal.aborted) return;
+      const r = await this.openAlbum!(a.id, extras.signal).catch(() => null);
+      if (r) bodies[i] = r.album;
+    })));
+    const complete = Promise.all([asked, opened]).then(() => true);
+    const required = mode === 'lyrics' || mode === 'albums' || opts.album;
+    const optional = required ? complete : within(complete, CAR_AUX_MS, () => false);
+    const [result, done] = await Promise.all([titles, optional]);
+    // When no song answered, allow the previous longer window for a lyrics-only match or album.
+    if (!done && !result.results.length && !byWords.length && !bodies.some(a => a.tracks.length)) {
+      await within(complete, 6_000 - CAR_AUX_MS, () => false);
+    }
+    extras.abort();
     const albums: NativeAlbum[] = [];
     for (const a of bodies) {
       if (!a || !a.tracks.length) continue;
@@ -147,6 +198,7 @@ export class CarCatalog {
     }
     while (this.albumTracks.size > 20) this.albumTracks.delete(this.albumTracks.keys().next().value!);
     const states = Object.values(result.sources ?? {});
+    if (titleFailure && !byWords.length && !albums.length) throw titleFailure;
     if (!result.results.length && !byWords.length && !albums.length && states.length && !states.some(s => s.state === 'ok')) {
       throw new Error('Music search is unavailable. Check your connection and try again.');
     }

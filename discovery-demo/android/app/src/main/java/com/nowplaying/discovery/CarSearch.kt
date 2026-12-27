@@ -39,6 +39,25 @@ object CarSearch {
   /** A kind chosen on the Search tab applies to the next search made within this long. */
   const val STICKY_MS = 3 * 60_000L
 
+  // Car keyboards may deliver the first few characters almost a second apart.
+  fun typingDelay(words: String): Long = when {
+    words.length <= 2 -> 950L
+    ' ' in words -> 250L
+    else -> 350L
+  }
+
+  /** Keep an assistant's explicit title intact, even for titles that look like commands. */
+  fun voiceQuery(raw: String, album: Boolean, title: String? = null): Pair<CarSearchType, String> {
+    if (!album && !title.isNullOrBlank()) return CarSearchType.ALL to raw.trim()
+    val (type, words) = parse(raw)
+    if (album) return CarSearchType.ALBUMS to if (type == CarSearchType.ALBUMS) words else raw.trim()
+    // A named song may be an album track. Only an explicit single request requires a single.
+    if (type == CarSearchType.SINGLES && SONG_REQUEST.containsMatchIn(raw.trim())) {
+      return CarSearchType.ALL to words
+    }
+    return if (type == CarSearchType.IDENTIFY) CarSearchType.ALL to raw.trim() else type to words
+  }
+
   @Volatile private var picked: Pair<CarSearchType, Long>? = null
   /** The words of the car's last search, so the Search tab's icons can narrow them. */
   @Volatile var lastWords: String? = null
@@ -61,6 +80,7 @@ object CarSearch {
     return if (alias.call != null && alias.frequency == null) alias.call else words.take(100)
   }
 
+  private val SONG_REQUEST = Regex("^(?:(?:search|find)\\s+)?(?:(?:a|the)\\s+)?song\\s+", RegexOption.IGNORE_CASE)
   private val LEADS: List<Pair<Regex, CarSearchType>> = listOf(
     Regex("^(?:what(?:'s| is) this song|what song is (?:this|playing)|identify(?: this| the)?(?: song| music)?|shazam(?: this)?|name this song|listen)$") to CarSearchType.IDENTIFY,
     Regex("^(?:(?:the |an? )?albums? (?:called |named )?|(?:search |find )(?:the |an? )?albums? (?:called |named )?)") to CarSearchType.ALBUMS,

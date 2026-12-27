@@ -11,6 +11,30 @@ import java.util.concurrent.TimeUnit
 class BridgeWorkersTest {
   private fun request(op: String, action: String = "") = JSONObject().put("op", op).put("action", action)
 
+  @Test fun pairedSearchDoesNotQueueBehindSyncOrBackgroundDiscovery() {
+    val workers = BridgeWorkers(2)
+    val busy = CountDownLatch(2)
+    val release = CountDownLatch(1)
+    val answer = LinkedBlockingQueue<JSONObject>()
+    try {
+      for (action in listOf("sync", "youtube-public")) {
+        workers.download(request("hub", action).put("payload", JSONObject().put("background", true)), {
+          busy.countDown()
+          release.await()
+          JSONObject()
+        }) {}
+      }
+      assertTrue(busy.await(3, TimeUnit.SECONDS))
+      workers.download(request("hub", "youtube-public").put("payload", JSONObject().put("background", false)), {
+        JSONObject().put("status", "ok")
+      }) { answer.add(it) }
+      assertEquals("ok", answer.poll(1, TimeUnit.SECONDS)?.optString("status"))
+    } finally {
+      release.countDown()
+      workers.shutdownNow()
+    }
+  }
+
   @Test fun syncAndQueueControlsFinishWhenAllCatalogueThreadsAndBothCopiesAreBlocked() {
     val workers = BridgeWorkers(4)
     val started = CountDownLatch(7)

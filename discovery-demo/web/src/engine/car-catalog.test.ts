@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { installMediaCommands, setMediaHandlers } from './media-native';
 import { CAR_AUX_MS, CarCatalog, carKinds } from './car-catalog';
 import type { SearchResponse, Track } from '../api';
+import { api } from '../api';
 
 const track = { key: 'catalog:one', title: 'Wallpaper', artist: 'Kevin MacLeod', duration: 196, provider: 'deezer', platform_id: 'one' } as Track;
 const response = (results: Track[]): SearchResponse => ({ results, sources: { deezer: { state: 'ok', count: results.length } }, ms: 0, bytes: 0 });
@@ -86,7 +87,7 @@ it('answers a car search with title matches, then the songs whose lyrics match',
   const lyrics = vi.fn().mockResolvedValue({ results: [lyric, track], query: 'is this the real life', named: 1, unplayable: 0 });
   const catalog = new CarCatalog(search, () => false, lyrics);
   const songs = await catalog.search('is this the real life');
-  expect(lyrics).toHaveBeenCalledWith('is this the real life');
+  expect(lyrics).toHaveBeenCalledWith('is this the real life', expect.any(AbortSignal));
   expect(songs.map((s) => s.id)).toEqual(['catalog:one', 'catalog:lyric']);
   expect(catalog.find('catalog:lyric')).toBe(lyric);
 });
@@ -134,8 +135,8 @@ const opener = vi.fn(async (id: string) => ({ album: { ...chaos, id, tracks: [gr
 it('answers a car search with albums, opened, and plays the album the words name', async () => {
   const catalog = new CarCatalog(vi.fn().mockResolvedValue(response([green])), () => false, null, albumsOf([chaos, single]), opener);
   const r = await catalog.searchAll('a great chaos');
-  expect(opener).toHaveBeenCalledWith('dz:498395131');
-  expect(opener).not.toHaveBeenCalledWith('dz:9'); // a single is a song, not an album to browse
+  expect(opener).toHaveBeenCalledWith('dz:498395131', expect.any(AbortSignal));
+  expect(opener.mock.calls.map(call => call[0])).not.toContain('dz:9'); // a single is a song, not an album to browse
   expect(r.albums).toEqual([{ id: 'dz:498395131', title: 'A Great Chaos', artist: 'Ken Carson', artwork: 'https://cdn/c.jpg', songs: [
     expect.objectContaining({ id: 'calbum/dz%3A498395131/track/ken%20carson%7Cgreen%20room%7C', title: 'Green Room' }),
     expect.objectContaining({ id: 'calbum/dz%3A498395131/track/ken%20carson%7Cjennifer%20s%20body%7C' }),
@@ -282,6 +283,52 @@ it('answers the song matches when lyrics and album bodies never answer (bounded,
     expect(r.albums).toEqual([]);
     expect(CAR_AUX_MS).toBeLessThan(24_000 - 6_000); // leaves the car's deadline room for the song lookup
   } finally { vi.useRealTimers(); }
+});
+
+it('releases ready car songs within 1.2 seconds when optional sources stall', async () => {
+  vi.useFakeTimers();
+  try {
+    const never = () => new Promise<never>(() => {});
+    const catalog = new CarCatalog(async () => response([track]), () => false, never, never, never);
+    const show = vi.fn();
+    void catalog.searchAll('Wallpaper', { mode: 'all' }).then(show);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ songs: [expect.objectContaining({ id: track.key })] }));
+  } finally { vi.useRealTimers(); }
+});
+
+it('uses the first relevant car answer when one music service hangs, then stops the outstanding reads', async () => {
+  vi.useFakeTimers();
+  const search = vi.spyOn(api, 'search').mockImplementation((_q, _signal, _sources, partial) => {
+    partial?.(response([track]));
+    return new Promise(() => {});
+  });
+  try {
+    const show = vi.fn();
+    void new CarCatalog().searchAll('Wallpaper', { mode: 'all' }).then(show);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ songs: [expect.objectContaining({ id: track.key })] }));
+    expect(search.mock.calls[0]?.[1]?.aborted).toBe(true);
+  } finally { search.mockRestore(); vi.useRealTimers(); }
+});
+
+it('keeps the first opened album when another album body stalls', async () => {
+  vi.useFakeTimers();
+  try {
+    const get = (id: string) => id === chaos.id ? opener(id) : new Promise<never>(() => {});
+    const catalog = new CarCatalog(async () => response([green]), () => false, null, albumsOf([chaos, { ...chaos, id: 'dz:4' }]), get);
+    const answer = catalog.searchAll('a great chaos', { mode: 'all' });
+    await vi.advanceTimersByTimeAsync(CAR_AUX_MS);
+    expect((await answer).play).toBe('calbum/dz%3A498395131/track/ken%20carson%7Cgreen%20room%7C');
+  } finally { vi.useRealTimers(); }
+});
+
+it('does not spend title requests or wait on them in a lyrics-only car search', async () => {
+  const search = vi.fn().mockResolvedValue(response([]));
+  const catalog = new CarCatalog(search, () => false, vi.fn().mockResolvedValue({ results: [track] }));
+  const r = await catalog.searchAll('a phrase', { mode: 'lyrics' });
+  expect(r.songs[0]?.id).toBe(track.key);
+  expect(search).not.toHaveBeenCalled();
 });
 
 it('a Lyrics search still waits for its lyric matches: they are its answer', async () => {

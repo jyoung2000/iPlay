@@ -11,6 +11,8 @@ import android.content.ComponentName
 import android.content.Context
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
+import com.nowplaying.discovery.engine.EngineHub
+import com.nowplaying.discovery.engine.EnginePlayer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -48,7 +50,7 @@ class AutoBrowseTest {
     return out.get() as T
   }
 
-  private fun seed() {
+  private fun seed(includeQueue: Boolean = false) {
     MediaHub.apply(
       JSONObject(
         """
@@ -66,7 +68,9 @@ class AutoBrowseTest {
           ]
         }}
         """.trimIndent(),
-      ),
+      ).apply {
+        if (includeQueue) put("state", JSONObject().put("queue", getJSONObject("library").getJSONArray("songs")))
+      },
     )
   }
 
@@ -86,7 +90,12 @@ class AutoBrowseTest {
 
   @Test
   fun browseTreeExposesSongListPlaylistsAndSearch() {
-    seed()
+    seed(includeQueue = true)
+    val page = object : EnginePlayer.Page {
+      override val live = true
+      override fun command(cmd: JSONObject) = Unit
+      override fun state(json: JSONObject) = Unit
+    }
     val browser = AtomicReference<MediaBrowser>()
     val built = CountDownLatch(1)
     instr.runOnMainSync {
@@ -97,16 +106,17 @@ class AutoBrowseTest {
     assertTrue("browser connected", built.await(15, TimeUnit.SECONDS))
     val b = browser.get()
     try {
+      // The queue tab reads the live player's order, independently of saved library rows.
+      EngineHub.attachPage(page)
       val rootResult = await { b.getLibraryRoot(null) }
       val root = rootResult.value!!
       assertTrue("car host can offer search", rootResult.params?.extras?.getBoolean("android.media.browse.SEARCH_SUPPORTED") == true)
       val sections = await { b.getChildren(root.mediaId, 0, 10, null) }.value!!
-      // CAR-SEARCH-TYPES-001: Search is the fourth (last) tab, holding the search icons.
-      assertEquals(listOf("songs", "playlists", "radio", "search"), sections.map { it.mediaId })
-      assertEquals(listOf("Now playing queue", "Playlists", "Radio", "Search"), sections.map { it.mediaMetadata.title.toString() })
+      assertEquals(listOf("songs", "playlists", "car/history", "car/controls"), sections.map { it.mediaId })
+      assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), sections.map { it.mediaMetadata.title.toString() })
       assertTrue("top-level sections are browsable, not dead-end play buttons", sections.all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
       assertEquals("Your playback queue", sections[0].mediaMetadata.subtitle?.toString())
-      assertEquals("Your saved playlists", sections[1].mediaMetadata.subtitle?.toString())
+      assertEquals("Playlists, radio and search", sections[1].mediaMetadata.subtitle?.toString())
       instr.runOnMainSync {
         assertTrue("search exposed to controllers", b.isSessionCommandAvailable(androidx.media3.session.SessionCommand.COMMAND_CODE_LIBRARY_SEARCH))
         for (cmd in listOf(androidx.media3.common.Player.COMMAND_PLAY_PAUSE, androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
@@ -124,9 +134,10 @@ class AutoBrowseTest {
       assertEquals(emptyList<String>(), ids(await { b.getChildren("songs", 2, 1, null) }))
 
       val playlists = await { b.getChildren("playlists", 0, 50, null) }.value!!
-      // CAR-LOCAL-001 (owner, 2026-11-19): "On this phone" (every downloaded or imported song) leads the list.
-      assertEquals(listOf("playlist/airwave%3Aon-this-phone", "albums", "playlist/p1"), playlists.map { it.mediaId })
-      assertTrue("playlist folder is browsable", playlists.first().mediaMetadata.isBrowsable == true)
+      assertEquals(listOf("car/picks/quick", "car/picks/starred", "search", "radio", "car/settings", "car/mood/discover",
+        "playlist/airwave%3Aon-this-phone", "albums", "playlist/p1"), playlists.map { it.mediaId })
+      assertTrue("library folders are browsable", playlists.all { it.mediaMetadata.isBrowsable == true })
+      assertEquals("Search", playlists.single { it.mediaId == "search" }.mediaMetadata.title.toString())
 
       // ALBUM-SAVE-001: a saved album is under Albums, not Playlists, with its artist and cover, songs in order.
       val albums = await { b.getChildren("albums", 0, 50, null) }.value!!
@@ -154,13 +165,15 @@ class AutoBrowseTest {
 
       await { b.search("plant", null) }
       val results = await { b.getSearchResult("plant", 0, 50, null) }.value!!
-      assertTrue("search finds Plant Island", results.map { it.mediaId }.contains("s1"))
-      assertTrue("found song is playable", results.first { it.mediaId == "s1" }.mediaMetadata.isPlayable == true)
+      val pick = results.single { it.mediaId == "jpick/s1" }
+      assertTrue("found song is playable", pick.mediaMetadata.isPlayable == true)
+      assertEquals("Plant Island", await { b.getItem(pick.mediaId) }.value?.mediaMetadata?.title.toString())
       await { b.search("a", null) }
       // Results lead, so the first pages are the songs themselves.
-      assertEquals(listOf("s1"), ids(await { b.getSearchResult("a", 0, 1, null) }))
-      assertEquals(listOf("s2"), ids(await { b.getSearchResult("a", 1, 1, null) }))
+      assertEquals(listOf("jpick/s1"), ids(await { b.getSearchResult("a", 0, 1, null) }))
+      assertEquals(listOf("jpick/s2"), ids(await { b.getSearchResult("a", 1, 1, null) }))
     } finally {
+      EngineHub.detachPage(page)
       instr.runOnMainSync { b.release() }
     }
   }

@@ -463,6 +463,9 @@ export class YouTubeMusic {
     const context = { context: { client: { clientName: 'WEB_REMIX', clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.01.00` }, user: {} } };
     const o: Parameters<Http['getJson']>[1] = {
       category: 'metadata',
+      // A direct interactive lookup has a second, configured catalog path. Keep the
+      // longer retry policy for background work and the other endpoint types.
+      ...(endpoint === 'search' && c.foreground && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
       maxBytes,
       method: 'POST',
       body: JSON.stringify({ ...body, ...context }),
@@ -484,6 +487,7 @@ export class YouTubeMusic {
     try {
       return await this.post(endpoint, body, c, MAX_BYTES, parts);
     } catch (e) {
+      if (endpoint === 'search' && c.foreground && this.recovery && refused(e)) throw e;
       if (e instanceof BudgetExceeded || e instanceof Cancelled || /HTTP (?:403|429)\b/.test(String((e as Error)?.message ?? ''))) throw e;
       return this.post(endpoint, body, c);
     }
@@ -615,6 +619,7 @@ export class YouTubeMusic {
     return cached(c.refresh ? undefined : this.store, `yt:site:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
       const o: Parameters<Http['getJson']>[1] = {
         maxBytes: MAX_BYTES,
+        ...(c.foreground && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
         method: 'POST',
         body: JSON.stringify({ query: q, params: YT_VIDEOS_ONLY, ...YT_WEB_CONTEXT }),
         headers: { 'user-agent': UA, 'content-type': 'application/json', origin: 'https://www.youtube.com' },

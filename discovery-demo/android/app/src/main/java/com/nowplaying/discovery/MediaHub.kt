@@ -607,7 +607,7 @@ object MediaHub {
     }
     try {
       if (target == null) throw IllegalStateException("Open jPlay on your phone to search the catalogue")
-      android.util.Log.i("AirwaveCarSearch", "request $id sent via ${pending.via}: ${pending.query}")
+      android.util.Log.i("AirwaveCarSearch", "request $id sent via ${pending.via}")
       target(pending.command)
     } catch (e: Exception) {
       synchronized(catalogLock) { pendingSearches.remove(id) }?.future?.setException(e)

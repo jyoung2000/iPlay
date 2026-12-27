@@ -131,7 +131,7 @@ export interface LocalDeps {
   /** Builds the Spotify search on this api's own Http client. Absent only in tests. */
   /** Only active-library evidence may invalidate a still-fresh provider answer. */
   rejectedSource?: (url: string) => boolean;
-  spotifySearch?: (http: Http, store?: Store) => (q: string, limit: number) => Promise<Dict[]>;
+  spotifySearch?: (http: Http, store?: Store) => (q: string, limit: number, context?: Ctx) => Promise<Dict[]>;
 }
 
 export interface LocalResponse {
@@ -394,7 +394,7 @@ export class LocalApi {
   readonly sp: Spotify;
   readonly genius: Genius;
   readonly shazam: Shazam;
-  private readonly spotifySearch: ((q: string, limit: number) => Promise<Dict[]>) | null;
+  private readonly spotifySearch: ((q: string, limit: number, context?: Ctx) => Promise<Dict[]>) | null;
   readonly pipeline: Pipeline;
   private encoder: Embedder | null;
   private readonly loadEncoder?: () => Promise<Embedder | null>;
@@ -981,14 +981,44 @@ export class LocalApi {
           (dup['also_on'] ??= []).push({ provider: t['provider'], url: t['url'], id: t['platform_id'] });
           continue;
         }
-        out.push(t);
+        // The provider may return a cached row shared with a simultaneous search.
+        out.push({ ...t, also_on: [...(t['also_on'] ?? [])] });
       }
     }
     return out;
   }
 
+  // Scoped to this engine/library. The phone and car can independently abandon the same lookup.
+  private readonly searches = new Map<string, { work: Promise<Dict[]>; token: CancelToken; readers: number }>();
+  private searchOnce(key: string, caller: CancelToken | undefined, start: (token: CancelToken) => Promise<Dict[]>): Promise<Dict[]> {
+    caller?.check();
+    let entry = this.searches.get(key);
+    if (!entry) {
+      if (this.searches.size >= 64) throw new ProviderError('Search is busy. Try again shortly.');
+      const token = new CancelToken();
+      const work = start(token).finally(() => {
+        if (this.searches.get(key)?.token === token) this.searches.delete(key);
+      });
+      entry = { work, token, readers: 0 };
+      this.searches.set(key, entry);
+    }
+    const flight = entry;
+    flight.readers++;
+    return new Promise((resolve, reject) => {
+      const leave = () => {
+        if (!--flight.readers && this.searches.get(key) === flight) {
+          this.searches.delete(key);
+          flight.token.cancel();
+        }
+        reject(new Cancelled(caller?.reason));
+      };
+      caller?.signal.addEventListener('abort', leave, { once: true });
+      flight.work.then(resolve, reject).finally(() => caller?.signal.removeEventListener('abort', leave));
+    });
+  }
+
   private async search(qIn: string, sources: string, limitIn: number, token?: CancelToken): Promise<Dict> {
-    const q = qIn.trim().slice(0, 200);
+    const q = qIn.trim().replace(/\s+/g, ' ').slice(0, 200);
     if (!q) return { query: q, results: [], sources: {} };
     if (looksLikeUrl(q)) {
       const r = await this.resolve(q);
@@ -996,7 +1026,8 @@ export class LocalApi {
     }
     const t0 = performance.now();
     const meter = this.searchMeter();
-    const wanted = sources.split(',').filter((x) => ['ytmusic', 'youtube', 'deezer', 'soundcloud', 'apple', 'spotify'].includes(x));
+    meter.search = true;
+    const wanted = [...new Set(sources.split(',').filter((x) => ['ytmusic', 'youtube', 'deezer', 'soundcloud', 'apple', 'spotify'].includes(x)))];
     if (!wanted.length) wanted.push('ytmusic');
     const limit = Math.max(1, Math.min(25, Number.isFinite(limitIn) ? limitIn : 12));
     const status: Dict = {};
@@ -1006,14 +1037,16 @@ export class LocalApi {
       deezer: this.dz as never,
       soundcloud: this.sc as never,
       apple: this.apple as never,
-      spotify: { search: (q, n) => (this.spotifySearch ? this.spotifySearch(q, n) : Promise.reject(new ProviderError('Spotify search runs only in the Windows app.'))) },
+      spotify: { search: (q, n, c) => (this.spotifySearch ? this.spotifySearch(q, n, c) : Promise.reject(new ProviderError('Spotify search runs only in the Windows app.'))) },
     };
     const lists = await Promise.all(
       wanted.map(async (name) => {
         const t = performance.now();
         try {
-          const context = {meter,token,foreground:true};
-          const res = await prov[name]!.search(q, limit, context);
+          const res = await this.searchOnce(`${name}:${limit}:${q.toLowerCase()}`, token, shared => {
+            const context = { meter, token: shared, foreground: true };
+            return prov[name]!.search(q, limit, context);
+          });
           status[name] = { state: 'ok', count: res.length, ms: Math.trunc(performance.now() - t) };
           return res;
         } catch (e) {

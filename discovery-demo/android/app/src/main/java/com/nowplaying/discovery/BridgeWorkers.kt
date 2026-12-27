@@ -20,6 +20,9 @@ internal class BridgeWorkers(providerThreads: Int) {
 
   private val controls = workers(2, 128)
   private val hub = workers(2, 16)
+  // Interactive catalog recovery should not wait for a long poll or a background fill.
+  // Bound queued prefixes so a slow server cannot leave a backlog of outdated requests.
+  private val catalog = workers(2, 2)
   // A copy can span several minutes. Never leave a stale copy waiting across a re-pair.
   private val copies = workers(2, 0)
   private val queueAudio = workers(1, 0)
@@ -30,6 +33,7 @@ internal class BridgeWorkers(providerThreads: Int) {
       "hub" -> when (request.optString("action")) {
         "copy-saved" -> copies
         "queue-audio" -> queueAudio
+        "youtube-public" -> if (request.optJSONObject("payload")?.optBoolean("background") == true) hub else catalog
         "info", "session-control", "config", "show" -> controls
         else -> hub
       }
@@ -56,6 +60,7 @@ internal class BridgeWorkers(providerThreads: Int) {
     providers.shutdownNow()
     controls.shutdownNow()
     hub.shutdownNow()
+    catalog.shutdownNow()
     copies.shutdownNow()
     queueAudio.shutdownNow()
   }

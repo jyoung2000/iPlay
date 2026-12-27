@@ -50,6 +50,7 @@ export class Cancelled extends FetchError {}
 
 export interface HttpRequest {
   foreground?: boolean;
+  search?: boolean;
   url: string;
   method?: string;
   headers?: Record<string, string>;
@@ -120,6 +121,8 @@ export class CancelToken {
 export class Meter {
   /** Promote all remaining requests for this recording when Play joins a warm-up. */
   foreground = false;
+  /** Interactive title searches may pass queued discovery, but never use a Play reservation. */
+  search = false;
   counts: Record<string, number> = {};
   constructor(
     readonly cap: number,
@@ -208,7 +211,8 @@ export class HostPacer {
     while (slots.length) {
       const wait = (this.next.get(host) ?? 0) - Date.now();
       if (wait > 0) await pause(wait, clock);
-      const priority = consecutive < 2 ? slots.findIndex(s => s.meter?.foreground) : -1;
+      let priority = consecutive < 2 ? slots.findIndex(s => s.meter?.foreground) : -1;
+      if (priority < 0 && consecutive < 2) priority = slots.findIndex(s => s.meter?.search);
       const [slot] = slots.splice(Math.max(0, priority), 1);
       if (!slot!.token?.cancelled) {
         this.next.set(host, Date.now() + gap);
@@ -350,7 +354,7 @@ export class Http {
       }
       const post = hop === 0 && opt.method === 'POST';
       const headers = withIdentity(current, opt.headers);
-      const priority = opt.meter?.foreground ? {foreground:true} : {};
+      const priority = opt.meter?.foreground ? {foreground:true} : opt.meter?.search ? {search:true} : {};
       const response = await this.port.request(
         post
           ? { ...priority, url: current, method: 'POST', headers, body: opt.body ?? '', timeoutMs: opt.timeoutMs }

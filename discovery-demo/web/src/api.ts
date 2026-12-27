@@ -708,6 +708,7 @@ const inApp = (): boolean => typeof window !== 'undefined' && (Boolean((window a
 
 import { logEvent, logFailure, logJob } from './engine/diagnostics';
 import { takeSyncDiagnostics } from './engine/hub-diagnostics';
+import { searchProgress } from './engine/search-progress';
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
@@ -819,8 +820,11 @@ export const api = {
   carContext: (id: string) =>
     call<{ tracks: Track[]; ids: string[]; index: number }>('/_native/context', { method: 'POST', body: json({ id }) }),
   /** SRC-AUTO-001: `sources` asks only those (the ones that went out); every source by default. */
-  search: (q: string, signal?: AbortSignal, sources: readonly string[] = ['ytmusic', 'deezer', 'soundcloud', 'apple', 'spotify']) =>
-    call<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&sources=${sources.join(',')}`, signal ? { signal } : {}),
+  search: (q: string, signal?: AbortSignal, sources: readonly string[] = ['ytmusic', 'deezer', 'soundcloud', 'apple', 'spotify'],
+    progress?: (answer: SearchResponse) => void) => {
+    const request = (names: string) => call<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&sources=${names}`, signal ? { signal } : {});
+    return progress && sources.length > 1 ? searchProgress(sources, request, progress, signal) : request(sources.join(','));
+  },
   searchLyrics: (q: string, signal?: AbortSignal) => call<IdentifyResponse>(`/api/search/lyrics?q=${encodeURIComponent(q)}`, signal ? { signal } : {}),
   searchAlbums: (q: string, signal?: AbortSignal) => call<AlbumSearchResponse>(`/api/search/albums?q=${encodeURIComponent(q)}`, signal ? { signal } : {}),
   /** ARTIST-PAGE-001: artists named by a search; an artist's page; every song on their albums and singles. */

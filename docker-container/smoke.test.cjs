@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const base='http://127.0.0.1:14546';
 test('guest, music import, Android ownership, browser linking, private media and session control',{skip:process.env.JPLAY_SMOKE!=='1',timeout:110000},async(t)=>{
-  const name='jplay-check-163';
+  const name='jplay-check-164';
   const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const mounts=JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name));
   assert.ok(mounts['/data']);
@@ -59,9 +59,8 @@ test('guest, music import, Android ownership, browser linking, private media and
   // A local export also works on a phone-sized guest view with no OAuth grant.
   await guest.setViewportSize({width:375,height:740});
   await guest.getByRole('button',{name:'Settings',exact:true}).first().click();
-  const historyNav = guest.getByRole('button',{name:'Go to Listening history'});
-  if (await historyNav.isVisible()) await historyNav.click();
-  else await guest.locator('summary[data-topic="Listening history"]').click();
+  // Settings mounts the topic navigation after the initial render.
+  await guest.getByRole('button',{name:'Go to Listening history'}).click();
   await guest.getByRole('button',{name:'Import from YouTube Music'}).click();
   const importer=guest.getByRole('dialog',{name:'Import from YouTube Music'});
   await importer.waitFor();

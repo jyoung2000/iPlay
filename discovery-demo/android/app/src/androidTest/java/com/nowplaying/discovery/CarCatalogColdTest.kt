@@ -83,7 +83,11 @@ class CarCatalogColdTest {
   /** Owner rule: full songs only. A catalogue row never carries a 30 s preview's length. */
   private fun assertNoPreviewLengths(songs: List<MediaBrowserCompat.MediaItem>) {
     for (s in songs) {
-      val d = MediaHub.findSong(s.mediaId!!)?.durationMs ?: continue
+      val id = requireNotNull(s.mediaId)
+      assertTrue("Car selection has a pick ID", id.startsWith(CarPanel.PICK))
+      val song = requireNotNull(MediaHub.findSong(id.removePrefix(CarPanel.PICK)))
+      assertEquals(song.title, s.description.title.toString())
+      val d = song.durationMs ?: continue
       Log.i("AirwaveCarCatalogCold", "duration ${s.description.title}: $d")
       assertFalse("${s.description.title} carries a preview length ($d ms)", d in 29_000L..31_000L)
     }
@@ -142,7 +146,7 @@ class CarCatalogColdTest {
       assertTrue("answered within the car deadline: $tookMs ms", tookMs <= 24_000)
       val songs = items.filter { it.isPlayable }
       assertTrue("cold All search returned songs: $rows", songs.isNotEmpty())
-      assertTrue("every song is a real catalogue row: $rows", songs.all { s -> s.description.title?.isNotBlank() == true && MediaHub.findSong(s.mediaId!!) != null })
+      assertTrue("every song is a real catalogue row: $rows", songs.all { s -> s.description.title?.isNotBlank() == true && MediaHub.findSong(s.mediaId!!.removePrefix(CarPanel.PICK)) != null })
       // The found music leads the page: albums (browsable, never playable) then songs.
       val firstSong = items.indexOfFirst { it.isPlayable }
       assertTrue("only albums before the first song: $rows", items.take(firstSong).all { it.mediaId!!.startsWith("calbum/") && it.isBrowsable && !it.isPlayable })

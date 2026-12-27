@@ -3884,25 +3884,78 @@ html {
   .app.has-strip .toast {
     bottom: calc(var(--strip-h, 120px) + 16px);
   }
-  /* Nothing playing: the bar is one slim line, not a tall empty card. */
+  /* Keep Play centered on the same axis as the active desktop transport. */
   .np--panel.is-empty {
-    padding: 8px 14px;
+    padding: 10px clamp(12px, 1.3vw, 21px);
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'idle';
   }
   .np--panel.is-empty .np__idle {
     grid-area: idle;
-    display: flex;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: center;
-    gap: 10px;
+    gap: 12px;
     margin: 0;
     padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--ink);
+    text-align: left;
+  }
+  .np__idle-info {
+    justify-self: start;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    line-height: 1.4;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .np__idle-info strong {
+    display: block;
+    font-size: 15px;
+    color: var(--ink);
   }
   .np--panel.is-empty .np__idleart {
-    width: 28px;
-    height: 28px;
+    width: 46px;
+    height: 46px;
+    display: grid;
+    place-items: center;
     flex: none;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 9px;
+    opacity: 1;
+  }
+  .np.np--panel.is-empty .np__idleplay:disabled {
+    color: var(--ink-2);
+    background: var(--pearl-2);
+    cursor: default;
+    opacity: 1;
+  }
+  .np__idle-search {
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 0 15px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--accent);
+    border: 1px solid var(--hair);
+    border-radius: 22px;
+    background: var(--panel);
+    cursor: pointer;
+  }
+  .np.np--panel.is-empty .np__idle svg.aqua-icon {
+    color: inherit;
+    fill: currentColor;
+  }
+  @media (hover: hover) {
+    .np__idle-search:hover { background: var(--accent-soft); }
   }
 }
 

@@ -10,9 +10,11 @@ class PageTransportTest {
   private val sent = mutableListOf<Boolean>()
   private val native = mutableListOf<Boolean>()
   private var live = true
+  private var cued = false
   private val transport = PageTransport(
     later = { delay, run -> timers[time + delay to order++] = run },
     pageLive = { live }, send = { sent.add(it) }, fallback = { native.add(it) },
+    cuedNext = { cued },
   )
   private fun advance(ms: Long) {
     val end = time + ms
@@ -20,6 +22,21 @@ class PageTransportTest {
       val key = timers.firstKey(); time = key.first; timers.remove(key)!!.invoke()
     }
     time = end
+  }
+
+  @Test fun aSleepingPageCannotDelayACuedNextOrRepeatItWithALateReply() {
+    cued = true
+    transport.press(true)
+    val press = transport.activePress!!
+    advance(200)
+    assertEquals(listOf(true), native)
+    assertEquals(false, transport.accepts(press))
+    transport.press(false)
+    advance(200)
+    assertEquals(listOf(true), native)
+    transport.answered()
+    advance(1500)
+    assertEquals(listOf(true), native)
   }
 
   @Test fun rapidPressesAreSentInOrderAfterEachAcceptedLoad() {

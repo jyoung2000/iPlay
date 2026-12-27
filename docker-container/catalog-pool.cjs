@@ -97,8 +97,9 @@ function catalogPool(send,{parallel=24,perLibrary=6,capacity=512,libraryCapacity
       if(foreground)promote(owner,job);else drain();
     });
   }
-  return async function request(scope,input,{allHeadersAccepted=true,foreground=false}={}){
-    if(!allHeadersAccepted||!publicRead(input))return send(input);
+  return async function request(scope,input,{allHeadersAccepted=true,foreground=false,signal}={}){
+    // Shared reads have their own deadline. No single browser owns their connection.
+    if(!allHeadersAccepted||!publicRead(input))return send(input,signal);
     const owner=owners.get(scope)||{active:0,count:0,queue:[]};
     const key=JSON.stringify(input);
     let flight=flights.get(key);

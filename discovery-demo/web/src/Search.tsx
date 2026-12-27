@@ -5,6 +5,7 @@ import { CardCacheContext, SongCard } from './card-cache-context';
 import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
 import './search-clean.css';
+import { mergeSongs } from './engine/search-progress';
 import { CatalogResults } from './CatalogStatus';
 import { SwipeLi } from './useSwipeRemove';
 import { Glyph } from '@now-playing/aqua-ui/icons';
@@ -97,11 +98,10 @@ type View =
   | { kind: 'choice'; res: Extract<ResolveResponse, { kind: 'choice' }> }
   | { kind: 'error'; message: string };
 
-const AUTOCOMPLETE_MS = 250;
-// On a phone the engine runs on the device, so the pause after the last key can be shorter.
-const AUTOCOMPLETE_PHONE_MS = 250;
-// Genius is slower and more rate limited than the catalogues, so typing-time lyric lookups start a little after the title ones.
-const LYRIC_LAG_MS = 250;
+const AUTOCOMPLETE_MS = 170;
+// Hold the expensive providers and extra tabs until typing settles. Enter releases them immediately.
+const EXTRA_LAG_MS = 200;
+const searchKey = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
 const CACHE_MS = 5 * 60_000;
 const CACHE_MAX = 30;
 const MIN_CLIP_S = 3;
@@ -139,12 +139,6 @@ export function lyricsLead(query: string, lyricMatches: number): boolean {
   return lyricMatches > 0 && query.trim().split(/\s+/).filter(Boolean).length >= 4;
 }
 
-const wait = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    const t = window.setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => (window.clearTimeout(t), reject(new DOMException('Aborted', 'AbortError'))), { once: true });
-  });
-
 const NARROW = '(max-width: 480px)';
 function useNarrow(): boolean {
   const [m, setM] = useState(() => window.matchMedia(NARROW).matches);
@@ -170,19 +164,7 @@ function useNarrow(): boolean {
 /** SPEED-DATA-001: the services asked first (they answer in about a second), then those that may need a key fetch first. */
 export const SEARCH_WAVES: readonly (readonly string[])[] = [['ytmusic', 'deezer', 'apple'], ['soundcloud', 'spotify']];
 
-/** One list from two answers: the first answer's order, then what only the second found; a song both found is listed once. */
-export function mergeSongs(a: SearchResponse | null, b: SearchResponse): SearchResponse {
-  if (!a) return b;
-  const byKey = new Map(a.results.map((t) => [t.key, t]));
-  const results = [...a.results];
-  for (const t of b.results) {
-    const had = byKey.get(t.key);
-    if (!had) { results.push(t); byKey.set(t.key, t); continue; }
-    const also = new Set([...((had as { also_on?: string[] }).also_on ?? []), t.provider, ...((t as { also_on?: string[] }).also_on ?? [])].filter((p) => p && p !== had.provider));
-    if (also.size) Object.assign(had, { also_on: [...also] });
-  }
-  return { ...a, results, sources: { ...a.sources, ...b.sources }, ms: Math.max(a.ms ?? 0, b.ms ?? 0) };
-}
+export { mergeSongs };
 
 export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, onRemoveSeed, lists, onLists, onQueueAdd, addLabel, addedKeys, onOpenSettings, onOpenAlbumTarget, onOpenArtist, playingKey }: Props) {
   const [saving, setSaving] = useState<string | null>(null);
@@ -203,6 +185,8 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
   const kind = useRef<View['kind']>('idle');
   const cache = useRef(new Map<string, { at: number; view: View }>());
   const ctl = useRef<AbortController | null>(null);
+  const active = useRef<{ key: string; resume: () => void } | null>(null);
+  const [searching, setSearching] = useState(false);
   const timer = useRef<number | null>(null);
   const rec = useRef<{ stop(): void; cancel(): void } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -226,6 +210,8 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
     timer.current = null;
     ctl.current?.abort();
     ctl.current = null;
+    active.current = null;
+    setSearching(false);
     rec.current?.cancel();
     rec.current = null;
     setRefreshing(false);
@@ -276,7 +262,11 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
       return;
     }
     const link = looksLikeUrl(s);
-    const key = s.toLowerCase().replace(/\s+/g, ' ');
+    const key = searchKey(s);
+    if (!force && !link && active.current?.key === key) {
+      if (!live) active.current.resume();
+      return;
+    }
     const hit = cache.current.get(key);
     if (hit && !link && !force && Date.now() - hit.at < CACHE_MS) {
       cancel();
@@ -295,13 +285,25 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         setRefreshing(false);
         return;
       }
-      // Titles and lyrics are asked together. Neither waits for the other to be shown, and a failed half never hides the other.
+      const request = { key, resume: () => {} };
+      active.current = request;
+      setSearching(true);
+      const extras = !live ? Promise.resolve() : new Promise<void>((resolve, reject) => {
+        const id = window.setTimeout(resolve, EXTRA_LAG_MS);
+        request.resume = () => { window.clearTimeout(id); resolve(); };
+        c.signal.addEventListener('abort', () => {
+          window.clearTimeout(id);
+          reject(new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+      });
       let songs: SearchResponse | null = null;
       let lyrics: LyricPart | undefined = liveLyricsReady(s) && !offline() ? { state: 'pending' } : undefined;
       let albums: AlbumPart | undefined = onOpenAlbumTarget && !offline() ? { state: 'pending' } : undefined;
       let artist: ArtistPart | undefined;
       const show = (final: boolean) => {
         if (c.signal.aborted) return;
+        if (!final && !songs?.results.length && !artist &&
+            !(lyrics?.state === 'ok' && lyrics.tracks.length) && !(albums?.state === 'ok' && albums.albums.length)) return;
         // SEARCH-INDEPENDENT-001: the album, artist and lyric answers may land before the title half.
         // Their view must not blank the source line while the titles are still out: the refresh control
         // lives there, and the sources are what it reports. What is on screen is kept until they land.
@@ -310,7 +312,8 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         const v: View = { kind: 'results', tracks: songs?.results ?? [], sources: songs?.sources ?? shown, query: s, ms: songs?.ms ?? shownMs, lyrics, albums, artist };
         const put = () => {
           if (c.signal.aborted) return;
-          if (final && lyrics?.state !== 'failed') land(key, v);
+          if (final && songs && lyrics?.state !== 'failed' && albums?.state !== 'failed' &&
+              Object.values(songs.sources).every(x => x.state === 'ok')) land(key, v);
           else {
             setView(v);
             setRefreshing(false);
@@ -321,24 +324,26 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         if (live) startTransition(put);
         else put();
       };
-      // SPEED-DATA-001: the quick services' rows show as soon as they answer; SoundCloud and Spotify, which may first
-      // fetch megabytes of script for their keys, join the same list when they do.
-      // Only the quick wave shows early; a slow answer that comes first waits for it, so a list being refreshed is
-      // never swapped for a shorter one.
-      let quickIn = false;
-      let slowIn = false;
-      const wave = (sources: readonly string[], i: number) => api.search(s, c.signal, sources).then((r) => {
-        songs = i === 0 ? mergeSongs(r, songs ?? r) : mergeSongs(songs, r);
-        if (i === 0) quickIn = true; else slowIn = true;
-        if (quickIn && (!slowIn || lyrics?.state === 'pending' || albums?.state === 'pending')) show(false);
-      });
+      // Replace each group's snapshot as it grows, so arrival order never decides the final ranking.
+      const answers: SearchResponse[] = [];
+      const wave = async (sources: readonly string[], i: number) => {
+        if (i && live) await extras;
+        if (c.signal.aborted) return;
+        const update = (answer: SearchResponse) => {
+          if (c.signal.aborted) return;
+          answers[i] = answer;
+          songs = answers.reduce<SearchResponse | null>(mergeSongs, null);
+          show(false);
+        };
+        update(await api.search(s, c.signal, sources, update));
+      };
       const songsP = Promise.allSettled(SEARCH_WAVES.map(wave)).then((all) => {
         const failed = all.filter((x): x is PromiseRejectedResult => x.status === 'rejected');
         if (failed.length === all.length) throw failed[0]!.reason;
       });
       // ALBUM-SEARCH-001: albums are asked alongside, a little after the titles while typing.
       const albumsP = albums
-        ? (live ? wait(LYRIC_LAG_MS, c.signal) : Promise.resolve()).then(() => api.searchAlbums(s, c.signal)).then(
+        ? extras.then(() => api.searchAlbums(s, c.signal)).then(
             (r) => {
               albums = { state: 'ok', albums: r.albums };
               show(false);
@@ -351,20 +356,20 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         : Promise.resolve();
       // ARTIST-PAGE-001: asked alongside the albums; shown only when the search is an artist's name.
       const artistsP = onOpenArtist && !offline()
-        ? (live ? wait(LYRIC_LAG_MS, c.signal) : Promise.resolve()).then(() => api.searchArtists(s, c.signal)).then(
+        ? extras.then(() => api.searchArtists(s, c.signal)).then(
             (r) => {
               const hit = r.artists.find((a) => namesArtist(s, a));
               // RESULT-ARTIST-001: the Artists icon lists every artist the search names, the exact one first.
               const named = [...(hit ? [hit] : []), ...r.artists.filter((a) => a !== hit && namesArtistIn(s, a.name))].slice(0, 5);
               if (!named.length) return;
               artist = { state: 'ok', artist: hit, named };
-              if (songs) show(false);
+              show(false);
             },
             () => undefined,
           )
         : Promise.resolve();
       const lyricsP = lyrics
-        ? (live ? wait(LYRIC_LAG_MS, c.signal) : Promise.resolve()).then(() => api.searchLyrics(s, c.signal)).then(
+        ? extras.then(() => api.searchLyrics(s, c.signal)).then(
             (r) => {
               lyrics = { state: 'ok', tracks: r.results, named: r.named ?? 0, unplayable: r.unplayable ?? 0 };
               show(false);
@@ -388,6 +393,11 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
       // A search made while typing that fails keeps the list it had; only one the person asked for says it failed.
       if (live && (kind.current === 'results' || kind.current === 'identified')) return;
       setView({ kind: 'error', message: e instanceof ApiError ? e.message : 'The discovery server did not answer. Is it running?' });
+    } finally {
+      if (ctl.current === c) {
+        active.current = null;
+        setSearching(false);
+      }
     }
   };
 
@@ -404,7 +414,7 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
     /HTTP (403|429)\b/i.test(view.sources.ytmusic.detail??'');
   const retryFailed = async (query: string, musicOnly=false) => {
     const now = view;
-    if (now.kind !== 'results' || now.query !== query) return;
+    if (active.current || now.kind !== 'results' || now.query !== query || searchKey(query) !== searchKey(input.current?.value ?? '')) return;
     const out = Object.entries(now.sources).filter(([name,x]) => x.state === 'failed' &&
       (musicOnly ? name==='ytmusic' : !(deniedMusic && name==='ytmusic'))).map(([k]) => k);
     if (!out.length) return;
@@ -430,7 +440,7 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
   };
   const failedKey = view.kind === 'results' ? `${view.query}|${Object.entries(view.sources).filter(([, x]) => x.state === 'failed').map(([k]) => k).sort().join(',')}` : '';
   useEffect(() => {
-    if (view.kind !== 'results' || refreshing || !Object.entries(view.sources).some(([k,x])=>x.state==='failed' && !(deniedMusic&&k==='ytmusic'))) return;
+    if (view.kind !== 'results' || refreshing || searching || searchKey(view.query) !== searchKey(q) || !Object.entries(view.sources).some(([k,x])=>x.state==='failed' && !(deniedMusic&&k==='ytmusic'))) return;
     const query = view.query;
     const n = autoTries.current.get(query) ?? 0;
     if (n >= 2) return;
@@ -440,7 +450,7 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
     }, n === 0 ? 4000 : 12000);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedKey, refreshing, autoRound, deniedMusic]);
+  }, [failedKey, refreshing, searching, q, autoRound, deniedMusic]);
   // The normal 4s/12s retries cannot help a refused search. Keep existing results and
   // give the direct endpoint one new opportunity once its minute has elapsed.
   const recoveryQuery=deniedMusic && view.kind==='results' && view.query===q.trim()?view.query:'';
@@ -595,13 +605,16 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
 
   const onChange = (v: string) => {
     setQ(v);
+    if (active.current?.key === searchKey(v) && !looksLikeUrl(v.trim())) return;
     // Invalidate the old request at the edit, not when the debounced replacement starts.
     cancel();
     const t = v.trim();
     if (!t) {
       setView({ kind: 'idle' });
     } else if (t.length >= 3 && !looksLikeUrl(t)) {
-      timer.current = window.setTimeout(() => void run(t, true), narrow ? AUTOCOMPLETE_PHONE_MS : AUTOCOMPLETE_MS);
+      const hit = cache.current.get(searchKey(t));
+      if (hit && Date.now() - hit.at < CACHE_MS) setView(hit.view);
+      else timer.current = window.setTimeout(() => void run(t, true), t.length === 3 ? 250 : AUTOCOMPLETE_MS);
     }
   };
 
