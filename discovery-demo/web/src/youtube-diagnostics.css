@@ -1,0 +1,22 @@
+.yta-diagnostics {
+  display: grid;
+  gap: 10px;
+  padding-block: 10px;
+  border-block: 1px solid var(--hair);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.yta-diagnostics dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+.yta-diagnostics dt { color: var(--ink-2); font-size: 12px; }
+.yta-diagnostics dd { margin: 0; font-weight: 600; }
+.yta-diagnostics .push { min-height: 44px; min-width: 44px; }
+.yta-diagnostics [role=alert] { color: var(--danger); }
+.yta .yta__toggles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.yta, .yta__list, .yta__card, .yta-diagnostics { grid-template-columns: minmax(0, 1fr); }

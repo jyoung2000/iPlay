@@ -18,14 +18,14 @@ const pendingQueries=new Map<number,(rows:PublicYouTubeVideo[])=>void>();
 if(workerData.publicCatalog)parentPort!.on('message',({catalogId,items})=>{
   pendingQueries.get(catalogId)?.(Array.isArray(items)?items:[]);
 });
-async function publicYouTube(query:string,limit:number){
+async function publicYouTube(query:string,limit:number,fallback=false){
   if(!workerData.publicCatalog||pendingQueries.size>=8)return [];
   return new Promise<PublicYouTubeVideo[]>(resolve=>{
     const catalogId=++nextQuery;
     const finish=(items:PublicYouTubeVideo[])=>{clearTimeout(timer);pendingQueries.delete(catalogId);resolve(items)};
     const timer=setTimeout(()=>finish([]),workerData.catalogWaitMs);
     pendingQueries.set(catalogId,finish);
-    parentPort!.postMessage({catalogId,query,limit});
+    parentPort!.postMessage({catalogId,query,limit,fallback});
   });
 }
 async function run(){

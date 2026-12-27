@@ -14,13 +14,14 @@ const track = (k: string, provider = 'ytmusic'): Track =>
   ({ key: k, title: `Song ${k}`, artist: 'Ken Carson', artists: ['Ken Carson'], album: null, duration: 136, artwork: null, preview: null,
     provider, platform_id: k, url: null, release: null }) as unknown as Track;
 const answers: SearchResponse[] = [];
+const catalog=vi.fn(async()=>({items:[{id:'abcdefghijk',title:'River',artist:'Dawn'}],cached:false,status:'ok'}));
 const search = vi.fn((_q: string, _s?: AbortSignal, _src?: readonly string[]) => Promise.resolve(answers.shift()!));
 vi.mock('./api', async (orig) => {
   const real = await orig<typeof Api>();
   // SPEED-DATA-001: the SoundCloud/Spotify wave answers nothing here; every canned answer is the quick wave's.
   const slowWave = (src?: readonly string[]) => src?.join(',') === 'soundcloud,spotify';
   const none = { query: '', results: [], sources: {}, ms: 0, bytes: 0 } as unknown as SearchResponse;
-  return { ...real, api: { ...real.api, search: (q: string, s?: AbortSignal, src?: readonly string[]) => (slowWave(src) ? Promise.resolve(none) : search(q, s, src)), searchLyrics: () => Promise.reject(new Error('off')), genres: () => Promise.resolve({ items: {} }) } };
+  return { ...real, api: { ...real.api, catalog, search: (q: string, s?: AbortSignal, src?: readonly string[]) => (slowWave(src) ? Promise.resolve(none) : search(q, s, src)), searchLyrics: () => Promise.reject(new Error('off')), genres: () => Promise.resolve({ items: {} }) } };
 });
 const { Search } = await import('./Search');
 
@@ -37,6 +38,20 @@ const typeAndSearch = async (text: string) => {
   });
   await act(async () => { input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await vi.advanceTimersByTimeAsync(20); });
 };
+it('keeps direct results during catalog recovery, then retries YouTube Music after cooldown',async()=>{
+  answers.push(ans([track('d','deezer')],{ytmusic:{state:'failed',detail:'HTTP 403'},deezer:{state:'ok',count:1}}),
+    ans([track('y')],{ytmusic:{state:'ok',count:1}}));
+  await act(async()=>root.render(<Search seeds={[]} onAdd={()=>{}} onPreview={()=>{}}/>));
+  await typeAndSearch('Dawn');
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1300)});
+  expect(host.querySelector('.catalog-results a')?.textContent).toContain('River');
+  expect(host.querySelectorAll('ul.tracks li.track')).toHaveLength(1);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(50000)});
+  expect(search).toHaveBeenCalledOnce();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(12000)});
+  expect(search.mock.calls.at(-1)![2]).toEqual(['ytmusic']);expect(catalog).toHaveBeenCalledOnce();
+  expect(host.querySelector('.catalog-results')).toBeNull();expect(host.querySelectorAll('ul.tracks li.track')).toHaveLength(2);
+});
 const line = () => host.querySelector('.srcline')?.textContent ?? '';
 const ans = (results: Track[], sources: Record<string, unknown>) => ({ query: 'k', results, sources, ms: 10, bytes: 0 }) as unknown as SearchResponse;
 

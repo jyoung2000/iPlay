@@ -939,6 +939,8 @@ export const api = {
       ? listCache.read((have) => call<WireReply>('/api/playlists', { method: 'POST', body: json({ action, ...opts, have }) }), readLists)
       : call<{ lists: PlaylistSummary[] }>('/api/playlists', { method: 'POST', body: json({ action, ...opts }) })),
   repairSources: () => call<Health>('/api/health?repair=1'),
+  catalog: (q: string, signal?: AbortSignal) => call<import('./engine/catalog-recovery').CatalogMatches>(
+    `/api/youtube/catalog?q=${encodeURIComponent(q)}`,signal?{signal}:{}),
   health: (refresh = false) => call<Health>(`/api/health${refresh ? '?refresh=1' : ''}`),
   status: () => call<Status>('/api/status'),
   reset: (clearCache: boolean) => call<{ ok: boolean }>('/api/reset', { method: 'POST', body: json({ clear_cache: clearCache }) }),

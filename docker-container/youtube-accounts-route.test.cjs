@@ -82,7 +82,7 @@ test('profile YouTube accounts route persists unlimited accounts, revisions, sel
 });
 
 
-test('admin YouTube accounts can connect several Google logins and automatically switch after an account quota error', async (t) => {
+test('admin YouTube accounts can connect several Google logins and automatically switch after a user-specific rate limit', async (t) => {
   const lifecycle = {
     admin: randomBytes(18).toString('base64url'),
     youtube: async (address, options) => {
@@ -101,7 +101,7 @@ test('admin YouTube accounts can connect several Google logins and automatically
         if (options.headers.Authorization === 'Bearer access-2') return Response.json({ email: 'second@example.com' });
       }
       if (options.headers.Authorization === 'Bearer access-1') {
-        if (url.pathname.endsWith('/search')) return Response.json({ error: { errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 });
+        if (url.pathname.endsWith('/search')) return Response.json({ error: { errors: [{ reason: 'userRateLimitExceeded' }] } }, { status: 403 });
         return Response.json({ items: [] });
       }
       if (options.headers.Authorization === 'Bearer access-2') {
@@ -155,7 +155,19 @@ test('admin YouTube accounts can connect several Google logins and automatically
     assert.equal(response.status, 200);
     return response.json();
   };
-  assert.deepEqual((await search('first query')).items.map((x) => x.id), ['fixture0001']);
+  const probe = (operation,rev=snap.rev) => adminPost({ action:'youtube-accounts',operation,accountId:first,rev });
+  assert.equal(snap.accounts[0].diagnostics.requestsToday,0);
+  const staleTest=await fetch(base+'/hub/admin',{method:'POST',headers,body:JSON.stringify({
+    action:'youtube-accounts',operation:'test',accountId:first,rev:snap.rev-1,
+  })});
+  assert.equal(staleTest.status,409);
+  snap=(await probe('test')).reply;
+  assert.ok(snap.accounts[0].diagnostics.lastSuccess);
+  assert.equal(snap.accounts[0].diagnostics.requestsToday,1);
+  assert.equal(snap.accounts[1].diagnostics.requestsToday,0);
+  const found=await search('first query');
+  assert.equal(found.status,'ok');
+  assert.deepEqual(found.items.map((x) => x.id), ['fixture0001']);
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
   assert.equal(snap.activeId, second, 'active account moves to the next signed-in account');
   assert.equal(snap.lastAutoSwitch.from, first);
@@ -168,6 +180,12 @@ test('admin YouTube accounts can connect several Google logins and automatically
   assert.deepEqual((await search('second query')).items, []);
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
   assert.equal(snap.activeId, first, 'automatic switching off keeps the active account');
+  assert.equal(snap.accounts[0].diagnostics.requestsToday,2);
+  assert.equal(snap.accounts[1].diagnostics.requestsToday,2);
+  snap=(await probe('retry')).reply;
+  assert.equal(snap.accounts[0].diagnostics.cooldownUntil,undefined);
+  assert.equal(snap.accounts[0].diagnostics.requestsToday,3);
+  assert.equal(snap.accounts[0].health.docker.state,'available');
 
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'remove', rev: snap.rev, accountId: second })).reply;
   assert.equal(snap.accounts.length, 1);
@@ -261,6 +279,10 @@ test('a profile Google connection stores the signed-in email and keeps the accou
           access_token: 'profile-access', refresh_token: 'profile-refresh', expires_in: 3600 });
       }
       if (url.hostname === 'openidconnect.googleapis.com') return Response.json({ email: 'profile@example.com' });
+      if(url.pathname.endsWith('/search')&&options.headers['X-Goog-Api-Key']&&!options.headers.Authorization)
+        return Response.json({items:[]});
+      if(url.pathname.endsWith('/channels') && url.searchParams.get('mine')==='true' && options.headers.Authorization==='Bearer profile-access')
+        return Response.json({items:[{id:'PRIVATE'}]});
       throw Error('Unexpected YouTube request');
     },
   };
@@ -297,4 +319,32 @@ test('a profile Google connection stores the signed-in email and keeps the accou
   snap = await (await post('/hub/youtube-accounts', { action: 'list' })).json();
   assert.equal(snap.accounts[0].email, 'profile@example.com');
   assert.equal(snap.accounts[0].connected, true);
+  const ask=async action=>{
+    const r=await post('/hub/youtube',{action,accountId});
+    assert.equal(r.status,200);
+    const data=await r.json();
+    assert.doesNotMatch(JSON.stringify(data),/PRIVATE|profile-access|profile-refresh/);
+    return data;
+  };
+  assert.deepEqual((await ask('status')).diagnostics,{requestsToday:0,inFlight:0});
+  const tested=await ask('test');
+  assert.ok(tested.diagnostics.lastSuccess);
+  assert.deepEqual(await ask('status'),tested);
+  assert.equal((await ask('retry')).diagnostics.requestsToday,2);
+  assert.equal((await post('/hub/youtube',{action:'test',accountId:'wrong_account'})).status,400);
+  const {code}=await (await post('/hub/ticket',{})).json();
+  const {secret,library}=await (await fetch(base+'/hub/pair',{method:'POST',headers:{'X-jPlay':'1'},
+    body:JSON.stringify({code,syncKey:randomBytes(32).toString('base64url')})})).json();
+  const native=(route,body)=>fetch(base+'/hub/'+route,{method:'POST',headers:{'X-jPlay':'1','X-Forwarded-Proto':'https',
+    authorization:'Bearer '+secret},body:JSON.stringify(body)});
+  const phone=await (await native('youtube',{action:'status',accountId,library})).json();
+  assert.equal(phone.connected,false,'a linked phone does not borrow browser OAuth');
+  assert.equal(phone.diagnostics.requestsToday,0);
+  assert.equal((await native('youtube',{action:'test',accountId,library:'wrong'})).status,403);
+  assert.deepEqual(await (await native('youtube-public',{query:'Example',limit:2,background:true})).json(),{items:[],status:'disabled'});
+  const apiKey=randomBytes(24).toString('base64url');
+  assert.equal((await admin({action:'youtube',apiKey,publicCatalog:true})).status,200);
+  assert.deepEqual(await (await native('youtube-public',{query:'Example',limit:2,background:true})).json(),{items:[],status:'empty'});
+  assert.deepEqual(await (await native('youtube-public',{query:'EXAMPLE',limit:2})).json(),{items:[],status:'empty',cached:true});
+  assert.equal((await native('youtube-public',{query:'Example',limit:2,background:'no'})).status,400);
 });

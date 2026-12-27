@@ -509,7 +509,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.154',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.155',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -818,8 +818,19 @@ const server=http.createServer(async(req,res)=>{
         if(input.action==='youtube-accounts'){
           if(input.operation==='list')return json(res,accounts.youtubeCatalogView?accounts.youtubeCatalogView():youtube.catalogAccountsView());
           const operation=input.operation;
-          if(!['add','rename','email','select','auto-switch','spread','switch','health','remove'].includes(operation))fail();
           try{
+            if(operation==='test'||operation==='retry'){
+              const snap=youtube.catalogAccountsView();
+              if(!Number.isSafeInteger(input.rev)||input.rev<0)fail();
+              if(input.rev!==snap.rev)return json(res,{error:'YouTube accounts changed on another device.',code:'youtube-accounts-conflict',snapshot:snap},409);
+              if(!snap.accounts.some(a=>a.id===input.accountId))fail();
+              throttle('yt-probe:'+hash(secret),12);
+              const session=hash(secret),id='ytcat:'+input.accountId;
+              const valid=()=>state.device(secret)===device&&validYoutubeSession(session,id,true);
+              try{await youtube.probe(id,operation,valid)}finally{if(!valid())fail(403)}
+              return json(res,youtube.catalogAccountsView());
+            }
+            if(!['add','rename','email','select','auto-switch','spread','switch','health','remove'].includes(operation))fail();
             const result=accounts.youtubeAccounts.mutate('catalog',input.rev,operation,input);
             if(operation==='remove'){
               youtube.catalogAccount('disconnect',new URL(origin).origin,hash(secret),String(input.accountId||''));
@@ -1102,10 +1113,11 @@ const server=http.createServer(async(req,res)=>{
     if(route==='/hub/youtube-public'){
       throttle('yt-catalog:'+address,60);
       if(typeof p.query!=='string'||p.query.length>240||
-        !Number.isInteger(p.limit)||p.limit<1||p.limit>20)fail();
-      const items=await youtube.search(p.query,p.limit);
-      if(state.device(secret)!==device)fail(401);
-      return json(res,{items});
+        !Number.isInteger(p.limit)||p.limit<1||p.limit>20||(p.background!==undefined&&typeof p.background!=='boolean'))fail();
+      const current=()=>state.device(secret)===device&&(!user||accounts.profile(secret)?.id===user.id);
+      const result=await youtube.searchResult(p.query,p.limit,p.background===true,current);
+      if(!current())fail(401);
+      return json(res,result);
     }
     if(route==='/hub/discovery'){
       if(p.action==='start')throttle('search:'+address,10);
@@ -1131,6 +1143,15 @@ const server=http.createServer(async(req,res)=>{
       }else if(!origin||(new URL(origin).protocol!=='https:'&&
         (device!=='account'||!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))))fail(403);
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
+      if(p.action==='test'||p.action==='retry'){
+        if(!user||!p.accountId)fail();
+        const valid=()=>state.device(secret)===device&&validYoutubeSession(session,id,false);
+        const before=youtube.account('status',id,'','');
+        if(p.connectionId!==undefined&&p.connectionId!==before.connectionId)fail();
+        throttle('yt-probe:'+session,12);
+        try{await youtube.probe(id,p.action,valid)}finally{if(!valid())fail(403)}
+        return json(res,youtube.account('status',id,'',''));
+      }
       if(['library','playlist','items','likes'].includes(p.action)){
         throttle('yt-import:'+(user?.id||session),120);
         return json(res,await youtube.music(id,p,()=>validYoutubeSession(session,id,false)));

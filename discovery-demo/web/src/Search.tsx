@@ -5,6 +5,7 @@ import { CardCacheContext, SongCard } from './card-cache-context';
 import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
 import { useKeptKeys } from './useKeptKeys';
 import './search-clean.css';
+import { CatalogResults } from './CatalogStatus';
 import { SwipeLi } from './useSwipeRemove';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { SourceMark } from './SourceMark';
@@ -399,10 +400,13 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
   const autoTries = useRef(new Map<string, number>());
   /** Bumped after each automatic try, so the next one is scheduled even when nothing on screen changed. */
   const [autoRound, setAutoRound] = useState(0);
-  const retryFailed = async (query: string) => {
+  const deniedMusic = view.kind==='results' && view.sources.ytmusic?.state==='failed' &&
+    /HTTP (403|429)\b/i.test(view.sources.ytmusic.detail??'');
+  const retryFailed = async (query: string, musicOnly=false) => {
     const now = view;
     if (now.kind !== 'results' || now.query !== query) return;
-    const out = Object.entries(now.sources).filter(([, x]) => x.state === 'failed').map(([k]) => k);
+    const out = Object.entries(now.sources).filter(([name,x]) => x.state === 'failed' &&
+      (musicOnly ? name==='ytmusic' : !(deniedMusic && name==='ytmusic'))).map(([k]) => k);
     if (!out.length) return;
     const c = fresh();
     setRefreshing(true);
@@ -426,7 +430,7 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
   };
   const failedKey = view.kind === 'results' ? `${view.query}|${Object.entries(view.sources).filter(([, x]) => x.state === 'failed').map(([k]) => k).sort().join(',')}` : '';
   useEffect(() => {
-    if (view.kind !== 'results' || refreshing || !failedKey.split('|')[1]) return;
+    if (view.kind !== 'results' || refreshing || !Object.entries(view.sources).some(([k,x])=>x.state==='failed' && !(deniedMusic&&k==='ytmusic'))) return;
     const query = view.query;
     const n = autoTries.current.get(query) ?? 0;
     if (n >= 2) return;
@@ -436,7 +440,19 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
     }, n === 0 ? 4000 : 12000);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedKey, refreshing, autoRound]);
+  }, [failedKey, refreshing, autoRound, deniedMusic]);
+  // The normal 4s/12s retries cannot help a refused search. Keep existing results and
+  // give the direct endpoint one new opportunity once its minute has elapsed.
+  const recoveryQuery=deniedMusic && view.kind==='results' && view.query===q.trim()?view.query:'';
+  const retryMusic = useRef(retryFailed);
+  retryMusic.current=retryFailed;
+  useEffect(()=>{
+    if(!recoveryQuery)return;
+    const id=window.setTimeout(()=>{
+      if(!document.hidden && navigator.onLine!==false)void retryMusic.current(recoveryQuery,true);
+    },61000);
+    return ()=>window.clearTimeout(id);
+  },[recoveryQuery]);
   useEffect(() => {
     const back = () => {
       if (kind.current !== 'results') return;
@@ -867,6 +883,9 @@ export function Search({ memory, seeds, onAdd, onPreview, onDownload, onLike, on
         {view.kind === 'results' && (
           /* SKELETON-001: fresh results develop into focus where the skeleton stood; a new query re-runs it. */
           <Develop key={`results:${view.query}`}>
+            {q.trim()===view.query && !types.size && view.sources.ytmusic?.state==='failed' &&
+              /HTTP (403|429|50[0234])\b|timed? out/i.test(view.sources.ytmusic.detail??'') &&
+              <CatalogResults key={view.query} query={view.query} />}
             <ResultsViewMemo view={view} types={types} onToggleType={onToggleType} seedKeys={seedKeys} onAdd={onAdd} onPreview={onPreview} onDownload={onDownload} {...likeProps} onRefresh={onRefreshResults} refreshing={refreshing} onOpenSettings={onOpenSettings} onOpenAlbumId={onOpenAlbumId} />
           </Develop>
         )}

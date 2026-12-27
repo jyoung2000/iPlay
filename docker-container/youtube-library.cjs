@@ -32,23 +32,22 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     try{
       const response=await request(address,{...options,redirect:'error',signal,timing});
       status=response.status;
-      // A rejected refresh grant requires a fresh account choice. Network
-      // errors, quotas, and an expired access token alone do not.
-      if(stage==='refresh'&&status===400&&(await response.json())?.error==='invalid_grant'){
-        const error=new RevokedGrant('YouTube connection expired');error.accountScoped=true;throw error;
-      }
       if(!response.ok){
         let detail=null;try{detail=await response.json()}catch{}
-        const error=Error('Could not connect YouTube');
+        const revoked=stage==='refresh'&&status===400&&detail?.error==='invalid_grant';
+        const error=revoked?new RevokedGrant('YouTube connection expired'):Error('Could not connect YouTube');
         error.status=status;
-        error.reason=String(detail?.error?.errors?.[0]?.reason||detail?.error?.status||'');
-        error.accountScoped=status===429||status===401||(status===403&&/quota|rate|limit|daily/i.test(error.reason));
+        error.revoked=revoked;
+        error.dataApi=address.startsWith('https://youtube.googleapis.com/youtube/v3/');
+        const reasons=Array.isArray(detail?.error?.errors)?detail.error.errors.map(x=>x?.reason):[];
+        // Project quota takes precedence over any other reason in a mixed reply.
+        error.reason=revoked?'invalid_grant':reasons.find(r=>typeof r==='string'&&/^(quotaExceeded|dailyLimitExceeded(?:Unreg)?)$/i.test(r))||
+          (reasons.length===1&&typeof reasons[0]==='string'?reasons[0]:detail?.error?.status);
         throw error;
       }
-      const data=await response.json();
-      return data;
+      return await response.json();
     }catch(error){
-      if(signal.aborted||error.name==='TimeoutError')status='timeout';
+      if(signal.aborted||error.name==='TimeoutError'){status='timeout';error.timedOut=true}
       else if(status===200)status='invalid';
       throw error;
     }finally{
@@ -82,7 +81,8 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const encrypted=Buffer.concat([c.update(JSON.stringify(data)),c.final()]);
     db.prepare('INSERT OR REPLACE INTO youtube_credentials VALUES(?,?)').run(id,Buffer.concat([iv,c.getAuthTag(),encrypted]));
   }
-  const catalogAccounts=createYoutubeAccounts(db);
+  const catalogAccounts=createYoutubeAccounts(db,{now});
+  const health=require('./youtube-health.cjs').youtubeHealth(db,now);
   const attempts=new Map(),access=new Map(),refreshing=new Map();
   let spreadCursor=0;
   let settings;
@@ -97,48 +97,39 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       :connected.map(a=>a.id);
     return {snap,ordered:ordered.map(catalogGrantId),legacy:!!read.get(catalogId)&&!ordered.length};
   }
-  function catalogCandidates(grants){
-    const ordered=grants.ordered.length?grants.ordered:[catalogId];
-    if(!grants.snap.spread||ordered.length<2)return ordered;
-    // Split searches only across signed-in accounts that are not known to be
-    // cooling down or needing a fresh sign-in. Each search still uses one
-    // account for its token refresh and both YouTube requests.
-    const healthy=ordered.filter(id=>{
-      if(id===catalogId)return true;
-      const health=grants.snap.accounts.find(a=>a.id===id.slice(6))?.health?.docker;
-      if(!health)return true;
-      if(health.cooldownUntil&&health.cooldownUntil>now())return false;
-      return health.state!=='needs_sign_in'&&health.state!=='expired';
-    });
-    const pool=healthy.length?healthy:ordered;
-    const start=spreadCursor++%pool.length;
-    return [...pool.slice(start),...pool.slice(0,start)];
-  }
   const catalogConnected=()=>!!settings.clientId&&(!!read.get(catalogId)||catalogGrantList().ordered.length>0);
   const publicEnabled=()=>settings.publicCatalog===true&&(!!settings.apiKey||catalogConnected());
   const catalog=new Map(),pending=new Map();
-  const pacific=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',dateStyle:'short'});
-  // Keep just timestamps and quota days on disk, never what anyone searched.
-  db.exec('CREATE TABLE IF NOT EXISTS youtube_public_requests(at INTEGER NOT NULL,day TEXT NOT NULL)');
-  const expire=db.prepare('DELETE FROM youtube_public_requests WHERE day<>? AND at<=?');
-  const reserve=db.prepare(`INSERT INTO youtube_public_requests SELECT ?,?
-    WHERE (SELECT count(*) FROM youtube_public_requests WHERE at>?)<8
-      AND (SELECT count(*) FROM youtube_public_requests WHERE day=?)<90`);
-  async function publicVideos(config,q){
-    const time=now(),day=pacific.format(time);
-    expire.run(day,time-60000);
-    if(!reserve.run(time,day,time-60000,day).changes)return [];
-    const catalog=catalogConnected();
-    const grants=catalog?catalogGrantList():null;
-    const candidates=grants?catalogCandidates(grants):[];
-    if(!catalog&&!config.apiKey)return [];
-    if(config!==settings)return [];
-    async function page(resource,params,headers){
-      const {items}=await google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),{headers},pageMs);
-      if(config!==settings)return [];
-      return Array.isArray(items)?items.slice(0,10):[];
+  const unavailable=(status,retryAt)=>({items:[],status,...(retryAt&&{retryAt})});
+  const blocked=issue=>unavailable(issue.status,issue.retryAt);
+  function candidates({snap,ordered,legacy}){
+    if(legacy)ordered=[catalogId];
+    if(!snap.spread&&!snap.autoSwitch)ordered=ordered.slice(0,1);
+    const eligible=[],delays=[];
+    for(const id of ordered){
+      const saved=snap.accounts.find(a=>catalogGrantId(a.id)===id)?.health?.docker;
+      const state=health.docker(id,saved);
+      if(state?.cooldownUntil>now()){delays.push(state.cooldownUntil);continue}
+      if(state?.state==='needs_sign_in'||state?.state==='expired')continue;
+      eligible.push(id);
     }
-    async function fetchWith(headers){
+    if(!eligible.length)return {stop:delays.length?unavailable('cooldown',Math.min(...delays)):unavailable('denied')};
+    if(snap.spread&&eligible.length>1){
+      const start=spreadCursor++%eligible.length;
+      eligible.push(...eligible.splice(0,start));
+    }
+    return {ids:eligible.slice(0,snap.autoSwitch?2:1)};
+  }
+  // A channel check and a search are separate kinds of activity. Key by the
+  // current grant marker so a reconnect cannot inherit an older request.
+  const searching=new Map();
+  async function publicVideos(config,q,background,current){
+    if(config!==settings||!current())return unavailable('disabled');
+    const pause=health.blocked();
+    if(pause)return blocked(pause);
+    const {ids,stop}=catalogConnected()?candidates(catalogGrantList()):{ids:[null]};
+    if(stop)return stop;
+    async function fetchWith(headers,page){
       const results=await page('search',{part:'snippet',type:'video',videoCategoryId:'10',q,
         maxResults:'10',fields:'items(id/videoId)'},headers);
       const ids=new Set(results.map(row=>row?.id?.videoId).filter(id=>typeof id==='string'&&/^[\w-]{11}$/.test(id)));
@@ -162,57 +153,107 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       }
       return [...ids].filter(id=>rows.has(id)).map(id=>rows.get(id));
     }
-    if(!catalog)return fetchWith({'X-Goog-Api-Key':config.apiKey});
-    let lastError;
-    for(let i=0;i<candidates.length;i++){
-      const id=candidates[i];
+    for(const [index,id] of ids.entries()){
+      const grant=id&&connectionId(id);
+      const valid=()=>config===settings&&current()&&(id?grant&&connectionId(id)===grant:!!config.apiKey);
+      if(!valid())return unavailable('disabled');
+      let refusal;
+      async function page(resource,params,headers){
+        if(!valid())reject();
+        // Charge every search actually sent, including an alternate. Token
+        // refreshes, channel tests, coalesced work and cache hits cost no slots.
+        refusal=health.blocked()||(resource==='search'&&health.budget(background));
+        if(refusal)reject();
+        health.count(id);
+        const {items}=await google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),{headers},pageMs);
+        if(!valid()||!Array.isArray(items))reject();
+        return items.slice(0,10);
+      }
+      health.begin(id);
+      if(grant)searching.set(grant,(searching.get(grant)||0)+1);
       try{
-        const token=await accessToken(id);
-        return await fetchWith({Authorization:'Bearer '+token});
+        const headers=id?{Authorization:'Bearer '+await accessToken(id)}:{'X-Goog-Api-Key':config.apiKey};
+        const items=await fetchWith(headers,page);
+        if(!valid())return unavailable('disabled');
+        health.success(id);
+        return {items,status:items.length?'ok':'empty'};
       }catch(error){
-        lastError=error;
-        if(!error?.accountScoped)throw error;
-        if(i>=candidates.length-1)throw error;
-        const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
-        if(id!==catalogId){
-          try{catalogAccounts.mutate(CATALOG_SCOPE,snap.rev,'health',{accountId:id.slice(6),platform:'docker',
-            state:error instanceof RevokedGrant?'needs_sign_in':'temporarily_unavailable',scope:'account'});}catch{}
-        }
+        if(!valid())return unavailable('disabled');
+        if(refusal)return blocked(refusal);
+        if(error.status===401)access.delete(id);
+        const issue=health.failed(id,error,true);
+        if(issue.scope!=='account'||index!==0||!ids[1])return blocked(issue);
         const latest=catalogAccounts.snapshot(CATALOG_SCOPE);
-        if(!latest.autoSwitch)throw error;
-        if(id!==catalogId&&latest.activeId===id.slice(6)&&candidates[i+1].startsWith('ytcat:')){
-          try{catalogAccounts.mutate(CATALOG_SCOPE,latest.rev,'switch',{fromAccountId:id.slice(6),
-            toAccountId:candidates[i+1].slice(6),reason:error.reason||'rate-limited',platform:'docker'});}catch{}
+        if(!latest.autoSwitch||!read.get(ids[1])||health.blocked())return blocked(issue);
+        const next=latest.accounts.find(a=>catalogGrantId(a.id)===ids[1]);
+        const state=next&&health.docker(ids[1],next.health?.docker);
+        if(!next||state?.cooldownUntil>now()||['needs_sign_in','expired'].includes(state?.state))return blocked(issue);
+        if(latest.activeId===id.slice(6))catalogAccounts.mutate(CATALOG_SCOPE,latest.rev,'switch',{
+          fromAccountId:latest.activeId,toAccountId:next.id,reason:issue.reason,platform:'docker'});
+      }finally{
+        if(grant){
+          const remaining=searching.get(grant)-1;
+          if(remaining)searching.set(grant,remaining);else searching.delete(grant);
         }
+        if(id&&connectionId(id)===grant)health.end(id);
       }
     }
-    throw lastError;
   }
-  async function search(query,limit=10){
-    if(!publicEnabled()||typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return [];
+  // Foreground work starts immediately. Allow one speculative query at a time,
+  // promote a queued duplicate on demand and leave headroom in both budgets.
+  let running=0;
+  function schedule(){
+    if(running)return;
+    const next=[...pending.values()].find(job=>!job.started);
+    if(next)setImmediate(()=>{if(!running)next.start(true)});
+  }
+  function resetCatalog(){
+    catalog.clear();
+    for(const job of pending.values())if(!job.started)job.resolve(unavailable('disabled'));
+    pending.clear();
+  }
+  async function searchResult(query,limit=10,background=false,authorized=()=>true){
+    if(!publicEnabled()||!authorized())return unavailable('disabled');
+    if(typeof query!=='string'||query.length>240||!Number.isInteger(limit)||limit<1)return unavailable('empty');
     const q=query.trim().replace(/\s+/g,' ');
-    if(!q||/[\x00-\x1f\x7f]/.test(q))return [];
-    const config=settings;
-    const key=createHash('sha256').update(q.toLowerCase()).digest('hex');
+    if(!q||/[\x00-\x1f\x7f]/.test(q))return unavailable('empty');
+    const config=settings,key=createHash('sha256').update(q.toLowerCase()).digest('hex');
     const hit=catalog.get(key);
-    if(hit?.until>now())return hit.rows.slice(0,limit);
+    if(hit?.until>now())return {...hit.result,items:hit.result.items.slice(0,limit),cached:true};
     let job=pending.get(key);
     if(!job){
-      job=publicVideos(config,q).then(rows=>{
-        if(config!==settings)return [];
-        if(rows.length){
-          if(catalog.size>=256)catalog.delete(catalog.keys().next().value);
-          catalog.set(key,{rows,until:now()+900000});
+      if(background&&pending.size>=8)return unavailable('cooldown',now()+60000);
+      job={clients:new Set(),started:false};
+      job.promise=new Promise(resolve=>{job.resolve=resolve});
+      const current=()=>pending.get(key)===job&&[...job.clients].some(check=>check());
+      job.start=async low=>{
+        if(job.started||pending.get(key)!==job)return;
+        running++;job.started=true;
+        try{
+          const result=await publicVideos(config,q,low,current);
+          if(!current()||config!==settings)return job.resolve(unavailable('disabled'));
+          if(result.status==='ok'||result.status==='empty'){
+            if(catalog.size>=256)catalog.delete(catalog.keys().next().value);
+            catalog.set(key,{result,until:now()+(result.items.length?900000:60000)});
+          }
+          job.resolve(result);
+        }catch{job.resolve(unavailable('unavailable'))}
+        finally{
+          if(pending.get(key)===job)pending.delete(key);
+          running--;schedule();
         }
-        return rows;
-      }).catch(()=>[]).finally(()=>{if(pending.get(key)===job)pending.delete(key)});
+      };
       pending.set(key,job);
     }
-    const rows=await job;
-    return config===settings?rows.slice(0,limit):[];
+    job.clients.add(authorized);
+    if(background)schedule();else void job.start(false);
+    const result=await job.promise;
+    return authorized()&&config===settings?{...result,items:result.items.slice(0,limit)}:unavailable('disabled');
   }
+  const search=async(...args)=>(await searchResult(...args)).items;
   function forget(id){
-    put(id,null);access.delete(id);refreshing.delete(id);matching.clear(id);
+    put(id,null);health.clear(id);access.delete(id);refreshing.delete(id);matching.clear(id);
+    if(isCatalogGrant(id))resetCatalog();
     for(const [k,v] of attempts)if(v.id===id)attempts.delete(k);
   }
   function configure(input){
@@ -229,11 +270,11 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       next.publicCatalog=available&&(publicCatalog??settings.publicCatalog??false);
       db.exec('BEGIN IMMEDIATE');
       try{
-        if(rotated)db.exec("DELETE FROM youtube_credentials WHERE id!='server'");
+        if(rotated)db.exec("DELETE FROM youtube_credentials WHERE id!='server'; DELETE FROM youtube_diagnostics");
         put('server',next);db.exec('COMMIT');
       }catch(e){db.exec('ROLLBACK');throw e}
       settings=next;
-      catalog.clear();pending.clear();
+      resetCatalog();
       attempts.clear();access.clear();refreshing.clear();matching.clear();
     }
     return {key:!!settings.apiKey,oauth:!!settings.clientId,publicCatalog:publicEnabled(),
@@ -258,9 +299,12 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
   function catalogAccountsView(){
     migrateLegacyCatalog();
     const snap=catalogAccounts.snapshot(CATALOG_SCOPE);
-    return {...snap,oauth:!!settings.clientId,publicCatalog:publicEnabled(),accounts:snap.accounts.map(a=>{
-      const status=account('status',catalogGrantId(a.id),'','');
-      return {...a,connected:status.connected,connectionId:status.connectionId,oauthEnabled:status.enabled};
+    const quotaUntil=health.quotaUntil();
+    return {...snap,oauth:!!settings.clientId,publicCatalog:publicEnabled(),...(quotaUntil&&{quotaUntil}),accounts:snap.accounts.map(a=>{
+      const id=catalogGrantId(a.id),status=account('status',id,'','');
+      const docker=health.docker(id,a.health?.docker);
+      return {...a,connected:status.connected,connectionId:status.connectionId,oauthEnabled:status.enabled,
+        ...(docker&&{health:{...a.health,docker}}),diagnostics:{...status.diagnostics,searchesInFlight:searching.get(status.connectionId)||0}};
     })};
   }
   function migrateLegacyCatalog(){
@@ -278,10 +322,41 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     const sealed=read.get(id)?.sealed;
     return sealed?createHash('sha256').update(sealed).digest('base64url'):undefined;
   }
+  // Probes never select another grant, run a search or return channel data.
+  async function probe(id,action,authorized){
+    const grant=connectionId(id);
+    const valid=()=>authorized()&&connectionId(id)===grant;
+    if(!valid()||!['test','retry'].includes(action))reject();
+    if(!grant||!settings.clientId)return;
+    const pause=health.blocked();
+    if(pause?.status==='quota'||pause?.status==='cooldown')return;
+    const d=health.diagnostics(id);
+    if(d.inFlight||d.reason==='needs-sign-in')return;
+    if(action==='retry')access.delete(id);
+    health.begin(id);
+    try{
+      const headers={Authorization:'Bearer '+await accessToken(id)};
+      if(!valid())reject();
+      if(health.blocked()?.status==='quota')return;
+      const query=new URLSearchParams({part:'id',mine:'true',maxResults:'1',fields:'items(id)'});
+      health.count(id);
+      const response=await google('channels','https://youtube.googleapis.com/youtube/v3/channels?'+query,{headers},pageMs);
+      if(!valid()||!Array.isArray(response?.items))reject();
+      health.success(id);
+    }catch(error){
+      // A rejected profile refresh removes that exact credential in accessToken.
+      // The caller may still read its disconnected status, never a replacement.
+      if(error instanceof RevokedGrant&&authorized()&&!connectionId(id))return;
+      if(!valid())reject();
+      if(error.status===401)access.delete(id);
+      health.failed(id,error,isCatalogGrant(id));
+    }finally{if(connectionId(id)===grant)health.end(id)}
+  }
   function account(action,id,origin,session){
     if(action==='disconnect')forget(id);
     const grant=connectionId(id);
     const status={enabled:!!settings.clientId,connected:!!grant,...(grant&&id!==catalogId?{connectionId:grant}:{})};
+    if(action==='status'&&/^yt(?:phone|cat)?:/.test(id))status.diagnostics=health.diagnostics(id);
     if(action==='status'||action==='disconnect')return status;
     if(action!=='connect'||!settings.clientId)reject();
     for(const [k,v] of attempts)if(v.until<now()||v.id===id)attempts.delete(k);
@@ -351,8 +426,9 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         put(id,answer.refresh_token);put('server',next);db.exec('COMMIT');
       }catch(e){db.exec('ROLLBACK');throw e}
       settings=next;
-      catalog.clear();pending.clear();
+      resetCatalog();
     }else{put(id,answer.refresh_token);matching.clear(id)}
+    health.clear(id);
     refreshing.delete(id);
     access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
     if(email&&isCatalogGrant(id)&&id.startsWith('ytcat:')){
@@ -379,7 +455,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       // Never clear a newer grant or a pending choice. The server's
       // independent catalog connection is managed only by the admin.
       if(error instanceof RevokedGrant&&!isCatalogGrant(id)&&refreshing.get(id)===job&&get(id)===refresh){
-        put(id,null);access.delete(id);matching.clear(id);
+        put(id,null);health.revoked(id);access.delete(id);matching.clear(id);
       }
       throw error;
     }).finally(()=>{if(refreshing.get(id)===job)refreshing.delete(id)});
@@ -405,14 +481,25 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       if(!authorized()||connectionId(id)!==grant)reject();
     }
     verify();
-    const headers={Authorization:'Bearer '+await accessToken(id)};
-    const answer=await readMusicPage(input,async(resource,params)=>{
+    const tracked=/^yt(?:phone)?:/.test(id);
+    if(tracked)health.begin(id);
+    try{
+      const headers={Authorization:'Bearer '+await accessToken(id)};
+      const answer=await readMusicPage(input,async(resource,params)=>{
+        verify();
+        const query=new URLSearchParams(params);
+        if(tracked)health.count(id);
+        return google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs);
+      });
       verify();
-      const query=new URLSearchParams(params);
-      return google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs);
-    });
-    verify();
-    return answer;
+      if(tracked)health.success(id);
+      return answer;
+    }catch(error){
+      verify();
+      if(tracked&&(error.status||error.timedOut||error.code))health.failed(id,error,false);
+      if(error.status===401)access.delete(id);
+      throw error;
+    }finally{if(tracked&&connectionId(id)===grant)health.end(id)}
   }
   // A browser can use already verified, local matches from its own linked
   // phone. It cannot initiate metadata reads using the phone's credentials.
@@ -421,6 +508,6 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     try{return matching.find(id,state,worker(),allowLookup)}catch{return []}
   }
   try{migrateLegacyCatalog()}catch{}
-  return {configure,account,catalogAccount,catalogAccountsView,launch,callback,music,matches,publicEnabled,search};
+  return {configure,account,catalogAccount,catalogAccountsView,launch,callback,music,matches,publicEnabled,search,searchResult,probe};
 }
 module.exports={youtubeLibrary,catalogWaitMs};

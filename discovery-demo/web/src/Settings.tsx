@@ -22,6 +22,7 @@ import { Diagnostics } from './Diagnostics';
 import { DownloadsSettings } from './DownloadsSettings';
 import { YouTubeSignIn } from './YouTubeSignIn';
 import { YouTubeAccounts } from './YouTubeAccounts';
+import { CatalogStatus } from './CatalogStatus';
 import { YouTubeMusicImport } from './YouTubeMusicImport';
 import type { Downloads } from './Downloads';
 import { AudioSettings } from './AudioSettings';
@@ -110,7 +111,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
     ? [...quietProviders.slice(0, QUIET_SHOWN), `${quietProviders.length - QUIET_SHOWN} more`]
     : quietProviders;
   const failures = (report: Health | null) => Object.entries(report?.providers ?? {})
-    .filter(([,caps]) => Object.values(caps).some(v => ['degraded','unavailable'].includes(v.state)))
+    .filter(([,caps]) => Object.entries(caps).some(([name,v]) => name!=='catalog' && ['degraded','unavailable'].includes(v.state)))
     .map(([name]) => name);
   const repairAttempts = useRef(0);
   const repairRun = useRef(0);
@@ -695,6 +696,7 @@ export function SettingsView({ settings, preloadLabel, onSettings, onReset, onRe
           {repairAttempts.current < 3 ? 'Retrying unavailable sources automatically. Other sources remain available.' :
             'Some sources are still unavailable. jPlay will check again when you reconnect.'}
         </p>}
+        <CatalogStatus observed={health?.providers.youtube?.catalog} directFailed={health?.providers.ytmusic?.search?.state==='unavailable'}/>
         {quietSources.length > 0 && (
           // SRC-WARN-001: moved here from above the song list. The run still used every source
           // that did answer, so this is a status note, not a failure the listener must act on.

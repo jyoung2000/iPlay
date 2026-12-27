@@ -4,6 +4,14 @@ const {catalogWaitMs}=require('./youtube-library.cjs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 
+// Public metadata has no verified-artist flag. For normal fallback prefer
+// release channels, never variant titles or an uploader's title claim alone.
+function officialCandidate(row){
+  return typeof row?.channelTitle==='string'&&typeof row.title==='string'&&
+    /(?: - Topic|VEVO)$/i.test(row.channelTitle)&&
+    !/\b(?:unofficial|fan[- ]?(?:made|mix|edit|remix)|remix|mash[- ]?up|slowed|sped[- ]?up|nightcore|cover|bootleg|reverb|leak(?:ed)?|unreleased|edit)\b/i.test(row.title);
+}
+
 // No cookies, pairing codes or database handles cross the worker boundary.
 function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
   workerData:{...input,gate,catalogWaitMs},resourceLimits:{maxOldGenerationSizeMb:192}
@@ -38,7 +46,7 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
           !input.fields||!input.body||input.feedback.length>2500||input.seeds.length>500)throw Error('Invalid request');
       // Only the internal cache scheduler may issue full-song resolution work.
       const {seeds,feedback,avoid,fields,body}=input;
-      const publicCatalog=!!youtube?.publicEnabled()&&fields?.settings?.include_unofficial===true;
+      const publicCatalog=!!youtube?.publicEnabled(),variants=fields?.settings?.include_unofficial===true;
       const worker=workerFactory({seeds,feedback,avoid,fields,body,publicCatalog});
       job={id:randomUUID(),started:now(),checked:now(),worker,state:{phase:'starting',progress:'Finding music on jPlay',done:false},version:0};
       jobs.set(owner,job);
@@ -48,8 +56,10 @@ function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(
           // Worker threads get public search results only. Never serialize
           // provider tokens, OAuth sessions or API keys to a worker or tab.
           const reply=items=>{if(job.worker===worker)worker.postMessage({catalogId:msg.catalogId,items})};
-          if(!publicCatalog||!youtube.publicEnabled())reply([]);
-          else void youtube.search(msg.query,msg.limit).then(reply,()=>reply([]));
+          const fallback=msg.fallback===true;
+          if(!publicCatalog||!youtube.publicEnabled()||(!fallback&&!variants))reply([]);
+          else void youtube.search(msg.query,msg.limit,true,()=>job.worker===worker)
+            .then(items=>reply(fallback?items.filter(officialCandidate):items),()=>reply([]));
           return;
         }
         const {result,...progress}=msg;

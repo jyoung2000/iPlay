@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { hubRequest } from './engine/downloads';
+import type { Diagnostics } from './engine/profile-diagnostics';
+import { diagnosticReason, YouTubeDiagnostics } from './YouTubeDiagnostics';
 import './youtube-accounts.css';
 
 type CatalogAccount = {
@@ -9,10 +11,12 @@ type CatalogAccount = {
   connected: boolean;
   connectionId?: string;
   oauthEnabled?: boolean;
+  diagnostics?: Diagnostics;
   health?: Record<string, { state?: string; cooldownUntil?: number }>;
 };
 type CatalogSnapshot = {
   rev: number;
+  quotaUntil?: number;
   accounts: CatalogAccount[];
   activeId: string | null;
   autoSwitch: boolean;
@@ -63,15 +67,17 @@ export function YouTubeCatalogAccounts({ onConnection }: {
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState<{ id: string; previous: string | undefined } | null>(null);
   const revision = useRef(-1);
+  const [stale, setStale] = useState(false);
   const popup = useRef<Window | null>(null);
   const closePopup = () => { popup.current?.close(); popup.current = null; };
   useEffect(() => closePopup, []);
 
-  const apply = useCallback((next: CatalogSnapshot) => {
+  const apply = useCallback((next: CatalogSnapshot, notify = true) => {
     if (next.rev < revision.current) return;
     revision.current = next.rev;
     setSnap(next);
-    onConnection?.(next.accounts.some(a => a.connected), next.publicCatalog);
+    setStale(false);
+    if (notify) onConnection?.(next.accounts.some(a => a.connected), next.publicCatalog);
   }, [onConnection]);
 
   const load = useCallback(async () => {
@@ -112,6 +118,44 @@ export function YouTubeCatalogAccounts({ onConnection }: {
       window.removeEventListener('focus', check);
     };
   }, [pending, apply]);
+
+  // Read snapshots only. Repeating onConnection would overwrite the parent's unsaved
+  // public-sharing checkbox. Don't silently rebase edits or race a same-revision check.
+  useEffect(() => {
+    if (!snap?.accounts?.length || busy || pending || editing) return;
+    let live = true, reading = false;
+    const refresh = async () => {
+      if (document.hidden || reading) return;
+      reading = true;
+      try {
+        const next = await call('list');
+        if (live) apply(next, false);
+      } catch { if (live) setStale(true); }
+      finally { reading = false; }
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [snap, busy, pending, editing, apply]);
+
+  async function check(accountId: string, retry: boolean) {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const next = await call(retry ? 'retry' : 'test', { accountId, rev: revision.current });
+      apply(next, false);
+      return next.accounts.find(a => a.id === accountId)?.diagnostics;
+    } catch (error) {
+      if (error instanceof Error && 'accountConflict' in error && error.accountConflict) {
+        apply(await call('list'), false);
+        setError('Account details changed. Review the updated list before testing again.');
+      }
+      throw error;
+    } finally { setBusy(false); }
+  }
 
   // The server also revises the list when identity or health changes. Rebase only
   // an explicit selection and never replay a deletion, rename or new sign-in.
@@ -224,7 +268,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
   const connectedCount = accounts.filter(a => a.connected).length;
   const active = accounts.find(a => a.id === snap?.activeId);
   const accountName = (accountId: string) => accounts.find(a => a.id === accountId)?.label ?? 'Removed account';
-  const stateText = connected ? 'Public search ready' : snap?.oauth ? 'No signed-in account' : 'OAuth setup needed';
+  const stateText = connected ? (snap?.publicCatalog ? 'Public search on' : 'Public search off') : snap?.oauth ? 'No signed-in account' : 'OAuth setup needed';
 
   return <section className="yta yta--catalog" aria-labelledby={id}>
     <header className="yta__head">
@@ -233,7 +277,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
           <h4 id={id}>YouTube accounts for everyone</h4>
           <span className="yta__state" data-on={connected}>{stateText}</span>
         </div>
-        <p>Connect as many Google accounts as you want for public YouTube searches. jPlay keeps read-only access, keeps each sign-in separate, and shows listeners only public results.</p>
+        <p>Connect as many Google accounts as you want for public YouTube searches. jPlay keeps read-only access, keeps each sign-in separate, and shows listeners only public results. Checks test catalog access, not playback.</p>
         {accounts.length > 0 && <p className="yta__summary">{connectedCount} of {accounts.length} signed in{snap?.spread && connectedCount > 1 ? ` · searches split across ${connectedCount} accounts` : ''}</p>}
       </div>
     </header>
@@ -265,7 +309,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
         </span>
       </label>
     </div>}
-    {snap?.lastAutoSwitch && <p className="yta__empty">Last automatic switch: {accountName(snap.lastAutoSwitch.from)} → {accountName(snap.lastAutoSwitch.to)}{snap.lastAutoSwitch.reason ? ` (${snap.lastAutoSwitch.reason.replaceAll('-', ' ')})` : ''}.</p>}
+    {snap?.lastAutoSwitch && <p className="yta__empty">Last automatic switch: {accountName(snap.lastAutoSwitch.from)} → {accountName(snap.lastAutoSwitch.to)}{snap.lastAutoSwitch.reason ? ` (${diagnosticReason(snap.lastAutoSwitch.reason)})` : ''}.</p>}
 
     {accounts.length ? <div className="yta__list">
       {accounts.map(account => {
@@ -299,7 +343,11 @@ export function YouTubeCatalogAccounts({ onConnection }: {
               <button type="button" className="push" disabled={busy || !!pending} onClick={() => setEditing('')}>Cancel</button>
             </div>
           </form>}
-          <p>{account.connected ? 'Google is signed in for public searches on this server.' : 'Sign in with Google to use this account for public searches.'}</p>
+          <YouTubeDiagnostics key={account.connectionId} scope="catalog" label={account.label}
+            data={stale ? undefined : account.diagnostics} quotaUntil={snap?.quotaUntil}
+            cooldownUntil={health?.cooldownUntil} disabled={busy || !!pending || !account.connected}
+            onCheck={retry => check(account.id, retry)}/>
+          {!account.connected && <p>Sign in with Google to use this account for public searches.</p>}
           {health && <div className="yta-health" data-state={health.state}>{health.state?.replaceAll('_', ' ') || 'observed'}</div>}
           <div className="yta__actions">
             <button className="push" type="button" disabled={busy || !!pending} onClick={() => startEdit(account)}>Edit label</button>

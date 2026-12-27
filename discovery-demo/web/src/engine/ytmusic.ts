@@ -10,6 +10,7 @@ import { fold, matchRecordings } from './identity';
 import { makeTrack, release, type Track } from './track';
 import { cached, NeedsChoice, ProviderError } from './deezer';
 import type { Store } from './store';
+import { refused, type CatalogRecovery } from './catalog-recovery';
 
 type Json = Record<string, any>;
 export interface Ctx {
@@ -419,7 +420,7 @@ export class YouTubeMusic {
   readonly name = 'ytmusic';
   readonly label = 'YouTube Music';
 
-  constructor(private readonly http: Http, private readonly store?: Store, private readonly docker = false) {}
+  constructor(private readonly http: Http, private readonly store?: Store, private readonly docker = false, private readonly recovery?: CatalogRecovery) {}
 
   /**
    * OPEN-FLOW-001. Measured 2026-11-16: asked a number of things in a row, YouTube Music answers one
@@ -428,7 +429,7 @@ export class YouTubeMusic {
    * answer no longer costs an artist page its YouTube Music half or ends a search part-way.
    */
   private async post(endpoint: string, body: Json, c: Ctx, maxBytes = MAX_BYTES, query = '', waits: readonly number[] = SLOW_DOWN_WAITS): Promise<Json> {
-    const sharedSearch = this.docker && endpoint === 'search';
+    const sharedSearch = (this.docker || !!this.recovery) && endpoint === 'search';
     if (sharedSearch && (searchRefusedUntil.get(this.http) ?? 0) > Date.now()) {
       c.token?.check();
       throw new ProviderError('YouTube Music denied search (HTTP 403). Try again in a minute.');
@@ -695,7 +696,14 @@ export class YouTubeMusic {
     if (t.provider === 'ytmusic') return { match: t, uncertain: [] };
     const q = `${t.artists[0] ?? ''} ${t.title}`.trim();
     const uncertain: Track[] = [];
-    for (const r of await this.search(q, 8, c)) {
+    // Only seed identity may use the catalog; never promote a metadata hit to playable audio.
+    let rows:Track[];
+    try { rows=await this.search(q, 8, c); }
+    catch(error){
+      if(!this.recovery||!refused(error))throw error;
+      rows=await this.recovery.seed(q,c.meter,c.token);
+    }
+    for (const r of rows) {
       const v = matchRecordings(t, r);
       if (v.verdict === 'same') return { match: r, uncertain: [] };
       if (v.verdict === 'uncertain') uncertain.push({ ...r, match_note: v.reason });

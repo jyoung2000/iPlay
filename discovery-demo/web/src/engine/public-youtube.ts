@@ -10,7 +10,7 @@ export interface PublicYouTubeVideo {
   duration: number;
   thumbnail: string;
 }
-export type PublicYouTubeSearch = (query: string, limit: number) => Promise<PublicYouTubeVideo[]>;
+export type PublicYouTubeSearch = (query: string, limit: number, fallback?: boolean) => Promise<PublicYouTubeVideo[]>;
 
 /** Build canonical catalog references from the validated IDs. Only the
  * existing artist-credit and variant filters can admit them to a queue. */

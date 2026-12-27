@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { dl, hubRequest, type YtAccounts } from './engine/downloads';
 import { ytSignInChanged } from './engine/yt-sign-in';
 import { setYtSignedIn } from './engine/yt-signed-in';
+import { profileDiagnostics, testProfileAccount, type Diagnostics } from './engine/profile-diagnostics';
+import { Cooldown, YouTubeDiagnostics } from './YouTubeDiagnostics';
 import './youtube-accounts.css';
 
 type Observation = { state?: string; scope?: string; cooldownUntil?: number; checkedAt?: number; seenAt?: number };
@@ -25,7 +27,7 @@ function nextEligible(snap: Snapshot, from: string, local: YtAccounts | null, do
   for (let step = 1; step <= snap.accounts.length; step++) {
     const account = snap.accounts[(start + step) % snap.accounts.length];
     if (!account || account.id === from) continue;
-    const health = account.health?.[platform];
+    const health = account.health?.[docker ? 'docker' : platform];
     if (health && (health.state === 'temporarily_unavailable' || health.state === 'needs_sign_in' || health.state === 'expired' || (health.cooldownUntil && health.cooldownUntil > Date.now()))) continue;
     if (docker ? account.connected !== true : local?.accounts?.[account.id]?.saved !== true) continue;
     return account;
@@ -33,19 +35,35 @@ function nextEligible(snap: Snapshot, from: string, local: YtAccounts | null, do
   return null;
 }
 
-function CooldownBar({ until }: { until?: number }) {
-  const [, setTick] = useState(0);
+function ProfileChecks({ account, native, connected, busy, check }: {
+  account: Account; native: boolean; connected: boolean; busy: boolean;
+  check: (retry: boolean) => Promise<Diagnostics>;
+}) {
+  const [data, setData] = useState<Diagnostics>();
+  const reading = useRef(0);
   useEffect(() => {
-    const timer = setInterval(() => setTick(n => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  if (!until || until <= Date.now()) return null;
-  const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
-  const total = Math.max(seconds, 1);
-  return <div className="yta-health__cool" role="progressbar" aria-label="Time until this account can be tried again" aria-valuemin={0} aria-valuemax={total} aria-valuenow={0}>
-    <span style={{ width: '100%' }} />
-    <small>Retry in {seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m` : `${Math.ceil(seconds / 60)}m`}</small>
-  </div>;
+    if (!connected) return;
+    // Status only: never call the sign-in test from a render, timer or focus event.
+    const refresh = async () => {
+      if (document.hidden) return;
+      const request = ++reading.current;
+      const result = await profileDiagnostics(account.id).catch(() => undefined);
+      if (reading.current === request) setData(result);
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => { reading.current++; document.removeEventListener('visibilitychange', refresh); };
+  }, [account.id, connected]);
+
+  return <YouTubeDiagnostics scope={native ? 'native' : 'profile'} label={account.label}
+    data={data} disabled={busy || !connected} cooldownUntil={account.health?.[native ? platform : 'docker']?.cooldownUntil}
+    onCheck={async retry => {
+      reading.current++;
+      const next = await check(retry);
+      reading.current++;
+      setData(next);
+      return next;
+    }}/>;
 }
 
 /**
@@ -68,7 +86,6 @@ export function YouTubeAccounts() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [testing, setTesting] = useState('');
   const switching = useRef(false);
   const snapRef = useRef<Snapshot | null>(null);
   snapRef.current = snap;
@@ -175,12 +192,12 @@ export function YouTubeAccounts() {
   useEffect(() => {
     if (!snap || snap.autoSwitch === false || switching.current || busy) return;
     const active = snap.accounts.find(a => a.id === snap.activeId);
-    const health = active?.health?.[platform];
+    const health = active?.health?.[native ? platform : 'docker'];
     if (!active || health?.state !== 'temporarily_unavailable' || health.scope !== 'account') return;
     const next = nextEligible(snap, active.id, local, !native);
     if (!next) return;
     switching.current = true;
-    void mutate('switch', { fromAccountId: active.id, toAccountId: next.id, reason: 'rate-limited', platform })
+    void mutate('switch', { fromAccountId: active.id, toAccountId: next.id, reason: 'rate-limited', platform: native ? platform : 'docker' })
       .finally(() => { switching.current = false; });
   }, [snap, local, native, platform, busy, mutate]);
 
@@ -211,17 +228,19 @@ export function YouTubeAccounts() {
     finally { setBusy(''); }
   };
 
-  const test = async (accountId: string) => {
-    setTesting(accountId); setError(''); setMessage('');
+  const check = async (accountId: string, retry: boolean) => {
+    setBusy('test'); setError(''); setMessage('');
     try {
-      const result = await dl.ytCookiesTest(accountId);
-      if (result.ok) await report(accountId, { state: 'available', scope: 'account' });
-      else if (result.verdict === 'rotated' || result.verdict === 'none') await report(accountId, { state: 'needs_sign_in', scope: 'account' });
-      else if (result.verdict === 'bot') await report(accountId, { state: 'temporarily_unavailable', scope: 'account' });
-      else await report(accountId, { state: 'unknown', scope: 'account' });
-      setMessage(result.message);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not test the sign-in.'); }
-    finally { setTesting(''); }
+      const result = await testProfileAccount(accountId, retry);
+      if (native && result.verdict) {
+        const state = result.verdict === 'ok' ? 'available'
+          : ['none','rotated'].includes(result.verdict) ? 'needs_sign_in' : 'unknown';
+        // A challenge, outage or inconclusive check is not an account rate limit.
+        await report(accountId, { state, scope: state === 'unknown' ? 'unknown' : 'account',
+          cooldownUntil: result.cooldownUntil, lastCheckedAt: state === 'available' ? result.lastSuccess : result.lastFailure });
+      }
+      return result;
+    } finally { setBusy(''); }
   };
 
   const dockerConnect = async (accountId: string) => {
@@ -251,7 +270,8 @@ export function YouTubeAccounts() {
     <div className="yta__head">
       <div>
         <h2 id={heading}>YouTube accounts</h2>
-        <p>Add as many accounts as you want. Credentials stay charged on the device or server that added them; only labels, selection and status sync.</p>
+        <p>Add as many accounts as you want. Credentials stay on the device or server that added them. Only labels, selection and status sync.</p>
+        <p>{native ? 'Local sign-in checks count only tests on this device, not server catalog searches.' : 'Checks use your private Google connection, not the public search catalog.'} A check does not confirm playback.</p>
       </div>
       <label className="chk yta__auto">
         <input type="checkbox" checked={snap.autoSwitch !== false} disabled={!!busy}
@@ -280,7 +300,7 @@ export function YouTubeAccounts() {
       {snap.accounts.map(account => {
         const active = snap.activeId === account.id;
         const own = local?.accounts?.[account.id];
-        const ownLabel = native ? (own?.saved ? 'Signed in on this device' : own?.problem || 'Not signed in on this device') : (account.connected ? 'Google connected' : 'Google not connected');
+        const ownLabel = native ? (own?.saved ? 'Signed in on this device' : 'Not signed in on this device') : (account.connected ? 'Google connected' : 'Google not connected');
         const observations = Object.entries(account.health ?? {}).filter(([, h]) => h?.state && h.state !== 'available' || h?.cooldownUntil);
         return <article key={account.id} className="yta__card" data-active={active || undefined}>
           <header>
@@ -290,7 +310,7 @@ export function YouTubeAccounts() {
               <p>{ownLabel}</p>
             </div>
             <button type="button" className="push" disabled={!!busy || active} onClick={() => void mutate('select', { accountId: account.id })}>
-              {active ? 'In use' : 'Use this account'}
+              {active ? 'Selected' : 'Use this account'}
             </button>
           </header>
           {editing === account.id && <form className="yta__add yta__edit" onSubmit={e => { e.preventDefault(); void saveEdit(account); }}>
@@ -311,15 +331,16 @@ export function YouTubeAccounts() {
           </form>}
           {observations.map(([who, h]) => <div className="yta-health" key={who} data-state={h.state}>
             <span>{who}: {stateLabel[h.state ?? 'unknown'] ?? h.state ?? 'Unknown'}</span>
-            <CooldownBar until={h.cooldownUntil}/>
+            {who !== (native ? platform : 'docker') && h.cooldownUntil && h.cooldownUntil > Date.now() &&
+              <Cooldown until={h.cooldownUntil} known/>}
           </div>)}
+          <ProfileChecks key={native ? own?.saved_at ?? String(!!own?.saved) : String(!!account.connected)}
+            account={account} native={native} connected={native ? !!own?.saved : !!account.connected} busy={!!busy}
+            check={retry => check(account.id, retry)}/>
           <div className="yta__actions">
             <button type="button" className="push" disabled={!!busy} onClick={() => startEdit(account)}>Edit label</button>
             {native ? <>
               <button type="button" className="push" disabled={!!busy} onClick={() => void nativeSignIn(account.id)}>{own?.saved ? 'Sign in again' : 'Sign in on this device'}</button>
-              <button type="button" className="push" disabled={!!busy || !own?.saved} onClick={() => void test(account.id)}>
-                {testing === account.id ? 'Testing…' : 'Test sign-in'}
-              </button>
               <button type="button" className="push" disabled={!!busy || !own} onClick={() => void nativeClear(account.id)}>Remove sign-in here</button>
             </> : <>
               <button type="button" className="push" disabled={!!busy} onClick={() => void dockerConnect(account.id)}>{account.connected ? 'Reconnect Google' : 'Connect with Google'}</button>

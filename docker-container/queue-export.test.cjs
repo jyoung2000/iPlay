@@ -79,21 +79,31 @@ test('only an admin can make public metadata available to anonymous guests and s
     assert.ok(!JSON.stringify(result).includes(apiKey));
   }
   assert.equal((await post(base,admin,'admin',{action:'youtube',publicCatalog:false})).status,200);
-  assert.deepEqual(await search(guest),{items:[]});
+  assert.deepEqual(await search(guest),{items:[],status:'disabled'});
 });
 test('public search results travel only to the requesting discovery worker and respect the personal toggle',async()=>{
   for(const enabled of [true,false]){
     const worker=new EventEmitter();
     worker.terminate=()=>{};
     worker.postMessage=response=>worker.emit('reply',response);
-    const instance=mobileSearches({youtube:{publicEnabled:()=>true,search:async q=>[q]},workerFactory:opts=>{
-      assert.equal(opts.publicCatalog,enabled);return worker;
+    const calls=[];
+    const official={id:'fixture0001',title:'Example',channelTitle:'Artist - Topic'};
+    const fan={id:'fixture0002',title:'Example (fan remix)',channelTitle:'Artist - Topic'};
+    const instance=mobileSearches({youtube:{publicEnabled:()=>true,search:async(q,limit,background)=>{
+      calls.push({q,limit,background});return [official,fan];
+    }},workerFactory:opts=>{
+      assert.equal(opts.publicCatalog,true);return worker;
     }});
     try{
       instance.handle('owner',{action:'start',fields:{settings:{include_unofficial:enabled}},body:{},seeds:[],feedback:[],avoid:[]});
       const response=once(worker,'reply');
       worker.emit('message',{catalogId:1,query:'Example remix',limit:5});
-      assert.deepEqual((await response)[0],{catalogId:1,items:enabled?['Example remix']:[]});
+      assert.deepEqual((await response)[0],{catalogId:1,items:enabled?[official,fan]:[]});
+      assert.equal(calls.length,Number(enabled));
+      const fallback=once(worker,'reply');
+      worker.emit('message',{catalogId:2,query:'Example',limit:5,fallback:true});
+      assert.deepEqual((await fallback)[0],{catalogId:2,items:[official]});
+      assert.ok(calls.every(c=>c.background===true));
     }finally{instance.close()}
   }
 });

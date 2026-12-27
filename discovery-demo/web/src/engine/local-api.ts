@@ -80,6 +80,7 @@ import { BlockedUrl, BudgetExceeded, Cancelled, FetchError, Http, CancelToken, t
 import { dl, downloadsAvailable, hubRequest, urlAllowedFor } from './downloads';
 import { dockerRadio } from './radio-transport';
 import type { PublicYouTubeSearch, PublicYouTubeVideo } from './public-youtube';
+import { CatalogRecovery } from './catalog-recovery';
 export type { PublicYouTubeVideo } from './public-youtube';
 import { localAudioUrl, sourceUrlFor } from './local-audio';
 import { serverDiscovery } from './server-discovery';
@@ -517,6 +518,7 @@ export class LocalApi {
   }
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
+  private readonly catalog: CatalogRecovery;
   private health: Dict = {};
   private healthAt = 0;
   private healthRun: Promise<Dict> | null = null;
@@ -537,7 +539,8 @@ export class LocalApi {
     void this.http.metered();
     this.dz = new Deezer(this.http, this.store);
     const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
-    this.ytm = new YouTubeMusic(this.http, this.store, deps.catalogVariantsOnly || docker);
+    this.catalog = new CatalogRecovery(deps.publicYouTube);
+    this.ytm = new YouTubeMusic(this.http, this.store, deps.catalogVariantsOnly || docker, this.catalog);
     this.sc = new SoundCloud(this.http, this.store);
     this.bandcamp = new Bandcamp(this.http, this.store);
     this.audius = new Audius(this.http, this.store);
@@ -684,6 +687,7 @@ export class LocalApi {
         }
         return ok(status);
       }
+      if (m === 'GET' && path === '/api/youtube/catalog') return ok(await this.catalog.lookup(q.get('q') ?? '', false, this.searchMeter(), token));
       if (m === 'GET' && path === '/api/health') return ok(await this.healthRoute(q.get('refresh') === '1' || q.get('refresh') === 'true', q.get('repair') === '1'));
       if (m === 'GET' && path === '/api/search') return ok(await this.search(q.get('q') ?? '', q.get('sources') ?? 'ytmusic,deezer,soundcloud,apple', Number(q.get('limit') ?? 12), token));
       if (m === 'GET' && path === '/api/search/lyrics') return await this.searchLyrics(q.get('q') ?? '', token);
@@ -874,7 +878,9 @@ export class LocalApi {
     const meter = repair ? this.backgroundMeter() : this.searchMeter();
     const token = new CancelToken();
     const c: Ctx = { meter, token };
-    const ytClient = new YouTubeMusic(this.http, undefined, this.pipeline.catalogVariantsOnly);
+    const ytClient = new YouTubeMusic(this.http, undefined, true);
+    const untested = (detail: string) => ({state:'not_tested',detail,checked:0,latency_ms:null});
+    const playback = untested('Playback requires a verified audio source, not a search result.');
     const live = (fn: () => Promise<unknown[]>) => this.probe(fn, rows =>
       [rows.length > 0, rows.length ? 'Live search answered' : 'No results returned']);
     const previous = this.health;
@@ -888,7 +894,7 @@ export class LocalApi {
           return id;
         }, value => [!!value, value ? 'Live song search answered' : 'No song ID returned']);
         states.radio = id ? await this.probe(() => ytClient.radio(id!, 4, c),
-          rows => [rows.length > 0, rows.length ? 'Radio answered' : 'No related songs returned']) : search;
+          rows => [rows.length > 0, rows.length ? 'Radio answered' : 'No related songs returned']) : untested('Search did not return a seed for radio.');
         return search;
       },
       youtube: () => live(() => ytClient.searchYouTube('daft punk', 1, c)),
@@ -903,7 +909,7 @@ export class LocalApi {
     const pending = Object.entries(tasks).filter(([name]) => {
       const caps = previous[name];
       if (!repair || !caps || Object.values<Dict>(caps).some(v => ['degraded','unavailable'].includes(v.state))) return true;
-      states[name] = caps.search?.state === 'working' ? caps.search : caps.playback_link;
+      states[name] = name === 'spotify' ? caps.resolve_link : caps.search;
       if (name === 'ytmusic') states.radio = caps.related_candidates;
       return false;
     });
@@ -917,16 +923,16 @@ export class LocalApi {
       bandcamp:bc,audius:au,hearthis:ht,archive:ar} = states;
     const caps = (names: string[], h: Dict): Dict => Object.fromEntries(names.map((n) => [n, h]));
     const out: Dict = {
-      deezer: caps(['search', 'resolve_link', 'related_candidates', 'artist_candidates', 'recent_candidates', 'playback_link'], dz),
-      ytmusic: { ...caps(['search', 'resolve_link', 'playback_link'], yt), ...caps(['related_candidates', 'artist_candidates'], ytRadio) },
-      youtube: caps(['related_candidates', 'playback_link'], ytSite),
-      soundcloud: { ...caps(['search', 'resolve_link', 'related_candidates'], sc), playback_link: sc },
-      spotify: { resolve_link: spm, playback_link: spm },
+      deezer: {search:dz,...caps(['resolve_link','related_candidates','artist_candidates','recent_candidates'],untested('Not checked by search.')),playback_link:playback},
+      ytmusic: {search:yt,related_candidates:ytRadio,resolve_link:untested('No link checked.'),artist_candidates:untested('Artist lookup not tested.'),playback_link:playback},
+      youtube: {search:ytSite,related_candidates:untested('No related lookup performed.'),playback_link:playback},
+      soundcloud: {search:sc,...caps(['resolve_link','related_candidates'],untested('Not checked by search.')),playback_link:playback},
+      spotify: {resolve_link:spm,playback_link:playback},
       // Fallback sources only do search + play; the remaining columns fall through to 'unsupported'.
-      bandcamp: caps(['search', 'playback_link'], bc),
-      audius: caps(['search', 'playback_link'], au),
-      hearthis: caps(['search', 'playback_link'], ht),
-      archive: caps(['search', 'playback_link'], ar),
+      bandcamp: {search:bc,playback_link:playback},
+      audius: {search:au,playback_link:playback},
+      hearthis: {search:ht,playback_link:playback},
+      archive: {search:ar,playback_link:playback},
     };
     for (const p of Object.keys(out)) for (const cap of CAPS) out[p][cap] ??= unsupported;
     out['spicetify'] = { companion: { state: 'not_tested', detail: 'Optional Spotify desktop bridge; not part of the phone app.', checked: unixNow(), latency_ms: null } };
@@ -945,7 +951,8 @@ export class LocalApi {
       this.healthRun ??= this.refreshHealth(repair && !refresh).finally(() => (this.healthRun = null));
       await this.healthRun;
     }
-    return { providers: this.health, checked_at: this.healthAt, audio: this.audioState(), ...(refreshed ? { allowance_refreshed: refreshed } : {}) };
+    const providers = {...this.health, youtube:{...this.health.youtube,catalog:this.catalog.observation()}};
+    return { providers, checked_at: this.healthAt, audio: this.audioState(), ...(refreshed ? { allowance_refreshed: refreshed } : {}) };
   }
 
   private audioState(): Dict {

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DockerYouTubeAccount, DockerYouTubeAdmin } from './DockerYouTube';
 import { YouTubeSignIn } from './YouTubeSignIn';
 
@@ -13,6 +13,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   hubRequest.mockReset();
@@ -57,7 +58,8 @@ it.each(['metadata','removed','replaced','repeated'])('resolves a stale admin se
     return catalogView({rev:3, accounts:pair, activeId:p.accountId, spread:true});
   });
   await openCredentials();
-  await act(async () => fireEvent.click(await screen.findByRole('button',{name:'Use this account'})));
+  const select = await screen.findByRole('button',{name:'Use this account'});
+  await act(async () => fireEvent.click(select));
   expect((screen.getByRole('switch',{name:/Split searches/}) as HTMLInputElement).checked).toBe(true);
   if (scenario === 'metadata') {
     expect(screen.getByText('Secondary').closest('article')?.dataset.active).toBe('true');
@@ -380,4 +382,85 @@ it('lets an admin split public searches across signed-in accounts', async () => 
   await waitFor(() => expect(hubRequest).toHaveBeenLastCalledWith('admin', { action: 'youtube-accounts', operation: 'spread', rev: 5, enabled: false }));
   expect(await screen.findByText('2 of 2 signed in')).toBeTruthy();
   expect(screen.queryByText(/searches split across/)).toBeNull();
+});
+
+it('shows public search activity, counts down the shared limit, and checks only the requested account without resetting a draft', async () => {
+  vi.useFakeTimers({ toFake:['Date','setInterval','clearInterval'] });
+  const now = Date.now();
+  let calls = 0;
+  hubRequest.mockImplementation(async (_,p) => {
+    if (p.action === 'youtube') return {oauth:true, publicCatalog:true};
+    if (p.operation !== 'list') calls++;
+    return catalogView({rev:4 + calls, publicCatalog:true, activeId:'first', quotaUntil:now + 3000,
+      accounts:[pair[0], {...pair[1], diagnostics:{lastSuccess:now - 2000, lastFailure:now - 1000,
+        reason:'rate-limited', requestsToday:7 + calls, inFlight:calls ? 0 : 1}}]});
+  });
+  await openManualSetup();
+  const row = within(screen.getByText('Secondary').closest('article')!);
+  const other = within(screen.getByText('Primary').closest('article')!);
+  expect(row.getByText(/Handling public searches/i).parentElement?.textContent).toContain('Yes');
+  expect(other.getByText(/Handling public searches/i).parentElement?.textContent).toContain('Unavailable');
+  expect(row.getByText('Requests today').parentElement?.textContent).toContain('7');
+  expect(row.getByText('Last failure').parentElement?.textContent).toMatch(/rate limit/i);
+  expect(row.getByText('Last success').parentElement?.querySelector('time')?.dateTime).toBe(new Date(now - 2000).toISOString());
+  expect(row.getByText(/Shared quota/)).toBeTruthy();
+  expect(calls).toBe(0);
+  const share = screen.getByRole('checkbox',{name:/public YouTube searches for everyone/}) as HTMLInputElement;
+  fireEvent.click(share);
+  fireEvent.click(row.getByText('Edit label'));
+  const label = row.getByLabelText('Label') as HTMLInputElement;
+  fireEvent.change(label, {target:{value:'Still editing'}});
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(row.queryByText(/Shared quota/)).toBeNull();
+    for (const [operation,button,rev] of [['test','Test connection',4],['retry','Retry',5]] as const) {
+      await act(async () => { fireEvent.click(row.getByRole('button',{name:button})); });
+      expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube-accounts',operation,accountId:'second',rev});
+    }
+    expect(row.getByText('Requests today').parentElement?.textContent).toContain('9');
+    expect(row.getByText(/Handling public searches/i).parentElement?.textContent).toContain('No');
+    expect(share.checked).toBe(false);
+    expect(label.value).toBe('Still editing');
+  } finally { vi.useRealTimers(); }
+});
+
+it('does not leak diagnostic failures or let a delayed status read undo a check', async () => {
+  let finish!: (value:unknown) => void;
+  const snapshot = (count:number) => catalogView({lastAutoSwitch:{from:'first',to:'second',reason:'raw_secret'},
+    accounts:[{...pair[0],diagnostics:{requestsToday:count,inFlight:0,
+    lastFailure:1234567890000,reason:'Bearer raw-secret'}}]});
+  hubRequest.mockResolvedValueOnce({oauth:true}).mockResolvedValueOnce(snapshot(1))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(snapshot(3)).mockRejectedValueOnce(Error('raw-secret'));
+  vi.useFakeTimers();
+  try {
+    render(<DockerYouTubeAdmin/>);
+    await act(async () => { fireEvent.click(screen.getByText('YouTube sign-in')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(hubRequest).toHaveBeenCalledTimes(3);
+    await act(async () => { fireEvent.click(screen.getByText('Test connection')); });
+    await act(async () => { finish(snapshot(2)); });
+    expect(screen.getByText('Requests today').parentElement?.textContent).toContain('3');
+    await act(async () => { fireEvent.click(screen.getByText('Retry')); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(document.body.innerHTML).not.toMatch(/raw[-_]secret/);
+  } finally { vi.useRealTimers(); }
+});
+
+it('refreshes public activity passively and sends the current revision without clobbering sharing settings', async () => {
+  vi.useFakeTimers();
+  const snapshot = (rev:number, inFlight:number) => catalogView({rev,publicCatalog:true,accounts:[{...pair[0],diagnostics:{requestsToday:5,inFlight}}]});
+  hubRequest.mockResolvedValueOnce({oauth:true,publicCatalog:true}).mockResolvedValueOnce(snapshot(4,0))
+    .mockResolvedValueOnce(snapshot(5,2)).mockResolvedValueOnce(snapshot(6,0));
+  render(<DockerYouTubeAdmin/>);
+  await act(async () => { fireEvent.click(screen.getByText('YouTube sign-in')); });
+  fireEvent.click(screen.getByText(/Advanced · Manual credentials/));
+  const share = screen.getByRole('checkbox',{name:/public YouTube searches for everyone/}) as HTMLInputElement;
+  fireEvent.click(share);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube-accounts',operation:'list'});
+  expect(screen.getByText(/Handling public searches/i).parentElement?.textContent).toContain('Yes');
+  await act(async () => { fireEvent.click(screen.getByText('Retry')); });
+  expect(hubRequest).toHaveBeenLastCalledWith('admin',{action:'youtube-accounts',operation:'retry',accountId:'first',rev:5});
+  expect(share.checked).toBe(false);
 });

@@ -93,13 +93,14 @@ test('a cold catalog shares one refresh, then gives search and details independe
 
 test('timeouts and provider denials get safe diagnostics without automatic quota retries',async t=>{
   const events=[];
-  let n=0;
+  let n=0,time=Date.now();
   const lib=catalogFixture(t,async()=>{
     if(++n===1)throw new DOMException('private input','TimeoutError');
     return Response.json({error:'private input'},{status:403});
-  },undefined,e=>events.push(e))();
+  },()=>time,e=>events.push(e))();
   lib.configure({apiKey:key(),publicCatalog:true});
   assert.deepEqual(await lib.search('private input'),[]);
+  time+=60001;
   assert.deepEqual(await lib.search('private input'),[]);
   assert.equal(n,2);
   assert.deepEqual(events.map(e=>e.status),['timeout',403]);
@@ -266,11 +267,11 @@ test('admin Google account picker authorizes only public catalog results, withou
     assert.doesNotMatch(JSON.stringify(result),/server-access|server-refresh/);
   }
   await post(a,{action:'youtube',publicCatalog:false});
-  assert.deepEqual(await discover(),{items:[]});
+  assert.deepEqual(await discover(),{items:[],status:'disabled'});
   await post(a,{action:'youtube',publicCatalog:true});
   assert.equal((await discover()).items.length,1);
   await post(a,{action:'youtube-signin',operation:'disconnect'});
-  assert.deepEqual(await discover(),{items:[]});
+  assert.deepEqual(await discover(),{items:[],status:'disabled'});
   assert.deepEqual(await status(),{key:false,oauth:true,publicCatalog:false});
 });
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { api, type CapabilityState, type Health } from './api';
 import { RefreshGlyph } from './icons';
+import { CatalogStatus } from './CatalogStatus';
 
 const PROVIDERS: [string, string][] = [
   ['deezer', 'Deezer'], ['ytmusic', 'YouTube Music'], ['youtube', 'YouTube'],
@@ -17,7 +18,7 @@ const stateWord: Record<string, string> = {
   unsupported: 'Unsupported', not_tested: 'Not tested',
 };
 function Summary({ caps }: { caps: Record<string, CapabilityState> }) {
-  const rows = Object.entries(caps).filter(([, state]) => state && state.state !== 'unsupported');
+  const rows = Object.entries(caps).filter(([name, state]) => name !== 'catalog' && state && state.state !== 'unsupported');
   if (!rows.length) return <p className="admin-sources__detail">No keyless capability reported.</p>;
   return <ul className="admin-sources__caps">
     {rows.map(([key, state]) => <li key={key} data-state={state.state}>
@@ -29,6 +30,7 @@ function Summary({ caps }: { caps: Record<string, CapabilityState> }) {
 }
 function providerState(caps: Record<string, CapabilityState>): string {
   const states = Object.values(caps).map(c => c?.state).filter(s => s && s !== 'unsupported');
+  if (states.includes('unavailable') && states.includes('working')) return 'degraded';
   if (states.includes('unavailable')) return 'unavailable';
   if (states.includes('degraded')) return 'degraded';
   if (states.includes('working')) return 'working';
@@ -60,6 +62,16 @@ export function AdminSources() {
     }
   }, []);
   useEffect(() => { void load(); return () => { turn.current++; }; }, [load]);
+  const denied = ['ytmusic','youtube'].some(k => health?.providers[k]?.search?.state==='unavailable');
+  useEffect(()=>{
+    if(!denied)return;
+    const timer=window.setTimeout(()=>{
+      if(document.hidden||navigator.onLine===false)return;
+      const current=turn.current;
+      void api.repairSources().then(h=>{if(current===turn.current)setHealth(h)}).catch(()=>{});
+    },61000);
+    return ()=>window.clearTimeout(timer);
+  },[denied]);
   const checked = health?.checked_at ? new Date(health.checked_at * 1000).toLocaleTimeString() : '';
   return <section className="hub-panel admin-sources" aria-labelledby={id} aria-busy={busy}>
     <div className="admin-sources__head">
@@ -73,10 +85,11 @@ export function AdminSources() {
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
+    {health && <CatalogStatus observed={health.providers.youtube?.catalog} directFailed={health.providers.ytmusic?.search?.state==='unavailable'}/>}
     {health && <div className="admin-sources__grid">
       {PROVIDERS.map(([key, label]) => {
         const caps = health.providers[key] ?? {};
-        const state = providerState(caps);
+        const state = providerState(Object.fromEntries(Object.entries(caps).filter(([name])=>name!=='catalog')));
         return <article key={key} className="admin-sources__card" data-state={state}>
           <header><h4>{label}</h4><span>{stateWord[state] ?? state}</span></header>
           <Summary caps={caps}/>

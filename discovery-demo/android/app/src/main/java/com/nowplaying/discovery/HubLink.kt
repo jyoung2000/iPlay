@@ -234,6 +234,13 @@ internal object HubLink {
     val data = req.optJSONObject("payload") ?: JSONObject()
     val action = req.optString("action")
     if (action == "info") return info(p)
+    if (action == "youtube-public") {
+      val link = p.all
+      val secret = link["secret"] as? String ?: return JSONObject().put("status","disabled").put("items",JSONArray())
+      val response = post(connect(link["url"] as String,"/hub/youtube-public",secret),data)
+      check(p.getString("secret",null) == secret) { "Music server link changed" }
+      return response
+    }
     if (action == "connect") {
       require(!p.contains("secret")) { "Disconnect your current server first." }
       val base = origin(data.getString("url"))
