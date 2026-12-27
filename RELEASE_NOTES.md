@@ -1,3 +1,13 @@
+# jPlay 0.20.163 for Android, Windows and Docker
+
+- Click the My Algorithm or Settings title to return to its default view. The category row scrolls on smaller screens.
+- Playlist replaces the Saved tab. On desktop, both page titles, Radio and Playlist line up with the jPlay logo. The Radio subtitle sits below the title.
+- Explore the simplified taste map alongside your listening overview on desktop. Song details, the genre guide and recent plays are available on demand.
+- In My Algorithm, open the profile options and choose Refresh sync code to replace old codes and sign out other devices on this server. Sign out everywhere also disconnects this device. Set up a login and password before signing out everywhere. Update your jPlay server first.
+- Reset device volume to 100%. Boost quiet audio to 200% on supported playback paths. Choosing an equalizer or Solfeggio preset activates it. Direct browser playback remains limited to normal volume.
+- Android can prepare the first public search match and use the server that returned it. Linked phones still prefer their own server. A cold request can take several seconds or fail if a provider declines it.
+- Keep byte ranges on the same audio stream while a download finishes. If playback switches to a cached copy after an error, keep the position for that song only.
+
 # jPlay 0.20.162 for Android
 
 - Prepare the phone's public stream helper before a selection. This loads the playback tools without requesting music. Unlinked phones can reuse the helper between songs.

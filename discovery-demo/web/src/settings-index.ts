@@ -154,7 +154,10 @@ export function navSections(root: HTMLElement | null): NavSection[] {
   const topics = [...root.querySelectorAll<HTMLElement>('.settings-topic > summary[data-topic]')];
   if (topics.length) return topics.map(el => {
     const label = el.dataset.topic!;
-    return { key: label, label, short: label, icon: el.dataset.icon as SettingsIcon, el };
+    const short: Record<string, string> = {
+      'Listening history':'History', 'App and devices':'Devices', 'Music sources':'Sources',
+    };
+    return { key: label, label, short: short[label] ?? label, icon: el.dataset.icon as SettingsIcon, el };
   });
   const out: NavSection[] = [];
   for (const el of root.querySelectorAll<HTMLElement>(HEADINGS)) {
@@ -202,6 +205,11 @@ export function searchSettings(entries: readonly SettingEntry[], query: string, 
  */
 export function revealSetting(el: HTMLElement, focus: HTMLElement | null, block: 'start' | 'center'): void {
   for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null) (d as HTMLDetailsElement).open = true;
+  if (el.matches('.settings-topic > summary')) {
+    const button = [...(el.closest('.settings')?.querySelectorAll<HTMLButtonElement>('.snav__tile') ?? [])]
+      .find(item => item.title === el.dataset.topic);
+    if (button) { button.scrollIntoView?.({block:'nearest', inline:'nearest'}); button.focus(); return; }
+  }
   el.scrollIntoView?.({ block, behavior: 'auto' });
   const target = focus ?? el;
   if (!focus && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');

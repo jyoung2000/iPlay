@@ -103,13 +103,14 @@ function engineNow(p: Profile, path: string): number | undefined {
 }
 
 /** "Your algorithm": everything the recommender tracks, what it learned, and how it uses it. Read-only. */
-export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTarget) => void } = {}) {
+export function ProfileView({ onOpenArtist, home, account }: { home?: React.ReactNode; account?: React.ReactNode; onOpenArtist?: (target: ArtistTarget) => void } = {}) {
   const [p, setP] = useState<Profile | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   // PROFILE-FILTER-001: the search bar's words and the icon row's chosen kinds. Nothing chosen shows everything.
   const [q, setQ] = useState('');
+  const [mapEpoch, resetMap] = useState(0);
   const [sections, setSections] = useState<ReadonlySet<ProfileSection>>(() => new Set());
   const show = (s: ProfileSection) => sections.size === 0 || sections.has(s);
   const starred = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
@@ -137,7 +138,12 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
     return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again); };
   }, []);
   const filtering = !!q || sections.size > 0;
-  const filter = <details className="profile-fold profile-find"><summary>Search and filter{filtering && ' · Active'}</summary><ProfileFilter query={q} onQuery={setQ} selected={sections} onToggle={(s) => setSections((cur) => toggleSection(cur, s))} /></details>;
+  const filter = <>
+    <ProfileFilter home={home} query={q} onQuery={setQ} selected={sections}
+      onReset={() => { setQ(''); setSections(new Set()); resetMap(n => n + 1) }}
+      onToggle={(s) => setSections((cur) => toggleSection(cur, s))} />
+    {!filtering && account}
+  </>;
   // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
   const algorithmMatches = matchesQuery(q, 'algorithm', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
   const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} /> : null;
@@ -348,6 +354,44 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       </section>
       )}
 
+      {mapShown && (
+      <section className="card" aria-labelledby="pf-map">
+        <div className="card__head">
+          <CardIcon section="taste" /><h2 id="pf-map">Taste map</h2>
+        </div>
+        <p className="note map-guide">Colors show genres. Faster songs sit higher. Drag the circle to explore.
+          {trail.length ? ' Select a song for details. The latest one has a ring.' : ' Play songs to see them here.'}</p>
+        <TastePicker key={mapEpoch} placed={placed} trail={trail} focus={focus} />
+        {p.played.length > 0 && <details className="map-history" open={filtering}>
+          <summary>Recent plays ({p.played.length})</summary>
+          <p className="note">Oldest to newest{unplaced > 0 ? ' · Some genres could not be mapped' : ''}</p>
+          <ol className="plog">
+            {playedShown.map((s) => { const i = playedOldestFirst.indexOf(s); return (
+              <li key={`${s.ts}-${s.key}-${i}`} className="plog__row">
+                <span className="plog__when">{i + 1}</span>
+                <Art src={s.artwork} size={28} />
+                <span className={classNames('fact', `plog__kind--${s.kind}`)}>{KIND_LABEL[s.kind] ?? s.kind}</span>
+                <span className="plog__what">
+                  {s.title}
+                  {s.artist ? ` — ${s.artist}` : ''}
+                  <span className="note">
+                    {' '}
+                    {s.radio ? '· radio ' : ''}
+                    {s.bpm !== null ? `· ${s.bpm} BPM` : '· no tempo'}
+                    {s.genres.length ? ` · ${s.genres.join(', ')}` : ' · no genre'}
+                  </span>
+                </span>
+                {s.listened !== null && <span className="plog__len">{fmtListen(Math.round(s.listened))}</span>}
+              </li>
+            ); })}
+          </ol>
+        {notPlaced.length > 0 && !q && (
+          <p className="note">Not on the map (no known genre, or no genre with a tempo): {notPlaced.join(', ')}.</p>
+        )}
+        </details>}
+      </section>
+      )}
+
       {tasteShown && (
       <section className="card" aria-labelledby="pf-taste">
         <div className="card__head">
@@ -355,7 +399,7 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
           {p.taste.events > 0 && <span className="note">{p.taste.events} {p.taste.events === 1 ? 'event' : 'events'} · {p.taste.positives} kept · {p.taste.negatives} skipped</span>}
         </div>
         {p.taste.events === 0 ? (
-          <p className="note">Nothing learned yet. Finishing, skipping, liking or saving a song all teach it.</p>
+          <p className="note">Play, skip or like songs to see your favorite genres and tempos.</p>
         ) : (
           <>
             <dl className="kv">
@@ -404,51 +448,6 @@ export function ProfileView({ onOpenArtist }: { onOpenArtist?: (target: ArtistTa
       )}
 
       {manager && <details className="profile-fold" open={filtering}><summary>Customize recommendations</summary>{manager}</details>}
-      {mapShown && <details className="profile-fold" open={filtering}><summary>Explore your taste map</summary>
-      {mapShown && (
-      <section className="card" aria-labelledby="pf-map">
-        <div className="card__head">
-          <CardIcon section="taste" /><h2 id="pf-map">Taste map</h2>
-          <span className="note">What you played, newest ringed{unplaced > 0 ? ` · ${unplaced} not on the field` : ''}</span>
-        </div>
-        <TastePicker placed={placed} trail={trail} focus={focus} />
-        <div className="card__head">
-          <h3>Last {p.played.length} played</h3>
-          <span className="note">oldest 1 → newest {p.played.length}</span>
-        </div>
-        {p.played.length === 0 ? (
-          <p className="note">Nothing played yet. Finish or skip a song and it appears here.</p>
-        ) : (
-          <ol className="plog">
-            {playedShown.map((s) => { const i = playedOldestFirst.indexOf(s); return (
-              <li key={`${s.ts}-${s.key}-${i}`} className="plog__row">
-                <span className="plog__when">{i + 1}</span>
-                <Art src={s.artwork} size={28} />
-                <span className={classNames('fact', `plog__kind--${s.kind}`)}>{KIND_LABEL[s.kind] ?? s.kind}</span>
-                <span className="plog__what">
-                  {s.title}
-                  {s.artist ? ` — ${s.artist}` : ''}
-                  <span className="note">
-                    {' '}
-                    {s.radio ? '· radio ' : ''}
-                    {s.bpm !== null ? `· ${s.bpm} BPM` : '· no tempo'}
-                    {s.genres.length ? ` · ${s.genres.join(', ')}` : ' · no genre'}
-                  </span>
-                </span>
-                {s.listened !== null && <span className="plog__len">{fmtListen(Math.round(s.listened))}</span>}
-              </li>
-            ); })}
-          </ol>
-        )}
-        {notPlaced.length > 0 && !q && (
-          <p className="note">Not on the map (no known genre, or no genre with a tempo): {notPlaced.join(', ')}.</p>
-        )}
-      </section>
-      )}
-
-      {/* ARTIST-FAV-ALGO-001 / ARTIST-LIST-PROFILE-001: the active algorithm's starred artists live here, as rows
-          that open the artist's page. */}
-      </details>}
       {favShown && <FavArtistsCard query={q} onOpenArtist={onOpenArtist} />}
 
       {(artistsShown.length > 0 || albumsShown.length > 0 || songsShown.length > 0) && (

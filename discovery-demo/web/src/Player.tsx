@@ -794,7 +794,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   };
   // VOLUME-BOOST-001: past 100% needs audio jPlay processes itself: the Android engine, or a song on this page's own
   // decks. YouTube's and SoundCloud's own players stop at their 100%.
-  const canBoost = native || (mode !== 'full' && mode !== 'embed');
+  const canBoost = native || (!directAudio() && mode !== 'full' && mode !== 'embed');
   const pending = lookingUp || ((askingLocal || fetchingLocal) && !streaming);
   const unavailable = !native && canLocal && !deferRestored && !pending && !hasSound && !embed && !loading;
   useEffect(() => { onUnavailableChange?.(unavailable ? playing : null); }, [unavailable, playing, onUnavailableChange]);
@@ -1209,7 +1209,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // The mixing graph is built only once the listener asks for it. Routing an element through Web
   // Audio lasts for that element's life, so an unwanted graph is not worth creating; and both
   // decks must be routed, not just the current one, or the incoming song arrives unprocessed.
-  const wantGraph = !native && !directAudio() && (mix > 0 || canLocal || vol.value > 1);
+  const equalizing = useSyncExternalStore(subscribeEngine, () => eqConfig().on);
+  const wantGraph = !native && !directAudio() && (equalizing || mix > 0 || canLocal || vol.value > 1);
   useEffect(() => {
     if (!wantGraph) return;
     attachElement(deckA.current, 'a');
@@ -2174,6 +2175,11 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file
             // that fails is an error the listener needs to hear about.
             if (id === deck && streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key) {
+              // Keep the playhead when a range fails late and this selection switches
+              // to a completed file. A new song clears this seek in the render above.
+              if (streamNow?.started && resumeKey.current === key && e.currentTarget.currentTime > 0) {
+                resumeAtRef.current = seconds(e.currentTarget);
+              }
               // Only a progressive failure tries HLS. A fatal HLS error waits for the download.
               setStreamOf(streamNow?.hls || !localSource ? { key, url: null, started: false, failed: true } : { key, url: hlsInfoUrl(localSource), started: false, failed: false, hls: true });
               return;

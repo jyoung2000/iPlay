@@ -4,7 +4,7 @@
 function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallback}){
   const defaultOrigin='https://jplay.jymedia.cc';
   const actions=new Set(['info','pair','native-login','unlink','sync','preload','work','profile','password',
-    'youtube-accounts','youtube-public','youtube','playhead','queue-work']);
+    'youtube-accounts','youtube-public','youtube','playhead','queue-work','refresh-code','signout-all']);
   function read(){
     if(!fs.existsSync(file))return null;
     const raw=safeStorage.decryptString(fs.readFileSync(file));
@@ -68,7 +68,7 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
         fs.writeFileSync(file,safeStorage.encryptString(value));
         return {connected:true,library:result.library};
       }
-      if(action==='unlink')fs.rmSync(file,{force:true});
+      if(action==='unlink'||(action==='signout-all'&&result.ok))fs.rmSync(file,{force:true});
       return result;
     }finally{if(pairing)authorizing=false}
   }

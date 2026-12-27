@@ -48,7 +48,7 @@ const title = () => session.metadata?.init.title ?? null;
 
 async function savedStart() {
   render(<App />);
-  click('Saved');
+  click('Playlist');
   await waitFor(() => expect(api.saved).toHaveBeenCalled());
   await waitFor(() => expect(api.playlists).toHaveBeenCalled());
   click('Saved p a');

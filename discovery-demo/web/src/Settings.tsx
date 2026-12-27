@@ -52,6 +52,7 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 interface Props {
+  home?: React.ReactNode;
   settings: S | null;
   onSettings: (patch: Partial<S>) => void;
   onReset: () => void;
@@ -93,7 +94,7 @@ function SavedMusicLimit() {
   </>;
 }
 
-export function SettingsView({ settings, onSettings, onReset, onResetTaste, onMusicImported, onFormulaSaved, beforeExport, sources, downloads }: Props) {
+export function SettingsView({ home, settings, onSettings, onReset, onResetTaste, onMusicImported, onFormulaSaved, beforeExport, sources, downloads }: Props) {
   const androidLinked = useAndroidLinked();
   /**
    * The live keys are "provider:query" pairs, so a real run carries dozens of them. Group by the
@@ -279,10 +280,9 @@ export function SettingsView({ settings, onSettings, onReset, onResetTaste, onMu
       {/* SETTINGS-TOP-001 (owner, 2026-12-09): "Add a back to top button to saved, profile, and settings as well". */}
       <QueueTop headingId="set-h" />
       <section className="card" aria-labelledby="set-h">
-        <h2 id="set-h">Settings</h2>
         {/* SETTINGS-NAV-001 (owner, 2026-12-05): search for a setting, or pick a section from the icon menu. */}
         <div className="settings-layout">
-        <SettingsNav />
+        <SettingsNav home={home} showTitle />
         <div className="settings-content">
         <SettingsTopic title="Playback" icon="audio" hint="Volume, transitions and equalizer" initial>
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}

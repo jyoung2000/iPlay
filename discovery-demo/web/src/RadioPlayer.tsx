@@ -29,7 +29,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
   // that started at 100% each time and was not remembered.
   const volume = useSyncExternalStore(volumeStore.subscribe, volumeStore.audible);
   const sessionId = snap?.id ?? null, nativeRadio = !!snap?.native;
-  useEffect(() => { radioSession.volume(Math.min(1, volume)); }, [volume, sessionId]); // the Web Audio radio graph (Windows)
+  useEffect(() => { radioSession.volume(volume); }, [volume, sessionId]); // the Web Audio radio graph (Windows)
   useEffect(() => {
     // A new native radio session must receive the persisted setting even if the song player never mounted.
     if (nativeRadio) engineSend({ op: 'settings', volume });
@@ -37,7 +37,7 @@ export function RadioPlayer({ docked = false, onOpenArtist, onPlaySong, onDownlo
   // The car's Volume button moves the app's level while the radio plays too.
   useEffect(() => { if (mediaNativeAvailable()) setMediaHandlers({ volume: (v) => volumeStore.set(v) }); }, []);
   useEffect(() => {
-    volumeStore.setLimits(nativeRadio ? VOLUME_MAX : 1, '');
+    volumeStore.setLimits(VOLUME_MAX, '');
     return () => volumeStore.setLimits(VOLUME_MAX, '');
   }, [nativeRadio]);
   // PLAYER-ARTIST-HEART-001: the artists of the SONG on air. An identified song carries its own credits; otherwise the

@@ -34,7 +34,11 @@ export function VolumeSetting() {
       <h3 id="volume-h">Volume</h3>
       <div className="discovery-settings__heading">
         <label htmlFor="app-volume">App volume</label>
-        <output id="app-volume-output" htmlFor="app-volume" className="volset__n">{pct}%</output>
+        <div className="volume-actions">
+          <output id="app-volume-output" htmlFor="app-volume" className="volset__n">{pct}%</output>
+          <button className="volume-reset" type="button" aria-label="Reset volume to 100%" title="Reset volume to 100%"
+            disabled={off || (!muted && level === 1)} onClick={() => volumeStore.set(1)}>Reset</button>
+        </div>
       </div>
       <div className="volset__row">
         <button className="iconbtn volset__mute" type="button" onClick={() => volumeStore.toggleMute()} disabled={off} aria-pressed={muted}
@@ -52,7 +56,7 @@ export function VolumeSetting() {
       </div>
       <p className="note" id="app-volume-help">
         {off ? blocked : top > 100
-          ? 'How loud jPlay plays, for songs and radio. Past the mark at 100% the sound is boosted, up to 200%. Your phone or computer volume still applies on top.'
+          ? '100% is normal volume. Slide past the mark to boost quieter tracks up to 200%.'
           : 'How loud jPlay plays, for songs and radio. Your phone or computer volume still applies on top.'}
       </p>
       {phone && (

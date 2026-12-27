@@ -177,8 +177,63 @@ function cookie(reply){
   return value;
 }
 
+if(require.main===module)test('rotating from Windows revokes Android and the browser, and phone logout revokes Windows',async t=>{
+  const base=await fixture(t);
+  async function post(headers,action,body={},status=200){
+    const response=await fetch(base+'/hub/'+action,{method:'POST',headers,body:JSON.stringify(body)});
+    assert.equal(response.status,status,action);
+    if(status!==200){await response.text();return}
+    const data=await response.json();
+    if(response.headers.has('set-cookie')){
+      headers.cookie=cookie(response);
+      headers['X-jPlay']=data.mode||'web';
+    }
+    return data;
+  }
+  const owner=await browser(base),login={name:'Music fan',password:key()};
+  await post(owner,'account',{action:'register',...login});
+  const phone=async user=>{
+    const {code}=await post(user,'ticket');
+    const {secret}=await post({'X-jPlay':'1'},'pair',{code,syncKey:key()});
+    return {'X-jPlay':'1',Authorization:'Bearer '+secret};
+  };
+  const android=await phone(owner);
+  let saved;
+  const desktop=require('../discovery-demo/windows/desktop-hub.cjs').createDesktopHub({
+    file:'memory',fs:{existsSync:()=>!!saved,readFileSync:()=>saved,writeFileSync:(_,data)=>{saved=data},rmSync:()=>{saved=null}},
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:value=>value,decryptString:value=>value}
+  });
+  const connect=()=>desktop.send({action:'native-login',payload:{url:base,...login}});
+  await connect();
+  const library=desktop.scope();
+  const replacement=await desktop.send({action:'refresh-code'});
+  assert.ok(replacement.ok&&replacement.code.length===43);
+  await post(android,'info',{},401);
+  await post(owner,'info',{},401);
+  const viewer=await browser(base);
+  await post(viewer,'pair',{code:replacement.code});
+  await post(viewer,'refresh-code',{},403);
+  const back=await browser(base);
+  await post(back,'account',{...login,action:'login'});
+  const mobile=await phone(back);
+  const next=await post(mobile,'refresh-code');
+  assert.ok(next.ok);
+  assert.equal((await desktop.send({action:'info'})).connected,false);
+  assert.equal(desktop.scope(),'');
+  await connect();
+  assert.ok(desktop.scope()===library);
+  assert.ok((await post(mobile,'signout-all')).ok);
+  await post(mobile,'info',{},401);
+  assert.equal((await desktop.send({action:'info'})).connected,false);
+  await post(await browser(base),'pair',{code:next.code},401);
+  await connect();
+  assert.equal((await desktop.send({action:'signout-all'})).ok,true);
+  assert.equal(desktop.scope(),'');
+});
+
 if(require.main===module)test('progressive audio forwards the song URL and byte range independently of Apple queues',async t=>{
   const base=await fixture(t,null,{streamServe:async(req,source)=>{
+    if(req.headers.get('range')==='bytes=4-7')return new Response('TAIL',{status:206,headers:{'Content-Range':'bytes 4-7/8'}});
     if(req.headers.get('range')!=='bytes=0-3'||req.method!=='GET'||req.signal.aborted)return new Response(null,{status:416});
     return new Response(source.includes('music.youtube.com')?'MUSI':'VIDE',{status:206,headers:{'Content-Range':'bytes 0-3/8'}});
   }});
@@ -198,8 +253,15 @@ if(require.main===module)test('progressive audio forwards the song URL and byte 
     assert.equal(r.status,206);
     assert.equal(await r.text(),'0123');
   }
+  // An in-flight listener must finish the original representation even if
+  // a different encoding lands in this guest's library between ranges.
+  const route=base+'/stream-audio?u='+encodeURIComponent(url);
+  await fetch(base+'/hub/downloads',{method:'POST',headers,body:JSON.stringify({op:'start',url,tool:'yt-dlp',cache:true})});
+  assert.equal(await (await fetch(route,{headers:{...headers,Range:'bytes=4-7'}})).text(),'TAIL');
+  assert.equal(await (await fetch(route,{headers:{...headers,Range:'bytes=0-3'}})).text()!=='MUSI',true);
   // A second guest cannot read the prepared file.
-  assert.equal(await (await fetch(base+'/stream-audio?u='+encodeURIComponent(url),{headers})).text(),'MUSI');
+  const unlinked={...await browser(base),Range:'bytes=0-3'};
+  assert.equal(await (await fetch(base+'/stream-audio?u='+encodeURIComponent(url),{headers:unlinked})).text(),'MUSI');
 });
 
 if(require.main===module)test('background cooldown reaches the browser without reloading the current session',async t=>{

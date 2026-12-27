@@ -67,7 +67,8 @@ describe('Profile algorithm toolbar', () => {
   it('opens from Customize recommendations, lists the built-in first and shows its read-only data and formula', async () => {
     await renderProfile();
     const page = document.querySelector('.profile')!;
-    expect(page.firstElementChild!.classList.contains('profile-find')).toBe(true);
+    expect(page.firstElementChild!.classList.contains('algorithm-tools')).toBe(true);
+    expect(page.firstElementChild!.querySelector('h1')?.textContent).toBe('My Algorithm');
     const panel = manager().closest('details')!;
     expect(panel.open).toBe(false);
     fireEvent.click(panel.querySelector('summary')!);

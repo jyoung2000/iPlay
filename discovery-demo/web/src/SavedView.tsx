@@ -275,7 +275,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       <QueueTop headingId="saved-h" />
       <div className="saved-browser">
       <div className="queue__head">
-        <h2 id="saved-h">Saved</h2>
+        <h2 id="saved-h">Playlist</h2>
       </div>
 
       <input className="field lists__search" type="search" value={query}
@@ -323,7 +323,7 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
       {managing && !albumOf && (
         <div className="lists__bar" role="group" aria-label="Playlist options" onKeyDown={e => { if (e.key === 'Escape') setManaging(null); }}>
           {managing === 'delete' ? <>
-            <span>Delete “{current?.name ?? savedName}”? {current ? 'Your songs and other playlists will stay.' : 'This removes the playlist from Saved. Your likes stay and you can restore All saved.'}</span>
+            <span>Delete “{current?.name ?? savedName}”? {current ? 'Your songs and other playlists will stay.' : 'This removes the playlist from Playlist. Your likes stay and you can restore All saved.'}</span>
             <button type="button" className="linkbtn linkbtn--bad" disabled={busy} onClick={() => void remove()}>Confirm delete</button>
           </> : <>
             <strong>{current?.name ?? savedName}</strong>
@@ -584,8 +584,8 @@ export function SavedView({ initialList, saved, lists, onLists, onPreview, onPla
                 {!albumOf && <button
                   className="iconbtn"
                   type="button"
-                  aria-label={current ? `Remove ${track.title} from ${current.name}` : `Remove ${track.title} from Saved`}
-                  title={current ? `Remove from ${current.name}` : 'Remove from Saved'}
+                  aria-label={current ? `Remove ${track.title} from ${current.name}` : `Remove ${track.title} from Playlist`}
+                  title={current ? `Remove from ${current.name}` : 'Remove from Playlist'}
                   onClick={() => {
                     if (current) void run(() => api.playlistEdit('remove', { id: current.id, key: track.key }));
                     else onRemoveSaved(track);

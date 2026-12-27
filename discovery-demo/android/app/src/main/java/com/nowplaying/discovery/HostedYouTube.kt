@@ -12,6 +12,9 @@ import org.json.JSONObject
 
 /** Public jPlay service only. Never forward a paired library token or provider credentials. */
 internal object HostedYouTube {
+  private val hits = CatalogHits { SystemClock.elapsedRealtime() }
+  fun recent(source: String): Boolean = accepts(source) && SystemClock.elapsedRealtime() >= paused &&
+    hits.recent(source.takeLast(11))
   private const val BASE = "https://jplay.jymedia.cc"
   private val watch = Regex("""https://(?:www\.|music\.)?youtube\.com/watch\?v=[\w-]{11}""")
   private val guest = Regex("jp=[A-Za-z0-9_-]{43}")
@@ -67,7 +70,9 @@ internal object HostedYouTube {
       if (c.responseCode != 200) throw IOException("Public catalog unavailable")
       val text = c.inputStream.bufferedReader().use { it.readText() }
       require(text.length <= 256000)
-      return JSONObject(text)
+      return JSONObject(text).also { response ->
+        response.optJSONArray("items")?.let(hits::remember)
+      }
     } finally { c.disconnect() }
   }
 
@@ -99,7 +104,7 @@ internal object HostedYouTube {
     }
   }
 
-  fun stream(source: String, local: () -> File?): ProgressiveAudio? {
+  fun stream(source: String, firstChoice: Boolean = false, local: () -> File?): ProgressiveAudio? {
     if (!watch.matches(source)) return null
     val path = "/stream-audio?u=" + URLEncoder.encode(source,"UTF-8")
     val blocks = AudioBlocks(local, validate = { c, size ->
@@ -108,6 +113,12 @@ internal object HostedYouTube {
     }) { start ->
       val token = session()
       open(path).apply {
+        if (firstChoice && start == 0L) {
+          connectTimeout = 2500
+          // Do not cancel a live cold resolution just before its first byte.
+          // CheckStatus still returns a provider refusal immediately.
+          readTimeout = 8000
+        }
         setRequestProperty("Cookie",token)
         setRequestProperty("Range","bytes=$start-")
         try { checkStatus(this) } catch (e: IOException) { disconnect(); throw e }

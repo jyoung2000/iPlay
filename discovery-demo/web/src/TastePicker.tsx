@@ -387,6 +387,8 @@ export function TastePicker({ placed, trail, focus }: { placed?: { hue: number; 
       <span className="tpick__xtitle" aria-hidden="true">Genre</span>
       </div>
 
+      <details className="map-guide-details">
+      <summary>Explore {sub.name}</summary>
       <section className="tpick__card" aria-live="polite">
         <h3>What {sub.name} sounds like</h3>
         <p className="tpick__sound">{sub.sound}</p>
@@ -433,6 +435,9 @@ export function TastePicker({ placed, trail, focus }: { placed?: { hue: number; 
         ))}
       </div>
 
+      </details>
+      <details className="map-guide-details">
+      <summary>Browse all genres</summary>
       <div className="tpick__row">
         <h4>Every genre and subgenre</h4>
         <span className="tpick__hint">Tap any to jump there</span>
@@ -466,6 +471,7 @@ export function TastePicker({ placed, trail, focus }: { placed?: { hue: number; 
           </section>
         ))}
       </div>
+      </details>
     </div>
   );
 }

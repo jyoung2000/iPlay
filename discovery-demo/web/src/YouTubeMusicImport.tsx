@@ -249,7 +249,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       <button type="button" disabled={saving} onClick={close} aria-label="Close import">×</button></header>
     <div className="ytm-body">
       {done ? <div role="status"><h3>{done.playlists || done.signals ? 'Import complete' : 'Nothing new to import'}</h3>
-        <p>Added {done.playlists} playlists and {done.songs} songs to Saved. Applied {done.signals} new likes or listens to your taste profile.</p>
+        <p>Added {done.playlists} playlists and {done.songs} songs to Playlist. Applied {done.signals} new likes or listens to your taste profile.</p>
         {limit && <p>{limit}</p>}</div> : <>
         <section className={catalog && !pending?'ytm-connected':undefined}>
           <h3>{catalog?.channel || 'Google account'}</h3>

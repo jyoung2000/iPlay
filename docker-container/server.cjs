@@ -461,6 +461,9 @@ function cookie(res,secret,secure){
 }
 const buckets=new Map();
 const preparingStreams=new Set();
+// Byte offsets only apply to one encoding. The library may finish converting
+// a stream while a client is still reading it. Keep that response consistent.
+const liveRanges=new Map();
 function throttle(id,limit,cost=1){
   const minute=Math.floor(Date.now()/60000);
   const old=buckets.get(id); const value=old?.minute===minute?old.count+cost:cost;
@@ -515,7 +518,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.161',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.163',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -772,13 +775,24 @@ const server=http.createServer(async(req,res)=>{
         const u=url.searchParams.get('u');if(!allowed(u))fail();
         // The download can finish after the last status probe and before play.
         // Reuse this session's file, including the alternate YouTube watch host.
-        const ready=sessionFile(u);
-        if(ready)return await send(req,res,ready);
+        const id=hash(secret)+':'+u;
+        const continuation=/^bytes=(?:[1-9]\d*-|-\d+)/.test(req.headers.range||'');
+        if(!continuation)liveRanges.delete(id);
+        if(!continuation||!(liveRanges.get(id)>Date.now())){
+          const ready=sessionFile(u);
+          if(ready)return await send(req,res,ready);
+        }
         const ctrl=new AbortController();res.once('close',()=>ctrl.abort());
         const headers=new Headers();if(req.headers.range)headers.set('range',String(req.headers.range));
         const audio={headers,method:req.method||'GET',signal:ctrl.signal};
         const direct=()=>stream().serve(audio,u);
-        return await pipeResponse(res,await (fallback?.canUse(req)?fallback.serve(audio,u,direct):direct()));
+        const result=await (fallback?.canUse(req)?fallback.serve(audio,u,direct):direct());
+        if(result.ok && req.method==='GET' && !res.destroyed){
+          liveRanges.delete(id);
+          if(liveRanges.size>=1024)liveRanges.delete(liveRanges.keys().next().value);
+          liveRanges.set(id,Date.now()+20*60*1000);
+        }
+        return await pipeResponse(res,result);
       }
       if(route==='/hls-info'){
         const u=url.searchParams.get('u');if(!allowed(u))fail();
@@ -1037,6 +1051,7 @@ const server=http.createServer(async(req,res)=>{
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/prepare-stream','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
          !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/password','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
+         !(user&&['account','phone'].includes(device)&&['/hub/refresh-code','/hub/signout-all'].includes(route))&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
          !(device==='phone'&&['/hub/rotate','/hub/sessions','/hub/revoke','/hub/preload','/hub/queue-work'].includes(route)))fail(403);
@@ -1052,6 +1067,13 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='POST')fail(405);
     const p=await body(req,route==='/hub/prepare-stream'?256:route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
+    if(route==='/hub/refresh-code'||route==='/hub/signout-all'){
+      if(!user||!['account','phone'].includes(device))fail(403);
+      const result=accounts.resetLinks(secret,route==='/hub/signout-all');
+      if(!result)fail(403);
+      res.setHeader('Cache-Control','no-store');
+      return json(res,result);
+    }
     if(route==='/hub/prepare-stream'&&!native){
       // No remote media is returned. Gate this exactly like the authenticated
       // queue and cap speculative work independently of actual play requests.

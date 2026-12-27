@@ -217,6 +217,19 @@ object Streams {
     return StreamResult.Failed(cache.failureReason(url, System.currentTimeMillis()) ?: FailReason.OTHER)
   }
 
+  // Keep personal and cached sources first. A guest can reuse the responsive
+  // public server for an exact match without a second provider lookup.
+  internal fun warmCatalog(url: String) {
+    warmers.execute { if (preferCatalog(url)) HostedYouTube.prepare(url) }
+  }
+
+  internal fun preferCatalog(url: String): Boolean {
+    if (!HostedYouTube.recent(url) || downloads.active(url) || runs.active(url)) return false
+    val at = System.currentTimeMillis()
+    return cache.get(url, at) == null && cache.failureReason(url, at) != FailReason.AGE_VERIFICATION &&
+      !AgeGated.has(url) && !YtCookies.status().saved
+  }
+
   private fun resolveNow(url: String): Stream? {
     cache.get(url, System.currentTimeMillis())?.let { return it }
     // A recent age-verification failure is answered without starting another yt-dlp run.
@@ -349,13 +362,14 @@ object Streams {
     // warms the stream cache without another extractor process.
     if (!streamable(link) || downloads.active(link)) return
     val at = System.currentTimeMillis()
-    if (youtubeBackoff.active(link)) {
+    if (youtubeBackoff.active(link) || HostedYouTube.recent(link)) {
       if (HostedYouTube.accepts(link) && cache.get(link, at) == null &&
           cache.failureReason(link, at) != FailReason.AGE_VERIFICATION) {
         warmers.execute {
-          if (!downloads.active(link) && youtubeBackoff.active(link) &&
-              cache.failureReason(link, System.currentTimeMillis()) != FailReason.AGE_VERIFICATION)
-            HostedYouTube.prepare(link)
+          if (!downloads.active(link) && cache.failureReason(link, System.currentTimeMillis()) != FailReason.AGE_VERIFICATION) {
+            if (youtubeBackoff.active(link) || preferCatalog(link)) HostedYouTube.prepare(link)
+            else resolve(link)
+          }
         }
       }
       return

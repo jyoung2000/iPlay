@@ -190,7 +190,14 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         const switched=link.library!==info.library || link.connected!==info.connected;
         info=link;
         if(switched){retry.reset();deferred.current='';revisionSeen=0;recheckView=false;notify()}
-        if(!info.connected){message='';conflicts=[];return}
+        if(!info.connected){
+          if (switched && !window.AirwaveNative?.docker) {
+            requestSources('');
+            forgetPhoneProfile();
+            if (accountScope) window.location.reload();
+          }
+          message='';conflicts=[];return;
+        }
         // Register this browser independently of the potentially large library
         // exchange. An old tab, a conflict or a failed sync can leave the server
         // with no record of an otherwise active viewer's preload preference.
@@ -572,7 +579,7 @@ function SyncCode({code, persistent, hide}:{code:string; persistent:boolean; hid
     }
   }
   return <div className="acct-code">
-    <p>{persistent ? 'Anyone with this code can edit your library. It stays valid until you rotate it.' :
+    <p>{persistent ? 'Anyone with this code can edit your library. Keep it private.' :
       'On Android, open My Algorithm → Sync code. Enter this code within five minutes.'}</p>
     <div className="acct-row">
       <input ref={field} aria-label={persistent ? 'Persistent sync code' : 'One-time Android code'} readOnly value={code} onFocus={e => e.target.select()}/>
@@ -645,6 +652,7 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
   const [url, setUrl] = useState('https://jplay.jymedia.cc');
   const [code, setCode] = useState('');
   const [key, setKey] = useState('');
+  const [replacement, setReplacement] = useState('');
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [notice, setNotice] = useState<{action:string; text:string; error?:boolean}>();
   const [working, setWorking] = useState(false);
@@ -672,6 +680,12 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
     return () => clearTimeout(timer);
   }, [key, web]);
   useEffect(() => { if (owner) setKey('') }, [owner, info.phones]);
+  useEffect(() => {
+    if (!replacement) return;
+    const timer = setTimeout(() => setReplacement(''), 60000);
+    return () => clearTimeout(timer);
+  }, [replacement]);
+  useEffect(() => { setReplacement('') }, [info.library, info.account]);
   useEffect(() => {
     // Guest pairing first imports the browser library, then issues a code in its new account.
     if (!owner || !sessionStorage.getItem('jplay.issue-ticket')) return;
@@ -704,8 +718,8 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
         setTimeout(() => URL.revokeObjectURL(link.href), 30000);
         return true;
       }
-      if (action === 'unlink' && info.account) {
-        if (needsSignIn && !confirm('Signing out could leave you without access to this library. Add an email and password first, or keep a linked phone. Sign out anyway?')) return false;
+      if ((action === 'unlink' || action === 'signout-all') && info.account) {
+        if (action === 'unlink' && needsSignIn && !confirm('Signing out could leave you without access to this library. Add an email and password first, or keep a linked phone. Sign out anyway?')) return false;
         try {
           const result = await api.hubSync();
           if (result.conflicts.length) throw Error('Conflicts');
@@ -714,7 +728,22 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
         }
       }
       if (action === 'pair' && !window.isSecureContext) throw Error('Open this server over HTTPS before entering a sync code.');
-      const out = await hubRequest<{sessions?:Session[]; code?:string; upgraded?:boolean}>(action, payload);
+      const out = await hubRequest<{sessions?:Session[]; code?:string; upgraded?:boolean; ok?:boolean; needsSignIn?:boolean}>(action, payload);
+      if (action === 'signout-all') {
+        if (out.needsSignIn) throw Error('Add a sign-in name or email and a password first so you can get back in.');
+        if (!out.ok) throw Error('Could not sign out. Check the server version and try again.');
+        if (!web) { forgetPhoneProfile(); requestSources('') }
+        window.location.reload();
+        return true;
+      }
+      if (action === 'refresh-code') {
+        if (!out.ok || !out.code) throw Error('Could not replace your code. Check the server version and try again.');
+        setSessions(null);
+        setKey(web ? '' : out.code);
+        if (web) setReplacement(out.code);
+        setNotice({action,text:'Old codes revoked. Other devices signed out.'});
+        return true;
+      }
       if (action === 'ticket' && out.upgraded) {
         const result = await api.hubSync();
         if (result.conflicts.length) throw Error('Resolve the library changes before linking Android.');
@@ -727,10 +756,10 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
         window.location.reload();
         return true;
       }
-      if (out.code) setKey(out.code);
+      if (out.code) { setReplacement(''); setKey(out.code) }
       if (out.sessions) setSessions(out.sessions);
-      if (action === 'revoke' || action === 'rotate') setSessions((await hubRequest<{sessions:Session[]}>('sessions')).sessions);
-      if (action === 'rotate' || action === 'disconnect') setKey('');
+      if (action === 'revoke') setSessions((await hubRequest<{sessions:Session[]}>('sessions')).sessions);
+      if (action === 'disconnect') setKey('');
       if (action === 'disconnect') {
         setNotice({action, text:'Android links disconnected.'});
         info = await hubRequest('info');
@@ -802,6 +831,20 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
   </ProfileGroup>;
 
   const accountActions = <div className={web ? "acct-block profile-actions" : "profile-actions"}>
+    {(owner || (desktop && !!accountScope) || (!web && info.work?.personal !== false)) && <>
+      <h4>Sync code and devices</h4>
+      <p>Replacing your code signs out every other device linked to this library. Your music stays saved.</p>
+      <div className="acct-row">
+        <button type="button" disabled={working || !secure} onClick={() => {
+          if (confirm('Replace the sync code and sign out all other apps and browsers connected to this server?')) void run('refresh-code');
+        }}>Refresh sync code</button>
+        <button type="button" className="acct-danger" disabled={working || !secure} onClick={() => {
+          if (confirm('Sign out on every device, including this one? All sync codes for this library will stop working.')) void run('signout-all');
+        }}>Sign out everywhere</button>
+      </div>
+      {replacement && <SyncCode code={replacement} persistent hide={() => setReplacement('')}/>}
+      {feedback('refresh-code','signout-all')}
+    </>}
     {owner && !compact && <p>Export your profile, playlists, queue and listening history as a JSON file.</p>}
     <div className="acct-row">
       {owner && <button disabled={working} onClick={() => void run('export')}>Export account data</button>}
@@ -996,7 +1039,6 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
             <div className="acct-row">
               {!key && <button disabled={working} onClick={() => void run('show')}>Show sync code</button>}
               <button disabled={working} onClick={() => sessions ? setSessions(null) : void run('sessions')}>{sessions ? 'Hide sessions' : 'View sessions'}</button>
-              <button disabled={working} onClick={() => { if (confirm('Replace the sync code and disconnect all synced browsers?')) void run('rotate') }}>Rotate code</button>
             </div>
             {key && <SyncCode code={key} persistent hide={() => setKey('')}/>}
             {sessions?.length === 0 && <p>No other devices are linked.</p>}
@@ -1004,7 +1046,7 @@ export function HubSettings({preloadLabel,overview=false}:{preloadLabel?:string;
               <div><strong>{s.kind === 'android' ? 'Android' : s.kind === 'guest' ? 'Guest' : 'Synced browser'}</strong><small>{s.label} · {new Date(s.seen).toLocaleString()}</small></div>
               {s.kind !== 'android' && s.kind !== 'guest' && <button disabled={working} onClick={() => void run('revoke',{id:s.id})}>Disconnect</button>}
             </div>)}
-            {feedback('sessions','rotate','revoke','show')}
+            {feedback('sessions','revoke','show')}
             {accountActions}
           </ProfileGroup>
         </>}

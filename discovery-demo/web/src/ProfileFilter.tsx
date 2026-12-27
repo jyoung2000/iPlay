@@ -1,3 +1,4 @@
+import { CategoryStrip } from './CategoryStrip';
 import { useId } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { TypeIcon } from './TypeFilter';
@@ -53,7 +54,9 @@ export function toggleSection(set: ReadonlySet<ProfileSection>, s: ProfileSectio
   return next;
 }
 
-export function ProfileFilter({ query, onQuery, selected, onToggle }: {
+export function ProfileFilter({ home, query, onQuery, selected, onToggle, onReset }: {
+  home?: React.ReactNode;
+  onReset?: () => void;
   query: string;
   onQuery: (q: string) => void;
   selected: ReadonlySet<ProfileSection>;
@@ -61,19 +64,29 @@ export function ProfileFilter({ query, onQuery, selected, onToggle }: {
 }) {
   const id = useId();
   return (
-    <div className="pfilter">
-      <SearchField id={`${id}-q`} label="Search your algorithm" placeholder="Search your algorithm" value={query} onChange={onQuery} className="pfilter__form" />
-      <div className="typefilter pfilter__row" role="group" aria-label="Show only">
+    <div className="settings algorithm-tools">
+      <div className="pfilter snav">
+      <div className="settings-toolbar">
+      {home}
+      <h1 aria-label="My Algorithm"><button type="button" aria-label="Show default algorithm view" className="page-title-reset" title="Show default algorithm view" onClick={event => {
+        const strip = event.currentTarget.closest('.snav')?.querySelector('.snav__menu ul');
+        if (strip) strip.scrollLeft = 0;
+        onReset?.();
+      }}>My Algorithm</button></h1>
+      <SearchField id={`${id}-q`} label="Search your algorithm" placeholder="Search your algorithm" value={query} onChange={onQuery} className="pfilter__form snav__search" />
+      </div>
+      <CategoryStrip label="Show only" group>
         {PROFILE_SECTIONS.map((s) => {
           const on = selected.has(s);
           return (
-            <button key={s} type="button" className={`typefilter__btn${on ? ' is-on' : ''}`} data-section={s} aria-pressed={on}
+            <li key={s}><button type="button" className="snav__tile" data-section={s} aria-pressed={on}
               aria-label={on ? `${SECTION_LABEL[s].name}: showing only these. Tap again to show everything` : `${SECTION_LABEL[s].name}: ${SECTION_LABEL[s].tip.toLowerCase()}`}
               title={on ? `${SECTION_LABEL[s].name} — tap again to show everything` : SECTION_LABEL[s].tip} onClick={() => onToggle(s)}>
-              <SectionIcon section={s} />
-            </button>
+              <SectionIcon section={s} /><span>{SECTION_LABEL[s].name}</span>
+            </button></li>
           );
         })}
+      </CategoryStrip>
       </div>
     </div>
   );

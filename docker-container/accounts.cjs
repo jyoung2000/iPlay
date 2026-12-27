@@ -201,6 +201,25 @@ function accounts(state,root){
   function sessions(id){
     return db.prepare('SELECT id,kind,label,seen FROM devices JOIN sessions USING(id) JOIN account_sessions ON device=id WHERE account=?').all(id);
   }
+  // A code-only viewer cannot grant access or remove an owner. Use the
+  // authenticated device to select the account, never a client-supplied id.
+  function resetLinks(secret,everywhere=false){
+    const user=profile(secret);
+    if(!user||!['account','phone'].includes(state.device(secret)))return null;
+    if(everywhere&&(!user.password_set||!(user.handle||user.email)))return {needsSignIn:true};
+    const keep=hash(secret);
+    const code=everywhere?null:random();
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      db.prepare('DELETE FROM phone_codes WHERE account=?').run(user.id);
+      db.prepare('DELETE FROM phone_links WHERE account=?').run(user.id);
+      const revoked=db.prepare('DELETE FROM devices WHERE id IN (SELECT device FROM account_sessions WHERE account=?) AND (? OR id!=?)')
+        .run(user.id,Number(everywhere),keep).changes;
+      if(code)db.prepare('INSERT INTO phone_links VALUES(?,?,?)').run(hash(code),user.id,keep);
+      db.exec('COMMIT');
+      return {ok:true,revoked,...(code?{code}:{})};
+    }catch(error){db.exec('ROLLBACK');throw error}
+  }
   function manage(id,action){
     if(!['enable','suspend','disconnect','unlink'].includes(action))throw Error('Unknown operation');
     if(action==='enable'||action==='suspend')db.prepare('UPDATE accounts SET disabled=? WHERE id=?').run(Number(action==='suspend'),id);
@@ -220,6 +239,6 @@ function accounts(state,root){
     const personal=new State(dir);
     try{return fn(personal)}finally{personal.db.close()}
   }
-  return {authenticate,profile,adoptCache,claimedCache,canClaim,signInViewer,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,sessions,manage,list,youtubeAccounts:youtubeAccountRegistry};
+  return {authenticate,profile,adoptCache,claimedCache,canClaim,signInViewer,password,displayName,avatar,photo,library,ticket,pair,privatePhone,privateBrowser,email,rotate,resetLinks,sessions,manage,list,youtubeAccounts:youtubeAccountRegistry};
 }
 module.exports={accounts};

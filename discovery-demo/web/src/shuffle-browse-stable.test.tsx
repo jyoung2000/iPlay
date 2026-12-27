@@ -69,7 +69,7 @@ describe('browsing the queue does not re-deal the songs to come', () => {
     const before = shown();
     const deal = localStorage.getItem('airwave.shuffle-order');
     expect(JSON.parse(deal!).order.length).toBeGreaterThan(4);
-    click('Saved');
+    click('Playlist');
     fireEvent.click(await screen.findByRole('button', { name: 'Play saved row' }));
     expect(screen.getByTestId('current').textContent).toBe('d');
     click('Discover');

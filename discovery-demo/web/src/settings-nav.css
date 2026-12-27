@@ -35,31 +35,76 @@
 }
 .snav__clear:focus-visible, .snav__tile:focus-visible, .snav__result:focus-visible { outline: 2px solid var(--focus, #0071e3); outline-offset: -2px; }
 
-/* The icon menu: a row of labelled icons that wraps; four across on a phone with the name under the icon. */
-.snav__menu ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px; list-style: none; margin: 0; padding: 0; }
-.snav__tile {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--hair-2, #e9e7e2);
-  border-radius: 10px;
-  background: var(--panel, #fff);
-  color: var(--ink, #1a1a1a);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.2;
-  text-align: left;
-  cursor: pointer;
+/* One shared toolbar and category strip. The app navigation owns the only rail. */
+.app .settings { --settings-pad: clamp(14px, 2vw, 28px); min-width: 0; }
+.app .settings > .card:first-of-type { padding: 0; min-width: 0; gap: 0; }
+.settings .snav {
+  display: block; min-width: 0; padding: 0; margin: 0; border-bottom: 1px solid var(--hair);
+  border-radius: 14px 14px 0 0; background: var(--chrome, linear-gradient(#fcfdff, #f3f6fa));
 }
-.snav__tile svg { flex: none; color: var(--accent, #1f6fd1); }
-.snav__tile span { min-width: 0; overflow-wrap: anywhere; }
-.snav__tile:active { background: var(--accent-soft, #e6effb); }
+.settings-toolbar {
+  display: flex; align-items: center; gap: 14px; min-height: 70px;
+  padding: 12px var(--settings-pad) 10px;
+}
+.app .settings .settings-toolbar #set-h {
+  padding: 0; margin: 0; font-size: clamp(22px, 2vw, 29px);
+  line-height: 1.2; font-weight: 650; letter-spacing: -.035em;
+}
+.settings-toolbar .snav__search { width: min(45%, 310px); margin-left: auto; }
+.settings-toolbar .snav__input { background: var(--panel, white); border-radius: 12px; }
+.app .settings-home { display: none; }
+@media (max-width: 739px), (max-height: 519px) and (max-width: 959px) {
+  .main:has(.tabpane:not([hidden]) .settings-home) > .phonebrand { display: none; }
+  .app .settings-home { display: flex; align-items: center; min-height: 44px; padding: 0; }
+  .settings-home .brandlogo__word { display: block; }
+  .settings-home .brandlogo__mark { display: none; }
+  .settings-toolbar { min-height: 60px; gap: 12px; padding-block: 8px; }
+  .app .settings .settings-toolbar #set-h { padding-left: 12px; border-left: 1px solid var(--hair); }
+}
+@media (max-width: 560px) {
+  .settings-toolbar { flex-wrap: wrap; row-gap: 4px; }
+  .settings-toolbar .snav__search { width: 100%; }
+  .settings-toolbar .snav__input { height: 44px; }
+}
+.settings .snav__menu { min-width: 0; }
+.settings .snav__menu ul {
+  display: flex; flex-flow: row nowrap; align-items: stretch; gap: clamp(2px, .55vw, 10px);
+  margin: 0; padding: 0 calc(var(--settings-pad) - 8px); list-style: none;
+  max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin;
+  scroll-padding-inline: var(--settings-pad);
+}
+.settings .snav__menu li { flex: none; margin: 0; padding: 0; }
+.app .settings .snav__menu button.snav__tile {
+  display: inline-flex; align-items: center; gap: 7px; padding: 0 10px;
+  font: inherit; font-weight: 600; font-size: 15px; line-height: 1.25; white-space: nowrap;
+  min-height: 46px; margin: 0; background: transparent; color: var(--ink-2);
+  border: 0; border-radius: 6px 6px 0 0; cursor: pointer; box-shadow: none;
+}
+.app .settings .snav__menu button.snav__tile[aria-current=true] {
+  color: var(--accent-strong, #075fb9); box-shadow: inset 0 -3px currentColor;
+}
+.settings .snav__tile svg { flex: none; width: 18px; height: 18px; color: inherit; }
+.settings .snav__tile:active { background: var(--accent-soft); }
+.settings .snav__results, .settings .snav__none { padding: 0 var(--settings-pad) 12px; }
+.settings .settings-content {
+  display: block; width: 100%; max-width: 100%; margin-inline: auto; min-width: 0;
+  padding: clamp(16px, 1.8vw, 24px) var(--settings-pad);
+}
+.settings-content .settings-topic { border: 0; }
+.settings-content .settings-topic:not([open]), .settings-content .settings-topic > summary { display: none; }
+.settings-content .settings-topic .topic-body { padding-block: 0; }
+.settings-content .topic-body > :first-child { padding-block-start: 0; }
+.settings-content .topic-body > :last-child { margin-bottom: 0; }
+@media (max-width: 1100px) {
+  .app .settings .snav__menu button.snav__tile { gap: 5px; font-size: 14px; padding-inline: 9px; }
+}
+@media (max-width: 920px) {
+  .settings .snav__tile svg { display: none; }
+}
+@media (pointer: coarse) {
+  .settings .snav__menu ul { scrollbar-width: none; }
+  .settings .snav__menu ul::-webkit-scrollbar { display: none; }
+}
 
 .snav__results { display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; }
 .snav__result {
@@ -90,14 +135,6 @@
   .snav__tile:hover, .snav__result:hover, .snav__clear:hover { background: var(--pearl-2, #efeee9); }
 }
 
-@media (max-width: 899px), (pointer: coarse) {
-  .snav__menu ul { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .snav__tile { flex-direction: column; justify-content: center; gap: 4px; height: 64px; padding: 6px 2px; font-size: 11px; font-weight: 600; text-align: center; }
-}
-@media (max-width: 340px) {
-  .snav__menu ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
 /* Where a jump lands: the heading clears the top edge, and the place is marked for a moment. */
 .settings :is(h2, h3, h4, .k, summary, label) { scroll-margin-top: 16px; }
 .snav-found { outline: 2px solid var(--focus, #0071e3); outline-offset: 4px; border-radius: 6px; animation: snav-found 2.2s ease-out both; }
@@ -107,4 +144,88 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .snav-found { animation: none; }
+}
+
+/* Give headings and long instructions distinct, consistent reading sizes. */
+.settings .topic-body { font-size: 16px; line-height: 1.48; }
+.app .settings .topic-body :is(h3, h4) { line-height: 1.35; margin-block: 0; }
+.app .settings .topic-body h3 { font-size: 19px; font-weight: 650; }
+.app .settings .topic-body h4 { font-size: 16px; font-weight: 650; }
+.app .settings .topic-body :is(label, .k, output, summary, .blend-switch) {
+  font-size: 15px; line-height: 1.4; overflow-wrap: break-word;
+}
+.app .settings .topic-body :is(output, .note, small, .audio-settings__ends) {
+  color: var(--ink-2, #404955); font-size: 14px; line-height: 1.5;
+}
+.app .settings .topic-body p { max-width: 72ch; }
+.app .settings .snav__input::placeholder { color: #586372; opacity: 1; }
+.app .settings .settings-content .topic-body > section + section {
+  margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--hair);
+}
+.app .settings .topic-body > :is(.volset, .audio-settings) { display: grid; gap: 12px; }
+.app .settings .topic-body :is(.volset, .audio-settings) :is(p, h3, h4) { margin: 0; }
+.app .settings .topic-body :is(.audio-settings, .volset) { border-bottom: 0; padding-bottom: 0; }
+.app .settings .topic-body > .audio-settings > .audio-settings__section { margin: 4px 0; }
+.app .settings .snav__menu ul { padding-inline: calc(var(--settings-pad) - 9px); }
+.app .settings .snav__menu { position: relative; }
+.snav__scroll {
+  position: absolute; top: 0; right: 0; display: grid; place-items: center; cursor: pointer;
+  width: 44px; height: 46px; padding: 0; color: var(--ink-2);
+  background: #f1f5fa; border: none; border-left: 1px solid var(--hair); box-shadow: -6px 0 10px #273b5310;
+}
+.snav__scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.settings .snav__menu:has(.snav__scroll) ul { margin-right: 44px; }
+@media (max-width: 560px) {
+  .app .settings .settings-content .topic-body > section + section { margin-top: 18px; padding-top: 18px; }
+  .app .settings .topic-body h3 { font-size: 18px; }
+}
+
+.settings .settings-toolbar h1 {
+  font-size: clamp(22px, 2vw, 29px); font-weight: 650; margin: 0;
+  line-height: 1.2; letter-spacing: -.035em; white-space: nowrap;
+}
+.app .algorithm-space .profile { margin-top: 0; gap: clamp(12px, 1.3vw, 18px); }
+.app .algorithm-space .algorithm-tools .snav {
+  display:block; border: 1px solid var(--hair); border-radius: 14px; overflow: hidden;
+}
+.app .algorithm-tools .snav__search { padding: 0; margin-block: 0; display: flex; }
+.app .algorithm-tools .search__field { flex: 1; min-width: 0; }
+.app .algorithm-tools .search__field input.field {
+  height:44px; padding-inline: 40px 42px; line-height: 1.3;
+  font-size: 16px; width:100%; border-radius:12px; background: var(--panel, white);
+}
+.app .algorithm-space .profile > .card { padding: var(--settings-pad, clamp(14px, 2vw, 28px)); }
+.app .algorithm-space .profile > .card h2 { font-size: 18px; }
+.app .algorithm-space .profile :is(.note, small, .tile__k) { font-size:14px; line-height:1.45; }
+.app .algorithm-space .profile .profile-fold > summary { font-size: 15px; line-height: 1.4; }
+.app .algorithm-tools .snav__menu button.snav__tile[aria-pressed=true] {
+  color: var(--accent-strong, #075fb9); box-shadow: inset 0 -3px currentColor;
+}
+.app .settings .volume-actions { display: flex; align-items: center; gap: 14px; }
+.app .settings .volume-reset {
+  min-height: 40px; padding: 6px 14px; border-radius: 10px; border: 1px solid var(--hair);
+  font-size: 14px; font-weight: 600; background: var(--panel, white); color: var(--accent-strong, #075fb9);
+  cursor: pointer;
+}
+.app .settings .volume-reset:disabled { color: var(--ink-2); cursor: default; }
+@media (hover: hover) {
+  .app .settings .volume-reset:hover:enabled, .app .settings .snav__scroll:hover:enabled { background: var(--accent-soft); }
+}
+.app .settings .volset .discovery-settings__heading { align-items: center; }
+@media (pointer: coarse), (max-width: 739px) {
+  .app .settings .volume-reset { min-height:44px; }
+}
+@media (max-width: 739px), (max-height: 519px) and (max-width:959px) {
+  .app .settings .settings-toolbar h1 { padding-left: 12px; border-left: 1px solid var(--hair); }
+}
+@media (max-width: 560px) {
+  .app .settings .snav__menu:has(.snav__scroll) ul {
+    gap: 0; scroll-snap-type: x mandatory; padding: 0; scroll-padding: 0;
+  }
+  .app .settings .snav__menu li { scroll-snap-align:start; flex:0 0 33.33333%; }
+  .app .settings .snav__menu button.snav__tile { justify-content:center; width:100%; padding-inline:3px; }
+}
+@media (max-width: 335px) {
+  .app .settings .snav__menu li { flex-basis:50%; }
+  .settings .settings-toolbar h1 { font-size: 19px; }
 }

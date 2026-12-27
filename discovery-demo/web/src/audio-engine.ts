@@ -14,7 +14,7 @@ import { createAudioBus, type AudioBus, type BusContext, type DeckId } from './e
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './engine/crossfade';
 import { engineAvailable as nativeEngineAvailable, engineSend } from './engine/native-engine';
 import { directAudio } from './engine/mobile-browser';
-import { boostGain } from './engine/volume-boost';
+import { boostGain, softClipCurve, VOLUME_MAX } from './engine/volume-boost';
 
 export type EngineReason =
   | 'ready'
@@ -245,9 +245,28 @@ export function radioOutput(): { ctx: AudioContext; input: AudioNode; volume(v: 
   // must know if the browser blocks playback before opening a Docker stream.
   startEngine();
   if (!state.ctx) return null;
-  const ctx = state.ctx, out = ctx.createGain(), input = ctx.createGain(); out.connect(ctx.destination);
+  const ctx = state.ctx, out = ctx.createGain(), input = ctx.createGain();
+  const ceiling = ctx.createWaveShaper?.();
+  if (ceiling) {
+    ceiling.oversample = '4x';
+    out.connect(ceiling);
+    ceiling.connect(ctx.destination);
+  } else out.connect(ctx.destination);
   const graph = createEqGraph(ctx as never, input, state.eq, out);
   radioGraph = graph;
   const off = subscribeEngine(() => graph.apply(state.eq));
-  return { ctx, input, volume: (v) => { out.gain.value = Math.min(1, Math.max(0, v)); }, peek: () => graph.peek(), dispose: () => { off(); if (radioGraph === graph) radioGraph = null; graph.dispose(); input.disconnect(); out.disconnect(); } };
+  return {
+    ctx, input,
+    volume(v) {
+      const gain = Number.isFinite(v) ? Math.min(VOLUME_MAX, Math.max(0, v)) : 1;
+      if (ceiling && !!ceiling.curve !== (gain > 1)) ceiling.curve = gain > 1 ? softClipCurve() : null;
+      out.gain.value = gain;
+    },
+    peek: () => graph.peek(),
+    dispose() {
+      off();
+      if (radioGraph === graph) radioGraph = null;
+      graph.dispose(); input.disconnect(); out.disconnect(); ceiling?.disconnect();
+    },
+  };
 }

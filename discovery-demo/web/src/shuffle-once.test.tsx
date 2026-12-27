@@ -133,7 +133,7 @@ describe('SHUFFLE-ONCE-001: the queue shuffle plays a song once', () => {
     vi.mocked(api.feedbackState).mockResolvedValue({ state: { b: { complete: true }, c: { complete: true }, d: { complete: true } }, events: 3, taste: null } as never);
     render(<App />);
     await waitFor(() => expect(api.feedbackState).toHaveBeenCalled());
-    click('Saved');
+    click('Playlist');
     await waitFor(() => expect(api.playlists).toHaveBeenCalled());
     click('Saved p a');
     await waitFor(() => expect(current()).toBe('a'));

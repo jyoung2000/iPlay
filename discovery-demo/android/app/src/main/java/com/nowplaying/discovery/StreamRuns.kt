@@ -22,6 +22,7 @@ class StreamRuns(
 
   /** How many callers are waiting on a run for this link rather than starting their own. */
   fun waiting(url: String): Int = joined[url] ?: 0
+  fun active(url: String) = inFlight.containsKey(streamIdentity(url))
 
   /** Publish validated download metadata even if a stream lookup is already busy. */
   fun offer(url: String, stream: Streams.Stream) {

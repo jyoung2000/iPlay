@@ -2,7 +2,7 @@ import { usePageBack } from './navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SIMILAR_PATHS } from './icons';
 import { collectSettings, navSections, revealSetting, searchSettings, type NavSection, type SettingEntry, type SettingsIcon } from './settings-index';
-import './settings-nav.css';
+import { CategoryStrip } from './CategoryStrip';
 
 /**
  * SETTINGS-NAV-001: the top of Settings — a search field that finds a setting as you type, and under it the
@@ -42,7 +42,7 @@ function Icon({ name, size = 20 }: { name: keyof typeof ICONS; size?: number }) 
 export function SettingsTopic({title, icon, hint, initial, children}: {
   title: string; icon: SettingsIcon; hint: string; initial?: boolean; children: React.ReactNode;
 }) {
-  const [startOpen] = useState(() => initial && !window.matchMedia?.('(max-width: 739px)').matches);
+  const [startOpen] = useState(initial);
   return <details className="settings-topic" name="settings-topic" open={startOpen}>
     <summary data-topic={title} data-icon={icon}>
       <Icon name={icon} size={21} />
@@ -53,7 +53,7 @@ export function SettingsTopic({title, icon, hint, initial, children}: {
   </details>;
 }
 
-export function SettingsNav() {
+export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitle?: boolean}) {
   const host = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -65,7 +65,16 @@ export function SettingsNav() {
   useEffect(() => {
     const r = root();
     if (!r) return;
-    const track = () => setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
+    const track = (event?: Event) => {
+      const opened = event?.target;
+      // Older WebViews do not enforce exclusive <details name> groups.
+      if (opened instanceof HTMLDetailsElement && opened.open && opened.matches('.settings-topic')) {
+        for (const other of r.querySelectorAll<HTMLDetailsElement>('.settings-topic[open]'))
+          if (other !== opened) other.open = false;
+      }
+      setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
+    };
+    track();
     r.addEventListener('toggle', track, true);
     return () => r.removeEventListener('toggle', track, true);
   }, []);
@@ -112,6 +121,23 @@ export function SettingsNav() {
 
   return (
     <div className="snav" ref={host}>
+      <div className="settings-toolbar">
+        {home}
+        {showTitle && <h2 id="set-h" aria-label="Settings">
+          <button type="button" className="page-title-reset" aria-label="Show default settings view" title="Show default settings view" onClick={() => {
+            returnTo.current = null;
+            setQ('');
+            setActive('Playback');
+            const page = root();
+            for (const detail of page?.querySelectorAll<HTMLDetailsElement>('.settings-topic') ?? []) {
+              detail.open = detail.querySelector('summary')?.dataset.topic === 'Playback';
+            }
+            requestAnimationFrame(() => {
+              const strip = host.current?.querySelector('.snav__menu ul');
+              if (strip) strip.scrollLeft = 0;
+            });
+          }}>Settings</button>
+        </h2>}
       <div className="snav__search" role="search">
         <span className="snav__glass"><Icon name="search" size={18} /></span>
         <input
@@ -138,6 +164,7 @@ export function SettingsNav() {
             <Icon name="close" size={16} />
           </button>
         )}
+      </div>
       </div>
       <p className="sr" aria-live="polite">{asked ? (results.length ? `${results.length} ${results.length === 1 ? 'setting' : 'settings'} found` : 'No settings found') : ''}</p>
       {asked ? (
@@ -174,11 +201,16 @@ export function SettingsNav() {
         )
       ) : (
         sections.length > 0 && (
-          <nav className="snav__menu" aria-label="Settings sections">
-            <ul>
+          <CategoryStrip label="Settings sections">
               {sections.map((s) => (
                 <li key={s.key}>
-                  <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={() => {
+                  <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={event => {
+                    if (s.el.dataset.topic && s.el.parentElement instanceof HTMLDetailsElement) {
+                      s.el.parentElement.open = true;
+                      setActive(s.label);
+                      event.currentTarget.scrollIntoView?.({block:'nearest', inline:'nearest'});
+                      return;
+                    }
                     const opener = s.icon === 'account' && s.el.closest('#music-server')?.querySelector<HTMLButtonElement>('[data-profile-open]');
                     if (opener) { opener.click(); return }
                     returnTo.current = window.scrollY;
@@ -189,8 +221,7 @@ export function SettingsNav() {
                   </button>
                 </li>
               ))}
-            </ul>
-          </nav>
+          </CategoryStrip>
         )
       )}
     </div>

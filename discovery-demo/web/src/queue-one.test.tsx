@@ -149,7 +149,7 @@ describe('a found song joins the existing Discover queue', () => {
     vi.mocked(api.saved).mockResolvedValue({ items: [{ track: chosen, ts: 1 }] } as never);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Playlist' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
     await waitFor(() => expect(api.queueAdd).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.queueAdd).mock.calls[0]![0].track.key).toBe(chosen.key);
@@ -180,7 +180,7 @@ describe('a found song joins the existing Discover queue', () => {
     vi.mocked(api.playlists).mockResolvedValue({ lists: [list] } as never);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Playlist' }));
     fireEvent.click(await screen.findByRole('button', { name: /Late night/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
     expect(api.queueAdd).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ describe('a found song joins the existing Discover queue', () => {
     vi.mocked(api.search).mockResolvedValue({ query: 'later', results: [later], sources: {}, ms: 1 } as never);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No native sidecar in queue tests')));
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Playlist' }));
     fireEvent.click(await screen.findByRole('button', { name: /Late night/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Play Song found' }));
     fireEvent.click(screen.getByRole('button', { name: 'Discover' }));

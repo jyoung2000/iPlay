@@ -42,14 +42,31 @@ class LiveQueueTest {
 
   @Test fun playsTwoSourcesInOrder() {
     val mode = InstrumentationRegistry.getArguments().getString("liveQueue")
+    val archive = mode == "publicDomain" || mode == "publicSearch"
     val cold = mode == "libraryHttp"
     val library = mode == "library" || cold
-    assumeTrue(library || mode == "head" || mode == "early" || mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
+    assumeTrue(archive || library || mode == "head" || mode == "early" || mode == "direct" || mode == "catalog" || mode == "prepared" || mode == "recovery")
     val instr = InstrumentationRegistry.getInstrumentation()
     val context = instr.targetContext
     assertTrue("Media tools unavailable", Downloads.awaitReady(context, 45000))
     if (mode == "catalog") verifyCatalog()
-    val rows = if (library) {
+    val rows = if (archive) {
+      // Opt in only. Historical public-domain recordings. Search for
+      // metadata without requesting either stream before the timed selection.
+      listOf(
+        Triple("music", "B0qo6IQQiaY", "Vess Ossman Little Bit Of Everything Medley 1906"),
+        Triple("www", "feh_1d7sjDI", "That Loving Soul Kiss Sophie Tucker PUBLIC DOMAIN")
+      ).map { (host, id, query) ->
+        val payload = JSONObject().put("query",query).put("limit",14)
+        val response = if (mode == "publicSearch") HubLink.handle(context,
+          JSONObject().put("action","youtube-public").put("payload",payload)) else HostedYouTube.search(payload)
+        val items = response.getJSONArray("items")
+        val hit = (0 until items.length()).map { items.getJSONObject(it) }.first { it.optString("id") == id }
+        val url = "https://$host.youtube.com/watch?v=$id"
+        check(Downloads.localFile(context, url) == null)
+        MediaHub.Song(id, hit.getString("title"), "Edison", null, null, hit.getLong("duration") * 1000, false, url)
+      }
+    } else if (library) {
       // Two opt-in local files. No network fallback in library mode.
       listOf("music", "www").mapIndexed { index, host ->
         val id = requireNotNull(InstrumentationRegistry.getArguments().getString("video$index"))
@@ -110,7 +127,7 @@ class LiveQueueTest {
       player.play()
     }
     try {
-      while (!ended && SystemClock.elapsedRealtime() - last < 30000 && SystemClock.elapsedRealtime() - start < (if (library) 600000 else 80000)) {
+      while (!ended && SystemClock.elapsedRealtime() - last < 30000 && SystemClock.elapsedRealtime() - start < (if (library || archive) 600000 else 80000)) {
         instr.runOnMainSync {
           val id = player.currentMediaItem?.mediaId
           val at = player.currentPosition

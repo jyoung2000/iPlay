@@ -74,7 +74,7 @@ describe('the solfeggio tones in the Audio panel (SOLFEGGIO-001)', () => {
     render(panel({ ...saved, eq: { ...EQ_DEFAULTS, on: true } }, onSettings));
     fireEvent.change(screen.getByLabelText('EQ preset'), { target: { value: 'solfeggio-528' } });
     const patch = onSettings.mock.calls.at(-1)?.[0] as { eq: { toneHz: number | null; presetId: string } };
-    expect(patch.eq.toneHz).toBe(528);
+    expect(patch.eq).toMatchObject({ on: true, toneHz: 528, toneDb: 6 });
     expect(patch.eq.presetId).toBe('solfeggio-528');
   });
 
@@ -211,12 +211,12 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
     expect(onSettings).toHaveBeenLastCalledWith({ eq: { ...eq, limiter: false } });
   });
 
-  it('applies presets with engine logic, without enabling EQ or changing limiter', () => {
+  it('enables the selected preset without changing the limiter', () => {
     const eq = { ...EQ_DEFAULTS, limiter: false, preampDb: -4 };
     const onSettings = vi.fn();
     render(panel({ ...saved, eq }, onSettings));
     fireEvent.change(screen.getByRole('combobox', { name: 'EQ preset' }), { target: { value: 'bass-booster' } });
-    expect(onSettings).toHaveBeenCalledExactlyOnceWith({ eq: applyPreset(eq, 'bass-booster') });
+    expect(onSettings).toHaveBeenCalledExactlyOnceWith({ eq: applyPreset({ ...eq, on: true }, 'bass-booster') });
   });
 
   it('changes only one gain and marks the preset Custom without mutating saved values', () => {
@@ -227,7 +227,7 @@ describe('Audio settings — MIXER-001 and EQ-001', () => {
     fireEvent.change(slider('125 Hz'), { target: { value: '-2.5' } });
     const gains = [...eq.gains];
     gains[2] = -2.5;
-    const next = { ...eq, presetId: 'custom', gains };
+    const next = { ...eq, on: true, presetId: 'custom', gains };
     expect(onSettings).toHaveBeenCalledExactlyOnceWith({ eq: next });
     expect(eq.gains).toEqual(original);
     rerender(panel({ ...saved, eq: next }, onSettings));

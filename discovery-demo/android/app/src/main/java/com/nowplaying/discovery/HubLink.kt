@@ -205,7 +205,7 @@ internal object HubLink {
     return connect(state["url"] as String, path, state["secret"] as String)
   }
 
-  private fun post(c: HttpsURLConnection, body: JSONObject, unlink: Boolean = false): JSONObject {
+  private fun post(c: HttpsURLConnection, body: JSONObject, unlink: Boolean = false, revoked: (() -> Unit)? = null): JSONObject {
     try {
       c.requestMethod = "POST"
       c.doOutput = true
@@ -213,7 +213,10 @@ internal object HubLink {
       val bytes = body.toString().toByteArray()
       c.setFixedLengthStreamingMode(bytes.size)
       c.outputStream.use { it.write(bytes) }
-      if (unlink && c.responseCode == 401) return JSONObject()
+      if (c.responseCode == 401) {
+        if (unlink) return JSONObject()
+        revoked?.invoke()
+      }
       if (c.responseCode == 507) error("Saved music limit reached. Increase it in Settings to save more songs.")
       check(c.responseCode == 200) {
         if (c.responseCode == 401) "Invalid or expired pairing. Disconnect and pair again." else "Music server returned HTTP " + c.responseCode
@@ -254,6 +257,15 @@ internal object HubLink {
         if (own.optString("status") == "disabled" && base != "https://jplay.jymedia.cc") HostedYouTube.search(data) else own
       }
       check(p.getString("secret",null) == secret) { "Music server link changed" }
+      // A foreground public search has a likely first selection. Resolve only
+      // its metadata on the existing rate-limited warmer, never download audio.
+      if (secret == null && !data.optBoolean("background",false)) {
+        val id = response.optJSONArray("items")?.optJSONObject(0)?.optString("id")
+        if (!id.isNullOrBlank()) {
+          val url = "https://music.youtube.com/watch?v=$id"
+          if (HostedYouTube.recent(url)) Streams.warmCatalog(url)
+        }
+      }
       return response
     }
     if (action == "connect" || action == "native-login") {
@@ -337,6 +349,24 @@ internal object HubLink {
         check(edit.commit())
         if (!p.getBoolean("preload",false)) dropSources()
       }
+      "refresh-code","signout-all" -> {
+        val current = p.getString("secret",null) ?: error("Not connected")
+        val response = post(open(p,"/hub/$action"),JSONObject())
+        check(current == p.getString("secret",null)) { "Music server link changed" }
+        if (response.optBoolean("ok")) {
+          if (action == "refresh-code") {
+            val code = response.getString("code")
+            check(code.matches(Regex("[A-Za-z0-9_-]{43}")))
+            check(p.edit().putString("sync",code).commit())
+          } else {
+            val scoped = p.getBoolean("passwordSession",false)
+            check(p.edit().clear().commit())
+            dropSources()
+            if (scoped) resetProfile()
+          }
+        }
+        return response
+      }
       "rotate" -> {
         val sync = key()
         post(open(p,"/hub/rotate"),JSONObject().put("syncKey",sync))
@@ -357,7 +387,18 @@ internal object HubLink {
       "sync" -> {
         val link = p.all
         check(link["library"] == data.optString("library")) { "Music server link changed" }
-        val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data)
+        val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data) {
+          // A revoked credential must not keep a stale account open. Never
+          // clear a new login because an earlier request finished late.
+          val removed = synchronized(sourceLock) {
+            if (p.getString("secret",null) != link["secret"]) false else {
+              check(p.edit().clear().commit())
+              dropSources()
+              true
+            }
+          }
+          if (removed && link["passwordSession"] == true) resetProfile()
+        }
         synchronized(sourceLock) {
           check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
           if ((reply.optJSONArray("conflicts")?.length() ?: 0) == 0) {

@@ -2891,7 +2891,7 @@ export function App() {
             [
               ['discover', 'Discover', 'discover'],
               ['radio', 'Radio', 'note'],
-              ['saved', 'Saved', tab === 'saved' ? 'heart-filled' : 'heart'],
+              ['saved', 'Playlist', tab === 'saved' ? 'heart-filled' : 'heart'],
               ['profile', 'My Algorithm', 'eq'],
               ['settings', 'Settings', 'gear'],
             ] as const
@@ -3359,9 +3359,12 @@ export function App() {
         )}
 
         {tab === 'profile' && <div className="tabpane algorithm-space" hidden={albumOpen}>
-          <h1>My Algorithm</h1>
-          <HubSettings overview preloadLabel={profileInAlgorithm ? preloadLabel : undefined} />
-          <Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist} /></Suspense>
+          <Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist}
+            home={<button className="brand-home settings-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
+              <BrandLogo tint={logoTint} />
+            </button>}
+            account={<HubSettings overview preloadLabel={profileInAlgorithm ? preloadLabel : undefined} />}
+          /></Suspense>
         </div>}
 
         {tab === 'admin' && admin && <div className="tabpane"><DockerAdmin queue={visibleQueue.map(row=>row.track)} quick={quickRows} artists={artistRows}/></div>}
@@ -3369,6 +3372,10 @@ export function App() {
           <div className="tabpane" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><SettingsView
             key={settingsEpoch}
+            sources={Object.fromEntries(srcEntries)}
+            home={<button className="brand-home settings-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
+              <BrandLogo tint={logoTint} />
+            </button>}
             beforeExport={() => settingWrites.current}
             onMusicImported={() => {
               void refreshTaste();
@@ -3378,7 +3385,6 @@ export function App() {
               }, () => undefined);
             }}
             settings={settings}
-            sources={Object.fromEntries(srcEntries)}
             downloads={dls}
             onSettings={patchSettings}
             onFormulaSaved={setSettings}

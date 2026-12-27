@@ -1601,6 +1601,13 @@ class EnginePlayer(
           HubLink.warm(context, url)
           return@runCatching null
         }
+        if (!HubLink.automatic(context) && Streams.preferCatalog(url)) {
+          val first = runCatching { HostedYouTube.stream(url, firstChoice = true) { null } }.getOrNull()
+          if (first != null) {
+            first.retainPrefix()
+            return@runCatching Head(url, first, true)
+          }
+        }
         val outcome = Streams.resolveResult(url)
         if (job.result.isDone || outcome is StreamResult.Failed && outcome.reason == FailReason.AGE_VERIFICATION)
           return@runCatching null
@@ -1614,11 +1621,11 @@ class EnginePlayer(
     }
   }
 
-  private fun hostedSource(song: MediaHub.Song): PcmSource? {
+  private fun hostedSource(song: MediaHub.Song, firstChoice: Boolean = false): PcmSource? {
     if (!hostedFallback) return null
     val url = song.source ?: return null
     return runCatching {
-      val data = HostedYouTube.stream(url) {
+      val data = HostedYouTube.stream(url, firstChoice) {
         resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) }
       } ?: return null
       try { DecodedSource(context, Uri.parse(url), data = data) }
@@ -1687,6 +1694,17 @@ class EnginePlayer(
           return@execute
         }
       }
+      // Cold public catalog taps can go straight to the server that found the track.
+      val catalogFirst = hostedFallback && streamResult == null && stream == null && !HubLink.automatic(context) &&
+        song.source?.let(Streams::preferCatalog) == true
+      if (catalogFirst) {
+        val opened = hostedSource(song, firstChoice = true)
+        if (opened != null) {
+          startStream(song, gen, opened, hosted = true)
+          return@execute
+        }
+        if (gen != loadGeneration || waitingFor != song.id) return@execute
+      }
       val outcome = runCatching {
         streamResult?.invoke(song) ?: if (stream != null) {
           stream.invoke(song)?.let { StreamResult.Ok(it) } ?: StreamResult.Failed(FailReason.OTHER)
@@ -1699,7 +1717,8 @@ class EnginePlayer(
             resolvingStream = -1
             if (sourceFailures.report(song.id, song.source!!, outcome.reason)) emit(null)
           }
-        } else recoverStream(song, gen)
+        } else if (catalogFirst) startStream(song, gen, null)
+        else recoverStream(song, gen)
         return@execute
       }
       val s = (outcome as StreamResult.Ok).stream
@@ -1715,7 +1734,7 @@ class EnginePlayer(
         .onFailure { Log.w(TAG, "could not open the stream of ${song.id.take(60)}: ${it.javaClass.simpleName}") }
         .getOrNull()
       Log.i(TAG, "stream open ${if (source != null) "ok" else "failed"} in ${SystemClock.elapsedRealtime() - t0} ms progressive=${progressive != null}")
-      if (source == null) recoverStream(song, gen) else startStream(song, gen, source)
+      if (source == null && !catalogFirst) recoverStream(song, gen) else startStream(song, gen, source)
     }
   }
 

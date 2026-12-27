@@ -177,6 +177,26 @@ it('keeps playing the stream when the download lands, rather than restarting the
   expect(note()).toContain('Download finished');
 });
 
+it('continues at the current position if the live range fails after caching', async () => {
+  const source = 'https://music.youtube.com/watch?v=jjjjjjjjjjj';
+  sourceHints.set('late', source);
+  render(createElement(Player, { ...props, playing: song('late') }));
+  await settle();
+  await fire('playing');
+  held.add(source);
+  await act(async () => { await localLibrary.refresh(source); });
+  await settle();
+  const deck = document.querySelector('audio')!;
+  deck.currentTime = 119;
+  Object.assign(deck, {readyState: 0});
+  await fire('error');
+  await settle();
+  expect(deckSrc()).toBe(LOCAL);
+  deck.currentTime = 0;
+  await fire('loadedmetadata');
+  expect(deck.currentTime).toBe(119);
+});
+
 it('plays the file instead when it lands before the stream makes a sound', async () => {
   const SRC = 'https://music.youtube.com/watch?v=ccccccccccc';
   sourceHints.set('three', SRC);

@@ -28,7 +28,8 @@ describe('Settings search and section menu on the real page', () => {
     const { container } = show();
     const nav = container.querySelector('.snav')!;
     const title = screen.getByRole('heading', { level: 2, name: 'Settings' });
-    expect(title.nextElementSibling?.firstElementChild).toBe(nav);
+    expect(title.closest('.snav')).toBe(nav);
+    expect(title.parentElement).toBe(screen.getByRole('search').parentElement);
     expect(nav.compareDocumentPosition(screen.getByRole('heading', { name: 'Volume' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -36,13 +37,18 @@ describe('Settings search and section menu on the real page', () => {
     show();
     const tiles = within(screen.getByRole('navigation', { name: 'Settings sections' })).getAllByRole('button');
     const names = tiles.map((t) => t.textContent);
-    expect(names).toEqual(['Playback','Discovery','Listening history','App and devices','Music sources','Advanced']);
+    expect(names).toEqual(['Playback','Discovery','History','Devices','Sources','Advanced']);
     const topic = document.querySelector<HTMLElement>('summary[data-topic="Discovery"]')!;
-    topic.scrollIntoView = vi.fn();
-    fireEvent.click(screen.getByRole('button', {name:'Go to Discovery'}));
+    const tab = screen.getByRole('button', {name:'Go to Discovery'});
+    tab.scrollIntoView = vi.fn();
+    tab.focus();
+    fireEvent.click(tab);
     expect(topic.closest('details')?.open).toBe(true);
-    expect(topic.scrollIntoView).toHaveBeenCalled();
-    expect(document.activeElement).toBe(topic);
+    expect(tab.scrollIntoView).toHaveBeenCalled();
+    expect(document.activeElement).toBe(tab);
+    expect(tab.getAttribute('aria-current')).toBe('true');
+    fireEvent.keyDown(tab, {key:'ArrowRight'});
+    expect(document.activeElement).toBe(tiles[2]);
   });
 
   it('finds real settings by name, by section and by what their help says', () => {
@@ -55,6 +61,15 @@ describe('Settings search and section menu on the real page', () => {
     expect(search('reset')).toEqual(expect.arrayContaining(['Reset the app to defaults']));
     // (the YouTube card only draws inside the apps; its settings are found the same way there)
     expect(search('qqqq')).toEqual([]);
+  });
+
+  it('returns to Playback and clears the query from the Settings title', () => {
+    show();
+    fireEvent.click(screen.getByRole('button', {name: 'Go to Discovery'}));
+    search('crossfade');
+    fireEvent.click(screen.getByRole('button', {name: 'Show default settings view'}));
+    expect((screen.getByRole('searchbox', {name: 'Search settings'}) as HTMLInputElement).value).toBe('');
+    expect(document.querySelector('.settings-topic[open] > summary')?.getAttribute('data-topic')).toBe('Playback');
   });
 
   it('choosing a result puts the keyboard on that very control', () => {
@@ -122,7 +137,8 @@ describe('SETTINGS-RHYTHM-001: one rhythm for spacing, buttons, fields and check
     expect(nav).toMatch(/\.snav__input \{[\s\S]*?height: 44px;[\s\S]*?font-size: 16px;/);
     expect(nav).toMatch(/\.snav__result \{[\s\S]*?min-height: 44px;/);
     expect(nav).toMatch(/\.snav__clear \{[\s\S]*?width: 44px;\s*height: 44px;/);
-    expect(nav).toMatch(/@media \(max-width: 899px\), \(pointer: coarse\) \{\s*\.snav__menu ul \{ grid-template-columns: repeat\(4, minmax\(0, 1fr\)\); \}\s*\.snav__tile \{[^}]*height: 64px;/);
+    expect(nav).toMatch(/\.settings \.snav__menu ul \{[^}]*flex-flow: row nowrap;[^}]*overflow-x: auto;/);
+    expect(nav).toMatch(/button\.snav__tile \{[^}]*min-height: 46px;/);
     expect(nav).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.snav-found \{ animation: none; \}/);
   });
 });

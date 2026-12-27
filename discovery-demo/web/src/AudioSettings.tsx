@@ -124,7 +124,7 @@ export function AudioSettings({ settings, onSettings }: Props) {
         </p>
         <label className="audio-settings__preset-label" htmlFor={`${id}-preset`}>EQ preset</label>
         <select className="field audio-settings__preset" id={`${id}-preset`} value={preset}
-          onChange={(event) => onSettings({ eq: applyPreset(eq, event.target.value) })}>
+          onChange={(event) => onSettings({ eq: applyPreset({ ...eq, on: true, toneDb: SOLFEGGIO_DB }, event.target.value) })}>
           <option value="custom" disabled>Custom</option>
           {/* Two groups: the voicings a listener knows from the player, then the solfeggio tones
               (SOLFEGGIO-001), which are nine of one kind and would otherwise bury the rest. */}
@@ -160,7 +160,7 @@ export function AudioSettings({ settings, onSettings }: Props) {
             <Fader
               id={`${id}-preamp`} label="Pre" name="Preamp" strong
               value={eq.preampDb} min={EQ_PREAMP_MIN_DB} max={EQ_PREAMP_MAX_DB} step={0.5}
-              onChange={(value) => updateEq({ preampDb: clampPreamp(value), presetId: 'custom' })}
+              onChange={(value) => updateEq({ on: true, preampDb: clampPreamp(value), presetId: 'custom' })}
             />
             <div className="eqr__bands" role="group" aria-label="Frequency bands">
               {EQ_BANDS_HZ.map((hz, index) => (
@@ -170,7 +170,7 @@ export function AudioSettings({ settings, onSettings }: Props) {
                   onChange={(value) => {
                     const gains = [...eq.gains];
                     gains[index] = clampGain(value);
-                    updateEq({ gains, presetId: 'custom' });
+                    updateEq({ on: true, gains, presetId: 'custom' });
                   }}
                 />
               ))}

@@ -69,15 +69,15 @@ describe('the Profile tab’s search bar and icon menu', () => {
   it('sits first, drawn as the Search tab’s bar and icon row; there is no Refresh button (the tab reads itself afresh)', async () => {
     await open();
     const page = document.querySelector('.profile')!;
-    expect(page.firstElementChild!.matches('details.profile-find:not([open])')).toBe(true);
-    fireEvent.click(page.querySelector('.profile-find summary')!);
+    expect(page.firstElementChild!.matches('.algorithm-tools')).toBe(true);
+    expect(page.querySelector('.settings-toolbar h1')?.textContent).toBe('My Algorithm');
     expect(page.querySelector('.pfilter form.search__form .search__field input.field[type="search"]')).toBe(search());
     const group = screen.getByRole('group', { name: 'Show only' });
-    expect(group.className.split(' ')[0]).toBe('typefilter');
+    expect(group.classList.contains('snav__menu')).toBe(true);
     const buttons = within(group).getAllByRole('button');
     expect(buttons).toHaveLength(PROFILE_SECTIONS.length);
     expect(buttons.map((b) => b.getAttribute('data-section'))).toEqual([...PROFILE_SECTIONS]);
-    for (const b of buttons) { expect(b.className).toMatch(/^typefilter__btn/); expect(b.getAttribute('aria-pressed')).toBe('false'); expect(b.querySelector('svg')).toBeTruthy(); }
+    for (const b of buttons) { expect(b.className).toBe('snav__tile'); expect(b.textContent?.trim()).toBeTruthy(); expect(b.getAttribute('aria-pressed')).toBe('false'); expect(b.querySelector('svg')).toBeTruthy(); }
     // PROFILE-FRESH-001: no Refresh anywhere; the profile is read when the tab opens and when the app comes to the front.
     expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
@@ -101,6 +101,16 @@ describe('the Profile tab’s search bar and icon menu', () => {
   });
 
   // PROFILE-ICONS-001 (owner: "Every section in profile should have a quick icon").
+  it('returns to the default dashboard from the My Algorithm title', async () => {
+    await open();
+    fireEvent.click(icon(/^Artists/));
+    fireEvent.change(search(), {target: {value: 'solo'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Show default algorithm view'}));
+    expect(search().value).toBe('');
+    expect(icon(/^Artists/).getAttribute('aria-pressed')).toBe('false');
+    expect(headings()).toEqual(expect.arrayContaining(['Listening overview', 'Taste map']));
+  });
+
   it('every card’s heading row starts with its kind’s icon', async () => {
     await open();
     for (const sec of document.querySelectorAll('.profile > section.card')) {
@@ -118,7 +128,7 @@ describe('the Profile tab’s search bar and icon menu', () => {
     expect(icon(/^Artists/).getAttribute('aria-pressed')).toBe('true');
     expect(headings()).toEqual(['Your artists', 'Artists']);
     fireEvent.click(icon(/^Taste/));
-    expect(headings()).toEqual(['Listening taste', 'Taste map', 'Your artists', 'Artists']);
+    expect(headings()).toEqual(['Taste map', 'Listening taste', 'Your artists', 'Artists']);
     fireEvent.click(icon(/^Artists/));
     fireEvent.click(icon(/^Taste/));
     expect(headings()).toEqual(all);
@@ -175,6 +185,16 @@ describe('the Profile tab’s search bar and icon menu', () => {
 describe('one look for the Profile’s controls (PROFILE-UNIFORM-001)', () => {
   const profile = readFileSync(resolve(__dirname, 'Profile.tsx'), 'utf8');
   const css = readFileSync(resolve(__dirname, 'profile-filter.css'), 'utf8');
+
+  it('returns to the default dashboard from the My Algorithm title', async () => {
+    await open();
+    fireEvent.click(icon(/^Artists/));
+    fireEvent.change(search(), {target: {value: 'solo'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Show default algorithm view'}));
+    expect(search().value).toBe('');
+    expect(icon(/^Artists/).getAttribute('aria-pressed')).toBe('false');
+    expect(headings()).toEqual(expect.arrayContaining(['Listening overview', 'Taste map']));
+  });
 
   it('every card opens with the same heading row, and the only buttons in a heading row are icon buttons', async () => {
     await open();
