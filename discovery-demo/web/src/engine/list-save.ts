@@ -42,6 +42,8 @@ interface Run {
   keys: Set<string>;
   busy: boolean;
   again: boolean;
+  retries: number;
+  timer?: ReturnType<typeof setTimeout> | undefined;
   state: SaveState;
   stop: () => void;
 }
@@ -85,15 +87,17 @@ export class FolderSaves {
 
   start(kind: SaveKind, name: string, tracks: readonly Track[]): void {
     const id = idOf(kind, name);
-    if (this.runs.get(id)?.state.phase === 'running' || !tracks.length) return;
+    const existing = this.runs.get(id);
+    if ((existing?.state.phase === 'running' && existing.timer === undefined) || !tracks.length) return;
     this.runs.get(id)?.stop();
     const before = this.remembered[id];
     const run: Run = {
-      kind, name, tracks, sent: new Set(), keys: new Set(before?.keys ?? []), busy: false, again: false, stop: () => {},
+      kind, name, tracks, sent: new Set(), keys: new Set(before?.keys ?? []), busy: false, again: false, retries: 0, stop: () => {},
       state: { phase: 'running', held: before?.held ?? 0, total: tracks.length, folder: before?.folder ?? null, missing: 0, error: null },
     };
     this.runs.set(id, run);
-    run.stop = this.deps.subscribe(() => void this.step(run));
+    const unsubscribe = this.deps.subscribe(() => void this.step(run));
+    run.stop = () => { clearTimeout(run.timer); unsubscribe(); };
     // LIST-FOLDER-002 (owner, 2026-11-19): "download the missing songs, dont re download music". A song
     // already in the list's folder is not asked for again, even after the cache has let its copy go.
     const inFolder = new Set(before?.keys ?? []);
@@ -108,7 +112,7 @@ export class FolderSaves {
   }
 
   private async step(run: Run): Promise<void> {
-    if (run.state.phase !== 'running') return;
+    if (run.state.phase !== 'running' || run.timer !== undefined || this.runs.get(idOf(run.kind,run.name)) !== run) return;
     if (run.busy) { run.again = true; return; }
     const songs = run.tracks.flatMap((t, i) => {
       const url = this.deps.readyUrl(t);
@@ -125,13 +129,23 @@ export class FolderSaves {
         if (this.destination && r.held < songs.length) throw new Error('Some songs were unavailable. Retry the folder save.');
         for (const s of songs) { run.sent.add(s.url); run.keys.add(s.key); }
         run.state = { ...run.state, held: r.held, folder: r.folder, error: null };
+        run.retries = 0;
         this.remember(run);
       } catch (e) {
         if (this.runs.get(idOf(run.kind,run.name)) !== run) return;
         const error = e instanceof Error ? e.message : 'The folder could not be written.';
         run.state = { ...run.state, error };
-        // A completed Docker request may fail with no more queue events to trigger a retry.
-        if (this.destination || error.includes('Saved music limit reached')) {
+        // A completed transfer may never emit another queue event. Only retry
+        // recoverable writes, pinned to the same run and signed-in destination.
+        const delay = [2000, 10_000, 60_000][run.retries];
+        if (delay !== undefined && /timed? ?out|network|fetch failed|failed to fetch|connection|temporar(?:y|ily)|server unavailable|some songs were unavailable|\b50[0234]\b/i.test(error)) {
+          run.retries++;
+          run.again = false;
+          run.timer = setTimeout(() => { run.timer = undefined; void this.step(run); }, delay);
+          this.emit();
+          return;
+        }
+        if (this.destination || error.includes('Saved music limit reached') || delay === undefined) {
           run.stop();
           run.state = { ...run.state, phase: 'done', missing: run.tracks.length - run.state.held };
           this.emit();

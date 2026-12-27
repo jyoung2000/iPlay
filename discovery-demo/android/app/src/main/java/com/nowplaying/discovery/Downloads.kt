@@ -842,6 +842,15 @@ object Downloads {
     val metered = runCatching { context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
     val fast = metered && !signedIn // a sign-in may need slower JS challenge work; keep yt-dlp defaults.
     for ((option, value) in YtdlpClients.meteredOptions(metered, signedIn)) r.addOption(option, value)
+    if (job.cache && android.net.Uri.parse(job.url).host in setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com")) {
+      if (!fast) {
+        r.addOption("--socket-timeout", "15")
+        r.addOption("--retries", "2")
+      }
+      r.addOption("--fragment-retries", "2")
+      r.addOption("--abort-on-unavailable-fragments")
+      r.addOption("--format", "bestaudio[format_id!*=preview]/best[format_id!*=preview]")
+    }
     Log.i(TAG, "${job.id.take(8)} yt-dlp network=${if (metered) "metered" else "unmetered"} socket/retries=${if (fast) "15s/2" else "default"}")
     // DL-MOBILE-FRAGMENTS-001: measured uncached HLS 9-10s -> 5-6s on the LTE-shaped AVD.
     // Bound concurrency within explicit downloads; keep background jobs and full-quality formats unchanged.

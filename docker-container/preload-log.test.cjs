@@ -43,6 +43,27 @@ test('preload logs redact raw source messages, preserve opaque IDs after restart
   assert.equal(db.size(),1);
 });
 
+test('ambiguous SoundCloud failures get a short first retry across devices and longer holds on repeat failures',t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const db=setup(t),scope=db.log.accountScope('first'),url='https://soundcloud.com/artist/track';
+  const alias='https://m.soundcloud.com/artist/track/';
+  db.log.event('failed',scope,{url,error:'fragment unavailable fixture-token'});
+  assert.equal(db.log.retryAt(scope,alias),now+30000);
+  assert.equal(db.log.retryAt(db.log.accountScope('second'),url),0);
+  const log=db.restart();
+  assert.equal(log.retryAt(scope,alias),now+30000);
+  assert.doesNotMatch(JSON.stringify(log.latest()),/fixture-token/);
+  now+=30000;
+  assert.equal(log.retryAt(scope,url),0);
+  log.event('failed',scope,{url:alias,error:'transfer failed'});
+  assert.equal(log.retryAt(scope,url),now+120000);
+  log.event('cached',scope,{url});
+  assert.equal(log.retryAt(scope,alias),0);
+  log.event('failed',scope,{url,error:'HTTP 403 forbidden'});
+  assert.equal(log.retryAt(scope,alias),now+900000);
+});
+
 test('failed recordings report a safe cause and retain the appropriate cooldown without provider output',t=>{
   const now=Date.now();
   t.mock.method(Date,'now',()=>now);

@@ -300,6 +300,23 @@ it('respects YouTube retry-after without retrying or blocking the other catalog'
   } finally { clock.mockRestore(); }
 });
 
+it('backs off repeated HearThis limits, probes after the hold and resets on success',async()=>{
+  const {port,seen}=scripted(resp(429,''),resp(429,''),resp(200,'[]'),resp(429,''),resp(200,'[]'));
+  const http=new Http(port,fastPacer());
+  const ask=()=>http.getJson('https://api-v2.hearthis.at/search/?t=fixture&count=1',{maxBytes:1000});
+  const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+  try {
+    await expect(ask()).rejects.toThrow('429');
+    clock.mockReturnValue(121000);await expect(ask()).rejects.toThrow('429');
+    clock.mockReturnValue(720999);await expect(ask()).rejects.toThrow('429');
+    expect(seen).toHaveLength(2);
+    clock.mockReturnValue(721000);await ask();
+    await expect(ask()).rejects.toThrow('429');
+    clock.mockReturnValue(841000);await ask();
+    expect(seen).toHaveLength(5);
+  }finally{clock.mockRestore()}
+});
+
 it('respects a rate-limited alternate source without delaying other hosts',async()=>{
  const {port,seen}=scripted(resp(429,'',{'retry-after':'5'}),resp(200,'{}'),resp(200,'{}'));
  const http=new Http(port,fastPacer());

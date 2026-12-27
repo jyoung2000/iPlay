@@ -1,3 +1,14 @@
+# jPlay 0.20.167 for Android, Windows and Docker
+
+Update Docker first for linked libraries. Android uses version code 225. The Docker update also serves the iPhone and iPad home-screen app.
+
+- Now Playing and playlist downloads automatically retry temporary failures. Other songs can continue in order while a failed source recovers. Playlist saves retry temporary network failures even after the last download finishes.
+- SoundCloud preloads skip preview-only tracks and reject incomplete transfers. Docker schedules an earlier retry for unexplained SoundCloud failures. The Windows and Docker downloaders release stalled cache jobs.
+- HearThis searches share identical requests and respect server-wide cooldowns. Repeated rate limits slow only that catalog.
+- YouTube and YouTube Music share more lookups. Spotify and SoundCloud links can use verified matching recordings, and Docker logs identify the affected provider without exposing track URLs.
+
+External providers can still restrict availability. Storage limits, account permissions and source access rules continue to apply.
+
 # jPlay 0.20.166 for Android, Windows and Docker
 
 Update Docker first for linked libraries. Android uses version code 224. The Docker update also serves the iPhone and iPad home-screen app.

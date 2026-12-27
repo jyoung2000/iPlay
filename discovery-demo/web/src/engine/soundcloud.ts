@@ -37,7 +37,7 @@ const CLIENT_ID = /"?\bclient_id"?\s*:\s*["']([0-9a-zA-Z]{32})["']/;
 const BUNDLE_CAP = 6_000_000;
 const DAY = 86400;
 // Mapping changes must not replay a week of old display-name identities.
-const MAPPING = 'v3';
+const MAPPING = 'v4';
 
 /** yt-dlp's tag_list grammar: quoted phrases or bare words. */
 export function parseTags(list: string | null | undefined): string[] {
@@ -165,7 +165,12 @@ export class SoundCloud {
     // SC-SNIP-001: a Go+ (SNIP) or region-blocked (BLOCK) track is only a 30 s clip here; its real
     // length is `full_duration`. Keep that length and drop the clip link (as ALBUM-ALL-SONGS-001 does),
     // so the car/player never shows 0:30 and the full-song chain finds the whole recording elsewhere.
-    const clipOnly = e.policy === 'SNIP' || e.policy === 'BLOCK' || e.streamable === false;
+    // Some search results omit policy but mark every rendition as a preview.
+    // Do not give the preloader a dead page or save a 30-second excerpt.
+    const formats = e.media?.transcodings;
+    const previews = Array.isArray(formats) && formats.length > 0 &&
+      formats.every(f => f?.snipped === true || /\/preview\//.test(f?.url ?? ''));
+    const clipOnly = previews || e.policy === 'SNIP' || e.policy === 'BLOCK' || e.streamable === false;
     const whole = Number(e.full_duration);
     const duration = clipOnly ? (whole > 0 ? whole / 1000 : null) : (e.duration ? e.duration / 1000 : null);
     return makeTrack({

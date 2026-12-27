@@ -25,6 +25,7 @@ interface Library {
   /** Ask the shell about one link now, without starting a download. */
   refresh?(url: string): Promise<void>;
   error(url: string): string | null;
+  retryAt?(url: string): number;
   ensure(url: string, label: string, retry: boolean, background: boolean, offline?: boolean): Promise<void>;
   subscribe(fn: () => void): () => void;
 }
@@ -65,6 +66,8 @@ interface Entry {
   attempts: number; skippedQuickRetry?: boolean; after: number; space?: number; probedSpace?: boolean;
   /** Links that failed for this song, so the resolver can be asked for a different source. */
   dead?: string[];
+  /** Try a different match first, but don't permanently lose the only link after a timeout. */
+  recover?: { url: string; at: number };
   /** Only one automatic recovery after eviction per listing. */
   repairedEviction?: boolean;
   /** Set only by an explicit age refusal for a YouTube URL, and retained for this selection's recovery. */
@@ -367,7 +370,7 @@ export class QueuePreloader {
       }
       if (!forPlayback || !this.manualKeys.has(track.key)) this.manualKeys.set(track.key,forPlayback?'play':'offline');
       // An explicit request is a new instruction: a song the list gave up on gets another go.
-      if (e.phase === 'expired') { e.dead = undefined; e.phase = 'waiting'; e.attempts = 0; e.after = 0; e.firstTry = undefined; }
+      if (e.phase === 'expired') { e.dead = undefined; e.recover = undefined; e.phase = 'waiting'; e.attempts = 0; e.after = 0; e.firstTry = undefined; }
       this.setExpired(track.key, false);
       if (e.phase === 'waiting' || (e.phase === 'ready' && e.url && this.backend.library.status(e.url) !== 'ready')) {
         e.phase = 'waiting'; e.after = 0; e.attempts = 0;
@@ -596,6 +599,15 @@ export class QueuePreloader {
     this.timerAt = at;
     this.timer = phoneTimer(() => { this.timer = undefined; this.timerAt = Infinity; this.pump(); }, delay);
   }
+  private allowRecovery(e: Entry, url: string, error: string | null): void {
+    const retryAt = this.backend.library.retryAt?.(url) ?? 0;
+    const transient = /timed? ?out|ETIMEDOUT|ECONNRESET|network|connection reset|HTTP (?:Error )?50[0234]|temporarily unavailable/i.test(error ?? '');
+    const uncertain = error === 'Source unavailable.' && /^https:\/\/(?:www\.|m\.)?soundcloud\.com\//i.test(url);
+    if (retryAt > Date.now() || transient || uncertain) {
+      e.recover = { url, at:retryAt > Date.now() ? retryAt :
+        Math.max(e.after, Date.now() + (uncertain ? 30_000 : 5000)) };
+    }
+  }
   private fail(e: Entry, error: string | null): void {
     e.phase = 'failed';
     if (quotaError(error)) { this.blocked = true; e.after = Infinity; }
@@ -618,12 +630,14 @@ export class QueuePreloader {
       // Remember the failed link so the resolver actually tries a different upload/source.
       const terminalAge = e.url ? youtubeAgeRefusal(e.url, error) : false;
       if (e.url && (rejectedLink(error) || e.attempts >= SWAP_SOURCE_AFTER)) {
+        if (!terminalAge) this.allowRecovery(e,e.url,error);
         if (!e.dead?.includes(e.url)) (e.dead ??= []).push(e.url);
         this.backend.forget?.(e.track,e.url);
         this.resolvedUrls.delete(e.track.key);
         e.url = undefined;
       }
-      if (terminalAge) { e.avoidYouTube = true; e.attempts = 1; }
+      if (terminalAge) { e.avoidYouTube = true; e.recover = undefined; e.attempts = 1; }
+      if (e.recover && e.recover.at > Date.now()) e.after = Math.min(e.after, e.recover.at);
     }
   }
   private parked(e: Entry): boolean {
@@ -788,12 +802,22 @@ export class QueuePreloader {
         this.resolvedUrls.set(e.track.key,e.url);
         return;
       }
+      const recovery = e.recover;
+      if (!e.url && recovery && recovery.at <= Date.now() &&
+          !(e.avoidYouTube && /(?:youtube\.com|youtu\.be)\//i.test(recovery.url))) {
+        e.recover = undefined;
+        e.dead = e.dead?.filter(url => url !== recovery.url);
+        e.url = recovery.url;
+        this.resolvedUrls.set(e.track.key,e.url);
+        return;
+      }
       const deadUrl = e.url ?? e.dead?.at(-1) ?? null;
       const failureText = deadUrl ? this.backend.library.error(deadUrl) : null;
       if (deadUrl && this.backend.avoidYouTube?.(e.track, deadUrl, failureText)) e.avoidYouTube = true;
       // A remembered failure can predate this loader. Never let that hint
       // override a new match or retry a terminal rejection on cold start.
       if (e.url && rejectedLink(failureText)) {
+        this.allowRecovery(e,e.url,failureText);
         (e.dead ??= []).push(e.url);
         this.resolvedUrls.delete(e.track.key);
         e.url = undefined;
@@ -808,7 +832,7 @@ export class QueuePreloader {
       if (!live()) return;
       if (!this.wantedKeys.has(e.track.key)) { e.phase = 'waiting'; return; }
       // The backend can return the same stale match from a second catalog.
-      if (resolved && e.dead?.includes(resolved) && rejectedLink(this.backend.library.error(resolved)) &&
+      if (resolved && e.dead?.includes(resolved) && (resolved === e.recover?.url || rejectedLink(this.backend.library.error(resolved))) &&
           this.backend.library.status(resolved) !== 'ready') {
         this.fail(e, null);
         return;

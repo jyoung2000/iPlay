@@ -34,6 +34,38 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it.each(['queue','playlist'])('retries the only timed-out link after a temporary exclusion in a %s',async kind=>{
+  const r=rig();
+  r.resolve.mockImplementation(async (t,_retry,exclude)=>exclude?.includes('url:'+t.key)?null:'url:'+t.key);
+  if(kind==='queue')r.loader.update(tracks(2));else r.loader.downloadAll(tracks(2));
+  await tick();
+  r.finish('url:t1');
+  r.fail('url:t0','Network timeout.');await tick();
+  r.fail('url:t0','Network timeout.');await tick();
+  expect(r.started).toEqual(['url:t0','url:t1','url:t0']);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(r.started).toEqual(['url:t0','url:t1','url:t0','url:t0']);
+  r.finish('url:t0');await tick();
+  expect(r.loader.snapshotFor(tracks(2))).toMatchObject({ready:2,retrying:0});
+  r.loader.dispose();
+});
+
+it('honors the server deadline while looking for a different upload and automatically resumes',async()=>{
+  const r=rig(),url='https://soundcloud.com/example/one',until=Date.now()+45_000;
+  const resolve=vi.fn(async (_t:Track,_retry?:boolean,exclude?:readonly string[])=>exclude?.includes(url)?null:url);
+  const loader=new QueuePreloader({library:{...r.library,retryAt:()=>until},configure:r.configure,resolve});
+  loader.downloadAll(tracks(1));await tick();
+  r.fail(url,'Background retry deferred.');
+  await vi.advanceTimersByTimeAsync(44_980);
+  expect(r.started).toEqual([url]);
+  expect(resolve.mock.calls.some(args=>args[2]?.includes(url))).toBe(true);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(r.started).toEqual([url,url]);
+  r.finish(url);await tick();
+  expect(loader.snapshotFor(tracks(1)).ready).toBe(1);
+  loader.dispose();r.loader.dispose();
+});
+
 it('streams verified phone matches without duplicate transfers and honors a manual download',async()=>{
   const r=rig();
   const loader=new QueuePreloader({resolve:r.resolve,library:r.library,configure:r.configure,

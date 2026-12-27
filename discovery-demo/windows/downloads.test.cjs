@@ -29,7 +29,7 @@ function controlled(t, network, retainQueue=false) {
   const options = { network, retainQueue, toolsDir: dir, saveDir: path.join(dir, 'music'), cacheDir: path.join(dir, 'other-cache'), tempRoot: path.join(dir, 'work'),
     spawnImpl(_exe, args) {
       const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-      active.push({ url: args.at(-1), finish(bytes = 20) {
+      active.push({ url: args.at(-1), args, child, finish(bytes = 20) {
         const file = path.join(args[args.indexOf('--paths') + 1], 'song.opus');
         fs.writeFileSync(file, ''); fs.truncateSync(file, bytes); child.emit('close', 0);
       } });
@@ -39,6 +39,37 @@ function controlled(t, network, retainQueue=false) {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const start = (dl, id, background = true) => dl.handle({ op: 'start', url: url(id), tool: 'yt-dlp', format: 'original', cache: true, background }).job;
+
+test('SoundCloud preloads require full renditions, bound retries and reject partial HLS',async t=>{
+  const {dl,active}=controlled(t);
+  const source='https://soundcloud.com/fixture/test';
+  dl.handle({op:'start',url:source,tool:'yt-dlp',format:'original',cache:true,background:true});
+  await tick();
+  const {args,child}=active[0];
+  assert.ok(args.includes('--abort-on-unavailable-fragments'));
+  assert.equal(args[args.indexOf('--fragment-retries')+1],'2');
+  assert.ok(args[args.indexOf('--format')+1].split('/').every(f=>f.includes('!*=preview')));
+  child.stderr.emit('data','ERROR: fragment timed out');
+  child.emit('close',1);await tick();
+  assert.equal(dl.handle({op:'local',url:source}).file,null);
+  dl.handle({op:'start',url:source,tool:'yt-dlp',format:'original',cache:true,background:true});
+  await tick();active[1].finish();await tick();
+  assert.ok(dl.hasLocal(source));
+});
+
+test('a stalled cache transfer releases its slot, excluding deliberate network pauses',async t=>{
+  const net={gate:[0],permitted:()=>!net.gate[0],track(){},untrack(){}};
+  const {dl,active}=controlled(t,net);
+  let now=0,check;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(global,'setInterval',fn=>{check=fn;return {unref(){}}});
+  const job=start(dl,'stalled');await tick();
+  net.gate[0]=1;now=110000;check();net.gate[0]=0;
+  now+=89999;check();assert.equal(dl.handle({op:'local',url:job.url}).running,true);
+  now+=1;check();active[0].child.emit('close',null);await tick();
+  assert.match(dl.handle({op:'local',url:job.url}).error,/timed out/);
+  assert.equal(dl.busy(),false);
+});
 
 test('private queue imports recheck quota after another writer finishes, without evicting its song or leaking a job', async t => {
   const {dl, active} = controlled(t, undefined, true);

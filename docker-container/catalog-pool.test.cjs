@@ -7,6 +7,33 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const dz='https://api.deezer.com/search?q=Example&limit=12';
 const apple='https://itunes.apple.com/search?term=Example&entity=song&limit=10';
 const input={url:dz,method:'GET',headers:{'User-Agent':'AirwaveDiscovery/0.18.13'},maxBytes:4000000,timeoutMs:20000};
+test('HearThis honors server-wide holds, deduplicates public searches and recovers with a single probe',async()=>{
+  let now=0,reads=0;
+  const search={...input,url:'https://api-v2.hearthis.at/search/?t=example&count=10'};
+  const request=catalogPool(async p=>{
+    if(p.url===dz)return answer(1);
+    reads++;
+    if(reads<=2)return {status:429,headers:reads===1?{'retry-after':'90'}:{},body:'private'};
+    return {...answer(1),body:Buffer.from('[]').toString('base64')};
+  },{now:()=>now});
+  const batch=()=>Promise.all(['a','b','c'].map(user=>request(user,search)));
+  const first=await batch();
+  assert.equal(reads,1);
+  assert.equal(first[1].body,'');
+  assert.equal(first[1].headers['retry-after'],'90');
+  now=85000;
+  assert.equal((await request('b',{...search,url:search.url.replace('example','next')})).headers['retry-after'],'5');
+  assert.equal((await request('c',input)).status,200);
+  assert.equal(reads,1);
+  now=90000;
+  assert.equal((await batch())[0].headers['retry-after'],'600');
+  assert.equal(reads,2);
+  now+=600000;
+  assert.ok((await batch()).every(r=>r.status===200));
+  assert.equal(reads,3);
+  await Promise.all(['a','b'].map(scope=>request(scope,{...search,headers:{authorization:'fixture'}})));
+  assert.equal(reads,5,'private requests never share a response');
+});
 const answer=(n,headers={})=>({status:200,headers:{'content-type':'application/json',...headers},
   body:Buffer.from(JSON.stringify({data:[{id:n}]})).toString('base64'),wire:20,metered:false});
 
@@ -144,6 +171,11 @@ test('the real Docker request route authenticates each guest and strips sensitiv
     const {url,foreground}=JSON.parse(json),headers={'content-type':'application/json'};
     if(foreground!==undefined)throw Error('internal priority flag escaped');
     const id=globalThis.fixtureSeq=(globalThis.fixtureSeq||0)+1;
+    if(url.startsWith('https://api-v2.hearthis.at/')){
+      if(globalThis.limited)return {status:500,headers,wire:0,body:''};
+      globalThis.limited=true;
+      return {status:429,headers:{'retry-after':'120'},wire:12,body:''};
+    }
     if(url.includes('private'))headers['set-cookie']='fixture';
     await new Promise(resolve=>setTimeout(resolve,120));
     return {status:200,wire:12,headers,body:Buffer.from(JSON.stringify({data:[{id}]})).toString('base64')};
@@ -168,4 +200,12 @@ test('the real Docker request route authenticates each guest and strips sensitiv
   assert.notEqual(c,d);
   const denied=await call({...first,cookie:''},dz);
   assert.equal(denied.status,401);
+  const search='https://api-v2.hearthis.at/search/?count=5&t=fixture';
+  const held=await (await call(first,search)).json();
+  assert.equal(held.status,429);
+  const next=await (await call(second,search+'2')).json();
+  assert.equal(next.status,429);
+  assert.equal(next.wire,0);
+  assert.ok(Number(next.headers['retry-after'])>100);
+  assert.equal((await (await call(second,dz)).json()).status,200);
 });

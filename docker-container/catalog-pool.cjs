@@ -17,6 +17,9 @@ function publicRead(request){
     if(!['song','album','musicArtist'].includes(q.get('entity')))return false;
     const field=url.pathname==='/search'?'term':url.pathname==='/lookup'?'id':null;
     if(!field||!q.get(field)||keys.some(k=>![field,'entity','limit'].includes(k)))return false;
+  }else if(url.hostname==='api-v2.hearthis.at'){
+    if(url.pathname!=='/search/'||!q.get('t')||!/^(?:[1-9]|1\d|20)$/.test(q.get('count'))||
+        keys.some(k=>k!=='t'&&k!=='count'))return false;
   }else return false;
   for(const [name,value] of Object.entries(request.headers||{})){
     if(name.toLowerCase()==='user-agent'&&/^AirwaveDiscovery\/\d+\.\d+\.\d+$/.test(value))continue;
@@ -27,7 +30,7 @@ function publicRead(request){
 }
 // Inspect the original provider headers BEFORE server.cjs strips them.
 // Private, non-JSON or incomplete answers go only to the original caller.
-function publicAnswer(answer){
+function publicAnswer(answer,hearThis){
   if(answer?.status!==200||answer.error||typeof answer.body!=='string'||answer.body.length>1_000_000)return false;
   let json=false;
   for(const [key,value] of Object.entries(answer.headers||{})){
@@ -40,6 +43,7 @@ function publicAnswer(answer){
   if(!json)return false;
   try{
     const data=JSON.parse(Buffer.from(answer.body,'base64').toString('utf8'));
+    if(hearThis)return Array.isArray(data);
     return !!data&&(Array.isArray(data.results)||Array.isArray(data.data)||Number.isSafeInteger(data.id));
   }catch{return false}
 }
@@ -47,10 +51,34 @@ function publicAnswer(answer){
 // No response cache. Limit both outstanding clients and active upstream
 // reads. Rotate libraries on dispatch so one long list cannot monopolize
 // the available slots, even when followers need independent responses.
-function catalogPool(send,{parallel=24,perLibrary=6,capacity=512,libraryCapacity=48,fanout=128,waitMs=2000}={}){
+function catalogPool(send,{parallel=24,perLibrary=6,capacity=512,libraryCapacity=48,fanout=128,waitMs=2000,now=Date.now}={}){
   const flights=new Map(),owners=new Map(),waiting=new Set();
   let outstanding=0,running=0;
   const busy=()=>({status:503,headers:{'retry-after':'1'},body:'',wire:0,metered:false});
+  // HearThis limits the server's public address. Hold only keyless searches.
+  // One probe after a hold, even if several accounts reconnect at once.
+  const hearThis=input=>URL.parse(input.url)?.hostname==='api-v2.hearthis.at';
+  let resume=0,misses=0,probing=false;
+  const deferred=()=>({status:429,headers:{'retry-after':String(Math.max(1,Math.ceil((resume-now())/1000)))},
+    body:'',wire:0,metered:false,deferred:true});
+  async function upstream(input){
+    const signal=AbortSignal.timeout(input.timeoutMs);
+    if(!hearThis(input))return send(input,signal);
+    if(now()<resume||probing)return deferred();
+    probing=true;
+    try{
+      const answer=await send(input,signal);
+      if(answer.status===429){
+        const raw=String(answer.headers?.['retry-after']??'').trim();
+        const at=/^\d+$/.test(raw)?now()+Number(raw)*1000:Date.parse(raw);
+        const delay=[120,600,1800][Math.min(2,misses++)]*1000;
+        resume=Number.isFinite(at)&&at>now()?at:now()+delay;
+        return {...answer,headers:{...answer.headers,...deferred().headers}};
+      }
+      if(answer.status===200)misses=0;
+      return answer;
+    }finally{probing=false}
+  }
   // Reserve four of the default 24 upstream slots and one per library for
   // Play. A caller can ask for priority but never exceed either limit.
   const limit=(n,foreground)=>foreground?n:n-Math.floor(n/6);
@@ -78,7 +106,7 @@ function catalogPool(send,{parallel=24,perLibrary=6,capacity=512,libraryCapacity
       if(owner.queue.length)waiting.add(owner);
       clearTimeout(job.timer);
       running++;owner.active++;
-      Promise.resolve().then(()=>send(job.request,AbortSignal.timeout(job.request.timeoutMs)))
+      Promise.resolve().then(()=>upstream(job.request))
         .catch(()=>({error:'Catalog request failed.'})).then(answer=>{
           running--;owner.active--;job.finish(answer);drain();
         });
@@ -112,13 +140,14 @@ function catalogPool(send,{parallel=24,perLibrary=6,capacity=512,libraryCapacity
         flights.set(key,flight);
         flight.work=dispatch(owner,input,foreground,flight).then(answer=>{
           flights.delete(key);
-          return {answer,public:flight.count>1&&publicAnswer(answer)};
+          return {answer,public:flight.count>1&&publicAnswer(answer,hearThis(input))};
         });
         return (await flight.work).answer;
       }
       flight.count++;
       if(foreground)promote(flight.owner,flight.job);
       const result=await flight.work;
+      if(hearThis(input)&&result.answer.status===429)return deferred();
       if(result.public)return {...result.answer,headers:{...result.answer.headers}};
       // A provider outage must not turn a single miss into a retry storm.
       // Return a local busy signal without relaying the upstream failure.

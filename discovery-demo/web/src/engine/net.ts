@@ -246,7 +246,7 @@ function withIdentity(url: string, headers: Record<string, string> | undefined):
   return out;
 }
 
-export const PACER = new HostPacer({ 'api.deezer.com': 0.11, 'soundcloud.com': 0.3, 'open.spotify.com': 0.2, 'genius.com': 1, 'amp.shazam.com': 1, 'musicbrainz.org': 1.1 });
+export const PACER = new HostPacer({ 'api.deezer.com': 0.11, 'api-v2.hearthis.at': 1, 'soundcloud.com': 0.3, 'open.spotify.com': 0.2, 'genius.com': 1, 'amp.shazam.com': 1, 'musicbrainz.org': 1.1 });
 
 export interface GetOptions {
   maxBytes: number;
@@ -267,6 +267,7 @@ class Retryable extends Error {}
 export class Http {
   // Check before and after pacing so already queued requests respect the same limit.
   private readonly providerPause = new Map<string,number>();
+  private hearThisMisses = 0;
   rateLimited(host: string): boolean {
     return (this.providerPause.get(host) ?? 0) > Date.now();
   }
@@ -374,10 +375,13 @@ export class Http {
         const now = Date.now();
         const raw = response.headers['retry-after']?.trim() ?? '';
         const until = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
-        const resume = Number.isFinite(until) && until > now ? until : now + 60_000;
+        const fallback = host === 'api-v2.hearthis.at'
+          ? [120_000,600_000,1800_000][Math.min(2,this.hearThisMisses++)]! : 60_000;
+        const resume = Number.isFinite(until) && until > now ? until : now + fallback;
         this.providerPause.set(host, Math.max(this.providerPause.get(host) ?? 0, resume));
         throw new FetchError(host + ': HTTP 429');
       }
+      if (host === 'api-v2.hearthis.at' && response.status === 200) this.hearThisMisses = 0;
       if (response.status >= 500) throw new Retryable(`HTTP ${response.status}`);
       const declared = response.headers['content-length'];
       if (declared && /^\d+$/.test(declared) && Number(declared) > cap) {

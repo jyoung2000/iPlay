@@ -89,6 +89,13 @@ describe('SoundCloud mapping matches providers.py + yt-dlp', () => {
 // player finds the full recording elsewhere and the full-song chain can never pick the clip.
 describe('SoundCloud preview-only tracks (SNIP/BLOCK)', () => {
   const base = { kind: 'track', id: 42, title: 'No Ordinary Love', user: { username: 'Sade' }, publisher_metadata: { artist: 'Sade' }, permalink_url: 'https://soundcloud.com/sade/no-ordinary-love' };
+  it('does not preload preview-only renditions when the policy is absent',()=>{
+    const sc=new SoundCloud(null as never);
+    const preview={snipped:true},full={snipped:false};
+    const track={...base,duration:30000,full_duration:200000,media:{transcodings:[preview]}};
+    expect(sc.toTrack(track)).toMatchObject({duration:200,url:''});
+    expect(sc.toTrack({...track,media:{transcodings:[preview,full]}}).url).toBe(base.permalink_url);
+  });
   it('a SNIP track keeps its real length and loses its clip link', () => {
     const t = new SoundCloud(null as never).toTrack({ ...base, policy: 'SNIP', duration: 30000, full_duration: 440000 });
     expect(t.duration).toBe(440);

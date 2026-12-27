@@ -9,20 +9,23 @@ const reasons=new Set(['Queue changed','User request','Cache limit reached','Lim
   'Background retry deferred.']);
 // A phone, a browser and a lookup may supply different hosts for one video.
 // Never collapse signed links, playlists or private URLs.
-const retrySource=url=>url.replace(/^https:\/\/(?:(?:(?:www|m)\.)?youtube\.com\/watch\?v=|youtu\.be\/)([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1');
-function failure(error){
+const retrySource=url=>url.replace(/^https:\/\/(?:(?:(?:www|m)\.)?youtube\.com\/watch\?v=|youtu\.be\/)([\w-]{11})$/, 'https://music.youtube.com/watch?v=$1')
+  .replace(/^https:\/\/(?:(?:www|m)\.)?soundcloud\.com\/([\w-]+\/[\w-]+)\/?$/, 'https://soundcloud.com/$1');
+function failure(error,url){
   const text=String(error||'');
+  if(text==='Background retry deferred.')return text;
   if(/ENOSPC|no space left|disk full/i.test(text))return 'Disk full';
   if(/EACCES|EPERM|EROFS|permission denied/i.test(text))return 'Storage permission denied';
   if(/cache limit|larger than|exceed.*limit/i.test(text))return 'Cache limit reached';
   if(/\b429\b|rate limit|too many requests|requests temporarily paused/i.test(text))return 'Source rate limit';
   if(/timeout|timed out|ETIMEDOUT/i.test(text))return 'Network timeout';
-  if(/\b(?:403|401)\b|sign in|forbidden|private video|video is private|members.only|not available in your country/i.test(text))return 'Source denied access';
+  if(/\b(?:403|401)\b|sign in|forbidden|private (?:video|track)|(?:video|track) is private|members.only|not available in your country|geo.restricted|not available in your region/i.test(text))return 'Source denied access';
   if(/\b(?:ECONNRESET|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH)\b|temporary failure in name resolution|HTTP (?:Error )?50[0234]\b/i.test(text))return 'Network unavailable';
   if(/\b(?:404|410)\b|video (?:has been )?(?:removed|deleted)|track (?:was )?not found/i.test(text))return 'Source missing';
   if(/requested format (?:is )?not available|no (?:audio|video) formats/i.test(text))return 'No playable format';
   if(/without producing an audio file|audio file was empty|must produce exactly one audio file/i.test(text))return 'Invalid audio output';
   if(/ffmpeg|not available in this build/i.test(text))return 'Media tool error';
+  if(/^https:\/\/(?:www\.|m\.)?soundcloud\.com\//.test(url||''))return 'SoundCloud transfer failed';
   return 'Source unavailable';
 }
 function createPreloadLog(db,onEvent){
@@ -42,7 +45,7 @@ function createPreloadLog(db,onEvent){
   // retried by the next device every two minutes, for the whole day. Keep
   // the last day's consecutive misses, bounded just like the replay query.
   // Network timeouts recover faster than an unavailable or denied source.
-  const delays=new Map(), sourceMinutes=[15,60,360], networkMinutes=[2,8,30];
+  const delays=new Map(), sourceMinutes=[15,60,360], networkMinutes=[2,8,30], soundCloudMinutes=[0.5,2,15,60,360];
   function trackId(scope,url){
     return label(scope+'\n'+retrySource(url),8);
   }
@@ -50,7 +53,8 @@ function createPreloadLog(db,onEvent){
     if(!track||(action!=='failed'&&action!=='cached'))return;
     const id=scope+'\n'+track;
     if(action==='cached'){delays.delete(id);return}
-    const minutes=reason==='Network timeout'||reason==='Network unavailable'?networkMinutes:
+    const minutes=reason==='SoundCloud transfer failed'?soundCloudMinutes:
+      reason==='Network timeout'||reason==='Network unavailable'?networkMinutes:
       ['Source denied access','Source rate limit','Source unavailable','Source missing','No playable format','Invalid audio output'].includes(reason)?sourceMinutes:null;
     if(!minutes)return;
     const prior=delays.get(id);
@@ -72,7 +76,7 @@ function createPreloadLog(db,onEvent){
     if(!actions.has(action)||!/^(Shared|Discovery pool|(?:Guest|Account) [a-f0-9]{6})$/.test(scope))return;
     try{
       const track=details.url?trackId(scope,details.url):null;
-      const reason=action==='failed'?failure(details.error):reasons.has(details.reason)?details.reason:null;
+      const reason=action==='failed'?failure(details.error,details.url):reasons.has(details.reason)?details.reason:null;
       const bytes=Number.isSafeInteger(details.bytes)&&details.bytes>=0?details.bytes:null;
       const now=Date.now();
       remember(now,action,scope,track,reason);

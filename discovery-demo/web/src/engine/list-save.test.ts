@@ -34,10 +34,31 @@ it('pins Docker writes to a library and permits manual retry even when the queue
   saver.start('list','Retry',tracks.slice(0,1));
   await w.tick();
   expect(w.deps.save).toHaveBeenCalledWith('list','Retry',[expect.objectContaining({key:'a'})],1,'personal');
-  expect(saver.state('list','Retry',1)).toMatchObject({phase:'done',missing:1});
+  expect(saver.state('list','Retry',1)).toMatchObject({phase:'running',held:0,error:'Music server temporarily unavailable.'});
   saver.start('list','Retry',tracks.slice(0,1));
   await w.tick();
   expect(saver.state('list','Retry',1)).toMatchObject({phase:'done',held:1,error:null});
+});
+
+it.each(['retry','switch','exhaust'])('recovers transient writes without another queue event: %s',async mode=>{
+  vi.useFakeTimers();
+  try {
+    const w=world(),saver=new FolderSaves(w.deps);
+    w.ready.set('a',url('a'));
+    const save=vi.mocked(w.deps.save);
+    if(mode==='exhaust')save.mockRejectedValue(Error('Request timed out'));
+    else save.mockRejectedValueOnce(Error('Network timeout'));
+    saver.setDestination('first');
+    saver.start('list','Offline',tracks.slice(0,1));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(save).toHaveBeenCalledTimes(1);
+    if(mode==='switch')saver.setDestination('second');
+    await vi.advanceTimersByTimeAsync(180000);
+    expect(save).toHaveBeenCalledTimes(mode==='switch'?1:mode==='retry'?2:4);
+    if(mode!=='switch')expect(saver.state('list','Offline',1)).toMatchObject({
+      phase:'done',held:mode==='retry'?1:0,missing:mode==='retry'?0:1});
+    expect(w.listening()).toBe(false);
+  }finally{vi.useRealTimers()}
 });
 
 function world() {

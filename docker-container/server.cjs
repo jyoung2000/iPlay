@@ -524,7 +524,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.166',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.167',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1463,7 +1463,7 @@ const server=http.createServer(async(req,res)=>{
         {signal:ctrl.signal,foreground:p.foreground===true,allHeadersAccepted:Object.keys(p.headers||{}).length===Object.keys(headers).length});
       if(ctrl.signal.aborted)return;
       if(state.device(secret)!==device)fail(401);
-      userLog.source(scope,u.hostname,answer);
+      if(!answer.deferred)userLog.source(scope,u.hostname,answer);
       if(answer.error)return json(res,{error:/timed out/i.test(answer.error)?'Catalog request timed out.':'Catalog request failed.'});
       // Never expose infrastructure headers or the provider's session cookies.
       answer.headers=Object.fromEntries(Object.entries(answer.headers||{}).filter(([k])=>

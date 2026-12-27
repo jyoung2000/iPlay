@@ -507,6 +507,13 @@ function createDownloads(cfg) {
     j.stage = 'fetching';
     const args = buildArgs(tool, j.url, j.format, j.dir, exe('ffmpeg'));
     if (j.cache) args.splice(args.indexOf('--'), 0, '--max-filesize', String(limitBytes));
+    if (j.cache && /^(?:(?:www|m|on)\.)?soundcloud\.com$/i.test(new URL(j.url).hostname)) {
+      // An expired HLS segment must fail the cache job instead of producing a
+      // truncated song. Retry the page later to obtain a fresh playlist.
+      args.splice(args.indexOf('--'), 0, '--socket-timeout', '15', '--retries', '2',
+        '--fragment-retries', '2', '--abort-on-unavailable-fragments',
+        '--format', 'bestaudio[format_id!*=preview]/best[format_id!*=preview]');
+    }
     // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (YouTube links only).
     const signIn = tool === 'yt-dlp' ? cfg.cookies?.()?.openFor(j.url) ?? null : null;
     if (signIn) args.splice(0, args.length, ...withCookies(args, signIn.path, cfg.js ? cfg.js.arg : null, cfg.js?.cacheDir));
@@ -525,6 +532,20 @@ function createDownloads(cfg) {
       }
       j.child = child;
       cfg.network?.track(j, child);
+      // A wedged process previously held its queue slot indefinitely. Do
+      // not charge time while the server deliberately suspends a transfer.
+      let progressAt = Date.now();
+      const watchdog = j.cache ? setInterval(() => {
+        if (cfg.network?.gate?.[0] && j.background) progressAt = Date.now();
+        if (j.cancelled || Date.now() - progressAt < 90_000) return;
+        clearInterval(watchdog);
+        j.errText = 'Download timed out without progress.';
+        killTree(child);
+      }, 5000) : undefined;
+      watchdog?.unref();
+      const stopWatch = () => clearInterval(watchdog);
+      child.once('close', stopWatch);
+      child.once('error', stopWatch);
       let tail = '';
       const onData = (buf) => {
         for (const raw of buf.toString('utf8').split(/\r?\n|\r/)) {
@@ -532,7 +553,12 @@ function createDownloads(cfg) {
           if (!line) continue;
           tail = `${tail}\n${line}`.slice(-4000);
           const pct = /\[download\]\s+([\d.]+)%/.exec(line);
-          if (pct) j.percent = Math.min(100, Number(pct[1]));
+          if (pct) {
+            const value = Math.min(100, Number(pct[1]));
+            if (value !== j.percent) progressAt = Date.now();
+            j.percent = value;
+          }
+          if (/^\[(ExtractAudio|Merger|Metadata|EmbedThumbnail)\]/.test(line)) progressAt = Date.now();
           if (/^\[(ExtractAudio|Merger|Metadata|EmbedThumbnail)\]/.test(line) || /^Converting|^Downloaded /.test(line)) j.stage = 'converting';
           j.message = line.slice(0, 300);
         }

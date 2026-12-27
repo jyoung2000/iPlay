@@ -328,6 +328,10 @@ export class LocalLibrary {
     return this.entries.get(url)?.error ?? null;
   }
 
+  retryAt(url: string): number {
+    return this.deferred.get(url) ?? 0;
+  }
+
   /**
    * READY-FIRST-001: another shell component (the Android service's own loader) has said this link's file is
    * on the device. Trusting it here is what lets the next launch paint the row blue from the memory at once.
