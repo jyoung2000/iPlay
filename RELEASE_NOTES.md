@@ -1,3 +1,15 @@
+# jPlay 0.20.165 for Android, Windows and Docker
+
+Update Docker first if you use a linked library. Android uses version code 223. The Docker package also updates the iPhone and iPad home-screen app.
+
+- Customize Discovery filters genres faster, remembers collapsed groups and saves slider changes without writing on every step. Artist searches reuse recent results and ignore late replies.
+- Shuffle now switches on and off across linked devices. Use Reshuffle upcoming songs for a new order. Repeat syncs too, while volume stays local.
+- Selecting an earlier queue entry with shuffle off plays forward from that song again. Android Auto follows the same rule.
+- Ready files start on the press. Linked HTTPS browsers can replay recently loaded songs after checking access. Uncached songs still depend on the source and network.
+- My Music adds profile controls and folder import in supported browsers. Share a playlist by link, update the shared copy or revoke it. Local audio files stay private.
+- Your sound has a continuous gradient. The taste map is taller, desktop player controls are closer together, and the Docker admin panel uses section navigation.
+- The installed iPhone and iPad web app supports an edge swipe and a keyboard shortcut for Back.
+
 # jPlay 0.20.164 for Android, Windows and Docker
 
 Update Docker first if you use a paired server. Android uses version code 222.
