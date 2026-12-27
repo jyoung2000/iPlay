@@ -1,3 +1,14 @@
+# jPlay 0.20.166 for Android, Windows and Docker
+
+Update Docker first for linked libraries. Android uses version code 224. The Docker update also serves the iPhone and iPad home-screen app.
+
+- In Admin, search for **My Music** or go to **Users → Details → Save playlist music on jPlay**. Choose **Allow and keep My Music on Docker**, **Block new saves** or **Server default** per account. Explicit blocks override global saving. Existing files remain playable.
+- With automatic server work enabled, Docker prepares available saved songs and playlists for allowed accounts even after the browser closes. Synced devices can stream these files while connected. Storage limits apply. Device-local imports stay private.
+- One Admin search bar finds settings across sections and filters users or log events.
+- My Music shows the profile icon and name below the heading. The sharing link sits beside the rename and download controls.
+- Starting and switching tracks updates fewer rows in long queues. The Your sound spectrum blends adjacent colors more evenly.
+- Radio directory requests share pending work and recover from failed mirrors. Queue repair can use the listener’s authorized YouTube backup catalog. Uncached tracks still depend on source availability and network speed.
+
 # jPlay 0.20.165 for Android, Windows and Docker
 
 Update Docker first if you use a linked library. Android uses version code 223. The Docker package also updates the iPhone and iPad home-screen app.

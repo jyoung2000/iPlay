@@ -79,7 +79,7 @@ test('personal taste, mood and playlists survive restart, stay private and survi
 });
 
 test('responsive Settings history and account registration, sign out and sign in',{skip:process.env.JPLAY_SMOKE!=='1',timeout:65000},async t=>{
-  const name='jplay-check-165';
+  const name='jplay-check-166';
   assert.ok(JSON.parse(execFileSync('docker',['inspect','--format','{{json .HostConfig.Tmpfs}}',name]))['/data']);
   assert.equal(execFileSync('docker',['port',name,'4546/tcp']).toString().trim(),'127.0.0.1:14546');
   const browser=await chromium.launch({executablePath:chromium.executablePath()});
@@ -92,28 +92,29 @@ test('responsive Settings history and account registration, sign out and sign in
   const settings=()=>page.getByRole('button',{name:'Settings',exact:true}).first().click();
   for(const width of [1440,820,390]){
     await page.setViewportSize({width,height:900});
-    const account=page.locator('.account-icon:visible');
+    await page.getByRole('button',{name:'My Music',exact:true}).first().click();
+    const account=page.locator('.music-profile');
     await account.waitFor();
-    assert.equal(await account.locator('.account-name').innerText(),'Guest');
-    if(width>=740){
-      const icon=await account.locator('.account-avatar').boundingBox();
-      const label=await account.locator('.account-name').boundingBox();
-      const count=await page.locator('.side__count').boundingBox();
-      assert.ok(Math.abs(icon.x-count.x-(width>=1220?10:4))<2 && icon.y+icon.height<=count.y);
-      assert.ok(label.x>=icon.x+icon.width && label.width>0);
-    }
-    await page.getByRole('button',{name:'Algorithm',exact:true}).first().click();
+    assert.equal(await account.locator('span:last-child').last().innerText(),'Guest');
+    const icon=await account.locator('.jplay-avatar').boundingBox();
+    const label=await account.locator('span:last-child').last().boundingBox();
+    const heading=await page.locator('#saved-h').boundingBox();
+    assert.ok(icon.y>=heading.y+heading.height-1 && label.x>=icon.x+icon.width && label.width>0);
+    assert.ok(Math.abs(icon.y+icon.height/2-label.y-label.height/2)<2);
+    await page.getByRole('button',{name:'My Algorithm',exact:true}).first().click();
+    assert.match(await page.locator('.profile-open .profile-preload').innerText(),/^\d+ songs? preloaded$/);
     await page.locator('.profile .card__icon').first().waitFor();
     const aligned=await page.locator('.profile .card__icon').evaluateAll(icons=>icons.every(icon=>{
       const i=icon.getBoundingClientRect(),h=icon.nextElementSibling.getBoundingClientRect();
       return h.left>=i.right && Math.abs((i.top+i.bottom)-(h.top+h.bottom))<3 && h.right<=innerWidth+1;
     }));
     assert.ok(aligned,'Profile icon alignment at '+width);
-    await page.getByRole('button',{name:'jPlay · Back to Discover'}).click();
+    await page.getByRole('button',{name:'jPlay · Back to Discover'}).first().click();
     await page.locator('.side__item[aria-label=Discover][aria-current=page]').waitFor();
-    assert.match(await page.locator('.side__count').innerText(),/^\d+ songs? preloaded$/);
+
   }
   await settings();
+  await page.getByRole('button',{name:'Go to Listening history'}).click();
   const controls=page.locator('.listen-log__tools');
   await controls.waitFor();
   for(const width of [1440,820,390,320]){
@@ -135,7 +136,8 @@ test('responsive Settings history and account registration, sign out and sign in
   const form=page.locator('form[aria-label="jPlay account"]');
   const email=random()+'@example.test',password=random();
   async function signIn(register){
-    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    await page.getByRole('button',{name:'My Music',exact:true}).first().click();
+    await page.locator('.music-profile').click();
     if(register){
       await form.getByText('Create account').click();
       await form.locator('[name=name]').fill('Personal library');
@@ -144,16 +146,20 @@ test('responsive Settings history and account registration, sign out and sign in
     await form.locator('[name=password]').fill(password);
     await form.locator('button[type=submit]').click();
     await page.waitForFunction(()=>window.AirwaveNative?.account);
-    await settings();
-    await page.getByText(/Signed in as Personal library/).waitFor();
-    assert.equal(await page.locator('.account-icon:visible .account-name').innerText(),'Personal library');
+    await page.getByRole('button',{name:'My Music',exact:true}).first().click();
+    await page.getByRole('button',{name:'Open profile for Personal library'}).waitFor();
+    assert.equal(await page.locator('.music-profile > span:last-child').innerText(),'Personal library');
     const res=await page.evaluate(async()=> (await fetch('/hub/work',{method:'POST',headers:{'X-jPlay':window.AirwaveNative.hubMode},body:'{}'})).status);
     assert.equal(res,403);
   }
   await signIn(true);
+  await page.locator('.music-profile').click();
   await page.getByLabel('Add email (optional)').fill(email);
   await page.getByRole('button',{name:'Save email'}).click();
-  await page.getByText('Email · '+email).waitFor();
+  await page.getByText('Email saved.').waitFor();
+  await page.getByRole('button',{name:'Done',exact:true}).click();
+  await page.getByRole('button',{name:'My Algorithm',exact:true}).first().click();
+  await page.getByRole('button',{name:'Sync code',exact:true}).click();
   const [download]=await Promise.all([page.waitForEvent('download'),page.getByText('Export account data').click()]);
   const profile=JSON.parse(fs.readFileSync(await download.path()));
   assert.equal(profile.email,email);
