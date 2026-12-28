@@ -1,3 +1,14 @@
+# jPlay 0.20.168 for Android, Windows and Docker
+
+Update Docker first for linked libraries. Android uses version code 226. The Docker update also serves the iPhone and iPad home-screen app.
+
+- jPlay now prioritizes the next ten distinct songs in addition to the current track and refills the window as the queue advances. The phone follows the active playback order in the background and in Android Auto.
+- Android prefers an existing local file, then a confirmed Docker copy. It can reuse the prepared stream when the phone has only a track ID or an older source link.
+- A slow server response no longer makes Android bypass other confirmed Docker songs. New requests can also start while an idle playback helper shuts down.
+- When the phone wakes up, jPlay processes pending listens in order and combines discovery requests to reduce delays.
+
+Preloading respects your settings, network and storage limits. Availability depends on the server and music sources. Explicit offline saves still download a copy.
+
 # jPlay 0.20.167 for Android, Windows and Docker
 
 Update Docker first for linked libraries. Android uses version code 225. The Docker update also serves the iPhone and iPad home-screen app.

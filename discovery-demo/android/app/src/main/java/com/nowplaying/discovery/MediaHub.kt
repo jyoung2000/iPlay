@@ -44,9 +44,8 @@ object MediaHub {
     val artwork: String?,
     val durationMs: Long,
     val ready: Boolean,
-    /** The download link whose complete audio is held on the phone (`Downloads.localFile` key),
-     *  pushed only while [ready]. The native engine plays this file; without it a song is not
-     *  playable natively, whatever [ready] says. */
+    /** A local download key when [ready], otherwise an optional playback hint.
+     *  Only a confirmed server match counts as held without a local file. */
     val source: String? = null,
     /** CAR-SEARCH-TYPES-001: the kinds the page found this song to be (single/album/feature/lyrics). */
     val kinds: Set<String> = emptySet(),
@@ -1015,7 +1014,10 @@ object MediaHub {
           artwork = o.optStringOrNull("artwork"),
           durationMs = o.optLong("durationMs", -1).let { if (it > 0) it else C_TIME_UNSET },
           ready = o.optBoolean("ready", false),
-          source = o.optStringOrNull("source")?.takeIf { o.optBoolean("ready", false) && Downloads.sourceAllowed(it) },
+          source = o.optStringOrNull("source")?.takeIf {
+            if (o.optBoolean("ready", false)) Downloads.sourceAllowed(it)
+            else it.length <= 500 && hubPublicPage.matches(it)
+          },
           kinds = o.optJSONArray("kinds")?.let { k -> (0 until k.length()).mapNotNull { k.optString(it).takeIf { s -> s in CarSearch.KINDS } }.toSet() } ?: emptySet(),
           heard = o.optBoolean("heard", false),
         ),

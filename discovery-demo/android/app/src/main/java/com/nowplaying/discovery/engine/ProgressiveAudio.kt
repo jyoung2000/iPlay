@@ -18,6 +18,7 @@ import java.net.URL
 internal class AudioBlocks(
   private var local: () -> File? = { null },
   private val validate: ((HttpURLConnection, Long) -> Unit)? = null,
+  private val retryOpeningTimeout: Boolean = false,
   private val connect: (Long) -> HttpURLConnection,
 ) : AutoCloseable {
   private var disk: RandomAccessFile? = null
@@ -112,7 +113,8 @@ internal class AudioBlocks(
         return remember(start, bytes)
       } catch (e: IOException) {
         disconnect()
-        if (attempt == 1 || size < 0) throw e
+        val openingTimeout = retryOpeningTimeout && e is java.net.SocketTimeoutException
+        if (attempt == 1 || (size < 0 && !openingTimeout)) throw e
       }
     }
     throw IOException("Audio unavailable")

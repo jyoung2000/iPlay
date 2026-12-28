@@ -31,12 +31,13 @@ internal class LinkedPlayback(
   @Volatile private var closed=false
   @Volatile private var preparing=false
 
-  /** Only the confirmed next match is read speculatively, one block in memory.
-   * Uncached rows merely request a new priority on the server's existing queue. */
+  /** Uncached rows request priority on the server. For confirmed files keep
+   * just the first block, one request at a time on the background worker. */
   private fun prioritize(link:HubLink.Session, now:Long) {
     if (!link.preload || preparing) return
     val (song,next)=player.linkedSources()
-    val (urls,held)=priority.take(now,song,next,HubLink::cachedSource) ?: return
+    val plan=priority
+    val (urls,held)=plan.window(now,song,next,HubLink::cachedSource) ?: return
     preparing=true
     preparation.execute {
       try {
@@ -44,9 +45,14 @@ internal class LinkedPlayback(
         // Give a missing current song first claim on the server. A failed
         // request must not prevent the already held next file from warming.
         if (urls.isNotEmpty()) runCatching {
-          HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls)))
+          val reply=HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls)))
+          val count=reply.optInt("count",0)
+          main.post { if (!closed && priority === plan) plan.admitted(SystemClock.elapsedRealtime(),urls,count) }
         }
-        if (held!=null && !closed && link==HubLink.session(context)) HubLink.warm(context,held)
+        for (source in held) {
+          if (closed || MusicPause.shared.updating || link != HubLink.session(context)) break
+          runCatching { HubLink.warm(context,source) }
+        }
       } catch (_:Exception) { /* A cache miss never blocks a transport action. */ }
       finally { preparing=false }
     }
@@ -119,7 +125,7 @@ internal class LinkedPlayback(
   private fun sample() {
     if (closed) return
     val link=HubLink.session(context)
-    if (link?.client!=last?.client || link?.library!=last?.library) {
+    if (link?.client!=last?.client || link?.library!=last?.library || link?.preload!=last?.preload) {
       pending=null
       lease=HubLease()
       cursor=QueueWatchCursor()

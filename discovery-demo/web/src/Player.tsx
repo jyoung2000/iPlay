@@ -37,7 +37,7 @@ import { startHls } from './engine/hls';
 import * as downloadsModule from './engine/downloads';
 import { downloadsAvailable, playbackActive } from './engine/downloads';
 import { setYtSignedIn } from './engine/yt-signed-in';
-import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { artistNamesOf, mediaNativeAvailable, pushMediaState, setMediaHandlers } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
 import { engineAvailable, engineRev, engineSend, engineSong, engineState, markEngineEvent, subscribeEngineState, type EngineState } from './engine/native-engine';
 import { heardForNext } from './engine/play-state';
@@ -1278,7 +1278,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   useEffect(() => {
     if (!native) return;
     const link = nextReady ?? (allowPreload && !repeatingThis && streamableSource(upcomingSource) ? upcomingSource : null);
-    engineSend({ op: 'cue', song: nextTrack && link ? songFromTrack(nextTrack, !!nextReady, link) : null });
+    engineSend({ op: 'cue', song: nextTrack && link ? engineSong(nextTrack, !!nextReady, link) : null });
     // libraryTick: the next song's download finishing makes it ready to cue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, key, nextKey, nextReady, repeatingThis, mix, libraryTick, allowPreload, upcomingSource]);

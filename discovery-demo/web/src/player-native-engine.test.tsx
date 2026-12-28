@@ -13,6 +13,7 @@ import { markSavedSettingsApplied, resetEngineForTests as resetAudio, setEqConfi
 import { resetEngineForTests as resetNative } from './engine/native-engine';
 import { api } from './api';
 import { localLibrary } from './engine/local-audio';
+import { receiveSources, requestSources } from './engine/hub-sources';
 import type * as DownloadsModule from './engine/downloads';
 
 type Downloads = typeof DownloadsModule;
@@ -236,6 +237,19 @@ it('mirrors the engine: progress, play/pause, and the controls act on the engine
   await report({ positionMs: 61500, playing: false, playWhenReady: false });
   fireEvent.click(screen.getByRole('button', { name: 'Play' }));
   expect(ops('play')).toHaveLength(1);
+});
+
+it('hands the native deck the verified Docker URL without claiming the song is on the phone', async () => {
+  readyUrls.set('one', SRC_ONE);
+  held.add(SRC_ONE);
+  Object.assign(window.AirwaveNative!, {hubAvailable: () => true});
+  requestSources('phone');
+  receiveSources('phone', {cachedSources: [['two', SRC_TWO]]});
+  try {
+    render(createElement(Player, { ...props, playing: song('one'), upNext: upNext('two') }));
+    await settle();
+    expect(ops('cue').at(-1)?.['song']).toMatchObject({id:'two', ready:false, source:SRC_TWO});
+  } finally { requestSources(''); }
 });
 
 it('cues the next song once its file is here, so the engine can blend or hand over without the page', async () => {

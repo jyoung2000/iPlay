@@ -14,7 +14,7 @@ class ReadyExtractorTest {
   private val music = "https://music.youtube.com/watch?v=QnkKrFKaqW4"
   private val video = "https://www.youtube.com/watch?v=fxU8dKWIZYM"
 
-  private class Fake(val reply: String? = "ok") : Process() {
+  private class Fake(val reply: String? = "ok", val retiring: CountDownLatch? = null) : Process() {
     val sent = mutableListOf<String>()
     val requested = CountDownLatch(1)
     val stopped = CountDownLatch(1)
@@ -31,7 +31,11 @@ class ReadyExtractorTest {
     override fun getErrorStream() = ByteArrayInputStream(byteArrayOf())
     override fun getInputStream() = input
     override fun getOutputStream() = output
-    override fun destroy() { answer.close(); stopped.countDown() }
+    override fun destroy() {
+      answer.close()
+      stopped.countDown()
+      retiring?.await(3, TimeUnit.SECONDS)
+    }
     override fun waitFor(): Int { stopped.await(); return 0 }
     override fun exitValue(): Int = if (stopped.count == 0L) 0 else throw IllegalThreadStateException()
   }
@@ -61,6 +65,22 @@ class ReadyExtractorTest {
     assertEquals("timeout", lookup.get(3, TimeUnit.SECONDS))
     assertFalse(stuck.isAlive)
     assertEquals(listOf(music + "\n"), stuck.sent)
+  }
+
+  @Test fun retiringAnIdleWorkerDoesNotRejectANewLookup() {
+    val release = CountDownLatch(1)
+    val first = Fake(retiring = release)
+    var starts = 0
+    val runner = ReadyExtractor(idleMs = 100) { if (++starts == 1) first else Fake() }
+    try {
+      runner.prime()
+      assertTrue(first.stopped.await(3, TimeUnit.SECONDS))
+      assertEquals("ok", runner.lookup(video))
+      assertEquals(2, starts)
+    } finally {
+      release.countDown()
+      runner.close()
+    }
   }
 
   @Test fun idleExpiryAndArchiveReplacementStartCleanWorkers() {

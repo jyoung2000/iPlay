@@ -36,6 +36,8 @@ import com.nowplaying.discovery.HubPoint
 import com.nowplaying.discovery.HubLink
 import com.nowplaying.discovery.HostedYouTube
 import com.nowplaying.discovery.heldForPlayback
+import com.nowplaying.discovery.deckSource
+import com.nowplaying.discovery.NEXT_TRACKS
 import com.nowplaying.discovery.NativeStateCodec
 import com.nowplaying.discovery.NowPlayingLabel
 import com.nowplaying.discovery.ScHls
@@ -592,16 +594,41 @@ class EnginePlayer(
     emit(null)
   }
 
-  internal fun linkedSources(): Pair<MediaHub.Song?, MediaHub.Song?> {
-    if (radioLive || !playWhenReady || ended || error != null) return null to null
-    return queue.current?.song to upcoming()
+  private var windowVersion = -1L
+  private var windowCue: String? = null
+  private var windowRows = emptyList<MediaHub.Song>()
+
+  /** The service loader and the paired cache must follow the same playhead.
+   * Reuse the projection across player heartbeats, including a long shuffle. */
+  private fun preloadWindow(): List<MediaHub.Song> {
+    val current = queue.current?.song ?: return emptyList()
+    if (radioLive || !playWhenReady || ended || error != null) return emptyList()
+    val next = preparedNextKey ?: cue?.id
+    if (windowVersion != queue.version || windowCue != next || windowRows.firstOrNull()?.id != current.id) {
+      windowVersion = queue.version
+      windowCue = next
+      windowRows = listOf(current) + queue.preloadAhead(NEXT_TRACKS, upcoming()?.let { Entry(it) }).map { it.song }
+    }
+    return windowRows
+  }
+
+  internal fun linkedSources(): Pair<MediaHub.Song?, List<MediaHub.Song>> {
+    val window = preloadWindow()
+    val current = window.firstOrNull() ?: return null to emptyList()
+    val next = upcoming()
+    if (loadedKey != null && next?.let { hubSource(it.id) } != preparedLinked) prepareNext()
+    // The spare deck already reads its own first block. Do not race it.
+    return current to window.drop(1).filterNot {
+      it.id == preparedNextKey && preparedLinked != null && preparedSource == preparedLinked
+    }
   }
 
   /** A sync may complete after the user taps a row without a stream URL.
    * Adopt the matching file immediately, even on a car with no phone UI. */
   internal fun reconsiderLinked() {
     val song = queue.current?.song ?: return
-    if (radioLive || !playWhenReady || waitingFor!=song.id || loadedKey!=null) return
+    if (radioLive || !playWhenReady) return
+    if (waitingFor!=song.id || loadedKey!=null) return
     val match=hubSource(song.id) ?: return
     if (waitingSource==match) return
     waitingSource=match
@@ -1461,8 +1488,9 @@ class EnginePlayer(
     val entry = queue.current ?: run { invalidateState(); emit(null); return }
     val song = entry.song
     val origin = preparedOrigin
-    val reuse = startMs == 0L && song.id == preparedNextKey && song.source != null && song.source == preparedSource &&
-      (origin != Origin.HUB || hubSource(song.id) == preparedSource)
+    val linked = hubSource(song.id)
+    val reuse = startMs == 0L && song.id == preparedNextKey && preparedSource != null &&
+      song.deckSource(linked) == preparedSource && (origin != Origin.HUB || linked == preparedSource)
     val gen = ++loadGeneration
     openingGeneration = gen
     previousPress.clear()
@@ -1784,25 +1812,32 @@ class EnginePlayer(
     return queue.peekAfterEnd()?.let { queue.items[it].song }?.takeIf { it.id != now }
   }
 
+  private var preparedLinked: String? = null
+
   /** Prepare silently even with mixing off; only decoder-end promotion changes the main song. */
   private fun prepareNext() {
     if (radioLive) return
-    val next = upcoming()
-    if (next == null || loadedKey == null) {
+    val row = upcoming()
+    if (row == null || loadedKey == null) {
       if (preparedNextKey != null) engine.setNext(null, null)
       preparedNextKey = null
+      preparedLinked = null
       return
     }
+    val linked = hubSource(row.id)
+    val target = row.deckSource(linked)
+    val next = if (target == row.source) row else row.copy(source = target)
     // The listener can enable DJ after the next file has already opened.
     // Analysis is deduplicated and performed on the background reader.
     measureCues(next)
     queue.current?.song?.takeIf { it.id == loadedKey && streamingKey != it.id }?.let(::measureCues)
-    if (next.id == preparedNextKey && next.source == preparedSource) return
+    if (next.id == preparedNextKey && next.source == preparedSource && linked == preparedLinked) return
     // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
     if (preparedNextKey != null) engine.setNext(null, null)
     preparedOrigin = Origin.FILE
     preparedNextKey = next.id
     preparedSource = next.source
+    preparedLinked = linked
     engine.takePrevious(next.id, next.source)?.let { back ->
       engine.setNext(next.id, back, next.source)
       return
@@ -1810,7 +1845,6 @@ class EnginePlayer(
     val gen = loadGeneration
     val playingStream = streamingKey == loadedKey
     val warmHosted = streamingHosted && playingStream
-    val linked = hubSource(next.id)
     preparer.execute {
       if (gen != loadGeneration) return@execute
       val local = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
@@ -1849,7 +1883,7 @@ class EnginePlayer(
         }
       }
       main.post {
-        if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source) { source?.close(); return@post }
+        if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source || preparedLinked != linked) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
         preparedOrigin = origin
         engine.setNext(next.id, source, if (origin == Origin.FILE) next.source else null)
@@ -2114,6 +2148,7 @@ class EnginePlayer(
       .put("at", SystemClock.elapsedRealtime())
       // QUEUE-HEARD-001: with no phone page open the service page records listens and tops the queue up.
       .put("pageLive", pageLive)
+      .put("preloadKeys", JSONArray(preloadWindow().map { it.id }))
       // AA-TOPUP-60-002: every song that has been in the player this session, however briefly, so the service page can
       // top the queue up at 60% of it (a 0-second skip leaves no listen on record).
       .apply { if (event != null) { put("event", event); put("played", JSONArray(queue.playedForPage().takeLast(NativeStateCodec.MAX_QUEUE))) } }

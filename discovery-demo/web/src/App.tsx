@@ -44,6 +44,7 @@ import { SoundCard } from './SoundCard';
 import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
+import { NEXT_TRACKS } from './engine/queue-controls';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { QuickPicksSkeleton } from './QuickPicksSkeleton';
 import { QueueTransport, TransportContext } from './queue-transport';
@@ -68,9 +69,9 @@ import { isNative, phoneWait } from './engine/native-http';
 import { ActiveDiscoveryTicker } from './engine/active-discovery';
 import { SkeletonList } from './Skeleton';
 import { favArtistsStore } from './fav-artists-store';
-import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { CAR_NEW_LIST, CAR_NEW_LIST_NAME, PHONE_LIST, artistNamesOf, decodeCarAlbumId, decodePlaylistMediaId, mediaNativeAvailable, pickCarContext, pushMediaLibrary, pushMediaState, pushMediaTracks, setMediaHandlers } from './engine/media-native';
 import { applyBrowserMediaState, browserMediaAvailable, setBrowserMediaHandlers } from './engine/browser-media-session';
-import { adoptEngineSong, engineAvailable, engineRev, engineSong, engineSend, engineState, listenFromEvent, markEngineEvent, subscribeEngineState } from './engine/native-engine';
+import { adoptEngineSong, engineAvailable, engineRev, engineSong, engineSend, engineState, listenFromEvent, markEngineEvent, queueEngineSong, subscribeEngineState } from './engine/native-engine';
 import { engineInstance } from './engine/service-listening';
 import { keepTrying } from './engine/playlist-delta';
 import { serviceClient } from './engine/service-client';
@@ -1331,7 +1332,7 @@ export function App() {
    * examined already, and bounded by LIST_LOOK_MS. Anything the listener plays meanwhile wins.
    */
   const startList = (list: readonly Track[], go: (t: Track) => void) => {
-    const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload);
+    const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload, hubStream);
     const token = ++startTokenRef.current;
     const begin = () => {
       if (token !== startTokenRef.current) return;
@@ -1398,7 +1399,7 @@ export function App() {
     const heard = discoverOnce ? heardNow() : heardOnRecord;
     return queueOrder.filter(row => row.track.key !== playingKey && !heard.has(row.track.key));
   };
-  const firstHeld = () => cachedStart(startRows(), t => queueAudio.isReady(t));
+  const firstHeld = () => cachedStart(startRows(), t => queueAudio.isReady(t) || !!hubStream(t.key));
   // Selecting a row sets playingKey before a source is known. A failed
   // selection can remain on the deck indefinitely, including after a handoff.
   // Never make that row the queue's start merely because it is selected.
@@ -1544,8 +1545,12 @@ export function App() {
   const playingLiked = Boolean(playingKey && flags[playingKey]?.like);
   const playingDisliked = Boolean(playingKey && flags[playingKey]?.dislike);
   const inQueue = playingKey != null && activeItems.some((x) => x.track.key === playingKey);
-  const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload);
-  const readySignature = useSyncExternalStore(subscribeQueue, () => ready ? activeItems.filter(x => ready(x.track)).map(x => x.track.key).join('\0') : '');
+  const ready = readyFilter(queueAudio, downloadsAvailable() && autoPreload, hubStream);
+  // A Docker match becoming a local file must still refresh the car's file flag.
+  const readySignature = useSyncExternalStore(subscribeQueue, () => ready ? activeItems.map(({track}) => {
+    if (queueAudio.isReady(track)) return 'local:' + track.key;
+    return String(track.provider) !== 'imported' && hubStream(track.key) ? 'hub:' + track.key : '';
+  }).join('\0') : '');
   // SEARCH-QUEUE-001: sequential search Next may fetch its selected full song. Shuffle, however,
   // must obey local readiness even in a search list (SHUFFLE-ROUND-001).
   // PLAY-IN-ORDER-001 (owner, 2026-12-05): in order, the next and previous songs are the list's own, even while their
@@ -1927,14 +1932,16 @@ export function App() {
     preloadOrder(activeItems.filter(x => !hidden.has(x.track.key)).map(x => x.track),
       t => t.key, { currentKey: playingKey, heard: heardNow(), sequential: !shuffle }),
     [playingContext, activeItems, hidden, playingKey, heardOnRecord, shuffle, nativeRoundRevision]);
-  const listedTracks = useMemo(() => preparationTracks(null, [], contextTracks,
+  // Keep the playing window ahead of grid and saved-library background work.
+  const listedTracks = useMemo(() => preparationTracks(null, [],
+    ...(playing ? [[playing.track], requested.map(x => x.track),
+      (playingContext === null ? queueTracks : contextTracks).slice(0, NEXT_TRACKS + 1)] : []),
+    contextTracks,
     ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(8,Math.max(0,(dockerPreload?.songs??500)-1))),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
     warmTracks,
     tab === 'saved' && (!window.AirwaveNative?.docker||savedPlan.enabled) ? savedTracks(saved, lists, visibleSavedList) : []),
-    [contextTracks, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
-  // A skip within the existing list does not change its cache membership.
-  const cacheTracks = useMemo(() => playing && !listedTracks.some(t => t.key === playing.track.key)
-    ? [...listedTracks, playing.track] : listedTracks, [listedTracks, playing?.track]);
+    [playing?.track, playingContext, requested, contextTracks, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
+  const cacheTracks = listedTracks;
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
   const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
@@ -2059,9 +2066,8 @@ export function App() {
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
   // call is a no-op outside the Android app, so these run unconditionally but only act in the shell.
   // App owns the list, queue and navigation; Player (below) owns play/pause, the playhead and seek.
-  const nativeReady = (t: Track) => (ready ? ready(t) : false);
-  /** The ready song as the native side needs it, including the exact file the native engine plays. */
-  const nativeSong = (t: Track) => { const r = nativeReady(t); return songFromTrack(t, r, r ? queueAudio.readyUrl(t) : null); };
+  const nativeReady = (t: Track) => !!ready && queueAudio.isReady(t);
+  const nativeSong = (t: Track) => queueEngineSong(t, nativeReady(t) ? queueAudio.readyUrl(t) : null, queueAudio.sourceHint?.(t));
   /** SHUFFLE-ONCE-001: a song of the list playing, marked when the queue's shuffle counts it as heard. */
   const queueSong = (t: Track) => {
     const s = nativeSong(t);
@@ -2340,7 +2346,8 @@ export function App() {
   // retry re-sends the SAME id and the store's dedupe actually catches it.
   const refreshTaste = () => api.feedbackState().then((r) => setTaste(r.taste ?? null), () => undefined);
 
-  const onListen = (kind: 'complete' | 'skip' | 'partial' | 'replay', t: Track, listened: number, meta: ListenTelemetry) => {
+  type ListenKind = 'complete' | 'skip' | 'partial' | 'replay';
+  const recordListen = async (kind: ListenKind, t: Track, listened: number, meta: ListenTelemetry, at?:number) => {
     const sample = Boolean(result?.sample);
     if (!sample && window.AirwaveNative?.docker && (kind === 'complete' || kind === 'skip')) {
       const url = queueAudio.sourceHint(t);
@@ -2349,35 +2356,44 @@ export function App() {
     // SHUFFLE-ONCE-001: heard now is heard for good, whichever list it was heard from.
     if ((kind === 'complete' || kind === 'skip' || kind === 'partial') && !heardOnRecord.has(t.key)) setHeardOnRecord((h) => new Set(h).add(t.key));
     const eventId = `${kind}:${t.key.slice(0, 40)}:${meta.instance}`.slice(0, 80);
-    void api
-      .feedback(kind, t, {
-        event_id: eventId,
-        listened: Math.round(listened * 10) / 10,
-        duration: meta.duration ?? undefined,
-        medium: meta.medium,
-        coverage: Math.round(meta.coverage * 10) / 10,
-        session: listeningId(),
-        origin: 'queue',
-      })
-      .then(() => {
-        // Learning shows even with no queue to re-rank: the Your sound card reads the same taste.
-        void refreshTaste();
-        nudgeMood();
-      })
-      .then(() => {
-        if (clearingQueue.current || (!playingListRef.current && guestQueueReady(heardNow(), playingKey))) return;
-        if (sample || !result || customActive.current || discoveryStarting.current || similarRef.current || (kind !== 'complete' && kind !== 'skip' && kind !== 'partial')) return;
-        const generation = stopGeneration.current;
-        return api
-          // When the song was started from a saved list, the engine applies that list's stricter
-          // rule instead of the queue's: nothing new until everything in the list has been played.
-          .recommend({ event_id: eventId, exclude: [...playedRef.current], list_id: playingListRef.current ?? undefined })
-          // MOOD-DISCOVER-001: songs found for the mood are then put in their place by the mood.
-          .then(({ job: id, mood }) => (id ? follow(id, generation).then(() => { if (mood?.length) nudgeMood(); }) : undefined))
-          .catch(() => undefined);
-      })
+    const extra = {
+      event_id: eventId,
+      ...(at && Number.isFinite(at) && at > 0 ? { at: Math.round(at / 1000) } : {}),
+      listened: Math.round(listened * 10) / 10,
+      duration: meta.duration ?? undefined,
+      medium: meta.medium,
+      coverage: Math.round(meta.coverage * 10) / 10,
+      session: listeningId(),
+      origin: 'queue',
+    };
+    try {
+      await api.feedback(kind, t, extra);
+    } catch (err) {
+      // The Android bridge can still be starting on resume. Retry the same
+      // event once, with its original id, time and account.
+      if (!at || (err as {status?:number} | null)?.status !== 503) throw err;
+      await new Promise(resolve => window.setTimeout(resolve, 500));
+      if (libraryRef.current !== linkedLibrary) throw err;
+      await api.feedback(kind, t, extra);
+    }
+    return {kind, eventId};
+  };
+  const afterListen = ({kind,eventId}: Awaited<ReturnType<typeof recordListen>>) => {
+    if (libraryRef.current !== linkedLibrary) return;
+    void refreshTaste();
+    nudgeMood();
+    if (clearingQueue.current || (!playingListRef.current && guestQueueReady(heardNow(), playingKey))) return;
+    if (result?.sample || !result || finding() || kind === 'replay') return;
+    const generation = stopGeneration.current;
+    // A saved list is topped up only after all its songs have played.
+    void api.recommend({event_id:eventId, exclude:[...playedRef.current], list_id:playingListRef.current ?? undefined})
+      .then(({job:id,mood}) => id ? follow(id,generation).then(() => { if (mood?.length) nudgeMood(); }) : undefined)
       .catch(() => undefined);
   };
+  const onListen = (kind: ListenKind, t: Track, listened: number, meta: ListenTelemetry) => {
+    void recordListen(kind,t,listened,meta).then(afterListen).catch(() => undefined);
+  };
+  const replayWrites = useRef(Promise.resolve());
   /**
    * The Android engine played on while this page was closed or asleep. When the page comes back
    * the engine lists what it did (`pending`): each song it finished or skipped teaches taste by the
@@ -2431,19 +2447,33 @@ export function App() {
       // AA-SHUFFLE-NO-REPEAT-001 (phone, 2026-12-04): the engine moves on by itself while this page sleeps (a car's
       // Next it did not answer in time). A 0-second skip is no listen, so the page never learned those songs played and
       // its shuffle chose them again once it woke. Every song the engine has had counts as played this round here too.
+      // A suspended phone can return dozens of events in one snapshot. Keep
+      // their identities and timestamps but leave the bridge free for playback.
+      const writes: (() => ReturnType<typeof recordListen>)[] = [];
       for (const ev of st.pending ?? []) {
         if (!markEngineEvent(ev.seq)) continue;
         const listen = listenFromEvent(ev);
         const track = listen ? trackById(ev.from.id) : undefined;
         if (listen && track) {
-          onListen(listen.kind, track, listen.listened, {
+          writes.push(() => recordListen(listen.kind, track, listen.listened, {
             // QUEUE-HEARD-001: the same listen id the service page used if it already recorded this event.
             instance: engineInstance(ev),
             medium: 'full',
             duration: listen.duration,
             coverage: listen.coverage,
-          });
+          }, ev.at));
         }
+      }
+      if (writes.length) {
+        const generation = stopGeneration.current;
+        replayWrites.current = replayWrites.current.then(async () => {
+          let last: Awaited<ReturnType<typeof recordListen>> | undefined;
+          for (const write of writes) {
+            if (libraryRef.current !== linkedLibrary) return;
+            try { last = await write(); } catch { /* One bad row must not discard later listens. */ }
+          }
+          if (last && stopGeneration.current === generation) afterListen(last);
+        }).catch(() => undefined);
       }
       if(st.id && st.handoff && !st.playWhenReady && !st.playing){
         if(st.handoff.updatedAt>nativeUpdate.current){
@@ -3494,7 +3524,7 @@ export function App() {
       </main>
 
       <aside className="rail" aria-label="Player">
-        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
+        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} playingKey={playingKey} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
           preload={{ target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player

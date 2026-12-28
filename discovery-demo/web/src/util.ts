@@ -339,10 +339,11 @@ export function followReady(
 }
 
 /** The readiness test automatic playback must obey, or undefined where every row is fair game. */
-export function readyFilter(probe: ReadinessProbe | null | undefined, native: boolean): ((track: Track) => boolean) | undefined {
+export function readyFilter(probe: ReadinessProbe | null | undefined, native: boolean,
+  linked?: (key: string) => string | undefined): ((track: Track) => boolean) | undefined {
   if (!native || !probe || typeof probe.isReady !== 'function') return undefined;
   // Asked on every call, never captured: a pick made on a stale answer is the bug this prevents.
-  return (track: Track) => probe.isReady!(track);
+  return (track: Track) => probe.isReady!(track) || (String(track.provider) !== 'imported' && !!linked?.(track.key));
 }
 
 /**

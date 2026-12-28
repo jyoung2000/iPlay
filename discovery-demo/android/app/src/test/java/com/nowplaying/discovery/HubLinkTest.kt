@@ -136,6 +136,49 @@ class HubLinkTest {
     override fun getInputStream() = body
   }
 
+  @Test fun warmedBlocksAreBoundedConsumedOnceAndNeverCrossPairings() {
+    val cache = HubPrefixes()
+    val link = HubLink.Session("library","phone","session",true)
+    val calls = mutableListOf<Reply>()
+    for (i in 0..10) {
+      val blocks = HubLink.streamBlocks(source, { null }, { paired }, true) { Reply(it).also(calls::add) }!!
+      blocks.keepPrefix()
+      cache.put("url$i",link,1,blocks)
+    }
+    assertTrue(calls.all { it.disconnected })
+    assertNull(cache.take("url0",link,2))
+    assertNull(cache.take("url1",link.copy(client="other"),2))
+    assertNull(cache.take("url2",link.copy(library="other"),2))
+    assertNull(cache.take("url3",link.copy(preload=false),2))
+    cache.take("url6",link,2)!!.use { blocks ->
+      assertEquals(16,blocks.readAt(0,ByteArray(16),0,16))
+      assertEquals(11,calls.size)
+    }
+    assertNull(cache.take("url6",link,2))
+    assertNull(cache.take("url7",link,600001))
+    cache.clear()
+    assertNull(cache.take("url8",link,2))
+  }
+
+  @Test fun timeoutDoesNotSuppressTheNextConfirmedSongOrRetryAnUnknownFile() {
+    var requests = 0
+    fun open(confirmed: Boolean, backoff: Boolean, succeedsAt: Int) =
+      HubLink.streamBlocks(source, { null }, { paired }, confirmed = confirmed, backingOff = backoff) {
+        if (++requests != succeedsAt) throw java.net.SocketTimeoutException()
+        Reply(it)
+      }
+    assertThrows(java.net.SocketTimeoutException::class.java) { open(false, false, 99) }
+    assertEquals(1, requests)
+    assertNull(open(false, true, 99))
+    assertEquals(1, requests)
+    open(true, true, 2)!!.close()
+    assertThrows(java.net.SocketTimeoutException::class.java) { open(true, true, 99) }
+    assertEquals(3, requests)
+    open(true, false, 5)!!.close()
+    assertThrows(java.net.SocketTimeoutException::class.java) { open(true, false, 99) }
+    assertEquals(7, requests)
+  }
+
   @Test fun pairedStreamStartsAfterOneBlockAndAuthenticatesEachSeekWithoutRedirects() {
     val calls = mutableListOf<Reply>()
     HubLink.streamBlocks(source, { null }, { paired }) { Reply(it).also(calls::add) }!!.use { reader ->

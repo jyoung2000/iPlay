@@ -113,9 +113,9 @@ describe('DISCOVERY-001: one maximum for each search or listening batch', () => 
     for (const kind of ['replay', 'pause', 'seek', 'like'])
       expect(needsListeningDiscovery(true, kind, true, 0)).toBe(false);
   });
-  it('the page asks after a skip as well as after a finished song', () => {
+  it('the page guards listening discovery against samples and overlapping discovery jobs', () => {
     const app = readFileSync(resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
-    // WP3 (A3): a Next press mid-song (partial) asks as well.
-    expect(app).toMatch(/if \(sample \|\| !result \|\| customActive\.current \|\| discoveryStarting\.current \|\| similarRef\.current \|\| \(kind !== 'complete' && kind !== 'skip' && kind !== 'partial'\)\) return;/);
+    expect(app).toMatch(/const finding = \(\) => [^;]*discoveryStarting\.current[^;]*customActive\.current[^;]*similarRef\.current/);
+    expect(app).toMatch(/if \(result\?\.sample \|\| !result \|\| finding\(\) \|\| kind === 'replay'\) return;/);
   });
 });

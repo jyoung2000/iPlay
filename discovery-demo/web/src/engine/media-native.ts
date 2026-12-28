@@ -22,8 +22,7 @@ export interface NativeSong {
   artwork?: string | null;
   durationMs: number;
   ready: boolean;
-  /** The download link of the complete audio held on the phone, so the native engine can play this
-   *  exact file without the page. Sent only while `ready`. */
+  /** A local file key when ready, otherwise an optional public queue source. */
   source?: string | null;
   /** CAR-SEARCH-TYPES-001: what kind of result a car search song is, for the car's icons. */
   kinds?: CarKind[];

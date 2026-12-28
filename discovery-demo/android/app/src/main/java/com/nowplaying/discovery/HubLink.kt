@@ -66,6 +66,29 @@ internal class HubTransfers {
     else JSONArray().put(streams).put(failures).put(copies).put(avoided)
 }
 
+/** Guarded by sourceLock. Only disconnected first blocks live here, at most 160 KiB.
+ * Taking a block transfers ownership to exactly one decoder. */
+internal class HubPrefixes {
+  private class Warm(val link:HubLink.Session,val created:Long,val blocks:AudioBlocks)
+  private val entries = LinkedHashMap<String,Warm>()
+  fun contains(source:String, link:HubLink.Session, now:Long):Boolean {
+    val entry = entries[source] ?: return false
+    return link.preload && entry.link.client == link.client && entry.link.library == link.library &&
+      now - entry.created in 0L until 600_000L
+  }
+  fun put(source:String, link:HubLink.Session, now:Long, blocks:AudioBlocks) {
+    entries.remove(source)?.blocks?.close()
+    if (entries.size >= NEXT_TRACKS) entries.remove(entries.keys.first())?.blocks?.close()
+    entries[source] = Warm(link,now,blocks)
+  }
+  fun take(source:String, link:HubLink.Session, now:Long):AudioBlocks? =
+    if (contains(source,link,now)) entries.remove(source)?.blocks else null
+  fun retain(held:(String)->Boolean) {
+    for (source in entries.keys.filterNot(held)) entries.remove(source)?.blocks?.close()
+  }
+  fun clear() = retain { false }
+}
+
 /** The account credential stays in Android private storage. Only the separate, revocable
  * browser code is ever returned to the settings view. */
 internal object HubLink {
@@ -93,9 +116,8 @@ internal object HubLink {
   fun canStreamInstead(url:String) = held(url) && android.os.SystemClock.elapsedRealtime()>=unavailableUntil
   @Volatile private var initialized = false
   private val sourceLock = Any()
-  private class Warm(val source:String,val library:String,val client:String,val created:Long,val blocks:AudioBlocks)
-  private var first:Warm?=null
-  fun discardWarm() = synchronized(sourceLock) { first?.blocks?.close(); first=null }
+  private val prefixes = HubPrefixes()
+  fun discardWarm() = synchronized(sourceLock) { prefixes.clear() }
   private const val savedSources = "held_sources"
   private const val confirmedAt = "held_sources_time"
   @Volatile private var unavailableUntil = 0L
@@ -426,6 +448,7 @@ internal object HubLink {
             if (reply.has("cachedSources")) {
               initialized = true
               sources.receive(reply)
+              prefixes.retain(::held)
               val next=sources.encode()
               val now=System.currentTimeMillis()
               if (next!=p.getString(savedSources,null) || !recentSourceSnapshot(p.getLong(confirmedAt,0),now)) {
@@ -482,16 +505,14 @@ internal object HubLink {
     val link=session(context) ?: return
     if (!link.preload || !held(source) || android.os.SystemClock.elapsedRealtime()<unavailableUntil) return
     synchronized(sourceLock) {
-      if (first?.let { it.source==source && it.client==link.client && it.library==link.library &&
-          android.os.SystemClock.elapsedRealtime()-it.created in 0L until 600000L } == true) return
+      if (prefixes.contains(source,link,android.os.SystemClock.elapsedRealtime())) return
     }
     val p=prefs(context)
     val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true) ?: return
     blocks.keepPrefix()
     synchronized(sourceLock) {
       if (link!=session(context) || !held(source)) { blocks.close(); return }
-      discardWarm()
-      first=Warm(source,link.library,link.client,android.os.SystemClock.elapsedRealtime(),blocks)
+      prefixes.put(source,link,android.os.SystemClock.elapsedRealtime(),blocks)
     }
   }
 
@@ -500,13 +521,16 @@ internal object HubLink {
     val p = prefs(context)
     val link=session(context)
     val ready=synchronized(sourceLock) {
-      first?.takeIf { it.source==source && it.client==link?.client && it.library==link.library &&
-        link.preload && held(source) && android.os.SystemClock.elapsedRealtime()-it.created<600000 }
-        ?.also { first=null }
+      if (link != null && held(source)) prefixes.take(source,link,android.os.SystemClock.elapsedRealtime()) else null
     }
-    if (ready!=null) return ProgressiveAudio(ready.blocks.apply { onLocalFile(local) })
-    if (android.os.SystemClock.elapsedRealtime()<unavailableUntil) return null
-    return try { streamBlocks(source, local, { p.all })?.let { ProgressiveAudio(it) } }
+    if (ready!=null) return ProgressiveAudio(ready.apply { onLocalFile(local) })
+    val backingOff = android.os.SystemClock.elapsedRealtime() < unavailableUntil
+    return try {
+      streamBlocks(source, local, { p.all }, confirmed = held(source), backingOff = backingOff)?.let {
+        unavailableUntil = 0L
+        ProgressiveAudio(it)
+      }
+    }
     catch (e: IOException) {
       if (e is java.net.SocketTimeoutException || e is java.net.UnknownHostException || e is java.net.ConnectException) {
         unavailableUntil = android.os.SystemClock.elapsedRealtime()+15000
@@ -520,15 +544,19 @@ internal object HubLink {
     local: () -> File?,
     settings: () -> Map<String, *>,
     prefixOnly:Boolean = false,
+    confirmed:Boolean = false,
+    backingOff:Boolean = false,
     openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
   ): AudioBlocks? {
+    // During a network outage suppress probes, but still give an advertised
+    // file one chance. Only a confirmed healthy-link play can retry opening.
+    if (backingOff && !confirmed) return null
     val paired = settings()
     if (paired["preload"] != true || paired["automatic"] == false || !Downloads.urlAllowed(source)) return null
     val base = paired["url"] as? String ?: return null
     val secret = paired["secret"] as? String ?: return null
     val path = "/local-audio" + query(source)
-    var initial=prefixOnly
-    return AudioBlocks(local, validate = { c, size ->
+    return AudioBlocks(local, retryOpeningTimeout = confirmed && !backingOff && !prefixOnly, validate = { c, size ->
       if (c.responseCode != 206 || size !in 12..MAX_AUDIO ||
           c.getHeaderField("X-Jplay-Format") !in formats || !c.contentType.orEmpty().startsWith("audio/")) {
         throw IOException("Invalid cached audio")
@@ -543,8 +571,7 @@ internal object HubLink {
         connectTimeout = 650
         readTimeout = 1200
         setRequestProperty("Accept-Encoding", "identity")
-        setRequestProperty("Range", if (initial) "bytes=0-${AudioBlocks.BLOCK-1}" else "bytes=$start-")
-        initial=false
+        setRequestProperty("Range", if (prefixOnly && start == 0L) "bytes=0-${AudioBlocks.BLOCK-1}" else "bytes=$start-")
       }
     }
   }

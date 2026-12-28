@@ -1,6 +1,6 @@
 import { phoneTimer } from './native-http';
 import type { Track } from '../api';
-import { cacheStateOf, streamingCard, preloadPlan, type CardCache, type PreloadSetting } from './queue-controls';
+import { cacheStateOf, streamingCard, preloadPlan, NEXT_TRACKS, type CardCache, type PreloadSetting } from './queue-controls';
 import type { LocalStatus } from './local-audio';
 import { youtubeAgeRefusal } from './source-failure';
 
@@ -162,6 +162,7 @@ export class QueuePreloader {
     void this.configure().catch(() => undefined);
   }
   private background: readonly Track[] = [];
+  private playbackKeys: string[] = [];
   private lastList: readonly Track[] = [];
   /** Songs given up on after GIVE_UP_AFTER, so the list can quietly stop showing them. */
   private expired: Set<string>;
@@ -400,8 +401,22 @@ export class QueuePreloader {
     if (previous !== this.manualOnly) void this.configure().catch(() => undefined);
   }
 
+  /** Native playback can outrun the UI and change its shuffle while the page
+   * sleeps. Rank only tracks already admitted by the active library. */
+  playbackWindow(keys: readonly string[]): void {
+    const next = [...new Set(keys)].slice(0, NEXT_TRACKS + 1);
+    if (next.length === this.playbackKeys.length && next.every((k,i) => k === this.playbackKeys[i])) return;
+    this.playbackKeys = next;
+    this.mergeLists();
+  }
+
   private mergeLists(): void {
-    const tracks = this.manualOnly ? [] : this.background.length ? [...this.background, ...this.lastList] : this.lastList;
+    let tracks = this.manualOnly ? [] : this.background.length ? [...this.background, ...this.lastList] : this.lastList;
+    if (this.playbackKeys.length && tracks.length) {
+      const byKey = new Map(tracks.map(t => [t.key,t]));
+      const first = this.playbackKeys.map(k => byKey.get(k)).filter((t): t is Track => !!t);
+      tracks = [...first, ...tracks];
+    }
     this.automaticKeys = new Set(tracks.map(t => t.key));
     const next = new Map<string, Entry>();
     for (const track of tracks) {
@@ -515,7 +530,8 @@ export class QueuePreloader {
 
   private recomputeTarget(): void {
     const order = [...this.automaticKeys];
-    const wanted = preloadPlan(order, this.preload);
+    const wanted = preloadPlan(order, this.playbackKeys.length && this.preload.target === 'count'
+      ? {target:'count', count:Math.max(NEXT_TRACKS + 1, this.preload.count)} : this.preload);
     let holes = 0;
     for (const key of wanted) if (this.unavailable(key)) holes++;
     for (let i = wanted.length; holes && i < order.length; i++) {

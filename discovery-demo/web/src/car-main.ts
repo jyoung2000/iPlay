@@ -20,14 +20,14 @@ import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { runCarMood } from './engine/car-mood';
 import { carFeedback, carPlaylistAdd, type CarSaveDeps } from './engine/car-saves';
-import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers, songFromTrack } from './engine/media-native';
+import { artistNamesOf, pushServicePlaylists, pushCarUnsaved, pushQueueTopUp, pushSourceUpdates, setMediaHandlers } from './engine/media-native';
 import { listeningId } from './engine/session';
 import { ServiceListening } from './engine/service-listening';
 import { carQueueSnapshot, ServiceSync } from './engine/service-sync';
 import { hubStream } from './engine/hub-sources';
 import { ServiceLibrary } from './engine/service-library';
 import { applyCarSettings } from './engine/car-settings';
-import { engineSend } from './engine/native-engine';
+import { engineSend, queueEngineSong } from './engine/native-engine';
 import { defaultHttpPort, phoneWait } from './engine/native-http';
 import { provideLocal, spotifySearchFor, startLocal } from './engine/runtime';
 import { CarSources, ChainedContexts, LibraryContexts, parseLibrary, ServiceActor, type LibrarySnapshot } from './engine/service-actor';
@@ -180,7 +180,7 @@ async function startService(n: FullBridge): Promise<void> {
       void actor.onRequest(json);
     };
     w.__awServiceCancel = (id) => { actor.cancel(id); };
-    const carSong = (t: Track) => { const ready = queue.isReady(t); return songFromTrack(t, ready, ready ? queue.readyUrl(t) : null); };
+    const carSong = (t: Track) => queueEngineSong(t, queue.readyUrl(t), queue.sourceHint(t));
     // AA-TOPUP-FETCH-001: songs found with the phone closed join the queue's car context, so the queue cache downloads
     // them; before, nothing fetched them and the car's Next at the end of the queue had nothing playable to move to.
     const queueGrew = (tracks: Track[]) => { if (savedContexts.appendQueue(tracks)) cars.refresh(); };
@@ -238,6 +238,7 @@ async function startService(n: FullBridge): Promise<void> {
     w.__awServiceState = (json) => {
       try {
         const state = JSON.parse(json);
+        if (Array.isArray(state.preloadKeys)) queue.playbackWindow(state.preloadKeys);
         if(linked.observe(state)&&canLink)void linked.tick(true);
         fill.visibility(state.pageLive === false);
       } catch { return; }

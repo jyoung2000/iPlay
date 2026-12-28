@@ -15,6 +15,7 @@ import { songFromTrack, type NativeSong } from './media-native';
 import { sourceUrlFor } from './local-audio';
 import { streamableSource } from './stream-pick';
 import { isPublicPreviewAudio } from './public-preview';
+import { shareable } from './hub-sources';
 import { answeringEnginePress, takeEnginePress } from './engine-press';
 import type { Track } from '../api';
 
@@ -28,6 +29,14 @@ export type EngineSong = NativeSong;
  */
 export function engineSong(track: Track, ready: boolean, link: string | null): EngineSong {
   return { ...songFromTrack(track, ready, link), source: engineSource(track, link) };
+}
+
+/** Keep the car's local-file flag independent of public preload hints. Only the
+ * paired service can confirm whether a hint is actually held on Docker. */
+export function queueEngineSong(track: Track, local: string | null, hint?: string | null): EngineSong {
+  if (local || String(track.provider) === 'imported') return songFromTrack(track, !!local, local);
+  const page = track.provider === 'ytmusic' ? sourceUrlFor(ownVideoId(track)) : track.url;
+  return { ...songFromTrack(track, false), source: [hint, page].find(shareable) ?? null };
 }
 
 /**

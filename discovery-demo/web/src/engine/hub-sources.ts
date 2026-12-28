@@ -98,9 +98,10 @@ export function receiveSources(library: string, reply: SourceUpdate) {
 // A current, server-confirmed source is playable via the native range proxy.
 // It must never become a record of a file stored on the phone.
 export function hubStream(key:string):string|undefined {
-  if (typeof window==='undefined' || window.AirwaveNative?.docker ||
-      !window.AirwaveNative?.hubAvailable?.() || window.navigator.onLine===false) return;
-  return hints.get(key);
+  const url = hints.get(key);
+  if (!url || typeof window==='undefined' || window.AirwaveNative?.docker ||
+      window.navigator.onLine===false || !window.AirwaveNative?.hubAvailable?.()) return;
+  return url;
 }
 if (typeof window!=='undefined') window.addEventListener('offline',()=>{
   if(window.AirwaveNative?.hubAvailable?.()) requestSources('');

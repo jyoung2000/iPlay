@@ -582,6 +582,36 @@ class PlayQueue<T>(
 
   fun peekAfterEnd(): Int? = if (repeatsSong && index >= 0) index else trailForward()?.first ?: findNext(repeat == Repeat.ALL)?.first
 
+  /** Read the existing deal without advancing history or drawing a fresh shuffle.
+   * Keep the page's cue or explicit request first, even when outside this snapshot. */
+  internal fun preloadAhead(limit: Int, cue: T? = null): List<T> {
+    val now = current ?: return emptyList()
+    if (limit <= 0) return emptyList()
+    val seen = hashSetOf(identityOf(now))
+    val ahead = ArrayList<T>(limit)
+    fun add(item: T) {
+      if (seen.add(identityOf(item))) ahead.add(item)
+    }
+    cue?.let(::add)
+    if (shuffle) {
+      // Use the same held / streamable / pending tiers as the car timeline.
+      val timeline = roundTimeline(canFollow = { true }, cued = cue?.let(identityOf))
+      for (i in timeline.drop(timeline.indexOf(index) + 1)) {
+        if (ahead.size == limit) break
+        if (!playedThisRound(i)) add(items[i])
+      }
+      return ahead
+    }
+    val start = order.indexOf(index) + 1
+    val count = if (playsOnce || repeat == Repeat.ALL) order.size else order.size - start
+    for (offset in 0 until count) {
+      if (ahead.size == limit) break
+      val i = order[(start + offset) % order.size]
+      if (!once || !playedThisRound(i)) add(items[i])
+    }
+    return ahead
+  }
+
   /** The listener pressed Next: always moves on, including under song repeat. */
   fun peekNextPressed(): Int? = trailForward()?.first ?: findNext(wrap = true, manual = true)?.first
 

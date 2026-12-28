@@ -34,7 +34,14 @@ internal class ReadyExtractor(
   private fun idle(p: Process) {
     expiry = timer.schedule({
       // Never block the watchdog thread behind an active request.
-      if (lock.tryLock()) try { if (worker === p) retire(p) } finally { lock.unlock() }
+      if (!lock.tryLock()) return@schedule
+      try {
+        if (worker !== p) return@schedule
+        worker = null
+      } finally { lock.unlock() }
+      // The idle process is detached. A fresh tap can start its replacement
+      // while the old process closes its pipes.
+      runCatching { p.destroyForcibly() }
     }, idleMs, MILLISECONDS)
   }
 

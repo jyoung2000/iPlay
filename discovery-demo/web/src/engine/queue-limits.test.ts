@@ -63,6 +63,26 @@ it('a preload count fetches only the first N ahead, and the rest say why they wa
   r.loader.dispose();
 });
 
+it('uses the actual native deal ahead of the background list and refills the tenth slot', async () => {
+  const r = rig();
+  const list = tracks(774);
+  await r.loader.limits({parallel:1,preload:{target:'count',count:2}});
+  r.loader.backgroundQueue(list);
+  const deal = ['t703','t120','t700','t1','t77','t222','t701','t702','t12','t300','t441','t200'];
+  r.loader.playbackWindow(deal);
+  await tick();
+  for (const key of deal.slice(0,11)) { r.finish('url:'+key); await tick(); }
+  expect(r.started).toEqual(deal.slice(0,11).map(k=>'url:'+k));
+  r.loader.playbackWindow(deal.slice(1));
+  await tick();
+  expect(r.started.at(-1)).toBe('url:t200');
+  r.loader.playbackWindow([]);
+  expect(r.loader.cardFacts('t300').inTarget).toBe(false);
+  expect(r.loader.cardFacts('t0').inTarget).toBe(true);
+  expect(list[0]!.key).toBe('t0');
+  r.loader.dispose();
+});
+
 it('reports a card as downloading with the real job percent, and kept copies as ready', async () => {
   const r = rig();
   r.loader.update(tracks(2)); await tick();

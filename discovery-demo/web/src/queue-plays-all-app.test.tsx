@@ -8,11 +8,14 @@
  * still in it, and the listener waited for discovery. This drives the real App: the queue must play all of itself.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { resetEngineForTests } from './engine/native-engine';
 import type { RecItem, RecResult, Track } from './api';
 import { api } from './api';
 import { App } from './App';
 import { resetShuffleNextForTests } from './util';
+import * as sources from './engine/hub-sources';
+import * as media from './engine/media-native';
 
 const letters = 'abcdef'.split('');
 /** Every song carries a full-song YouTube link, so one still downloading can be streamed in its turn. */
@@ -89,6 +92,105 @@ async function playOut(): Promise<string[]> {
   }
   return played;
 }
+
+it('sends public links to the sleeping phone for upcoming songs without marking them downloaded', async () => {
+  const state = vi.spyOn(media, 'pushMediaState');
+  render(<App />);
+  await screen.findByRole('button', {name:'Queue a'});
+  await tick(0);
+  click('Queue a');
+  await tick();
+  const queue = state.mock.calls.flatMap(([s]) => s.queue ?? []);
+  expect(queue.find(song=>song.id==='c')).toMatchObject({ready:false,source:yt('c')});
+});
+
+it('keeps a Docker-only match in the held shuffle tier for Up Next and automatic playback', async () => {
+  localStorage.setItem('airwave.shuffle', 'on');
+  ready.delete('b');
+  vi.spyOn(sources, 'hubStream').mockImplementation(key => key === 'b' ? yt('b') : undefined);
+  const remote = {...rows[1]!, track: {...tracks[1]!, url: null}, playback: {...rows[1]!.playback, open: []}};
+  vi.mocked(api.last).mockResolvedValue({items:[rows[0],remote,...rows.slice(2)], count:6, asked:6, phase:'final',
+    sources:{}, transfer:{}} as unknown as RecResult);
+  render(<App />);
+  await screen.findByRole('button', {name:'Queue a'});
+  await tick(0);
+  click('Queue a');
+  await waitFor(() => expect(current()).toBe('a'));
+  expect(screen.getByTestId('upnext').textContent!.split(',')[0]).toBe('b');
+  click('Fixture Ends');
+  await waitFor(() => expect(current()).toBe('b'));
+  expect(ready.has('b')).toBe(false);
+});
+
+it.each([
+  ['next', 8000, 'skip'],
+  ['next', 65000, 'partial'],
+  ['end', 180000, 'complete'],
+] as const)('asks for discovery after %s at %d ms with the recorded %s id', async (cause, heardMs, kind) => {
+  vi.stubGlobal('AirwaveNative', {engine:vi.fn()});
+  const recommend = vi.spyOn(api, 'recommend').mockResolvedValue({job:null});
+  try {
+    render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    await tick(0);
+    const pending = [{seq:1, cause, at:1798400000000, advanced:true, from:{id:'a',heardMs,durationMs:180000}}];
+    const report = (window as unknown as {__awEngine: (json:string)=>void}).__awEngine;
+    await act(async () => { report(JSON.stringify({rev:1,pending})); });
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(1));
+    const [recorded,,meta] = vi.mocked(api.feedback).mock.calls[0]!;
+    expect(recorded).toBe(kind);
+    expect(meta?.event_id).toBeTruthy();
+    expect(recommend.mock.calls[0]![0]?.event_id).toBe(meta?.event_id);
+  } finally { resetEngineForTests(); vi.unstubAllGlobals(); }
+});
+
+it('drains a sleeping phone’s listens without flooding the bridge with taste reads and discovery jobs', async () => {
+  vi.stubGlobal('AirwaveNative', {engine:vi.fn()});
+  let active = 0, peak = 0;
+  const recommend = vi.spyOn(api, 'recommend').mockResolvedValue({job:null});
+  vi.mocked(api.feedback).mockImplementation(async () => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return {recorded:true};
+  });
+  try {
+    render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    await tick(0);
+    const before = vi.mocked(api.feedbackState).mock.calls.length;
+    const pending = Array.from({length:47}, (_, seq) => ({seq:seq+1, cause:'end', advanced:true, at:1798400000000+seq*180000,
+      from:{id:letters[seq % letters.length], heardMs:180000, durationMs:180000}}));
+    const report = (window as unknown as {__awEngine: (json:string)=>void}).__awEngine;
+    await act(async () => { report(JSON.stringify({rev:1,pending})); report(JSON.stringify({rev:1,pending})); });
+    await waitFor(() => expect(api.feedback).toHaveBeenCalledTimes(47));
+    expect(peak).toBe(1);
+    expect(vi.mocked(api.feedback).mock.calls[0]![2]?.at).toBe(1798400000);
+    expect(new Set(vi.mocked(api.feedback).mock.calls.map(c=>c[2]?.event_id)).size).toBe(47);
+    expect(api.feedbackState).toHaveBeenCalledTimes(before+1);
+    expect(recommend).toHaveBeenCalledTimes(1);
+  } finally { resetEngineForTests(); vi.unstubAllGlobals(); }
+});
+
+it('retries a busy bridge once with the same listen and continues after an unavailable row', async () => {
+  vi.stubGlobal('AirwaveNative', {engine:vi.fn()});
+  const feedback = vi.mocked(api.feedback);
+  feedback.mockRejectedValueOnce({status:503}).mockRejectedValueOnce({status:503}).mockResolvedValue({recorded:true});
+  const recommend = vi.spyOn(api, 'recommend').mockResolvedValue({job:null});
+  try {
+    render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    await tick(0);
+    const pending = ['a','b'].map((id,i) => ({seq:100+i, at:1798400000000+i*180000, cause:'end',
+      advanced:true, from:{id, heardMs:180000, durationMs:180000}}));
+    const report = (window as unknown as {__awEngine: (json:string)=>void}).__awEngine;
+    await act(async () => { report(JSON.stringify({rev:1,pending})); });
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(1), {timeout:2000});
+    expect(feedback).toHaveBeenCalledTimes(3);
+    expect(feedback.mock.calls[0]).toEqual(feedback.mock.calls[1]);
+    expect(feedback.mock.calls[2]![1].key).toBe('b');
+  } finally { resetEngineForTests(); vi.unstubAllGlobals(); }
+});
 
 it('plays every song in the queue before it needs more, with shuffle on', async () => {
   localStorage.setItem('airwave.shuffle', 'on');

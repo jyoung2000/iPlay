@@ -2,12 +2,13 @@ import { useEffect } from 'react';
 import type { Track } from './api';
 import { downloadsAvailable } from './engine/downloads';
 import { queueAudio } from './engine/queue-audio';
-import { parallelRange, type PreloadSetting } from './engine/queue-controls';
+import { NEXT_TRACKS, parallelRange, type PreloadSetting } from './engine/queue-controls';
 import { preloadAllowed, shellPlatform } from './engine/shell';
 
 /** Fetch the selected preload count before Play; only deck audio becomes an in-memory Blob. */
-export function QueuePreparation({ tracks, parallel, preload, cacheGb, windowsPreload }: {
+export function QueuePreparation({ tracks, playingKey, parallel, preload, cacheGb, windowsPreload }: {
   tracks: Track[];
+  playingKey?: string | null;
   windowsPreload?: boolean;
   /** 0 or absent = this device's own default (see parallelRange), stated to the shell explicitly. */
   parallel?: number;
@@ -20,14 +21,17 @@ export function QueuePreparation({ tracks, parallel, preload, cacheGb, windowsPr
   // way. This page's loader defaults to two slots while a phone's shell defaults to one, so leaving the
   // value unstated left the phone preloading a single song at a time behind a slider that read two.
   const slots = parallel && parallel > 0 ? parallel : parallelRange(shellPlatform()).def;
+  // The current song occupies one slot in the ordered list. Keep the saved
+  // bulk preference intact when playback stops, including a smaller idle target.
+  const count = playingKey && preload?.target === 'count' ? Math.max(NEXT_TRACKS + 1, preload.count) : preload?.count;
   useEffect(() => {
     if (enabled) queueAudio.update(tracks);
     else queueAudio.update([], { stopAutomatic: true });
   }, [enabled, tracks]);
   useEffect(() => {
     // Settings arrive after the first paint, so the limits are applied when they land.
-    void queueAudio.limits({ parallel: slots, ...(preload ? { preload } : {}) }).catch(() => undefined);
-  }, [slots, preload?.target, preload?.count]);
+    void queueAudio.limits({ parallel: slots, ...(preload ? { preload: {...preload, count: count!} } : {}) }).catch(() => undefined);
+  }, [slots, preload?.target, count]);
   useEffect(() => {
     // QUEUE-CACHE-LIMIT-001 (owner, 2026-12-09): the queue-audio storage limit is a Settings value, so it reaches
     // the shell as soon as the app knows it — with nothing playing as much as while a song plays. Measured before

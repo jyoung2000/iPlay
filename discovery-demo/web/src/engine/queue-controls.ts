@@ -71,6 +71,7 @@ export function cacheStateOf(o: {
 }
 
 export interface PreloadSetting { target: 'all' | 'count'; count: number }
+export const NEXT_TRACKS = 10;
 /** The GB cap always outranks this; the preloader itself stops when the cache cannot fit more. */
 export function preloadPlan<T>(keys: readonly T[], o: PreloadSetting): T[] {
   return o.target === 'all' ? [...keys] : keys.slice(0, Math.max(1, Math.floor(o.count)));

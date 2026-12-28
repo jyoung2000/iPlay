@@ -9,20 +9,95 @@ class LinkedPreloadPlanTest {
     MediaHub.Song(id, id, "Artist $id", null, null, 90000, ready, url)
   private fun page(id: String) = "https://soundcloud.com/fixtures/$id"
 
+  @Test fun windowFollowsTheCurrentSongAndDoesNotCountItOrConsumeQueueState() {
+    val rows = (0..16).map { song(it.toString()) }
+    val q = PlayQueue<MediaHub.Song>({ it.id }, { true })
+    q.set(rows, 3)
+    val plan = LinkedPreloadPlan()
+    val before = q.control()
+    val first = q.preloadAhead(10)
+    assertEquals(rows.slice(4..13), first)
+    assertEquals(rows.slice(3..13).map { it.source }, plan.window(1, q.current, first) { null }?.urls)
+    assertEquals(before, q.control())
+    assertEquals(4, q.advance(false))
+    assertEquals(listOf(page("14")), plan.window(2, q.current, q.preloadAhead(10)) { null }?.urls)
+    q.set(rows, 15)
+    assertEquals(listOf(rows.last()), q.preloadAhead(10))
+  }
+
+  @Test fun allTenDockerMatchesWarmOnceAndAChangedOrEvictedMatchIsReconsidered() {
+    val rows = (1..14).map { song(it.toString()) }
+    val plan = LinkedPreloadPlan()
+    val cache = rows.associate { it.id to page("held-"+it.id) }.toMutableMap()
+    val now = song("playing",ready=true)
+    val warmed = (1L..5L).flatMap { time ->
+      val work = plan.window(time, now, rows, cache::get)!!
+      assertTrue(work.urls.isEmpty())
+      assertEquals(2, work.prefixes.size)
+      work.prefixes
+    }
+    assertEquals(rows.take(10).map { cache[it.id] }, warmed)
+    assertNull(plan.window(6, now, rows, cache::get))
+    cache.remove("2")
+    cache["3"] = page("replaced")
+    val changed = plan.window(7, now, rows, cache::get)!!
+    assertEquals(listOf(page("2")),changed.urls)
+    assertEquals(listOf(page("replaced")),changed.prefixes)
+    assertNull(plan.window(8, null, rows, cache::get))
+  }
+
+  @Test fun smallerDockerWorkerLimitDoesNotLeaveTheRestOfTheWindowOnCooldown() {
+    val plan = LinkedPreloadPlan()
+    val current = song("now", ready=true)
+    val rows = (1..10).map { song(it.toString()) }
+    val batch = plan.window(0, current, rows) { null }!!.urls
+    plan.admitted(100, batch, 2)
+    assertNull(plan.window(5_099, current, rows) { null })
+    val remaining = plan.window(5_100, current, rows) { null }!!.urls
+    assertEquals(batch.drop(2), remaining)
+    plan.admitted(5_200, remaining, 0)
+    assertNull(plan.window(15_000, current, rows) { null })
+  }
+
+  @Test fun aKeyOnlyOrStaleCarRowCanReuseThePreparedDockerSourceButNotAfterEviction() {
+    val held = page("actual")
+    val bare = song("next",url=null)
+    val stale = song("next")
+    assertEquals(held, bare.deckSource(held))
+    assertEquals(held, stale.deckSource(held))
+    assertNull(bare.deckSource(null))
+    assertEquals(stale.source, stale.deckSource(null))
+    assertEquals(stale.source, stale.copy(ready=true).deckSource(held))
+    assertFalse(bare.ready)
+  }
+
+  @Test fun shufflePreloadsTheActualDealWithTheCueFirstWithoutReplayingHistory() {
+    val rows = (0..14).map { song(it.toString(),ready=true) }
+    val q = PlayQueue<MediaHub.Song>({ it.id }, { true }).apply { shuffle = true; playsOnce = true }
+    q.set(rows, 0)
+    q.arrangeRound(rows.reversed().map { it.id })
+    q.advance(false)
+    val before = q.control()
+    val ahead = q.preloadAhead(10,rows[7])
+    assertEquals(listOf(7,13,12,11,10,9,8,6,5,4).map { rows[it] },ahead)
+    assertEquals(before,q.control())
+    assertEquals(13,q.peekAfterEnd())
+  }
+
   @Test fun prioritiesFollowTheQueueWithoutReissuingAnEarlierRequestWhenItsNeighborChanges() {
     val plan = LinkedPreloadPlan()
     val first = song("first")
     val second = song("second")
     val third = song("third")
-    assertEquals(listOf(first.source, second.source), plan.take(10, first, second) { null }?.urls)
-    assertEquals(listOf(third.source), plan.take(20, second, third) { null }?.urls)
-    assertNull(plan.take(30, first, third) { null })
-    assertNull(plan.take(40, null, null) { null })
-    assertNull(plan.take(50, first, first) { null })
+    assertEquals(listOf(first.source, second.source), plan.window(10, first, listOf(second)) { null }?.urls)
+    assertEquals(listOf(third.source), plan.window(20, second, listOf(third)) { null }?.urls)
+    assertNull(plan.window(30, first, listOf(third)) { null })
+    assertNull(plan.window(40, null, emptyList()) { null })
+    assertNull(plan.window(50, first, listOf(first)) { null })
     val replacement = first.copy(source = page("replacement"))
-    assertEquals(listOf(replacement.source), plan.take(60, replacement, third) { null }?.urls)
-    assertEquals(listOf(first.source), plan.take(90010, first, third) { null }?.urls)
-    assertEquals(listOf(first.source), LinkedPreloadPlan().take(70, first, first) { null }?.urls)
+    assertEquals(listOf(replacement.source), plan.window(60, replacement, listOf(third)) { null }?.urls)
+    assertEquals(listOf(first.source), plan.window(90010, first, listOf(third)) { null }?.urls)
+    assertEquals(listOf(first.source), LinkedPreloadPlan().window(70, first, listOf(first)) { null }?.urls)
   }
 
   @Test fun onlyTheActualNextRemoteFileWarmsAndLocalSongsNeverTriggerWork() {
@@ -31,12 +106,12 @@ class LinkedPreloadPlanTest {
     val first = song("missing")
     val remote = song("remote", url = null)
     val local = song("local", ready = true)
-    val work = plan.take(1, first, remote, cached::get)!!
+    val work = plan.window(1, first, listOf(remote), cached::get)!!
     assertEquals(listOf(first.source), work.urls)
-    assertEquals(page("matched"), work.warm)
-    assertNull(plan.take(2, first, remote, cached::get))
-    assertNull(plan.take(3, remote, local, cached::get))
-    assertNull(plan.take(4, local, song("bad", url = "file:///private"), cached::get))
+    assertEquals(listOf(page("matched")), work.prefixes)
+    assertNull(plan.window(2, first, listOf(remote), cached::get))
+    assertNull(plan.window(3, remote, listOf(local), cached::get))
+    assertNull(plan.window(4, local, listOf(song("bad", url = "file:///private")), cached::get))
   }
 
   @Test fun phoneAndServerFilesAreEquallyAvailableInTheSharedDeal() {
@@ -51,8 +126,10 @@ class LinkedPreloadPlanTest {
     q.set(rows, 0)
     assertEquals(1, q.peekAfterEnd())
     assertEquals(listOf(0, 1, 2), q.roundTimeline())
+    assertEquals(listOf(remote, rows[2]), q.preloadAhead(10))
     cached.clear()
     assertEquals(2, q.peekAfterEnd())
+    assertEquals(listOf(rows[2], remote), q.preloadAhead(10))
     cached["remote"] = page("other")
     assertEquals(1, q.advance(false))
     assertEquals(2, q.advance(false))
