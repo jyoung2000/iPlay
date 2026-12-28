@@ -10,6 +10,22 @@ function storage() {
   };
 }
 
+it('reads shared storage once per bulk write and sees external changes after a list scan', () => {
+  const s = storage();
+  const get = vi.spyOn(s, 'getItem');
+  const sources = new ReadySourceMap(s);
+  const url = 'https://soundcloud.com/user/test-song';
+  sources.rememberMany(Array.from({length: 500}, (_, i) => ({key: String(i), url})));
+  expect(get).toHaveBeenCalledTimes(1);
+  get.mockClear();
+  const keys = Array.from({length: 500}, (_, i) => String(i));
+  expect(sources.withSnapshot(() => keys.every(key => sources.get(key) === url))).toBe(true);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(() => sources.withSnapshot(() => { throw Error('stop'); })).toThrow('stop');
+  new ReadySourceMap(s).forget('1', url);
+  expect(sources.get('1')).toBeNull();
+});
+
 it('keeps a long active queue while bounding the persisted lookup history',()=>{
   const s=storage();
   const sources=new ReadySourceMap(s);

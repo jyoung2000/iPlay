@@ -305,6 +305,37 @@ class NativeStateCodecTest {
     assertTrue(t.shouldWrite(2, 6500))
   }
 
+  @Test fun browseSnapshotsCoalesceOffBridgeWithoutLosingPlaylistsOrResurrectingClears() {
+    val io = MapIo()
+    val db = NativeLibraryState
+    db.initForTest(io)
+    val saved = JSONArray().put(JSONObject().put("id", "kept").put("songs", JSONArray()))
+    assertTrue(db.recordLibrary(JSONObject().put("playlists", saved)))
+    fun rows(id: String) = JSONObject().put("songs", JSONArray().put(song(id)))
+    fun behindBarrier(body: () -> Unit) {
+      val gate = java.util.concurrent.CountDownLatch(1)
+      db.writer.execute { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+      try { body() } finally {
+        gate.countDown()
+        db.writer.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    }
+    val baseline = io.writes
+    behindBarrier {
+      repeat(12) { db.saveLibrarySongs(rows("s$it")) }
+      assertEquals(baseline, io.writes)
+    }
+    val snapshot = db.library()!!
+    assertEquals(1, io.writes - baseline)
+    assertEquals("s11", snapshot.getJSONArray("songs").getJSONObject(0).getString("id"))
+    assertEquals("kept", snapshot.getJSONArray("playlists").getJSONObject(0).getString("id"))
+    behindBarrier {
+      db.saveLibrarySongs(rows("old"))
+      assertTrue(db.recordLibrary(JSONObject().put("songs", JSONArray())))
+    }
+    assertEquals(0, db.library()!!.getJSONArray("songs").length())
+  }
+
   @Test fun facadeIsInertBeforeInit() {
     NativeLibraryState.initForTest(null)
     assertFalse(NativeLibraryState.recordLibrary(JSONObject().put("songs", JSONArray())))

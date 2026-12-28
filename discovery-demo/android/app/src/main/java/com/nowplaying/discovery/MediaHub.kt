@@ -277,20 +277,26 @@ object MediaHub {
   }
 
   /** Replace the snapshot from a page push and wake the session on the main thread. */
-  fun apply(json: JSONObject) {
+  internal fun apply(json: JSONObject, rows: FrameRows<Song>? = null) {
     val firstAnswer = !pageAnswering
     pageAnswering = true
     // A hidden page may still send a position tick containing its last complete
     // queue. Only the foreground owner can supersede a newer service snapshot.
     val acceptQueue = pageVisible || serviceQueueLink == null
-    json.optJSONObject("state")?.takeIf { acceptQueue }?.let { state = parseState(it); serviceQueueLink = null }
+    json.optJSONObject("state")?.takeIf { acceptQueue }?.let { state = parseState(it, rows); serviceQueueLink = null }
     json.optJSONObject("library")?.takeIf { acceptQueue }?.let { incoming ->
       // The UI can have an older in-flight reply: only the database owner replaces saved playlists.
-      val lib = if (serviceOwnsPlaylists) JSONObject(incoming.toString()).apply { remove("playlists") } else incoming
-      lib.optJSONArray("songs")?.let { songs = parseSongs(it) }
+      val lib = if (serviceOwnsPlaylists && incoming.has("playlists")) {
+        JSONObject().put("songs", incoming.optJSONArray("songs"))
+      } else incoming
+      val incomingSongs = lib.optJSONArray("songs")
+      incomingSongs?.let { songs = rows?.library(it) ?: parseSongs(it) }
       lib.optJSONArray("playlists")?.let { playlists = parseFolders(it) }
       libraryChanged()
-      recordLibrary(lib)
+      if (rows != null && incomingSongs != null && incomingSongs.length() > 0 && !lib.has("playlists")) {
+        recordedLibrary = null
+        NativeLibraryState.saveLibrarySongs(lib)
+      } else if (lib.length() > 0) recordLibrary(lib)
     }
     // NATIVE-COLD-STATE-001: the original Tracks of the library's songs, for the service engine's bootstrap.
     json.optJSONArray("rememberTracks")?.let { runCatching { NativeLibraryState.rememberTracks(it) } }
@@ -972,8 +978,9 @@ object MediaHub {
     }
   }
 
-  private fun parseState(o: JSONObject): State {
-    val q = parseSongs(o.optJSONArray("queue") ?: JSONArray())
+  private fun parseState(o: JSONObject, rows: FrameRows<Song>?): State {
+    val raw = o.optJSONArray("queue") ?: JSONArray()
+    val q = rows?.queue(raw) ?: parseSongs(raw)
     return State(
       hasTrack = o.optBoolean("hasTrack", o.has("mediaId")),
       playing = o.optBoolean("playing", false),
@@ -1000,30 +1007,26 @@ object MediaHub {
   /** QUEUE-HEARD-001: songs a page sent for the queue, parsed like a reply's (bounded, no repeats). */
   fun songsOf(a: JSONArray,limit:Int=60): List<Song> = parseSongs(a).distinctBy { it.id }.take(limit.coerceIn(0,500))
 
-  private fun parseSongs(a: JSONArray): List<Song> {
-    val out = ArrayList<Song>(a.length())
-    for (i in 0 until a.length()) {
-      val o = a.optJSONObject(i) ?: continue
-      val id = o.optStringOrNull("id") ?: continue
-      out.add(
-        Song(
-          id = id,
-          title = o.optString("title", "Song").take(200),
-          artist = o.optString("artist", "").take(200),
-          album = o.optStringOrNull("album")?.take(200),
-          artwork = o.optStringOrNull("artwork"),
-          durationMs = o.optLong("durationMs", -1).let { if (it > 0) it else C_TIME_UNSET },
-          ready = o.optBoolean("ready", false),
-          source = o.optStringOrNull("source")?.takeIf {
-            if (o.optBoolean("ready", false)) Downloads.sourceAllowed(it)
-            else it.length <= 500 && hubPublicPage.matches(it)
-          },
-          kinds = o.optJSONArray("kinds")?.let { k -> (0 until k.length()).mapNotNull { k.optString(it).takeIf { s -> s in CarSearch.KINDS } }.toSet() } ?: emptySet(),
-          heard = o.optBoolean("heard", false),
-        ),
-      )
-    }
-    return out
+  private fun parseSongs(a: JSONArray): List<Song> =
+    (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::parseSong) }
+
+  internal fun parseSong(o: JSONObject): Song? {
+    val id = o.optStringOrNull("id") ?: return null
+    return Song(
+      id = id,
+      title = o.optString("title", "Song").take(200),
+      artist = o.optString("artist", "").take(200),
+      album = o.optStringOrNull("album")?.take(200),
+      artwork = o.optStringOrNull("artwork"),
+      durationMs = o.optLong("durationMs", -1).let { if (it > 0) it else C_TIME_UNSET },
+      ready = o.optBoolean("ready", false),
+      source = o.optStringOrNull("source")?.takeIf {
+        if (o.optBoolean("ready", false)) Downloads.sourceAllowed(it)
+        else it.length <= 500 && hubPublicPage.matches(it)
+      },
+      kinds = o.optJSONArray("kinds")?.let { k -> (0 until k.length()).mapNotNull { k.optString(it).takeIf { s -> s in CarSearch.KINDS } }.toSet() } ?: emptySet(),
+      heard = o.optBoolean("heard", false),
+    )
   }
 
   /** The id prefix of an album's songs from a car search (the page's `carAlbumTrackId`). */

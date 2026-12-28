@@ -6,6 +6,7 @@ import { LibraryContexts, type LibrarySnapshot } from './service-actor';
 export class ServiceLibrary {
   private current: LibrarySnapshot;
   private pending: Promise<void> = Promise.resolve();
+  private lastLists?: PlaylistSummary[];
   private signature = '';
   constructor(private readonly d: {
     initial: LibrarySnapshot;
@@ -27,9 +28,12 @@ export class ServiceLibrary {
   }
 
   /** Serialize reads so a delayed earlier snapshot can never overwrite a later one. */
-  refresh(): Promise<void> {
+  refresh(reason: 'library' | 'sources' = 'library'): Promise<void> {
     const run = this.pending.catch(() => undefined).then(async () => {
-      const lists = await this.d.read();
+      // Download ticks only change file readiness. Reuse the last successful
+      // list read, never a snapshot taken before a pending edit completed.
+      const lists = reason === 'sources' && this.lastLists ? this.lastLists : await this.d.read();
+      this.lastLists = lists;
       const tracks = new Map(this.current.tracks.map(t => [t.key, t]));
       const folders: NativeFolder[] = lists.map(list => ({
         id: list.id, title: list.name,

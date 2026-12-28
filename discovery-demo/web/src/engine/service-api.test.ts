@@ -16,6 +16,23 @@ function fakeScheduler() {
 }
 
 describe('ServiceClient', () => {
+  it('does not let a late reply from a replaced page answer the new page’s first request', async () => {
+    const ids: number[] = [];
+    let block = 0;
+    const native = { apiIdBlock: () => block++, api: (id: number) => ids.push(id) };
+    const open = () => new ServiceClient(nativeApiBridge({ AirwaveNative: native })!, fakeScheduler().s);
+    const first = open(), next = open();
+    const stale = first.request('GET', '/api/settings');
+    const seeds = next.request('GET', '/api/seeds');
+    const oldReply = { status: 200, body: { volume: 13 } };
+    expect(next.receive(ids[0], oldReply)).toBe(false);
+    expect(next.pendingCount).toBe(1);
+    first.receive(ids[0], oldReply);
+    await expect(stale).resolves.toEqual(oldReply);
+    next.receive(ids[1], { status: 200, body: { seeds: [] } });
+    await expect(seeds).resolves.toMatchObject({ body: { seeds: [] } });
+  });
+
   it('resolves the matching id and ignores unknown, stale and duplicate replies', async () => {
     const sent: [number, string][] = [];
     const c = new ServiceClient({ api: (id, json) => sent.push([id, json]) }, fakeScheduler().s);

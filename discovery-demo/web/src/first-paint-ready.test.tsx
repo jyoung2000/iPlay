@@ -6,7 +6,7 @@
  * The row is the real Play button and the real card cache: at first paint it must already be blue for a song the
  * page remembers as preloaded, and when a download finishes under it the button must go blue by itself.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import type { Track } from './api';
 import { RowPlayButton } from './RowPlay';
@@ -103,6 +103,36 @@ describe('READY-FIRST-001 on a row', () => {
 });
 
 describe("READY-FIRST-001 through the service's view (Android)", () => {
+  it('publishes one complete Android readiness update without rereading the full memo for every song', () => {
+    const songs = Array.from({ length: 1020 }, (_, i) => trackOf(`batch${i}`, `Song ${i}`));
+    const link = (t: Track) => `https://music.youtube.com/watch?v=${t.key}`;
+    let report = () => {};
+    let fallback = false;
+    const port = {
+      subscribe: (fn: () => void) => { report = fn; return () => {}; },
+      sourceHint: (t: Track) => fallback ? null : link(t),
+      cardOf: (key: string) => ({ state: key === 'batch4' ? 'preparing' : 'ready' }),
+      snapshotFor: () => ({}), dispose: () => {},
+    } as unknown as QueueAudioPort;
+    const view = new SwitchingQueue(port);
+    const listener = vi.fn();
+    const off = localLibrary.subscribe(listener);
+    try {
+      view.snapshotFor(songs);
+      report();
+      const confirmed = songs.filter(t => t.key !== 'batch4').map(link);
+      expect(JSON.parse(window.localStorage.getItem(READY_MEMO_KEY)!)).toEqual(confirmed);
+      expect(listener).toHaveBeenCalledTimes(1);
+      fallback = true;
+      listener.mockClear();
+      report();
+      expect(listener).not.toHaveBeenCalled();
+      expect(localLibrary.status(confirmed.at(-1)!)).toBe('ready');
+    } finally {
+      off(); view.dispose();
+    }
+  });
+
   it('writes what the service says is on the device into the memories the next launch paints from', () => {
     const service = trackOf(KEY3, 'Service song');
     let report: () => void = () => undefined;

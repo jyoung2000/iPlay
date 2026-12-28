@@ -10,6 +10,7 @@
  * Only active inside the Android app, where `AirwaveNative.media` exists. In a browser or the Windows
  * shell every call here is a no-op, so it is safe to wire unconditionally.
  */
+import { sendMediaFrame } from './media-frames';
 import type { Track } from '../api';
 import { parseEq, type EqConfig } from './eq';
 import { answeringEnginePress } from './engine-press';
@@ -137,7 +138,7 @@ export interface MediaHandlers {
   discoverMood?: () => Promise<{ added: number; leading: string[]; reason: string; songs: NativeSong[] }>;
 }
 
-type NativeMedia = { media?: (json: string) => void };
+type NativeMedia = { media?: (json: string) => void; mediaFrame?: (json: string) => boolean };
 const nativeMedia = (): NativeMedia | undefined =>
   typeof window === 'undefined' ? undefined : (window as unknown as { AirwaveNative?: NativeMedia }).AirwaveNative;
 
@@ -278,6 +279,15 @@ function send(payload: { state: NativeState; library?: { songs: NativeSong[]; pl
   const n = nativeMedia();
   if (typeof n?.media !== 'function') return;
   try {
+    // Only replaceable snapshots use the compact channel. Commands, car
+    // replies and explicitly supplied playlists keep their existing protocol.
+    if (typeof n.mediaFrame === 'function' && !payload.library?.playlists &&
+        Object.keys(payload).every(k => k === 'state' || k === 'library')) {
+      // This channel already retries a rejected delta as a full frame. If
+      // even that was rejected (e.g. a stale page), respect the rejection.
+      sendMediaFrame(n as Required<NativeMedia>, payload);
+      return;
+    }
     n.media(JSON.stringify(payload));
   } catch {
     /* serialisation failed or the snapshot was too large: drop it rather than crash the page */

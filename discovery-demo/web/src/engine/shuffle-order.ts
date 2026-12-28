@@ -49,23 +49,30 @@ export function arrangeShuffle(items: RecItem[], o: ArrangeShuffleOpts): { items
   const mood = o.mood && o.mood.confidence > 0 ? o.mood : null;
   // One weighted draw without replacement of `rows`, after a song by `last`.
   const deal = (rows: readonly RecItem[], last: string): string[] => {
-    const pool = [...rows];
+    // Normalize credits once, not on every speculative draw. Counts include
+    // the previous artist, who is excluded from both pools when possible.
+    const pool = rows.map(row => ({ row, artist: rowArtist(row.track) }));
+    const count = new Map<string, number>();
+    for (const { artist } of pool) count.set(artist, (count.get(artist) ?? 0) + 1);
     const out: string[] = [];
-    // ARTIST-VARIETY-001 (owner, 2026-11-24): the draw skips the artist just drawn (the song playing first) while
-    // another artist is left, so one artist's songs are spread through the order instead of bunched together.
     while (pool.length) {
-      const others = last ? pool.filter((x) => rowArtist(x.track) !== last) : pool;
-      // An artist holding half of what is left goes now (when it may), or its songs end up together at the end.
-      const count = new Map<string, number>();
-      for (const x of others) count.set(rowArtist(x.track), (count.get(rowArtist(x.track)) ?? 0) + 1);
-      const [top, n] = [...count].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
-      const from = n * 2 >= pool.length && n < others.length ? others.filter((x) => rowArtist(x.track) === top) : others.length ? others : pool;
+      const eligible = pool.length - (last ? count.get(last) ?? 0 : 0);
+      // A majority must be picked now to avoid bunching later. Keep the
+      // original stable tie-break: first remaining row, not first ever seen.
+      const priority = pool.find(({ artist }) => {
+        if (last && artist === last) return false;
+        const n = count.get(artist)!;
+        return n * 2 >= pool.length && n < eligible;
+      })?.artist;
+      const from = pool.filter(({ artist }) => priority !== undefined ? artist === priority :
+        !last || !eligible || artist !== last);
       const pick = mood
-        ? moodShufflePick(from, key, mood.fit, { adventurous: mood.adventurous, confidence: mood.confidence, rand: o.rand })
+        ? moodShufflePick(from, x => key(x.row), mood.fit, { adventurous: mood.adventurous, confidence: mood.confidence, rand: o.rand })
         : from[Math.min(from.length - 1, Math.floor(o.rand() * from.length))]!;
-      last = rowArtist(pick.track);
+      last = pick.artist;
+      count.set(last, count.get(last)! - 1);
       pool.splice(pool.indexOf(pick), 1);
-      out.push(key(pick));
+      out.push(key(pick.row));
     }
     return out;
   };

@@ -336,19 +336,26 @@ export class LocalLibrary {
    * READY-FIRST-001: another shell component (the Android service's own loader) has said this link's file is
    * on the device. Trusting it here is what lets the next launch paint the row blue from the memory at once.
    */
-  markReady(url: string): void {
-    if (!url) return;
-    if (isBrowserSong(url)) {
-      this.set(url, 'ready', null, true);
-      return;
+  markReady(url: string): void { this.markReadyMany([url]); }
+
+  /** A service report is atomic to the UI. Never store session-only grants. */
+  markReadyMany(urls: readonly string[]): void {
+    if (!urls.length) return;
+    const held: string[] = [];
+    for (const url of urls) if (url && !isBrowserSong(url)) held.push(url);
+    if (held.length) {
+      this.seed();
+      for (const url of held) this.unverified.delete(url);
+      if (!this.dockerWatch) {
+        this.memo.rememberMany(held);
+        this.memo.save();
+      }
     }
-    this.seed();
-    this.unverified.delete(url);
-    if (!this.dockerWatch) {
-      this.memo.remember(url);
-      this.memo.save();
+    let changed = false;
+    for (const url of urls) {
+      if (url && this.replaceEntry(url, 'ready', null, isBrowserSong(url) || undefined)) changed = true;
     }
-    this.set(url, 'ready');
+    if (changed) this.publishChange();
   }
 
   /** Publish files confirmed for this Docker session without persisting temporary grants. */
@@ -600,11 +607,19 @@ export class LocalLibrary {
   }
 
   private set(url: string, status: LocalStatus, error: string | null = null, saved?: boolean): void {
-    if(status==='ready')this.deferred.delete(url);
+    if (this.replaceEntry(url, status, error, saved)) this.publishChange();
+  }
+
+  private replaceEntry(url: string, status: LocalStatus, error: string | null, saved?: boolean): boolean {
+    if (status === 'ready') this.deferred.delete(url);
     const before = this.entries.get(url);
     const kept = this.dockerWatch && status === 'ready' && (saved ?? !!before?.kept);
-    if (before?.status === status && before.error === error && !!before.kept === kept) return;
+    if (before?.status === status && before.error === error && !!before.kept === kept) return false;
     this.entries.set(url, { status, error, kept });
+    return true;
+  }
+
+  private publishChange(): void {
     for (const l of [...this.listeners]) l();
     this.schedule();
   }

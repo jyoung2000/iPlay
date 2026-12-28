@@ -9,6 +9,21 @@ const tick = () => (clock += 0.01);
 const mk = (budget = 10_000) => Store.open(new MemoryBackend(), { cacheBudget: budget, now: tick });
 
 describe('Store (port of test_store_net.py)', () => {
+  it('copies a history snapshot in one batch, without exposing database IDs or sharing nested tracks', async () => {
+    const s = await mk();
+    for (let i = 0; i < 100; i++) await s.addFeedback(`id${i}`, `song${i}`, 'like', 'a', { tags: ['jazz'] }, null);
+    await s.flush();
+    const copy = vi.spyOn(globalThis, 'structuredClone');
+    const history = s.feedback();
+    const count = copy.mock.calls.length;
+    copy.mockRestore();
+    expect(history).toHaveLength(100);
+    expect(history[0]).not.toHaveProperty('id');
+    (history[0]!.track!['tags'] as string[]).push('rock');
+    expect(s.feedback()[0]!.track!['tags']).toEqual(['jazz']);
+    expect(count).toBe(1);
+  });
+
   it('LRU-evicts cache, keeps the recently used one, protects user data', async () => {
     const s = await mk();
     await s.put('settings', { mode: 'discover' });

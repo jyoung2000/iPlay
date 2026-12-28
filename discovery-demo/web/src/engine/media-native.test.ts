@@ -85,6 +85,42 @@ describe('media-native bridge', () => {
     expect(mediaNativeAvailable()).toBe(false);
   });
 
+  it('does not bypass a rejecting page through legacy media; the next frame retries a full snapshot', () => {
+    const frame = vi.fn((_body: string) => false);
+    Object.assign(win().AirwaveNative!, { mediaFrame: frame });
+    const queue = [songFromTrack(track(), true)];
+    pushMediaState({ queue });
+    expect(media).not.toHaveBeenCalled();
+    frame.mockReturnValue(true);
+    pushMediaState({ positionMs: 123 });
+    expect(JSON.parse(frame.mock.calls.at(-1)![0]).state.queue).toEqual(queue);
+  });
+
+  it('keeps a 1,020-song queue off subsequent control messages and recovers if the receiver loses its base', () => {
+    const frame = vi.fn((_body: string) => true);
+    Object.assign(win().AirwaveNative!, { mediaFrame: frame });
+    const queue = Array.from({length:1020}, (_, i) => songFromTrack(track({key:`k${i}`}), false));
+    pushMediaState({ queue, mediaId:'k0', queueIndex:0 });
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(frame.mock.calls[0]![0]).state.queue).toHaveLength(1020);
+    pushMediaState({positionMs: 1200, playing: true});
+    expect(frame.mock.calls[1]![0].length).toBeLessThan(1024);
+    const next = queue.map((x,i)=>i===0?{...x,heard:true}:{...x});
+    pushMediaState({queue:next,mediaId:'k1',queueIndex:1});
+    expect(frame.mock.calls[2]![0].length).toBeLessThan(1500);
+    expect(JSON.parse(frame.mock.calls[2]![0]).patch).toEqual([[0,next[0]]]);
+    pushMediaLibrary([...next.slice(1),next[0]!], null);
+    const lib = frame.mock.calls[3]![0];
+    expect(lib.length).toBeLessThan(6500);
+    expect(JSON.parse(lib).order.slice(-2)).toEqual([1019,0]);
+    frame.mockReturnValueOnce(false);
+    pushMediaState({repeat: 3});
+    expect(JSON.parse(frame.mock.calls.at(-1)![0]).state.queue[0].heard).toBe(true);
+    pushMediaState({queue:[]});
+    expect(JSON.parse(frame.mock.calls.at(-1)![0]).state.queue).toEqual([]);
+    expect(media).not.toHaveBeenCalled();
+  });
+
   it('pushes now-playing state as JSON to the native bridge', () => {
     pushMediaState({ playing: true, hasTrack: true, mediaId: 'k1', title: 'Plant Island', positionMs: 1000, durationMs: 219000 });
     expect(media).toHaveBeenCalledTimes(1);

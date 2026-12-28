@@ -65,6 +65,61 @@ describe('option 2: same-genre runs are capped at five', () => {
     const keysOf = (cs: MoodCandidate[]) => cs.map((c) => c.key);
     const byKey = (cs: MoodCandidate[]) => new Map(cs.map((c) => [c.key, c] as const));
 
+
+    it('reads each candidate once rather than scanning metadata for every tentative swap', () => {
+      const cs = Array.from({ length: 72 }, (_, i) => cand(`${i < 45 ? 'hiphop' : 'rock'}${i}`));
+      const table = byKey(cs);
+      let reads = 0;
+      const get = table.get.bind(table);
+      table.get = key => { reads++; return get(key); };
+      const order = capRuns(keysOf(cs), table, 12, 5);
+      expect(order.slice(0, 12)).toEqual(keysOf(cs).slice(0, 12));
+      expect(longestRun(genres(order.slice(12)))).toBeLessThanOrEqual(5);
+      expect(reads).toBeLessThanOrEqual(cs.length);
+    });
+
+    it('preserves the minimum-excess swap and nearest tie, including adjacent and untagged partners', () => {
+      // Deliberately slow independent oracle for short lists: try each swap and recount the entire result.
+      function reference(keys: string[], fixed: number, limit: number) {
+        const genre = (k: string) => k.split(':')[0];
+        const excess = () => keys.reduce((sum, k, i) => sum + Number(i >= limit && !!genre(k) &&
+          keys.slice(i - limit, i).every(x => genre(x) === genre(k))), 0);
+        const swap = (p: number, q: number) => { [keys[p], keys[q]] = [keys[q]!, keys[p]!]; };
+        for (;;) {
+          const base = excess();
+          let best = base, dist = Infinity, a = -1, b = -1;
+          for (let p = Math.max(1, fixed); p < keys.length; p++) {
+            const g = genre(keys[p]!);
+            if (!g) continue;
+            let start = p, end = p;
+            while (start && genre(keys[start - 1]!) === g) start--;
+            while (end + 1 < keys.length && genre(keys[end + 1]!) === g) end++;
+            if (end - start < limit) continue;
+            for (let q = Math.max(1, fixed); q < keys.length; q++) {
+              if (genre(keys[q]!) === g) continue;
+              swap(p, q);
+              const cost = excess();
+              swap(p, q);
+              if (cost < base && (cost < best || (cost === best && Math.abs(p-q) < dist))) {
+                best = cost; dist = Math.abs(p-q); a = p; b = q;
+              }
+            }
+          }
+          if (a < 0) return keys;
+          swap(a, b);
+        }
+      }
+      let seed = 23;
+      const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+      for (let i = 0; i < 160; i++) {
+        const keys = Array.from({length: 7 + i % 17}, (_, j) => `${['hiphop','hiphop','hiphop','rock','jazz',''][Math.floor(random()*6)]}:${j}`);
+        const cs = keys.filter(k => !k.startsWith(':')).map(cand);
+        const original = keys.slice();
+        const fixed = i % 5, limit = [1, 2, 3, 5, 8][Math.floor(i / 5) % 5]!;
+        expect(capRuns(keys, byKey(cs), fixed, limit)).toEqual(reference(original.slice(), fixed, limit));
+        expect(keys).toEqual(original);
+      }
+    });
     it('breaks a same-genre tail that has no other genre after it', () => {
       const cs = [...Array.from({ length: 4 }, (_, i) => cand(`hiphop${i}`)), ...Array.from({ length: 8 }, (_, i) => cand(`electronic${i}`))];
       const out = capRuns(keysOf(cs), byKey(cs));

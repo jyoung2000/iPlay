@@ -742,7 +742,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/jobs/pending') return await this.trackPendingJob(String(body?.['job'] ?? ''));
       if (m === 'GET' && path === '/api/jobs/pending') return this.pendingJobs();
       const job = /^\/api\/jobs\/([A-Za-z0-9]+)$/.exec(path);
-      if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!);
+      if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!, q);
       if (m === 'GET' && path === '/api/export') {
         await this.settingsWrite;
         return ok(this.store.export());
@@ -3044,7 +3044,7 @@ export class LocalApi {
     return seeds.length ? { seeds, leading: mood.leading } : null;
   }
 
-  private jobStatus(id: string): LocalResponse {
+  private jobStatus(id: string, query?: URLSearchParams): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
     if (j.token.cancelled) return ok({ job: id, phase: 'cancelled', done: true, error: 'cancelled', progress: 'Stopped', result: null, elapsed_ms: 0, sources: j.sources, found: j.found });
@@ -3062,7 +3062,13 @@ export class LocalApi {
       found.eta_s = !timing.passSecs.length && found.added < found.target ? null
         : pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
     }
-    return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
+    // App.follow applies an intermediate queue only when its phase or size changes.
+    // Skip completion and serialization only for that caller's acknowledged batch.
+    // No server-side cursor: a new page, other callers and final replies still get everything.
+    const seen = !j.done && query && Array.isArray(j.result?.items) &&
+      query.get('seenPhase') === j.result.phase && query.get('seenSize') === String(j.result.items.length);
+    const result = seen ? null : j.result ? this.completed(j.result) : j.result;
+    return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
 
   private async trackPendingJob(id: string): Promise<LocalResponse> {

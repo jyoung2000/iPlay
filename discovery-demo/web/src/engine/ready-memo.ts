@@ -56,14 +56,19 @@ export class ReadyMemo {
   size(): number { return this.read().size; }
 
   /** Oldest first, so a set at the cap drops the links least recently confirmed present. */
-  remember(url: string): void {
-    if (!url || url.length > READY_URL_MAX) return;
+  remember(url: string): void { this.rememberMany([url]); }
+
+  /** INPUT-FIRST-001: take one fresh storage view per synchronous batch.
+   * Another page can still update the record between batches. */
+  rememberMany(urls: readonly string[]): void {
+    if (!urls.length) return;
     const links = this.read();
-    if (links.has(url)) return;
-    links.delete(url);
-    links.add(url);
-    while (links.size > READY_MEMO_MAX) links.delete(links.keys().next().value!);
-    this.dirty = true;
+    for (const url of urls) {
+      if (!url || url.length > READY_URL_MAX || links.has(url)) continue;
+      links.add(url);
+      while (links.size > READY_MEMO_MAX) links.delete(links.keys().next().value!);
+      this.dirty = true;
+    }
   }
 
   forget(url: string): void { if (this.read().delete(url)) this.dirty = true; }

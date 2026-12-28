@@ -95,12 +95,24 @@ export function receiveSources(library: string, reply: SourceUpdate) {
     for (const fn of listeners) fn(before);
   }
 }
+// Both Android bridges expose a constant capability. Crossing the synchronous
+// WebView bridge per song blocks UI and service work on large queues. Cache
+// only that capability, never connectivity, account state or a track URL.
+const nativeHub = new WeakMap<NonNullable<Window['AirwaveNative']>, boolean>();
+function supportsHub(bridge: Window['AirwaveNative']): boolean {
+  if (!bridge) return false;
+  const known = nativeHub.get(bridge);
+  if (known !== undefined) return known;
+  const supported = !!bridge.hubAvailable?.();
+  nativeHub.set(bridge, supported);
+  return supported;
+}
 // A current, server-confirmed source is playable via the native range proxy.
 // It must never become a record of a file stored on the phone.
 export function hubStream(key:string):string|undefined {
   const url = hints.get(key);
   if (!url || typeof window==='undefined' || window.AirwaveNative?.docker ||
-      window.navigator.onLine===false || !window.AirwaveNative?.hubAvailable?.()) return;
+      window.navigator.onLine===false || !supportsHub(window.AirwaveNative)) return;
   return url;
 }
 if (typeof window!=='undefined') window.addEventListener('offline',()=>{

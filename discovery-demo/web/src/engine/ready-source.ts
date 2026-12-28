@@ -27,12 +27,20 @@ export class ReadySourceMap {
   private urls: Map<string, string> | null = null;
   /** The stored record the map was built from, so a record written after the first read is still seen. */
   private raw: string | null = null;
+  private batch: Map<string, string> | null = null;
+  /** Share one storage read only for this synchronous pass, including nested lookups. */
+  withSnapshot<T>(run: () => T): T {
+    if (this.batch) return run();
+    this.batch = this.read();
+    try { return run(); } finally { this.batch = null; }
+  }
   constructor(private storage?: StoragePort) {}
   /**
    * READY-FIRST-001: read on first use rather than at construction. The app and the rows share one instance,
    * and a page's stored links must be there when the first row asks, not only when the module was imported.
    */
   private read(): Map<string, string> {
+    if (this.batch) return this.batch;
     // No storage at all (a page without localStorage): the set in memory is the whole record.
     if (!this.storage) return (this.urls ??= new Map());
     let raw = '[]';
@@ -74,9 +82,11 @@ export class ReadySourceMap {
    * links at once, and a write per song would rewrite this record hundreds of times in a row.
    */
   rememberMany(pairs: Iterable<{ key: string; url: string }>): void {
-    let changed = false;
-    for (const { key, url } of pairs) if (this.put(key, url)) changed = true;
-    if (changed) this.persist();
+    this.withSnapshot(() => {
+      let changed = false;
+      for (const { key, url } of pairs) if (this.put(key, url)) changed = true;
+      if (changed) this.persist();
+    });
   }
   private put(trackKey: string, url: string): boolean {
     const urls = this.read();

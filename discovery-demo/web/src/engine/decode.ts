@@ -12,10 +12,19 @@ export async function decodeToMono48k(data: Uint8Array): Promise<Float32Array> {
   const copy = stripId3v2(data);
   const buf = await ctx.decodeAudioData(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength) as ArrayBuffer);
   const out = new Float32Array(buf.length);
-  const ch = buf.numberOfChannels;
-  for (let c = 0; c < ch; c++) {
-    const d = buf.getChannelData(c);
-    for (let i = 0; i < out.length; i++) out[i]! += d[i]! / ch;
+  // INPUT-FIRST-001: Web Audio decodes off thread, but the old channel and
+  // quantization loops occupied the renderer for a whole track. Process only
+  // a slice at a time. A new task (not a microtask) lets input and paint run.
+  const channels = Array.from({length:buf.numberOfChannels}, (_, i) => buf.getChannelData(i));
+  const slice = 65536;
+  for (let start = 0; start < out.length; start += slice) {
+    if (start) await new Promise<void>(resume => setTimeout(resume, 0));
+    const end = Math.min(out.length, start + slice);
+    for (const data of channels) {
+      for (let i = start; i < end; i++) out[i]! += data[i]! / channels.length;
+    }
+    const block = out.subarray(start, end);
+    int16RoundTrip(block, block);
   }
-  return int16RoundTrip(out);
+  return out;
 }

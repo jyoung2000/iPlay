@@ -10,6 +10,28 @@ const initial = () => ({ songs: [{ id: 'queue' }], playlists: [], tracks: [track
 const row = (id: string, name: string, keys: string[]) => ({ id, name, items: keys.map(key => ({ key, track: track(key) })) }) as PlaylistSummary;
 
 describe('phone and Android Auto use the same saved playlists', () => {
+  it('refreshes ready files without rebuilding every playlist from listening history on queue ticks', async () => {
+    let url: string | null = null;
+    const read = vi.fn(async () => [row('list', 'List', ['a'])]);
+    const publish = vi.fn();
+    const library = new ServiceLibrary({ initial: initial(), contexts: new LibraryContexts(initial()),
+      read, publish, source: () => url });
+    await library.refresh();
+    url = 'https://music.youtube.com/watch?v=fixture0001';
+    await library.refresh('sources');
+    await library.refresh('sources');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(2);
+    url = null;
+    await library.refresh('sources');
+    expect(publish).toHaveBeenCalledTimes(3);
+    read.mockResolvedValue([]);
+    await library.refresh();
+    await library.refresh('sources');
+    expect(library.snapshot().playlists).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a cleared and refilled queue across playlist refreshes', async () => {
     const before = { songs: [{ id: 'old' }], playlists: [], tracks: [track('old')] };
     const contexts = new LibraryContexts(before);

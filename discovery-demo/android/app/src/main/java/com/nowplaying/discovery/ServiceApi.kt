@@ -203,6 +203,11 @@ class ServiceApiCore(
 
 /** The process's one [EngineOwner] and [ServiceApiCore], driven on the main thread. */
 object ServiceApi {
+  // The service can outlive several UI documents. Keep their request IDs
+  // distinct while fitting the bridge's signed Int (15 block + 16 local bits).
+  private val blocks = java.util.concurrent.atomic.AtomicInteger()
+  fun apiIdBlock(): Int = blocks.getAndIncrement() and 0x7fff
+
   private val main = Handler(Looper.getMainLooper())
   val owner = EngineOwner(RESERVE_MS)
   val core = ServiceApiCore(owner, SystemClock::elapsedRealtime, { ms, run -> main.postDelayed(run, ms) })

@@ -56,6 +56,7 @@ interface Backend {
   rememberExpired?(key: string, expired: boolean): void;
   /** A hint may be persisted only once native storage confirms a complete file. */
   remember?(track: Track, url: string): void;
+  rememberMany?(pairs: { key: string; url: string }[]): void;
   /** Native evictable cache usage in bytes; omit to retain manual-only refill. */
   capacity?(): Promise<{ bytes: number; limit: number }>;
   library: Library;
@@ -728,10 +729,16 @@ export class QueuePreloader {
       this.setExpired(e.track.key, true);
       this.manualKeys.delete(e.track.key);
     }
+    const confirmed: { key: string; url: string }[] = [];
     for (const e of this.entries.values()) {
       if (!e.url || e.phase === 'preparing') continue;
       const state = this.backend.library.status(e.url);
-      if (state === 'ready') { e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined; this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false); this.backend.remember?.(e.track, e.url); }
+      if (state === 'ready') {
+        e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined;
+        this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false);
+        if (this.backend.rememberMany) confirmed.push({key:e.track.key, url:e.url});
+        else this.backend.remember?.(e.track, e.url);
+      }
       else if (e.phase === 'downloading' && state === 'missing') this.fail(e, this.backend.library.error(e.url));
       // DL-KEEP-RUNNING-001: the shell has no record of a transfer we believed running (a reset library, a
       // forgotten job): the song is asked for again rather than waited on forever. ensure() is idempotent.
@@ -750,6 +757,7 @@ export class QueuePreloader {
         e.phase = 'waiting'; e.attempts = 0; e.after = repair ? 0 : Infinity;
       }
     }
+    if (confirmed.length) this.backend.rememberMany?.(confirmed);
     // DL-KEEP-RUNNING-001: a song kept only for its transfer leaves once the transfer has ended, either way.
     let finished = false;
     for (const key of this.finishing) {

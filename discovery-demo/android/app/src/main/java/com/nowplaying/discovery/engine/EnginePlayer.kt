@@ -461,7 +461,7 @@ class EnginePlayer(
       when {
         // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
         current == null || queue.staged -> if (shuffle) queue.stageLinked(entries) else queue.stage(entries)
-        at >= 0 -> queue.set(entries, at)
+        at >= 0 -> queue.mirror(entries, at)
         removed && !playingSelection() && !waitingForFresh() -> stageReplacement(entries)
         removed -> queue.set(listOf(current) + entries, 0)
         else -> queue.set(entries + current, entries.size)
@@ -802,10 +802,7 @@ class EnginePlayer(
    */
   private fun shownOrder(): List<Int> =
     if (queue.playsOnce && !queue.shuffle && !radioLive) {
-      val at=queue.index
-      if (at !in queue.items.indices) queue.items.indices.toList()
-      else listOf(at) + (1 until queue.items.size).map { (at + it) % queue.items.size }
-        .filterNot { queue.alreadyPlayed(queue.items[it].song.id) }
+      queue.sequentialTimeline()
     } else if (queue.shuffle && !radioLive) {
       // AA-SHUFFLE-ONCE-001: Android Auto is a Media3 controller and shuffles whatever timeline it is
       // given. A timeline that also carries the songs already played this round therefore lets the
@@ -833,19 +830,26 @@ class EnginePlayer(
   private fun canOfferRefill(shown: List<Int>): Boolean =
     !radioLive && (queue.shuffle || queue.playsOnce) && onQueueDry != null && shown.size == 1 && shown.first() == queue.index
 
+  private val timelineRows = TimelineRows<Entry, MediaItemData>()
+
   override fun getState(): State {
     val snap = engine.snapshot
     val shown = shownOrder()
+    timelineRows.size(queue.items.size)
     val playlist = shown.mapTo(mutableListOf()) { i ->
       val e = queue.items[i]
       // The uid stays the song's place in the queue, not its place in this order, so a reshuffle
       // of what is published does not read as a different song to the controller.
-      MediaItemData.Builder("${e.mediaId}#$i")
-        .setMediaItem(MediaItem.Builder().setMediaId(e.mediaId).setMediaMetadata(nowPlayingMetadata(e.song)).build())
-        .setMediaMetadata(nowPlayingMetadata(e.song))
-        .setDurationUs(durationUs(e.song, snap))
-        .setIsSeekable(true)
-        .build()
+      val duration = durationUs(e.song, snap)
+      timelineRows.get(i, e, duration) {
+        val metadata = nowPlayingMetadata(e.song)
+        MediaItemData.Builder("${e.mediaId}#$i")
+          .setMediaItem(MediaItem.Builder().setMediaId(e.mediaId).setMediaMetadata(metadata).build())
+          .setMediaMetadata(metadata)
+          .setDurationUs(duration)
+          .setIsSeekable(true)
+          .build()
+      }
     }
     // Media3 drops Next without a subsequent window, even when the service
     // can find more music. Never advertise a played song as that window.

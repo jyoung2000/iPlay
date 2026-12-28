@@ -291,6 +291,16 @@ it('gives the song the listener chose a freed slot ahead of the queue behind it 
   expect(r.started).not.toContain('url:t2');
   r.loader.dispose();
 });
+it('batches confirmed ready hints from one pump instead of one storage update per file', async () => {
+  const r = rig();
+  const batch = vi.fn();
+  const loader = new QueuePreloader({library:r.library,resolve:r.resolve,configure:r.configure,remember:r.remember,rememberMany:batch});
+  loader.update(tracks(3)); await tick();
+  r.finish('url:t0'); r.finish('url:t1'); await tick();
+  expect(batch).toHaveBeenCalledWith(expect.arrayContaining([{key:'t0',url:'url:t0'}, {key:'t1',url:'url:t1'}]));
+  expect(r.remember).not.toHaveBeenCalled();
+  loader.dispose(); r.loader.dispose();
+});
 it('records a source hint only after the native library reports a complete file', async () => {
   const r = rig();
   r.loader.update(tracks(1)); await tick();

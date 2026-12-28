@@ -79,6 +79,13 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('Profile and queue preload placement', () => {
+  // The cold Settings chunk is lazy. Wait for the actual import, not the speed
+  // of Vitest's first transform of this page. Keep the real click and heading.
+  async function openSettings() {
+    click('Settings');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await screen.findByRole('heading', { name: 'Settings' });
+  }
   afterEach(() => vi.unstubAllGlobals());
   it.each([
     ['Android', { hubAvailable: () => true }],
@@ -91,8 +98,7 @@ describe('Profile and queue preload placement', () => {
     expect(container.querySelector('.side__count, .phonebrand__count, .account-icon')).toBeNull();
     expect(container.querySelector('.phonebrand .brand-home')).toBeTruthy();
     shell.ready.add('a');
-    click('Settings');
-    await screen.findByRole('heading',{name:'Settings'});
+    await openSettings();
     expect(screen.queryByRole('region',{name:'Profile'})).toBeNull();
     click('My Algorithm');
     const profile = await screen.findByRole('region', {name:'Profile'});
@@ -110,8 +116,7 @@ describe('Profile and queue preload placement', () => {
     const { container } = render(<App />);
     await screen.findByRole('button', {name:'Queue a'});
     expect(container.querySelector('.side .account-icon, .phonebrand .account-icon, .side__count, .phonebrand__count')).toBeNull();
-    click('Settings');
-    await screen.findByRole('heading',{name:'Settings'});
+    await openSettings();
     expect(screen.queryByRole('region',{name:'Profile'})).toBeNull();
     click('My Algorithm');
     await screen.findByRole('region', {name:'Profile'});

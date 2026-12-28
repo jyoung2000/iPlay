@@ -897,7 +897,10 @@ export const api = {
   /** NEXT-FAV-CUSTOM-001: Find my next favorite with chosen genres, artists, count, familiarity and era. */
   discoverCustom: (criteria: import('./engine/custom-discovery').CustomCriteria, exclude: string[]) =>
     call<{ job: string }>('/api/discover/custom', { method: 'POST', body: json({ criteria, exclude }) }),
-  job: (id: string, signal?: AbortSignal) => call<JobStatus>(`/api/jobs/${id}`, { ...(signal ? { signal } : {}) }),
+  job: (id: string, signal?: AbortSignal, seen?: { phase: string; size: number }) => {
+    const suffix = seen && inApp() ? `?seenPhase=${encodeURIComponent(seen.phase)}&seenSize=${seen.size}` : '';
+    return call<JobStatus>(`/api/jobs/${id}${suffix}`, { ...(signal ? { signal } : {}) });
+  },
   cancelJob: (id: string) => call<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   feedback: (kind: FeedbackKind, track: Track, extra: { event_id?: string; at?: number; listened?: number; duration?: number; coverage?: number; medium?: string; session?: string; origin?: string; confidence?: number; /** RADIO-TASTE-001: the earlier, shorter report of this same radio listen. */ supersedes?: string } = {}) =>
     call<{ recorded?: boolean; duplicate?: boolean; removed?: number }>('/api/feedback', { method: 'POST', body: json({ kind, track, ...extra }) }),
