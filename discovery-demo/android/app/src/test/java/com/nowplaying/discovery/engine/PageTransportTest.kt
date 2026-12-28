@@ -135,4 +135,17 @@ class PageTransportTest {
     assertEquals(emptyList<Boolean>(), native)
     assertEquals(listOf(true), sent)
   }
+  @Test fun uncuedMixedBurstDoesNotWaitForTheSinglePressTimeout() {
+    val presses = List(18) { it % 4 != 3 }
+    presses.forEach { transport.press(it); advance(10) }
+    advance(170)
+    assertEquals(presses, native)
+    assertEquals(presses, sent)
+    transport.press(false)
+    advance(250)
+    assertEquals(presses, native)
+    transport.answered()
+    advance(2000)
+    assertEquals(presses, native)
+  }
 }

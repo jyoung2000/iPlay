@@ -1,18 +1,18 @@
 #!/bin/sh
 set -eu
 umask 077
-cd /mnt/user/appdata/jplay-install-170
+cd /mnt/user/appdata/jplay-install-171
 test "$#" = 1
-printf '%s  jplay-0.20.170.tar\n' "$1" | sha256sum -c -
-docker load -i jplay-0.20.170.tar
+printf '%s  jplay-0.20.171.tar\n' "$1" | sha256sum -c -
+docker load -i jplay-0.20.171.tar
 data=/mnt/user/appdata/jplay/data
 queue=/mnt/user/appdata/jplay/queue
 if [ ! -e "$queue" ]; then
   mkdir -m 700 "$queue"; chown 1000:1000 "$queue"
 fi
 test -d "$queue" && test ! -L "$queue" && test "$(stat -c %u "$queue")" = 1000 || exit 1
-image=jplay:0.20.170
-backup=jplay-before-170
+image=jplay:0.20.171
+backup=jplay-before-171
 if [ ! -e "$data" ]; then
   mkdir -p "$data"; chown 1000:1000 "$data"
 fi
@@ -32,7 +32,7 @@ wait_ready(){
       docker exec -i jplay node --no-warnings -e '
         try {
           const h=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-          if(h.app!=="jPlay"||h.version!=="0.20.170"||
+          if(h.app!=="jPlay"||h.version!=="0.20.171"||
              h.ready!==true||h.monitor!==true)process.exit(1);
           const db=new (require("node:sqlite").DatabaseSync)("/data/jplay.db",{readOnly:true});
           const names=new Set(db.prepare("PRAGMA table_info(accounts)").all().map(row=>row.name));
@@ -61,7 +61,7 @@ if docker container inspect jplay >/dev/null 2>&1; then
     fi
   fi
   case "$current" in
-    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.13[0-9]|jplay:0.20.14[0-9]|jplay:0.20.15[0-9]|jplay:0.20.16[0-9]|jplay:0.20.166-bbcdd98) ;;
+    jplay:0.20.11[6-9]|jplay:0.20.12[0-9]|jplay:0.20.13[0-9]|jplay:0.20.14[0-9]|jplay:0.20.15[0-9]|jplay:0.20.16[0-9]|jplay:0.20.170|jplay:0.20.166-bbcdd98) ;;
     *) echo "Unexpected current image $current"; exit 1 ;;
   esac
   # Keep older rollback containers when installing another build of this tag.
@@ -69,7 +69,7 @@ if docker container inspect jplay >/dev/null 2>&1; then
   while docker container inspect "$backup" >/dev/null 2>&1; do
     n=$((n+1))
     if [ "$n" -gt 100 ]; then echo 'Too many previous backups. Review them before updating.' >&2; exit 1; fi
-    backup="jplay-before-170-$n"
+    backup="jplay-before-171-$n"
   done
   # Forward an existing Unraid override by environment name only. Keep it
   # out of installer logs, command arguments and the persistent file.
@@ -166,9 +166,9 @@ if [ -d "$templates" ]; then
   if [ ! -e "$template" ] && [ ! -L "$template" ]; then
     cp my-jPlay.xml "$template"
   elif [ -f "$template" ] && [ ! -L "$template" ] &&
-       grep -Eq '<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|13[0-9]|14[0-9]|15[0-9]|16[0-9]|166-bbcdd98)</Repository>' "$template"; then
+       grep -Eq '<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|13[0-9]|14[0-9]|15[0-9]|16[0-9]|170|166-bbcdd98)</Repository>' "$template"; then
     # Keep custom values (including masked settings) out of the terminal.
-    sed -Ei 's#<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|13[0-9]|14[0-9]|15[0-9]|16[0-9]|166-bbcdd98)</Repository>#<Repository>jplay:0.20.170</Repository>#' "$template"
+    sed -Ei 's#<Repository>jplay:0\.20\.(11[6-9]|12[0-9]|13[0-9]|14[0-9]|15[0-9]|16[0-9]|170|166-bbcdd98)</Repository>#<Repository>jplay:0.20.171</Repository>#' "$template"
     for variable in JPLAY_TRUSTED_PROXIES JPLAY_VERIFY_TUNNEL JPLAY_ALLOWED_HOSTS; do
       if grep -Fq "Target=\"$variable\"" "$template"; then continue; fi
       updated=$(mktemp "$templates/.jplay-template.XXXXXX")
@@ -180,4 +180,4 @@ if [ -d "$templates" ]; then
     echo 'An existing Unraid template was preserved. The new template is in the installer directory.'
   fi
 fi
-echo 'jPlay 0.20.170 is ready.'
+echo 'jPlay 0.20.171 is ready.'

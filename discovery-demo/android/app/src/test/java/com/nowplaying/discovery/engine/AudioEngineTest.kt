@@ -592,6 +592,20 @@ class AudioEngineTest {
     assertEquals(48000L, ev.heard.single().heardFrames)
   }
 
+  @Test fun primedSkipKeepsQueuedAudioButASeekStillFlushesIt() {
+    val (eng, _, out) = engine()
+    eng.load("a", Tone(440.0, 10.0))
+    eng.renderQuanta(20)
+    out.pending = 512
+    eng.load("b", Tone(660.0, 8.0))
+    eng.renderQuanta(20)
+    assertEquals("b", eng.snapshot.key)
+    assertEquals(0L, out.lostToFlush)
+    eng.seekTo(48000L)
+    eng.renderQuanta(1)
+    assertEquals(512L, out.lostToFlush)
+  }
+
   @Test fun explicitManualLoadMayReplaceTheOriginalBeforeEnd() {
     val (eng, ev, _) = engine()
     eng.load("a", Tone(440.0, 10.0)); eng.renderQuanta(100)

@@ -34,6 +34,7 @@ internal class AudioBlocks(
   init {
     try { prefix = block(0) } catch (e: Exception) { close(); throw e }
   }
+  private val ogg = prefix.size >= 4 && prefix.decodeToString(0, 4) == "OggS"
 
   /** A speculative request retains just block zero. Do not keep a connection
    * or the decoder open between songs. Later reads resume at the next block. */
@@ -130,7 +131,18 @@ internal class AudioBlocks(
     if (count == 0) return 0
     if (position < 0 || position >= size) return -1
     val within = (position % BLOCK).toInt()
-    val bytes = block(position - within)
+    val start = position - within
+    // MediaExtractor probes the last Ogg page, then scans backwards for
+    // the final granule. Read that small window in one forward range.
+    if (ogg && size > MAX_BLOCKS * BLOCK && cursor < size - OGG_TAIL_BLOCKS * BLOCK &&
+        start >= size - 2L * BLOCK && start !in blocks) {
+      var offset = ((size - 1) / BLOCK - (OGG_TAIL_BLOCKS - 1)) * BLOCK
+      while (offset < start) {
+        block(offset)
+        offset += BLOCK
+      }
+    }
+    val bytes = if (start == 0L) prefix else block(start)
     val n = minOf(count, bytes.size - within)
     bytes.copyInto(dst, offset, within, within + n)
     return n
@@ -150,6 +162,7 @@ internal class AudioBlocks(
     // 384 KiB seek window and the same connection for sequential reads.
     const val BLOCK = 16 * 1024
     private const val MAX_BLOCKS = 384 * 1024 / BLOCK
+    private const val OGG_TAIL_BLOCKS = 10
     private val RANGE = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
   }
 }

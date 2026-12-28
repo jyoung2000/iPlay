@@ -8,7 +8,7 @@ import org.junit.Test
 
 class AudioBlocksTest {
   private val block = AudioBlocks.BLOCK
-  private val bytes = ByteArray(block * 9 + 123) { (it % 251).toByte() }
+  private var bytes = ByteArray(block * 9 + 123) { (it % 251).toByte() }
   private val opens = mutableListOf<Long>()
   private var disconnected = 0
   private fun response(start: Long, from: Long = start, truncate: Boolean = false, status: Int = 206) =
@@ -22,6 +22,21 @@ class AudioBlocksTest {
       override fun getContentLengthLong() = bytes.size.toLong()
       override fun getInputStream() = bytes.inputStream(start.toInt(), if (truncate) 73 else bytes.size - start.toInt())
     }
+
+  @Test fun oggTailProbesShareOneBoundedRangeAndRetainThePrefix() {
+    bytes = ByteArray(block * 80 + 123) { (it % 251).toByte() }
+    "OggS".toByteArray().copyInto(bytes)
+    AudioBlocks { response(it) }.use { reader ->
+      assertEquals(listOf(0L), opens)
+      val buf = ByteArray(80)
+      for (index in listOf(80, 79, 72, 71, 0)) {
+        val offset = index * block
+        assertEquals(buf.size, reader.readAt(offset.toLong(), buf, 0, buf.size))
+        assertArrayEquals(bytes.copyOfRange(offset, offset + buf.size), buf)
+      }
+      assertEquals(listOf(0L, 71L * block), opens)
+    }
+  }
 
   @Test fun firstReadUsesOnlyAvailableStartupBytes() {
     val initial = response(0)

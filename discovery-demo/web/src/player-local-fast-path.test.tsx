@@ -868,3 +868,37 @@ it('still resolves a song the queue has no file for', async () => {
   await settle();
   expect(lookedUp).toContain('two');
 });
+
+it.each([[false,false],[true,false],[true,true]] as const)('keeps the audible deck through 16 uncued skips (Docker %s, pause %s)', async (docker,pause) => {
+  vi.stubGlobal('AirwaveNative',{docker,localRanges:true});
+  const readyTap:{current:null|((t:Playing['track'])=>void)}={current:null};
+  const list=Array.from({length:17},(_,i)=>song('burst-'+i));
+  for (const item of list) {
+    const source='https://soundcloud.com/fixture/'+item.track.key;
+    held.add(source); readyUrls.set(item.track.key,source); localLibrary.markReady(source);
+  }
+  const view=render(createElement(Player,{...props,readyTap,playing:list[0]!}));
+  await settle();
+  const [a,b]=[...document.querySelectorAll('audio')] as [HTMLAudioElement,HTMLAudioElement];
+  const original=a.src;
+  Object.assign(b,{readyState:0});
+  for (const playing of list.slice(1)) {
+    act(()=>{readyTap.current!(playing.track);view.rerender(createElement(Player,{...props,readyTap,playing}));});
+    await settle();
+    expect(a.paused).toBe(false);
+    expect(a.src).toBe(original);
+    expect(b.src).toContain(playing.track.key);
+  }
+  act(()=>{b.dispatchEvent(new Event('play'));b.dispatchEvent(new Event('playing'));});
+  expect(a.paused).toBe(false);
+  if (pause) {
+    act(()=>view.getByRole('button',{name:'Pause'}).click());
+    expect(a.paused).toBe(true);
+    expect(b.paused).toBe(true);
+    return;
+  }
+  Object.assign(b,{readyState:4});
+  act(()=>{b.dispatchEvent(new Event('playing'));});
+  expect(a.paused).toBe(true);
+  expect(b.paused).toBe(false);
+});

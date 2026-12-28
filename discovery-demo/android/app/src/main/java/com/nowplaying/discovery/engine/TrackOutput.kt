@@ -56,9 +56,19 @@ class TrackOutput(override val sampleRate: Int = 48000) : AudioOutput {
 
   /** The platform session id, for the visualiser/equaliser effects Android attaches by session. */
   val audioSessionId: Int get() = track.audioSessionId
+  internal val underruns: Int get() = track.underrunCount
 
   override fun write(interleaved: FloatArray, frames: Int): Int {
-    val n = track.write(interleaved, 0, frames * 2, AudioTrack.WRITE_BLOCKING)
+    // Some routes wake a blocked writer only when half the 256 ms buffer
+    // drains. Wait one chunk for space instead, keeping transport responsive.
+    // Fall back to a blocking write on a stalled route: never drop a chunk.
+    var n = track.write(interleaved, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING)
+    var checks = 0
+    while (n == 0 && checks++ < 6 && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+      android.os.SystemClock.sleep((frames * 1000L / sampleRate).coerceIn(1L, 6L))
+      n = track.write(interleaved, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING)
+    }
+    if (n == 0) n = track.write(interleaved, 0, frames * 2, AudioTrack.WRITE_BLOCKING)
     if (n <= 0) return 0
     val f = n / 2
     written += f

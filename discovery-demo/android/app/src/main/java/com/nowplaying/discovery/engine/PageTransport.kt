@@ -11,18 +11,28 @@ internal class PageTransport(
   private val cuedNext: () -> Boolean = { false },
   private val now: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
-  private data class Press(val forward: Boolean, val deadline: Long)
+  private data class Press(val forward: Boolean, val at: Long, val budget: Long)
   private val waiting = ArrayDeque<Press>()
   private var serial = 0L
   private var active: Long? = null
   private var activeForward = true
   private var scheduled = false
 
+  private var burst = false
+  private var activeSince = 0L
+
   fun press(forward: Boolean) {
     // Keep the short deadline for the whole cued burst, even if handling
     // its first press consumes the spare deck before the others are sent.
     val budget = if (forward && cuedNext()) 180L else 1200L
-    waiting.addLast(Press(forward, now() + budget))
+    waiting.addLast(Press(forward, now(), budget))
+    // Three outstanding presses mean the page is falling behind. Give it
+    // the same grace as a cued Next, measured from the original input.
+    val token = active
+    if (!burst && waiting.size + (if (token == null) 0 else 1) >= 3) {
+      burst = true
+      if (token != null) later((activeSince + 180L - now()).coerceAtLeast(0L)) { refuse(token) }
+    }
     pump()
   }
 
@@ -32,7 +42,7 @@ internal class PageTransport(
     schedule()
   }
 
-  fun clear() { waiting.clear(); active = null; ++serial }
+  fun clear() { waiting.clear(); active = null; burst = false; ++serial }
 
   /** AA-SHUFFLE-NO-REPEAT-001: the token of the press the page is being asked to answer now, sent with the command. */
   val activePress: Long? get() = active
@@ -67,11 +77,12 @@ internal class PageTransport(
   private fun pump() {
     if (active != null || scheduled) return
     while (waiting.isNotEmpty()) {
-      val (forward, deadline) = waiting.removeFirst()
+      val (forward, at, budget) = waiting.removeFirst()
       if (!pageLive()) { fallback(forward); continue }
       // A live page still receives each command. Once its budget has run
       // out, fall back on the next looper turn and reject any late echo.
-      val remaining = (deadline - now()).coerceAtLeast(0L)
+      activeSince = at
+      val remaining = (activeSince + (if (burst) 180L else budget) - now()).coerceAtLeast(0L)
       val token = ++serial
       active = token
       activeForward = forward
@@ -82,5 +93,6 @@ internal class PageTransport(
       send(forward)
       return
     }
+    burst = false
   }
 }

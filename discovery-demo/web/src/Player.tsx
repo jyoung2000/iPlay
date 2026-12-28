@@ -221,6 +221,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
   const deckA = useRef<HTMLAudioElement>(null);
   const deckB = useRef<HTMLAudioElement>(null);
+  const soundingDeck = useRef<DeckId | null>(null);
   const [deck, setDeck] = useState<DeckId>('a');
   /** Set when the mixer promotes a song that is ALREADY playing, so the load effect leaves it. */
   const promoted = useRef<string | null>(null);
@@ -394,7 +395,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       const direct = directAudio();
       if (!direct) resumeEngine();
       let a = direct ? audio.current : (mixer.current?.active === 'b' ? deckB : deckA).current;
-      if (!a || track.key === key) return;
+      if (!a || (track.key === key && !tappedFile.current)) return;
       const url = String(track.provider)==='imported' ? track.url :
         (window.AirwaveNative?.docker ? cachedRecordingUrl(track) : null) ?? readyLocalUrl(track);
       const source = url && localLibrary.src(url);
@@ -404,9 +405,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       // On desktop, start the held file inside the press too. A matching standby
       // element already owns its range request and should never get a second src.
       const prepared = !direct && mixer.current?.takePrepared(track.key, source);
-      if (prepared) {
-        a = (prepared === 'a' ? deckA : deckB).current!;
-        setDeck(prepared);
+      const target = prepared || (!direct && mixer.current?.stageSkip());
+      if (target) {
+        a = (target === 'a' ? deckA : deckB).current!;
+        setDeck(target);
       } else if (!direct) mixer.current?.interrupt();
       const nativeQueue=direct && source.startsWith('/local-audio?') && !directOnly.current && repeat==='off' && nativePlaylist(a);
       // A single held track still needs play() inside the original touch.
@@ -421,6 +423,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       const play = a.play();
       void play.catch(() => undefined); // handled by the owning player after commit
       tappedFile.current = {key:track.key,src:source,play,ticket};
+      // A batched Next then Back can end on the same key and URL.
+      if (track.key === key) reviseDeck(n => n + 1);
     };
     return () => { readyTap.current = null; };
   }, [readyTap, audio, key, repeat, continuousNext, native]);
@@ -991,7 +995,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     continuous.current=null;
     const retry=retryFile.current?.key===key ? retryFile.current : null;
     retryFile.current=null;
-    if (deferRestored) { setLoading(false); return; }
+    if (deferRestored) { mixer.current?.finishSkip(deck); setLoading(false); return; }
     if (native) {
       if (!playing) return;
       // PREVIEW-FALLBACK-001: a preview clip is a plain media URL, so the engine's own download path
@@ -1047,9 +1051,12 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     tappedFile.current = null;
     const prepared = !directAudio() && key && src && (src === localSrc || src === streamSrc) && promoted.current !== key && !holdRestored()
       ? mixer.current?.takePrepared(key, src) : null;
-    const a = prepared ? (prepared === 'a' ? deckA : deckB).current : audio.current;
+    const staged = soundingDeck.current === deck && !prepared && !tapped && !directAudio() && !holdRestored() && !retry && src && src === localSrc &&
+      (window.AirwaveNative?.docker || window.AirwaveNative?.localRanges) && mixer.current?.stageSkip();
+    const target = prepared || staged;
+    const a = target ? (target === 'a' ? deckA : deckB).current : audio.current;
     if (!a) return;
-    if (prepared) setDeck(prepared);
+    if (target) setDeck(target);
     if (src) {
       // The mixer already blended into this song on this deck, and it is playing. Reassigning src
       // would restart it from zero and throw away the overlap the listener just heard.
@@ -1096,14 +1103,14 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
               reviseDeck(n=>n+1);
             });
           },
-          stopped(message) { setLoading(false); setPaused(true); setErr(message); },
+          stopped(message) { mixer.current?.finishSkip(target || deck); setLoading(false); setPaused(true); setErr(message); },
         }) : null;
       rangePlayer.current = recovery;
       const begin = (url: string) => {
         const started = tap && (tap.ticket?.src ?? tap.src) === url && a.getAttribute('src') === url ? tap.play : undefined;
         // A prepared local deck starts synchronously and already has the right source.
         if (!prepared && !started) {
-          if (!live || audio.current !== a) return;
+          if (!live || (!staged && audio.current !== a)) return;
           a.src = url;
         }
         // Reopened on a song that was part-way through: pick it up where it stopped (RESUME-001).
@@ -1150,6 +1157,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           if (queue && (error as Error)?.name !== 'NotAllowedError') {
             resetQueue.current(true); return;
           }
+          mixer.current?.finishSkip(target || deck);
           queue?.pause();
           if (queue) resetQueue.current(true);
           // If a cold file arrived after Safari's activation expired, explain
@@ -1164,7 +1172,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       };
       if (src.startsWith(PREVIEW_ROUTE)) {
         api.previewUrl(src).then(
-          (r) => begin(r.url),
+          (r) => {
+            if (!live || audio.current !== a) return;
+            begin(r.url);
+          },
           (e: unknown) => {
             if (!live) return;
             setLoading(false);
@@ -1183,6 +1194,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
         rangePlayer.current = null;
       };
     } else {
+      mixer.current?.finishSkip(deck);
       a.pause();
       a.removeAttribute('src');
       a.load();
@@ -1322,7 +1334,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     if (key && promotedSource && !src && (localStatus === 'unknown' || checkingRecording)) return;
     // Windows can buffer a held file before Next even when blending is off.
     if ((!canLocal && mix <= 0) || !onDeck || !nextKey || repeatingThis) {
-      if (mix <= 0 || !onDeck) mixer.current?.cancel();
+      if (!onDeck || (mix <= 0 && !mixer.current?.waitingForSkip)) mixer.current?.cancel();
       else void mixer.current?.prepare(null); // dropping lookahead must not erase this song's entrance
       setMixNote(repeatingThis && mix > 0 ? 'Repeating this song — nothing to blend into.' : null);
       return;
@@ -1409,6 +1421,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       told(false);
       continuous.current?.pause();
       rangePlayer.current?.cancel();
+      mixer.current?.finishSkip(mixer.current.active);
       deckA.current?.pause();
       deckB.current?.pause();
       setPaused(true);
@@ -1492,7 +1505,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       continuous.current?.watch(a);
       void a.play().catch(() => setErr(mode === 'local' ? 'Could not start this song. Tap Play to retry.' : 'This preview could not start.'));
     }
-    else { continuous.current?.pause(); rangePlayer.current?.cancel(); a.pause(); }
+    else { mixer.current?.finishSkip(deck); continuous.current?.pause(); rangePlayer.current?.cancel(); a.pause(); }
   };
 
   const seek = (s: number) => {
@@ -2108,6 +2121,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           onPlaying={(e) => {
             if (id !== deck) return;
             if (window.AirwaveNative?.docker && (e.currentTarget.paused || e.currentTarget.ended || e.currentTarget.error)) return;
+            if (mixer.current?.waitingForSkip && (e.currentTarget.paused || e.currentTarget.readyState < 2)) return;
+            soundingDeck.current = id;
+            mixer.current?.finishSkip(id);
             reportDeck(e.currentTarget,'playing');
             rangePlayer.current?.playing();
             if (rangePlayer.current || window.AirwaveNative?.docker) setPaused(false);
@@ -2122,7 +2138,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           }}
           onPause={e => { if (id === deck) {
             if ((rangePlayer.current || continuous.current) && !e.currentTarget.paused) return;
-            if (e.currentTarget.paused && !e.currentTarget.ended) mixer.current?.interrupt();
+            if (e.currentTarget.paused && !e.currentTarget.ended) { mixer.current?.finishSkip(id); mixer.current?.interrupt(); }
             reportDeck(e.currentTarget,'paused');
             if(!e.currentTarget.error && !e.currentTarget.ended)continuous.current?.pause();
             rangePlayer.current?.pause();
@@ -2201,6 +2217,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             mediaAction(() => { void onEndRef.current(); });
           }}
           onError={(e) => {
+            if (id === deck) { soundingDeck.current = null; mixer.current?.finishSkip(id); }
             if (id === deck || mixer.current?.overlapping) mixer.current?.interrupt();
             if (id === deck && continuous.current) { resetQueue.current(true); return; }
             if (id === deck && rangePlayer.current) { rangePlayer.current.error(); return; }

@@ -246,6 +246,8 @@ class EnginePlayer(
   private fun checkWaitingFile() { main.removeCallbacks(fileWatch); main.post(fileWatch) }
   private var preparedNextKey: String? = null
   private var preparedSource: String? = null
+  private var preparedDecoder: PcmSource? = null
+  private var primingStream: PcmSource? = null
   private var openingGeneration = -1
   private var mix = 0
   private var pendingStartMs = 0L
@@ -1261,6 +1263,7 @@ class EnginePlayer(
     loadGeneration++
     stopLanded()
     main.removeCallbacksAndMessages(null)
+    primingStream?.close(); primingStream = null
     holdWake(false)
     abandonFocus()
     engine.close()
@@ -1498,7 +1501,10 @@ class EnginePlayer(
     val linked = hubSource(song.id)
     val reuse = startMs == 0L && song.id == preparedNextKey && preparedSource != null &&
       song.deckSource(linked) == preparedSource && (origin != Origin.HUB || linked == preparedSource)
+    val replacingWait = waitingFor != null && engine.snapshot.playing
     val gen = ++loadGeneration
+    val prepared = preparedDecoder
+    preparedDecoder = null
     openingGeneration = gen
     previousPress.clear()
     waitingSource = song.source
@@ -1524,25 +1530,27 @@ class EnginePlayer(
     } else if (reuse) {
       // Only file decks have a localSource. Network decoders stay on the audio thread,
       // and must never enter the previous-file cache when the listener skips again.
-      engine.playPrepared(song.id, playWhenReady, song.source.takeIf { origin == Origin.FILE }) { ok ->
-        main.post {
-          if (gen != loadGeneration) return@post
-          if (!ok) { openSelected(song, gen, chosen); return@post }
-          openingGeneration = -1
-          loadedKey = song.id
-          markOrigin(song.id, origin)
-          Log.i(TAG, "playing prepared deck")
-          invalidateState()
-          prepareNext()
-          if (!playWhenReady || origin != Origin.FILE) emitSoon()
+      whenPrimed(prepared, gen) {
+        engine.playPrepared(song.id, playWhenReady, song.source.takeIf { origin == Origin.FILE }) { ok ->
+          main.post {
+            if (gen != loadGeneration) return@post
+            if (!ok) { openSelected(song, gen, chosen, replacingWait); return@post }
+            openingGeneration = -1
+            loadedKey = song.id
+            markOrigin(song.id, origin)
+            Log.i(TAG, "playing prepared deck")
+            invalidateState()
+            prepareNext()
+            if (!playWhenReady || origin != Origin.FILE) emitSoon()
+          }
         }
       }
-    } else openSelected(song, gen, chosen)
+    } else openSelected(song, gen, chosen, replacingWait)
     invalidateState()
     emit(null)
   }
 
-  private fun openSelected(song: MediaHub.Song, gen: Int, chosen: Boolean) {
+  private fun openSelected(song: MediaHub.Song, gen: Int, chosen: Boolean, replacingWait: Boolean) {
     engine.setNext(null, null)
     val requestedAt = SystemClock.elapsedRealtime()
     opener.execute {
@@ -1565,7 +1573,15 @@ class EnginePlayer(
             // streamable immediately, without claiming the phone has a copy.
             val latest = selected.withLinkedSource()
             waitingSource = latest.source
-            playFromSource(latest, gen)
+            // Don't open every cold network decoder during a burst. Queue movement,
+            // prepared decks, files and warm Docker prefixes remain immediate.
+            val link = latest.source
+            if (replacingWait && link != null && !hubWarm(link)) {
+              main.postDelayed({
+                if (gen == loadGeneration && waitingFor == song.id && waitingSource == link)
+                  playFromSource(latest, gen)
+              }, 55L)
+            } else playFromSource(latest, gen)
             invalidateState()
             emit(null)
             return@post
@@ -1808,25 +1824,52 @@ class EnginePlayer(
     }
   }
 
+  // Opening the container is earlier than decoding its first playable buffer.
+  // Keep the current track running until the replacement can supply PCM.
+  private fun whenPrimed(source: PcmSource?, gen: Int, owned: Boolean = false, commit: () -> Unit) {
+    val deadline = SystemClock.elapsedRealtime() + 4000L
+    fun check() {
+      if (gen != loadGeneration || (owned && primingStream !== source)) {
+        if (owned && primingStream === source) { primingStream = null; source?.close() }
+        return
+      }
+      if (source != null && playWhenReady && engine.snapshot.playing && pendingStartMs == 0L &&
+          !source.ready && source.error == null && !source.ended && SystemClock.elapsedRealtime() < deadline) {
+        main.postDelayed(::check, 10L)
+        return
+      }
+      if (owned) primingStream = null
+      commit()
+    }
+    if (owned) {
+      primingStream?.close()
+      primingStream = source
+    }
+    check()
+  }
+
   /** Play [source] (already open, or null when opening failed) for [song] if it is still the song waited for. */
   private fun startStream(song: MediaHub.Song, gen: Int, source: PcmSource?, fromHub: Boolean = false, hosted: Boolean = false) {
       main.post {
         if (gen != loadGeneration || waitingFor != song.id) { source?.close(); return@post }
         if (resolvingStream == gen) resolvingStream = -1
         if (source == null) { emit(null); return@post }
-        waitingFor = null
-        main.removeCallbacks(fileWatch)
-        Log.i(TAG, if (fromHub) "stream origin=docker" else if (hosted) "stream origin=hosted" else "stream origin=provider")
-        engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
-        loadedKey = song.id
-        markOrigin(song.id, when {
-          fromHub -> Origin.HUB
-          hosted -> Origin.HOSTED
-          else -> Origin.PROVIDER
-        })
-        invalidateState()
-        prepareNext()
-        emitSoon()
+        whenPrimed(source, gen, owned = true) {
+          if (waitingFor != song.id) { source.close(); return@whenPrimed }
+          waitingFor = null
+          main.removeCallbacks(fileWatch)
+          Log.i(TAG, if (fromHub) "stream origin=docker" else if (hosted) "stream origin=hosted" else "stream origin=provider")
+          engine.load(song.id, source, pendingStartMs * SAMPLE_RATE / 1000, play = playWhenReady)
+          loadedKey = song.id
+          markOrigin(song.id, when {
+            fromHub -> Origin.HUB
+            hosted -> Origin.HOSTED
+            else -> Origin.PROVIDER
+          })
+          invalidateState()
+          prepareNext()
+          emitSoon()
+        }
       }
   }
 
@@ -1870,6 +1913,7 @@ class EnginePlayer(
     // Drop an obsolete cue while a replacement file opens, including a new link for the same track.
     if (preparedNextKey != null) engine.setNext(null, null)
     preparedOrigin = Origin.FILE
+    preparedDecoder = null
     preparedNextKey = next.id
     preparedSource = next.source
     preparedLinked = linked
@@ -1921,6 +1965,7 @@ class EnginePlayer(
         if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source || preparedLinked != linked) { source?.close(); return@post }
         if (source == null) { preparedNextKey = null; return@post }
         preparedOrigin = origin
+        preparedDecoder = source
         engine.setNext(next.id, source, if (origin == Origin.FILE) next.source else null)
       }
     }

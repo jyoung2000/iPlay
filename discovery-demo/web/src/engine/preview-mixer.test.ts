@@ -31,6 +31,24 @@ describe('post-completion transition lifecycle', () => {
     expect(b.load).toHaveBeenCalledTimes(loads);
     expect(b.src).toBe('b.wav');
   });
+  it('protects the outgoing deck while the prepared file loads, including a second skip and a late event', async () => {
+    const {m,a,b,bus}=setup();
+    await m.prepare(next,true);
+    Object.assign(b,{readyState:0,networkState:2});
+    expect(m.takePrepared('b','b.wav')).toBe('b');
+    m.seeked();
+    expect(m.stageSkip()).toBe('b');
+    await m.prepare({key:'later',preview:'later.wav'},true);
+    m.finishSkip('a');
+    expect(a.paused).toBe(false);
+    expect(a.src).toBe('out.wav');
+    expect(bus.cut).not.toHaveBeenCalledWith('b');
+    m.finishSkip('b');
+    expect(a.paused).toBe(true);
+    expect(bus.cut).toHaveBeenCalledWith('b');
+    await m.prepare({key:'later',preview:'later.wav'},true);
+    expect(a.src).toBe('later.wav');
+  });
   it('never adopts an unfinished preview, failed load or disconnected standby deck', async () => {
     for (const [full, state, error] of [[false, 2, null], [true, 3, null], [true, 2, {}]] as const) {
       const {m,b} = setup();

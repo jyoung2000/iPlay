@@ -192,6 +192,10 @@ class AudioEngine(
     val outgoing = deck.source
     val oldKey = deck.key
     val oldLink = deck.localSource
+    // A primed replacement can follow queued PCM on the same AudioTrack.
+    // Flushing would pause the output and force the device to fill again.
+    val continuous = playing && play && oldKey != key && outgoing != null && !outgoing.ended &&
+      outgoing.error == null && startFrame == 0L && source.ready && !source.ended && source.error == null
     previous.getAndSet(null)?.audio?.close()
     if (outgoing != null && outgoing !== source) {
       if (oldKey != null && oldKey != key && oldLink != null && localSource != null &&
@@ -211,7 +215,7 @@ class AudioEngine(
     rebuffering = false
     endedReported = null
     ending = null
-    output.flush()
+    if (!continuous) output.flush()
     playing = play
     // STUTTER-FREE-001: a song with nothing decoded yet renders no silence; renderQuantum parks the
     // output on its first empty read and plays it when the song's own audio is there.

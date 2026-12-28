@@ -41,7 +41,29 @@ export class PreviewMixer {
     this.timer = undefined;
   }
 
+  // While a manual skip buffers, the other deck still owns the sound.
+  // Further presses replace only the silent target, never the audible file.
+  private holding = false;
+  get waitingForSkip(): boolean { return this.holding; }
+
+  stageSkip(): DeckId | null {
+    if (this.holding) return this.active;
+    const outgoing = this.decks[this.active];
+    if (outgoing.paused || outgoing.ended || outgoing.error || outgoing.readyState < 2) return null;
+    this.clear(true);
+    this.active = this.other;
+    this.holding = true;
+    return this.active;
+  }
+
+  finishSkip(deck: DeckId): void {
+    if (!this.holding || deck !== this.active) return;
+    this.holding = false;
+    this.clear(true);
+  }
+
   private clear(restore: boolean): void {
+    this.holding = false;
     this.generation += 1;
     this.disarm();
     const wasPending = this.pending || this.joined;
@@ -68,7 +90,7 @@ export class PreviewMixer {
   seeked(): void {
     this.interrupt();
     this.attempted = false;
-    this.bus()?.cut(this.active);
+    if (!this.holding) this.bus()?.cut(this.active);
   }
 
   /** Keep an exact full-song load in flight on a tap, even before the first frame arrives. */
@@ -78,12 +100,23 @@ export class PreviewMixer {
     if (this.pending || !this.ready || this.candidate?.key !== key || this.candidate.preview !== url ||
         incoming.error || incoming.ended || incoming.seeking || !incoming.paused || incoming.currentTime !== 0 ||
         (incoming.readyState < 2 && !loading)) return null;
+    const outgoing = this.decks[this.active];
+    if (loading && incoming.readyState < 2 && !outgoing.paused && !outgoing.ended && !outgoing.error) {
+      this.generation++;
+      this.disarm();
+      this.candidate = null;
+      this.ready = this.local = false;
+      this.holding = true;
+      this.active = target;
+      return target;
+    }
     this.active = target;
     this.clear(true); // stop the old deck and cut directly to the selected song
     return target;
   }
 
   async prepare(next: MixCandidate | null, local = false): Promise<void> {
+    if (this.holding) return;
     if (next?.key === this.candidate?.key && next?.preview === this.candidate?.preview) return;
     this.clear(false);
     if (!next?.preview) { this.status('No next song queued.'); return; }

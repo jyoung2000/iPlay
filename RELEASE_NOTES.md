@@ -1,3 +1,10 @@
+# jPlay 0.20.171 for Android, Windows and Docker
+
+- On Windows and Docker web, the current song can keep playing while the next file buffers. Further skips replace the pending selection.
+- Android and Android Auto shorten the wait for an unresponsive page when three or more transport requests are outstanding. Each Next and Back press still counts.
+
+Android uses version code 229. Updating Docker also updates the web app.
+
 # jPlay 0.20.170 for Android, Windows and Docker
 
 - Your Sound now leaves genres that round to 0% out of the scrolling list. Those genres still count toward your listening history. Changes to hidden entries no longer restart the scroll.
