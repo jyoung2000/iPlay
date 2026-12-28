@@ -21,13 +21,14 @@ export function playbackSession(): void {
     if (audio && audio.type!=='playback') audio.type='playback';
   } catch { /* Media Session still works without the Audio Session API. */ }
 }
-/** Keep the queue's existing selection and repeat rules. On a mobile media
- * event commit that selection on the same turn, while WebKit is awake and
- * can reuse the audio element that was already playing. */
-export function mediaAction(run: () => void): void {
-  if (!directAudio()) { run(); return; }
-  playbackSession();
-  flushSync(run);
+/** WebKit needs the audio element updated while awake. Desktop track keys
+ * can also arrive in one turn, so commit each step before reading the next
+ * handler. Leave ordinary volume, seek and playback updates batched. */
+export function mediaAction(run: () => void, trackStep = false): void {
+  const direct = directAudio();
+  if (direct) playbackSession();
+  if (direct || trackStep) flushSync(run);
+  else run();
 }
 
 /** Prepare the authorized, seekable copy of just the next held song. This

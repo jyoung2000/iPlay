@@ -16,6 +16,7 @@ import { App } from './App';
 import { resetShuffleNextForTests } from './util';
 import * as sources from './engine/hub-sources';
 import * as media from './engine/media-native';
+import { resetBrowserMediaForTests } from './engine/browser-media-session';
 
 const letters = 'abcdef'.split('');
 /** Every song carries a full-song YouTube link, so one still downloading can be streamed in its turn. */
@@ -92,6 +93,35 @@ async function playOut(): Promise<string[]> {
   }
   return played;
 }
+
+it('honors every media key in a single burst and keeps the next automatic step in order', async () => {
+  const actions = new Map<string, () => void>();
+  const session = { setActionHandler: (action: string, handler: () => void) => actions.set(action, handler) };
+  const original = Object.getOwnPropertyDescriptor(navigator, 'mediaSession');
+  Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session });
+  try {
+    localStorage.setItem('airwave.shuffle', 'off');
+    letters.forEach(key => ready.add(key));
+    render(<App />);
+    await screen.findByRole('button', {name:'Queue a'});
+    await tick(0);
+    click('Queue a');
+    await tick();
+    expect(current()).toBe('a');
+    act(() => {
+      for (const command of ['nexttrack','nexttrack','previoustrack','nexttrack','nexttrack','nexttrack'])
+        actions.get(command)!();
+    });
+    expect(current()).toBe('e');
+    expect(screen.getByTestId('upnext').textContent!.split(',')[0]).toBe('f');
+    click('Fixture Ends');
+    expect(current()).toBe('f');
+  } finally {
+    resetBrowserMediaForTests();
+    if (original) Object.defineProperty(navigator, 'mediaSession', original);
+    else Reflect.deleteProperty(navigator, 'mediaSession');
+  }
+});
 
 it('sends public links to the sleeping phone for upcoming songs without marking them downloaded', async () => {
   const state = vi.spyOn(media, 'pushMediaState');

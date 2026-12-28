@@ -10,6 +10,8 @@ import com.nowplaying.discovery.engine.AudioOutput
 import com.nowplaying.discovery.engine.EnginePlayer
 import com.nowplaying.discovery.engine.PcmSource
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +37,7 @@ class PreparedSkipTest {
   }
 
   private class Source(override val durationFrames: Long = 60L * PcmSource.SAMPLE_RATE) : PcmSource {
+    @Volatile var closed = false
     @Volatile override var positionFrames = 0L
     override val ready = true
     override val ended get() = positionFrames >= durationFrames
@@ -46,7 +49,7 @@ class PreparedSkipTest {
       return n
     }
     override fun seekTo(frame: Long) { positionFrames = frame }
-    override fun close() = Unit
+    override fun close() { closed = true }
   }
 
   private fun until(reason: String, ready: () -> Boolean) {
@@ -89,6 +92,96 @@ class PreparedSkipTest {
         }
       }
       assertEquals(held.values.toList(),opens.map { it.first })
+    } finally { instr.runOnMainSync { player.release() } }
+  }
+
+  @Test fun aBurstReachesAWarmSelectionWhileBothOldOpensAreStillBlocked() = burst(target = 8, warm = true)
+
+  @Test fun aBurstPastTenCanStartAConfirmedDockerFileOutsideTheWarmWindow() = burst(target = 16, warm = false)
+
+  private fun burst(target: Int, warm: Boolean) {
+    val rows = (0 until 40).map {
+      MediaHub.Song("burst$it", "Song $it", "Test", null, null, 60000, false, null)
+    }
+    val held = rows.associate { it.id to "https://soundcloud.com/held/${it.id}" }
+    val stalled = held.values.take(2).associateWith { CountDownLatch(1) }
+    val releaseOld = CountDownLatch(1)
+    val opens = CopyOnWriteArrayList<Pair<String, Source>>()
+    val providers = CopyOnWriteArrayList<String>()
+    lateinit var player: EnginePlayer
+    instr.runOnMainSync {
+      player = EnginePlayer(instr.targetContext, Looper.getMainLooper(), manageFocus = false, output = Output(),
+        resolve = { null }, measure = null, hubSource = held::get, stream = { providers.add(it.id); null },
+        hubWarm = { warm && it !in stalled },
+        hubStream = { url, _ ->
+          stalled[url]?.let { it.countDown(); releaseOld.await(15, TimeUnit.SECONDS) }
+          Source().also { opens.add(url to it) }
+        })
+      player.linkedQueue(rows, shuffle = false, discover = false)
+      player.pageLoad(rows.first(), null, 0, true, Int.MAX_VALUE)
+    }
+    try {
+      assertTrue("first open started", stalled.values.first().await(3, TimeUnit.SECONDS))
+      instr.runOnMainSync { player.seekToNext() }
+      assertTrue("second open started", stalled.values.last().await(3, TimeUnit.SECONDS))
+      val start = SystemClock.elapsedRealtime()
+      instr.runOnMainSync {
+        for (i in 2..target) {
+          player.seekToNext()
+          assertEquals(rows[i].id, player.snapshotForPage().getString("id"))
+        }
+      }
+      val url = held.getValue(rows[target].id)
+      until("latest ready stream must bypass both obsolete opens") {
+        opens.any { it.first == url && it.second.positionFrames > 0 }
+      }
+      Log.i("JPlaySkip", "${target-1} rapid presses through first decoded frames, warm=$warm: ${SystemClock.elapsedRealtime()-start} ms")
+      releaseOld.countDown()
+      until("late opens closed") { opens.count { it.first in stalled && it.second.closed } == 2 }
+      assertTrue(opens.filter { it.first in stalled }.all { it.second.positionFrames == 0L })
+      val next = held.getValue(rows[target+1].id)
+      until("sounding selection published and spare deck refilled") {
+        var sounding = false
+        instr.runOnMainSync { sounding = player.snapshotForPage().optString("sounding") == rows[target].id }
+        sounding && opens.any { it.first == next }
+      }
+      instr.runOnMainSync {
+        val state = player.snapshotForPage()
+        assertTrue(state.getBoolean("fromHub"))
+        assertEquals(rows[target].id, state.getString("sounding"))
+        val keys = state.getJSONArray("preloadKeys")
+        assertEquals(rows.drop(target).take(11).map { it.id }, (0 until keys.length()).map { keys.getString(it) })
+        player.seekToNext()
+      }
+      until("following press plays the spare deck") { opens.any { it.first == next && it.second.positionFrames > 0 } }
+      assertEquals(1, opens.count { it.first == next })
+      assertTrue(providers.isEmpty())
+    } finally {
+      releaseOld.countDown()
+      instr.runOnMainSync { player.release() }
+    }
+  }
+
+  @Test fun anEvictedPrefixFallsBackOnceWithoutReopeningDocker() {
+    val url = "https://soundcloud.com/held/evicted"
+    val row = MediaHub.Song("evicted", "Song", "Fixture", null, null, 60000, false, url)
+    val calls = CopyOnWriteArrayList<String>()
+    val provider = Source()
+    lateinit var player: EnginePlayer
+    instr.runOnMainSync {
+      player = EnginePlayer(instr.targetContext, Looper.getMainLooper(), manageFocus = false, output = Output(),
+        resolve = { null }, measure = null, hubSource = { url }, hubWarm = { true },
+        hubStream = { _, _ -> calls.add("docker"); null },
+        scStream = { calls.add("provider"); provider }, stream = { calls.add("lookup"); null })
+      player.pageLoad(row, null, 0, true, 0)
+    }
+    try {
+      until("fallback decoded") { provider.positionFrames > 0 }
+      assertEquals(listOf("docker", "provider"), calls)
+      instr.runOnMainSync {
+        val state = player.snapshotForPage()
+        assertTrue(state.getBoolean("streaming") && !state.getBoolean("fromHub"))
+      }
     } finally { instr.runOnMainSync { player.release() } }
   }
 

@@ -33,7 +33,7 @@ test('linked desktop starts the queued file once, even on a slow connection, and
   await post('pair',{code:syncKey},web);
   web['X-jPlay']='web';
   await post('sync',{library,since:0,events:[],changes:{queue:{seeds:[],result:{items}},preferences:{discover_while_listening:false}}},phone);
-  for(let i=0;i<8;i++)await post('downloads',{op:'start',url:url(i),tool:'yt-dlp',cache:true},web);
+  for(let i=0;i<28;i++)await post('downloads',{op:'start',url:url(i),tool:'yt-dlp',cache:true},web);
   page.on('response',response=>{
     if(!response.url().includes('/local-audio?')||response.request().method()!=='GET')return;
     const song=Number(new URL(response.url()).searchParams.get('u').slice(-4));
@@ -41,6 +41,12 @@ test('linked desktop starts the queued file once, even on a slow connection, and
   });
   await page.addInitScript(()=>{
     window.timings=[];
+    const media=navigator.mediaSession;
+    const install=media.setActionHandler.bind(media);
+    media.setActionHandler=(action,handler)=>{
+      if(action==='nexttrack')window.pressNext=handler;
+      install(action,handler);
+    };
     document.addEventListener('click',()=>window.clickAt=performance.now(),true);
     document.addEventListener('playing',e=>{
       if(e.target.tagName==='AUDIO')window.timings.push([Number(e.target.currentSrc.slice(-4)),Math.round(performance.now()-window.clickAt)]);
@@ -75,6 +81,19 @@ test('linked desktop starts the queued file once, even on a slow connection, and
     console.log('click to playing (ms)',{start,skip,jump,back,replay},'file requests',requests);
     assert.ok(Math.max(start,skip,jump,back,replay)<850);
     assert.ok(requests.includes('replay 0'));
+    // Send a full burst in one browser turn, without waiting for any render,
+    // decoder or network response between media keys. The queue is at row 1.
+    await page.evaluate(()=>{
+      window.clickAt=performance.now();
+      for(let i=0;i<15;i++)window.pressNext();
+    });
+    await page.waitForFunction(k=>[...document.querySelectorAll('audio')].some(a=>
+      !a.paused&&a.currentSrc.endsWith(k)&&a.currentTime>0.3),id(16));
+    const last=await page.evaluate(()=>window.timings.at(-1));
+    console.log('15 media keys through playing (ms)',last[1]);
+    assert.equal(last[0],16);
+    await ready(17);
+    await pick(17,next);
     const file=await page.evaluate(()=>[...document.querySelectorAll('audio')].find(a=>!a.paused).currentSrc);
     const range=()=>page.evaluate(async url=>{
       const response=await fetch(url,{headers:{Range:'bytes=1-5'}});

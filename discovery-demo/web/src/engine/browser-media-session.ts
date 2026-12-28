@@ -153,7 +153,7 @@ export function setBrowserMediaHandlers(partial: BrowserMediaHandlers): void {
         // Reconcile first, outside the action's flushSync. It may synchronously
         // replace both the displayed song and the callbacks used below.
         handlers.beforeAction?.();
-        mediaAction(() => on[action](details));
+        mediaAction(() => on[action](details), action === 'nexttrack' || action === 'previoustrack');
       });
     } catch {
       /* this platform does not offer that control */

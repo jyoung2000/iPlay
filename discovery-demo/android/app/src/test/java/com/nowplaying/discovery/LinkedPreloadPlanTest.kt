@@ -46,6 +46,22 @@ class LinkedPreloadPlanTest {
     assertNull(plan.window(8, null, rows, cache::get))
   }
 
+  @Test fun rapidSkipsReplanFromTheNewestHeadAndDrainOnlyItsTenDistinctPrefixes() {
+    val plan = LinkedPreloadPlan()
+    val rows = (0 until 774).map { song(it.toString()) }
+    val cache = rows.associate { it.id to page("held-"+it.id) }
+    fun batch(i: Int) = plan.window(1234, rows[i], rows.drop(i), cache::get)
+    assertEquals(listOf(cache["1"],cache["2"]), batch(0)!!.prefixes)
+    // The first two ranges took longer than a burst of sixteen presses.
+    val warmed = List(5) { batch(16)!!.prefixes }.flatten()
+    assertEquals((17..26).map { cache[it.toString()] }, warmed)
+    assertNull(batch(16))
+    assertEquals(listOf(cache["27"]), batch(17)!!.prefixes)
+    assertNull(batch(17))
+    assertEquals(listOf(cache["773"]), batch(772)!!.prefixes)
+    assertNull(batch(773))
+  }
+
   @Test fun smallerDockerWorkerLimitDoesNotLeaveTheRestOfTheWindowOnCooldown() {
     val plan = LinkedPreloadPlan()
     val current = song("now", ready=true)

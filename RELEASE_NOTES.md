@@ -1,3 +1,13 @@
+# jPlay 0.20.169 for Android, Windows and Docker
+
+Update Docker first for linked libraries. Android uses version code 227. The Docker package also updates the iPhone and iPad home-screen app.
+
+- Rapid Next and Back presses now advance in order on Windows and in the browser. Android Auto counts each timeout from the press so a slow phone screen cannot add a full delay for every skip.
+- Android can start preloaded Docker audio while older stream requests are still pending. If you skip past the preloaded songs, a confirmed Docker copy can still start while both regular workers are busy.
+- jPlay refills the next ten distinct songs from your new position. Skipped requests lose priority while explicit offline saves and transfers already in progress are preserved.
+
+Preloading follows your settings and storage limits. Playback speed still depends on the connection and source availability.
+
 # jPlay 0.20.168 for Android, Windows and Docker
 
 Update Docker first for linked libraries. Android uses version code 226. The Docker update also serves the iPhone and iPad home-screen app.

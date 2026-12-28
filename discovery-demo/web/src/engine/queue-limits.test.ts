@@ -83,6 +83,40 @@ it('uses the actual native deal ahead of the background list and refills the ten
   r.loader.dispose();
 });
 
+it('drops superseded play requests after rapid skips while keeping running jobs and explicit saves', async () => {
+  const r = rig();
+  const list = tracks(774);
+  await r.loader.limits({ parallel: 1, preload: { target: 'count', count: 2 } });
+  r.loader.backgroundQueue(list);
+  const select = (i: number) => {
+    r.loader.playbackWindow(list.slice(i, i + 11).map(t => t.key));
+    r.loader.downloadAll([list[i]!], true);
+  };
+  select(0);
+  await tick();
+  expect(r.started).toEqual(['url:t0']);
+  r.loader.downloadAll([list[35]!]);
+  for (let i = 1; i <= 16; i++) select(i);
+  await tick();
+  expect(r.started).toEqual(['url:t0']);
+  expect(r.configure.mock.calls.at(-1)?.[2]).toContain('url:t0');
+  r.finish('url:t0');
+  await tick();
+  expect(r.started.at(-1)).toBe('url:t16');
+  r.finish('url:t16');
+  await tick();
+  expect(r.started.at(-1)).toBe('url:t35');
+  r.finish('url:t35');
+  await tick();
+  for (let i = 17; i <= 26; i++) {
+    expect(r.started.at(-1)).toBe('url:t' + i);
+    r.finish('url:t' + i);
+    await tick();
+  }
+  expect(r.started).toHaveLength(13);
+  r.loader.dispose();
+});
+
 it('reports a card as downloading with the real job percent, and kept copies as ready', async () => {
   const r = rig();
   r.loader.update(tracks(2)); await tick();

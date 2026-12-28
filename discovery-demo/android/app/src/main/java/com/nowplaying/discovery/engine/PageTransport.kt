@@ -9,14 +9,22 @@ internal class PageTransport(
   private val send: (Boolean) -> Unit,
   private val fallback: (Boolean) -> Unit,
   private val cuedNext: () -> Boolean = { false },
+  private val now: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
-  private val waiting = ArrayDeque<Boolean>()
+  private data class Press(val forward: Boolean, val deadline: Long)
+  private val waiting = ArrayDeque<Press>()
   private var serial = 0L
   private var active: Long? = null
   private var activeForward = true
   private var scheduled = false
 
-  fun press(forward: Boolean) { waiting.addLast(forward); pump() }
+  fun press(forward: Boolean) {
+    // Keep the short deadline for the whole cued burst, even if handling
+    // its first press consumes the spare deck before the others are sent.
+    val budget = if (forward && cuedNext()) 180L else 1200L
+    waiting.addLast(Press(forward, now() + budget))
+    pump()
+  }
 
   fun answered() {
     if (active == null) return
@@ -59,15 +67,16 @@ internal class PageTransport(
   private fun pump() {
     if (active != null || scheduled) return
     while (waiting.isNotEmpty()) {
-      val forward = waiting.removeFirst()
+      val (forward, deadline) = waiting.removeFirst()
       if (!pageLive()) { fallback(forward); continue }
+      // A live page still receives each command. Once its budget has run
+      // out, fall back on the next looper turn and reject any late echo.
+      val remaining = (deadline - now()).coerceAtLeast(0L)
       val token = ++serial
       active = token
       activeForward = forward
       // Install the deadline before sending: a synchronous page answer is safe too.
-      // The page has already named this Next. A stalled WebView need not make the
-      // car wait the full selection timeout for a choice the engine can honor.
-      later(if (forward && cuedNext()) 180L else 1200L) {
+      later(remaining) {
         if (active == token) { active = null; fallback(forward); schedule() }
       }
       send(forward)

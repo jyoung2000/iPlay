@@ -353,6 +353,7 @@ class PlaybackService : MediaLibraryService() {
     player = EnginePlayer(
       this, mainLooper, lookup = { id -> scopedSong(id) ?: MediaHub.findSong(id) }, output = output,
       hubSource = HubLink::cachedSource, hostedFallback = true,
+      hubWarm = { source -> HubLink.hasWarmPrefix(this, source) },
       hubStream = { source, local ->
         HubLink.stream(this, source, local)?.let { DecodedSource(this, Uri.parse(source), data = it) }
       },

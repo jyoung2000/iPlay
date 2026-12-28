@@ -516,6 +516,14 @@ internal object HubLink {
     }
   }
 
+  /** Scheduling hint only. stream() checks the live pairing again when taking ownership. */
+  internal fun hasWarmPrefix(context: Context, source: String): Boolean {
+    val link = session(context) ?: return false
+    return synchronized(sourceLock) {
+      held(source) && prefixes.contains(source, link, android.os.SystemClock.elapsedRealtime())
+    }
+  }
+
   /** Only the selected song is probed. The native decoder gets bytes, never the token or server URL. */
   fun stream(context: Context, source: String, local: () -> File?): ProgressiveAudio? {
     val p = prefs(context)

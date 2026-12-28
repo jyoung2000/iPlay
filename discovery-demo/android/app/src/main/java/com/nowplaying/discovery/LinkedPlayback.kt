@@ -29,7 +29,7 @@ internal class LinkedPlayback(
   private var priority=LinkedPreloadPlan()
   private var retryAt=0L
   @Volatile private var closed=false
-  @Volatile private var preparing=false
+  private var preparing=false
 
   /** Uncached rows request priority on the server. For confirmed files keep
    * just the first block, one request at a time on the background worker. */
@@ -54,7 +54,16 @@ internal class LinkedPlayback(
           runCatching { HubLink.warm(context,source) }
         }
       } catch (_:Exception) { /* A cache miss never blocks a transport action. */ }
-      finally { preparing=false }
+      finally {
+        // Re-read the latest queue after each small batch. A fast listener
+        // may have passed the entire old window while a range was in flight.
+        // The plan's cooldown ends the chain when the new window is covered.
+        main.post {
+          preparing=false
+          if (!closed && !MusicPause.shared.updating && link==HubLink.session(context) && priority===plan)
+            prioritize(link,SystemClock.elapsedRealtime())
+        }
+      }
     }
   }
 
@@ -67,10 +76,23 @@ internal class LinkedPlayback(
   }
 
   private val tick=Runnable { sample() }
+  private val refill=Runnable {
+    val link=last
+    if (!closed && !MusicPause.shared.updating && link!=null && link==HubLink.session(context))
+      prioritize(link,SystemClock.elapsedRealtime())
+  }
 
   fun start() {
     player.linkedStop = { lease.stop(); pending=null; schedule(0) }
-    player.linkedChange = { schedule(0) }
+    player.linkedChange = {
+      // A slow playhead sync must not defer a new preload window. Coalesce
+      // changes in one looper turn without retaining a backlog of old queues.
+      if (exchanging && !preparing) {
+        main.removeCallbacks(refill)
+        main.post(refill)
+      }
+      schedule(0)
+    }
     worker.execute {
       HubLink.restore(context)
       main.post { if (!closed) sample() }
@@ -189,6 +211,7 @@ internal class LinkedPlayback(
     player.linkedStop=null
     player.linkedChange=null
     main.removeCallbacks(tick)
+    main.removeCallbacks(refill)
     worker.shutdownNow()
     watcher.shutdownNow()
     preparation.shutdownNow()

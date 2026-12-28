@@ -100,6 +100,7 @@ class EnginePlayer(
   private val hubStream: ((String, () -> java.io.File?) -> PcmSource?)? = null,
   private val hostedFallback: Boolean = false,
   private val hubSource: (String) -> String? = { null },
+  private val hubWarm: (String) -> Boolean = { false },
 ) : SimpleBasePlayer(looper) {
 
   /** The page, when there is one. All calls are made on the player's looper. */
@@ -136,13 +137,17 @@ class EnginePlayer(
   private val opener = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveOpen").apply { isDaemon = true } }
   // Speculation must never hold a tapped cached file behind the next song's open.
   private val preparer = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwavePrepare").apply { isDaemon = true } }
-  /** Asks yt-dlp for a stream; seconds per song, so it never holds up opening a file. */
-  private val streamer = java.util.concurrent.ThreadPoolExecutor(
-    2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+  /** Keep only the latest pending selection. Cold opens can outlive several
+   * skips, so a ready Docker prefix gets its own bounded decoder worker. */
+  private fun streamPool(size: Int, name: String) = java.util.concurrent.ThreadPoolExecutor(
+    size, size, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
     java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
-    java.util.concurrent.ThreadFactory { r -> Thread(r, "AirwaveStream").apply { isDaemon = true } },
+    java.util.concurrent.ThreadFactory { r -> Thread(r, name).apply { isDaemon = true } },
     java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
   )
+  private val streamer = streamPool(2, "AirwaveStream")
+  private val warmStreamer = streamPool(1, "AirwaveWarmStream")
+  private val hubOverflow = streamPool(1, "AirwaveHubOverflow")
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
   private var resolvingStream = -1
   private var streamingHosted = false
@@ -1264,6 +1269,8 @@ class EnginePlayer(
     cancelHead()
     preparer.shutdownNow()
     streamer.shutdownNow()
+    warmStreamer.shutdownNow()
+    hubOverflow.shutdownNow()
     analyst.shutdownNow()
     return Futures.immediateVoidFuture()
   }
@@ -1673,12 +1680,50 @@ class EnginePlayer(
       startStream(song, gen, hostedSource(song), hosted = true)
   }
 
+  private fun localFile(song: MediaHub.Song) =
+    runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
+
+  /** Returns true when playback was handed off or this selection was superseded. */
+  private fun openHubStream(song: MediaHub.Song, gen: Int): Boolean {
+    val open = hubStream ?: return false
+    val url = song.source ?: return false
+    if (gen != loadGeneration || waitingFor != song.id) return true
+    val source = runCatching { open(url) { localFile(song) } }.getOrNull()
+    if (source != null) {
+      startStream(song, gen, source, fromHub = true)
+      return true
+    }
+    if (gen != loadGeneration || waitingFor != song.id) return true
+    if (hubSource(song.id) == url) HubLink.transfers.failed()
+    return false
+  }
+
   private fun playFromSource(song: MediaHub.Song, gen: Int, tryHub: Boolean = true) {
     if (!Streams.streamable(song.source)) return
     if (hostedFallback && song.source?.contains("youtube.com/watch?") == true) resolvingStream = gen
+    val url = song.source ?: return
+    val confirmed = tryHub && hubStream != null && hubSource(song.id) == url
+    // Only a confirmed match may bypass a backlog. A jump past the warm
+    // window can still use Docker without occupying the warm decoder.
+    val priority = when {
+      !confirmed -> null
+      hubWarm(url) -> warmStreamer
+      streamer.activeCount >= streamer.maximumPoolSize -> hubOverflow
+      else -> null
+    }
+    if (priority != null) {
+      cancelHead()
+      priority.execute {
+        // An eviction or bad header can still require fallback. Keep slow
+        // provider resolution off the worker reserved for the next warm hit.
+        if (!openHubStream(song, gen)) main.post {
+          if (gen == loadGeneration && waitingFor == song.id) playFromSource(song, gen, tryHub = false)
+        }
+      }
+      return
+    }
     val claimed = opening?.takeIf { job ->
-      song.source?.let { streamIdentity(it) == streamIdentity(job.url) } == true &&
-        !(tryHub && hubStream != null && hubSource(song.id) == song.source)
+      !confirmed && streamIdentity(url) == streamIdentity(job.url)
     }
     if (claimed != null) opening = null
     cancelHead()
@@ -1691,9 +1736,7 @@ class EnginePlayer(
           .onFailure { job.discard() }.getOrNull()
       }
       if (gen != loadGeneration || waitingFor != song.id) { first?.data?.close(); return@execute }
-      val local = {
-        runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
-      }
+      val local = { localFile(song) }
       if (first != null) {
         first.data.attachLocal(local)
         val opened = runCatching { DecodedSource(context, Uri.parse(first.url), data = first.data) }.getOrNull()
@@ -1704,23 +1747,14 @@ class EnginePlayer(
         first.data.close()
         if (gen != loadGeneration || waitingFor != song.id) return@execute
       }
-      val openHub = hubStream
-      if (tryHub && openHub != null) {
-        val opened = runCatching { openHub(song.source!!, local) }.getOrNull()
-        if (opened != null) {
-          startStream(song, gen, opened, fromHub = true)
-          return@execute
-        }
-        if (gen != loadGeneration || waitingFor != song.id) return@execute
-        if (hubSource(song.id) == song.source) HubLink.transfers.failed()
-      }
+      if (tryHub && openHubStream(song, gen)) return@execute
       // SC-STREAM-001: SoundCloud offers only HLS now, which the yt-dlp step below can never name (4-5 s wasted
       // per song, then the full download). Ask SoundCloud directly and decode its pieces as they arrive. A
       // failure falls through to the old path, so nothing that streamed before stops streaming.
       val openSc = scStream
       if (openSc != null && ScHls.handles(song.source)) {
         val t0 = SystemClock.elapsedRealtime()
-        val opened = runCatching { openSc(song.source!!) }
+        val opened = runCatching { openSc(url) }
           .onFailure { Log.w(TAG, "no SoundCloud stream for ${song.id.take(60)}", it) }
           .getOrNull()
         if (opened != null) {
@@ -1730,8 +1764,9 @@ class EnginePlayer(
         }
       }
       // Cold public catalog taps can go straight to the server that found the track.
+      if (gen != loadGeneration || waitingFor != song.id) return@execute
       val catalogFirst = hostedFallback && streamResult == null && stream == null && !HubLink.automatic(context) &&
-        song.source?.let(Streams::preferCatalog) == true
+        Streams.preferCatalog(url)
       if (catalogFirst) {
         val opened = hostedSource(song, firstChoice = true)
         if (opened != null) {
@@ -1743,14 +1778,14 @@ class EnginePlayer(
       val outcome = runCatching {
         streamResult?.invoke(song) ?: if (stream != null) {
           stream.invoke(song)?.let { StreamResult.Ok(it) } ?: StreamResult.Failed(FailReason.OTHER)
-        } else Streams.resolveResult(song.source!!)
+        } else Streams.resolveResult(url)
       }.onFailure { Log.w(TAG, "no stream for ${song.id.take(60)}", it) }.getOrDefault(StreamResult.Failed(FailReason.OTHER))
       if (outcome is StreamResult.Failed) {
         // HLS-only sources can still finish downloading. Only an explicit terminal refusal swaps now.
         if (outcome.reason == FailReason.AGE_VERIFICATION) main.post {
           if (gen == loadGeneration && waitingFor == song.id && queue.current?.song?.source == song.source) {
             resolvingStream = -1
-            if (sourceFailures.report(song.id, song.source!!, outcome.reason)) emit(null)
+            if (sourceFailures.report(song.id, url, outcome.reason)) emit(null)
           }
         } else if (catalogFirst) startStream(song, gen, null)
         else recoverStream(song, gen)

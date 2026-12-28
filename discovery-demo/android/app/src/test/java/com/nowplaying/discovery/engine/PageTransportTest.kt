@@ -14,7 +14,7 @@ class PageTransportTest {
   private val transport = PageTransport(
     later = { delay, run -> timers[time + delay to order++] = run },
     pageLive = { live }, send = { sent.add(it) }, fallback = { native.add(it) },
-    cuedNext = { cued },
+    cuedNext = { cued }, now = { time },
   )
   private fun advance(ms: Long) {
     val end = time + ms
@@ -81,9 +81,38 @@ class PageTransportTest {
 
   @Test fun unansweredPressesEachFallBackExactlyOnce() {
     transport.press(true); transport.press(false); transport.press(true)
-    advance(5000)
+    advance(1200)
     assertEquals(listOf(true, false, true), native)
     assertEquals(listOf(true, false, true), sent)
+    advance(5000)
+    assertEquals(3, native.size)
+  }
+
+  @Test fun rapidNextDeadlinesRunFromThePressEvenWhenThePageIsHung() {
+    cued = true
+    repeat(15) { transport.press(true); advance(10) }
+    assertEquals(0, native.size)
+    cued = false // the first fallback consumes the cue
+    advance(170)
+    assertEquals(List(15) { true }, native)
+    assertEquals(null, transport.activePress)
+    advance(5000)
+    assertEquals(15, native.size)
+  }
+
+  @Test fun anAcceptedPressDoesNotGiveItsWaitingNeighborAnotherFullTimeout() {
+    transport.press(true)
+    advance(50)
+    transport.press(false)
+    advance(1000)
+    transport.answered()
+    advance(199)
+    assertEquals(listOf(true, false), sent)
+    assertEquals(emptyList<Boolean>(), native)
+    val late = transport.activePress!!
+    advance(1)
+    assertEquals(listOf(false), native)
+    assertEquals(false, transport.accepts(late))
   }
 
   @Test fun oldTimeoutCannotConsumeTheFollowingPress() {

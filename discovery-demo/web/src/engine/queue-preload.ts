@@ -406,6 +406,12 @@ export class QueuePreloader {
   playbackWindow(keys: readonly string[]): void {
     const next = [...new Set(keys)].slice(0, NEXT_TRACKS + 1);
     if (next.length === this.playbackKeys.length && next.every((k,i) => k === this.playbackKeys[i])) return;
+    // A play request belongs to the selected song. After rapid skips the old
+    // requests must yield to the new window. Leave explicit saves alone and
+    // let mergeLists retain any transfer that has already started.
+    if (next.length) for (const [key, reason] of this.manualKeys) {
+      if (reason === 'play' && key !== next[0]) this.manualKeys.delete(key);
+    }
     this.playbackKeys = next;
     this.mergeLists();
   }
