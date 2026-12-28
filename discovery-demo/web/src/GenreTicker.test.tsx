@@ -42,6 +42,20 @@ describe('the Your sound marquee (TICKER-MARQUEE-001)', () => {
     expect(items).toEqual(['Rap52%', 'Rage28%', 'Trap metal20%']);
   });
 
+  it('ignores shares rounded to 0% without restarting or slowing the scroll', () => {
+    draw(leaves);
+    const track = host.querySelector<HTMLElement>('.genre-ticker__track')!;
+    const tiny = { ...leaf('Drill', 0), share: 0.002 };
+    draw([...leaves, tiny]);
+    expect(host.querySelector('.genre-ticker__track')).toBe(track);
+    expect(track.style.getPropertyValue('--ticker-duration')).toBe('20.4s');
+    expect(host.textContent).not.toContain('Drill');
+    draw([tiny]);
+    expect(host.textContent).toBe('Still learning your sound');
+    draw([leaf('Rap', 99), leaf('Drill', 1)]);
+    expect(host.textContent).toBe('Rap99%Drill1%');
+  });
+
   it('exposes the run once even when it is duplicated for a seamless wrap', () => {
     // happy-dom reports every scrollWidth/clientWidth as 0, so the component's measurement would
     // never find an overflow and the decorative copy would not exist — a test that merely looped
@@ -51,7 +65,7 @@ describe('the Your sound marquee (TICKER-MARQUEE-001)', () => {
     Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 900 });
     Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 300 });
     try {
-      draw(leaves);
+      draw([...leaves, leaf('Drill', 0)]);
       const copies = host.querySelectorAll('.genre-ticker__run');
       expect(copies.length).toBe(2); // the run, plus the copy that makes the wrap seamless
       expect(host.querySelector('.genre-ticker')!.className).toContain('is-scrolling');

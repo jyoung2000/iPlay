@@ -199,6 +199,33 @@ test('linked browsers sync shuffle and repeat and a guest can save a public play
   }
 });
 
+test('phone discovery sliders use the full row below both endpoint labels', {
+  skip:process.env.JPLAY_UI_CHECK!=='1', timeout:45000
+},async t=>{
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844}});
+  await page.goto(base,{waitUntil:'domcontentloaded'});
+  const sliders=page.getByRole('region',{name:'Find recommendations'}).getByRole('slider');
+  await sliders.first().waitFor({timeout:8000});
+  for(const width of [320,390,430]){
+    await page.setViewportSize({width,height:844});
+    const rows=await sliders.evaluateAll(inputs=>inputs.map(input=>{
+      const row=input.closest('.dial');
+      const rect=input.getBoundingClientRect();
+      const labels=[...row.querySelectorAll('.dial__end')].map(el=>el.getBoundingClientRect());
+      return {track:rect.width,row:row.clientWidth,height:rect.height,
+        above:labels.length===2 && labels.every(l=>l.bottom<=rect.top) && labels[0].right<=labels[1].left};
+    }));
+    assert.equal(rows.length,3);
+    for(const row of rows){
+      assert.ok(row.track>=row.row-1 && row.track>=width*0.8 && row.row<=width,JSON.stringify({width,...row}));
+      assert.ok(row.height>=44 && row.above,JSON.stringify({width,...row}));
+    }
+  }
+});
+
 test('Customize discovery filters and remembers a rapid slider drag without writing on every step', {
   skip:process.env.JPLAY_UI_CHECK!=='1', timeout:45000
 },async t=>{

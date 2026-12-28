@@ -8,6 +8,18 @@
 }
 .app .go .go__controls .dial input[type=range] { min-width: 0; width: 100%; margin: 0; box-sizing: border-box; }
 .app .go .dial__end:first-child { text-align: right; }
+/* On phones the labels sit above the ends of each track. Keep the full 44px touch area. */
+@media (max-width: 899px) and (pointer: coarse) {
+  .app .go .go__controls { gap: 4px; }
+  .app .go .go__controls .dial {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 0;
+  }
+  .app .go .dial__end { font-size: 12px; font-weight: 500; }
+  .app .go .dial__end:first-child { text-align: left; }
+  .app .go .dial__end:last-child { text-align: right; }
+  .app .go .go__controls .dial input[type=range] { grid-column: 1 / -1; grid-row: 2; }
+}
 .app .side__item .tab-label, .algorithm-space > h1 { white-space: nowrap; }
 @media (max-width: 850px) {
   .app .side__nav { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(min-content, 1fr); overflow-x: auto; scrollbar-width: none; }

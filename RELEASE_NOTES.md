@@ -1,3 +1,10 @@
+# jPlay 0.20.170 for Android, Windows and Docker
+
+- Your Sound now leaves genres that round to 0% out of the scrolling list. Those genres still count toward your listening history. Changes to hidden entries no longer restart the scroll.
+- On Android and other small touchscreens, the Familiar–Adventurous, Underground–Mainstream and Older–Newer sliders now span the available width. Both labels sit above each track, leaving more room for precise adjustments.
+
+Android uses version code 228. Updating Docker also updates the web app. Install the Android or Windows update to get the changes in those apps.
+
 # jPlay 0.20.169 for Android, Windows and Docker
 
 Update Docker first for linked libraries. Android uses version code 227. The Docker package also updates the iPhone and iPad home-screen app.

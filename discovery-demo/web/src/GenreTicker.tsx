@@ -20,7 +20,9 @@ import { classNames } from './util';
  * animation is PAUSED rather than removed, so the genres stay on screen and readable. And it only
  * scrolls when the run really does not fit, which is measured rather than assumed from a width.
  */
-export function GenreTicker({ entries }: { entries: LeafView[] }) {
+export function GenreTicker({ entries: leaves }: { entries: LeafView[] }) {
+  // Keep tiny shares in the listening history, but pace and restart the marquee only for visible genres.
+  const entries = leaves.filter((genre) => genre.pct > 0);
   const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [hidden, setHidden] = useState(document.hidden);
