@@ -23,6 +23,47 @@ const time = new Date(Date.now()-3600_000).toISOString();
 const local = (store:Store) => new LocalApi({store,encoder:null,port:{request:async()=>{throw Error('No network')}}});
 afterEach(()=>vi.restoreAllMocks());
 
+for(const playlists of [false,true])it('forgets one source across devices '+(playlists?'including playlists':'keeping playlists'),async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-forget-'));
+  const {State}=createRequire(import.meta.url)('../../../../docker-container/state.cjs');
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const store=await Store.open(new MemoryBackend()),peer=await Store.open(new MemoryBackend());
+  const engine=local(store);
+  const sync=async()=>{for(const client of [store,peer])await exchange(client,server.library,async delta=>server.sync(delta))};
+  const saved={id:'mine',name:'Road trip',created:10,entries:[{key,added:10}]};
+  await store.put('playlists',[saved]);
+  await engine.handle('POST',route,{type:'playlist',...list,mirror:true});
+  await engine.handle('POST',route,{type:'history',songs:[{...song,time}]});
+  await engine.handle('POST',route,{type:'likes',songs:[next]});
+  await store.addFeedback('jplay',key,'star','example',null,0);
+  await store.addFeedback('imp-sp-live-example',key,'qualified','example',null,30,undefined,{origin:'import:spotify'});
+  await sync();
+  expect(peer.feedback()).toHaveLength(4);
+  const second=recordingKey(next.title,['Example Artist']);
+  for(const copy of [store,peer])await copy.put('import_meta',{[key]:song,[second]:next});
+  const remove='/api/import/remove';
+  expect((await engine.handle('POST',remove,{source:'invalid',playlists:true})).status).toBe(400);
+  expect((await engine.handle('POST',remove,{source:'youtube',playlists})).body)
+    .toMatchObject({signals:2,playlists:Number(playlists)});
+  await sync();
+  for(const copy of [store,peer]){
+    expect(copy.feedback().map(e=>e.event_id)).toEqual(['jplay','imp-sp-live-example']);
+    expect(Object.keys(copy.get<Record<string,unknown>>('import_meta')!)).toEqual(playlists?[key]:[key,second]);
+    expect(copy.get('settings')).toMatchObject({listening_targets:{youtube:[]},import_pauses:{youtube:playlists?'all':'history'}});
+    expect(parsePlaylists(copy.get('playlists'))).toHaveLength(playlists?1:2);
+    expect(parsePlaylists(copy.get('playlists'))).toContainEqual(saved);
+    const held=copy.get<Record<string,unknown>>('list_tracks')!;
+    expect(held[key]).toBeTruthy();
+    expect(Object.keys(held)).toHaveLength(playlists?1:2);
+  }
+  expect((await local(peer).handle('POST',route,{type:'likes',songs:[song]})).status).toBe(409);
+  expect((await local(peer).handle('POST',route,{type:'playlist',...list})).status).toBe(playlists?409:200);
+  const listen={event_id:'imp-yt-live-late',key,kind:'qualified',ts:1234,origin:'import:youtube-music'};
+  expect((await local(peer).handle('POST','/api/import/history',{events:[listen]})).body)
+    .toMatchObject({recorded:0,duplicates:0,skipped:0,paused:1});
+});
+
 it('imports real preferences once with original history time and no current session, completion or star',async()=>{
   const backend = new MemoryBackend();
   const store = await Store.open(backend);
@@ -44,7 +85,8 @@ it('imports real preferences once with original history time and no current sess
   expect(engine.heardQueueKeys().size).toBe(0);
   const reopened = await Store.open(backend);
   expect((await engine.handle('GET','/api/history/youtube-music')).body).toMatchObject({
-    plays:[{id:key,title:song.title,artist:'Example Artist',at:Math.floor(Date.parse(time)/1000)*1000}],
+    plays:[{id:key,title:song.title,artist:'Example Artist',at:Math.floor(Date.parse(time)/1000)*1000,
+      imported:true,artwork:'https://i.ytimg.com/vi/'+song.id+'/hqdefault.jpg'}],
   });
   expect(reopened.feedback()).toMatchObject([
     {kind:'qualified',ts:Math.floor(Date.parse(time)/1000),key,origin:'import:youtube-music',listened:null,session:null,confidence:0.5},

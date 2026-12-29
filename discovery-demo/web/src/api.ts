@@ -473,6 +473,7 @@ export interface PressFound {
 
 export interface Settings {
   listening_targets?: import('./engine/listening-targets').ListeningTargets;
+  import_pauses?: import('./engine/listening-targets').ImportPauses;
   algorithms?: import('./engine/algorithms').Algorithm[];
   active_algorithm?: string;
   fresh?: boolean;
@@ -907,12 +908,14 @@ export const api = {
   cancelJob: (id: string) => call<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   feedback: (kind: FeedbackKind, track: Track, extra: { event_id?: string; at?: number; listened?: number; duration?: number; coverage?: number; medium?: string; session?: string; origin?: string; confidence?: number; /** RADIO-TASTE-001: the earlier, shorter report of this same radio listen. */ supersedes?: string } = {}) =>
     call<{ recorded?: boolean; duplicate?: boolean; removed?: number }>('/api/feedback', { method: 'POST', body: json({ kind, track, ...extra }) }),
-  feedbackState: () => call<{ state: Record<string, Partial<Record<FeedbackKind, boolean>>>; events: number; taste?: TasteSummary | null }>('/api/feedback/state'),
+  feedbackState: (flagsOnly=false) => call<{ state: Record<string, Partial<Record<FeedbackKind, boolean>>>; events: number; taste?: TasteSummary | null }>('/api/feedback/state'+(flagsOnly?'?flags=1':'')),
   exportData: () => call<Record<string, unknown>>('/api/export'),
   // PROFILE-DATA-001: the listener's data an algorithm file carries, and the merge of a file's data back in.
   algorithmData: () => call<import('./engine/algorithm-data').AlgorithmData>('/api/algorithm-data'),
   importAlgorithmData: (data: unknown) => call<import('./engine/algorithm-data').ImportCounts>('/api/import/algorithm-data', { method: 'POST', body: json(data) }),
-  importHistory: (events: import('./engine/import').ImportedEvent[]) => call<{ recorded: number; duplicates: number; skipped: number }>('/api/import/history', { method: 'POST', body: json({ events }) }),
+  importHistory: (events: import('./engine/import').ImportedEvent[]) => call<{ recorded: number; duplicates: number; skipped: number; paused?: number }>('/api/import/history', { method: 'POST', body: json({ events }) }),
+  removeImports: (source:import('./engine/listening-targets').ListeningSource, playlists:boolean) =>
+    call<{signals:number;playlists:number;listening_targets:Settings['listening_targets'];import_pauses:Settings['import_pauses']}>('/api/import/remove', {method:'POST',body:json({source,playlists})}),
   importYouTubeBatch: (batch: import('./engine/youtube-import').YouTubeBatch) =>
     call<import('./engine/youtube-import').YouTubeCounts>('/api/import/youtube-music', { method: 'POST', body: json(batch) }),
   impressions: (keys: string[]) => call<{ recorded: number }>('/api/impressions', { method: 'POST', body: json({ keys }) }),

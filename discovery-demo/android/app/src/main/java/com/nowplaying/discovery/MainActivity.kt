@@ -198,12 +198,18 @@ class MainActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    NativeHttp.attach(this) // ALLOWANCE-ARCH-001: answers say whether the connection is metered
-    BrandFolders.moveOnce(this)
-    YtCookies.init(this) // YT-COOKIES-001: the saved YouTube sign-in, for age-restricted songs
+    WebViewWarmup.start()
     root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#f7f6f3")) }
     setContentView(root)
     edgeToEdge()
+    // The WebView starts out blank. Keep a native first frame until it can draw the bundled page.
+    opening = android.widget.ProgressBar(this).also {
+      it.contentDescription = "Loading jPlay"
+      root.addView(it, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
+    }
+    NativeHttp.attach(this) // ALLOWANCE-ARCH-001: answers say whether the connection is metered
+    BrandFolders.moveOnce(this)
+    YtCookies.init(this) // YT-COOKIES-001: the saved YouTube sign-in, for age-restricted songs
     if (Build.VERSION.SDK_INT >= 33) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(
         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
@@ -357,6 +363,12 @@ class MainActivity : Activity() {
     root.requestApplyInsets()
   }
 
+  private var opening: View? = null
+  private fun hideOpening() {
+    opening?.let { root.removeView(it) }
+    opening = null
+  }
+
   @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
   private fun open() {
     if (recovering) {
@@ -425,6 +437,10 @@ class MainActivity : Activity() {
         }
       }
       webViewClient = object : AppPageClient(phonePage) {
+        override fun onPageCommitVisible(view: WebView, url: String) {
+          super.onPageCommitVisible(view, url)
+          if (web === view) hideOpening()
+        }
         override fun startupFailed(view: WebView) {
           mainHandler.post {
             if (web !== view || pageReady || isFinishing || isDestroyed) return@post
@@ -557,6 +573,7 @@ class MainActivity : Activity() {
         mainHandler.post {
           if (web !== view) return@post
           pageReady = true
+          hideOpening()
           phonePage.reset()
           recovering = false
           recoveryPanel?.let { root.removeView(it) }

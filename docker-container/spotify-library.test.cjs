@@ -9,6 +9,11 @@ async function setup(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-spotify-'));
   let state=new State(root),time=1000000,fail=false,permitted=true,flip=false;
   t.after(()=>{state.db.close();fs.rmSync(root,{recursive:true,force:true})});
+  // Upgrade the previous one-account schema and both device and token triggers.
+  state.db.exec(`CREATE TABLE spotify_links(library TEXT PRIMARY KEY, owner TEXT, session TEXT, grant TEXT,
+    selection TEXT, mirror INTEGER, cursor INTEGER, due INTEGER, checked INTEGER, failures INTEGER);
+    CREATE TRIGGER drop_spotify_session AFTER DELETE ON devices BEGIN DELETE FROM spotify_links WHERE session=OLD.id; END;
+    CREATE TRIGGER drop_spotify_token AFTER DELETE ON spotify_links BEGIN DELETE FROM spotify_credentials WHERE id=OLD.grant; END;`);
   const ctx={library:state.library,session:'one',owner:'user',ownerLogin:true};
   const site='https://music.example';
   const calls=[];
@@ -30,6 +35,7 @@ async function setup(t){
     if(offset&&fail===true)return new Response('',{status:429,headers:{'Retry-After':'360'}});
     const index=flip?1-offset:offset;
     const song={id:String(index).repeat(22),name:['Apple','Banana'][index],type:'track',artists:[{name:'Test'}],duration_ms:150000};
+    song.album={images:[{width:300,url:index?'https://example.com/not-an-album':'https://i.scdn.co/image/0123456789abcdef'}]};
     return Response.json({offset,total:2,items:[u.pathname.endsWith('items')?{item:song}:{track:song}],next:offset?null:'unused'});
   }
   const init=()=>spotifyLibrary({db:state.db,root,library:(_,fn)=>fn(state),valid:r=>permitted&&r.owner===ctx.owner,request,now:()=>time});
@@ -50,15 +56,27 @@ async function setup(t){
   const {connectionId}=await op('status');
   assert.ok(connectionId);
   assert.ok(!Buffer.from(state.db.prepare('select sealed from spotify_credentials').get().sealed).includes('private'));
-  return {ctx,op:(action,extra)=>op(action,{connectionId,...extra}),tick:()=>sp.tick(),calls,
+  async function add(profile){
+    const link=await op('connect',{profile});
+    const auth=sp.launch(new URL(link.url).searchParams.get('ticket'),'music.example');
+    const params=new URL(auth.url).searchParams;
+    params.set('code','approved');
+    await sp.callback(params,auth.binding,'music.example');
+    return (await op('status',{profile})).connectionId;
+  }
+  return {ctx,add,op:(action,extra)=>op(action,{connectionId,...extra}),tick:()=>sp.tick(),calls,
     records:()=>state.sync({since:0,library:ctx.library,events:[],changes:{}}).records,
     advance:(ms=300000)=>time+=ms,fail:x=>fail=x,reverse:()=>flip=true,revoke:()=>permitted=false,
     restart(){state.db.close();state=new State(root);sp=init()},
+    anotherOwner:()=>sp.control({...ctx,session:'new-owner-login'},{library:ctx.library,action:'library',connectionId},site),
+    logout:()=>state.db.exec("INSERT INTO devices VALUES('one','account',0);DELETE FROM devices WHERE id='one'"),
     other:()=>sp.control({...ctx,session:'other',ownerLogin:false},{library:ctx.library,action:'library',connectionId},site)};
 }
 test('Spotify PKCE, session isolation, saved music, owned playlists and restart',async t=>{
   const f=await setup(t);
   await assert.rejects(f.other());
+  f.logout();
+  assert.equal((await f.anotherOwner()).playlists[0].name,'Road');
   await assert.rejects(f.op('save',{ids:['../bad']}));
   assert.equal((await f.op('library')).playlists[0].name,'Road');
   await f.op('save',{ids:['saved',playlist]});
@@ -67,6 +85,7 @@ test('Spotify PKCE, session isolation, saved music, owned playlists and restart'
   const records=f.records();
   assert.equal(Object.keys(records).filter(id=>id.startsWith('playlist:sp-')).length,2);
   assert.deepEqual(Object.values(records.list_tracks).map(x=>x.title),['Apple','Banana']);
+  assert.deepEqual(Object.values(records.list_tracks).map(x=>x.artwork??null),['https://i.scdn.co/image/0123456789abcdef',null]);
   assert.equal((await f.op('status')).ids.length,0);
   await f.op('disconnect');
   assert.equal((await f.op('status')).connected,false);
@@ -142,4 +161,21 @@ test('an inaccessible last Spotify playlist does not block later changes to Like
   assert.equal((await f.op('status')).retrying,true);
   f.reverse();f.advance();await f.tick();
   assert.deepEqual(likes(),before.reverse());
+});
+
+test('two Spotify connections keep distinct saved lists, grants and schedules across restart',async t=>{
+  const f=await setup(t);
+  await f.op('save',{ids:['saved'],mirror:true});
+  const profile='Work', connectionId=await f.add(profile);
+  await assert.rejects(f.op('save',{profile,ids:['saved'],mirror:true}));
+  await f.op('save',{profile,connectionId,ids:['saved'],mirror:true});
+  f.restart();
+  await f.tick();await f.tick();
+  assert.equal(Object.keys(f.records()).filter(k=>k.startsWith('playlist:sp-')).length,2);
+  assert.deepEqual((await f.op('status')).profiles,['','Work']);
+  await f.op('disconnect',{profile,connectionId});
+  assert.equal((await f.op('status',{profile})).connected,false);
+  assert.equal((await f.op('status')).connected,true);
+  f.advance();await f.tick();
+  assert.equal((await f.op('status')).retrying,false);
 });

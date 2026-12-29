@@ -1,24 +1,24 @@
 'use strict';
 const {randomBytes,createHash}=require('node:crypto');
-const {applyMusic}=require('./youtube-watch.cjs');
+const {applyMusic,profileTable,scopedList}=require('./youtube-watch.cjs');
 const nonce=()=>randomBytes(32).toString('base64url');
 const idPattern=/^[a-zA-Z0-9]{22}$/;
 const scope='playlist-read-private playlist-read-collaborative user-library-read';
 const check=ok=>{if(!ok)throw Error('Spotify request unavailable')};
 
 // Only metadata for the listener's personal library crosses this boundary.
-// The refresh token stays in Docker. Each consent belongs to one signed-in session.
+// The refresh token stays in Docker. Owner logins share consent. Code-paired sessions remain isolated.
 function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
   const vault=require('./provider-vault.cjs')(db,root,'spotify');
-  db.exec('CREATE TABLE IF NOT EXISTS spotify_links(library TEXT PRIMARY KEY, owner TEXT, session TEXT, grant TEXT, '+
-    'selection TEXT, mirror INTEGER, cursor INTEGER, due INTEGER, checked INTEGER, failures INTEGER);'+
-    'CREATE TRIGGER IF NOT EXISTS drop_spotify_session AFTER DELETE ON devices BEGIN DELETE FROM spotify_links WHERE session=OLD.id; END;'+
-    'CREATE TRIGGER IF NOT EXISTS drop_spotify_token AFTER DELETE ON spotify_links BEGIN DELETE FROM spotify_credentials WHERE id=OLD.grant; END;');
-  const read=db.prepare('SELECT * FROM spotify_links WHERE library=?');
-  const remove=db.prepare('DELETE FROM spotify_links WHERE library=?');
+  profileTable(db,'spotify_links',
+    'owner TEXT, session TEXT, grant TEXT, selection TEXT, mirror INTEGER, cursor INTEGER, due INTEGER, checked INTEGER, failures INTEGER',
+    'CREATE TRIGGER drop_spotify_session AFTER DELETE ON devices BEGIN DELETE FROM spotify_links WHERE session=OLD.id; END;'+
+    'CREATE TRIGGER drop_spotify_token AFTER DELETE ON spotify_links BEGIN DELETE FROM spotify_credentials WHERE id=OLD.grant; END;');
+  const read=db.prepare('SELECT * FROM spotify_links WHERE library=? AND profile=?');
+  const remove=db.prepare('DELETE FROM spotify_links WHERE library=? AND profile=?');
   const pending=new Map(),running=new Set();
   const client=()=>db.prepare("SELECT value FROM meta WHERE id='spotify_client'").get()?.value||'';
-  const fresh=row=>valid(row)&&read.get(row.library)?.grant===row.grant;
+  const fresh=row=>valid(row)&&read.get(row.library,row.profile)?.grant===row.grant;
   let timer,busy=false,blockedUntil=0;
   function configure(input){
     if(input.clientId!==undefined){
@@ -74,9 +74,11 @@ function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
     const grant=nonce();
     db.exec('BEGIN IMMEDIATE');
     try{
-      remove.run(a.library);
+      const previous=read.get(a.library,a.profile);
+      check((previous?.grant??null)===a.previous);
+      remove.run(a.library,a.profile);
       vault.put(grant,token.refresh_token);
-      db.prepare("INSERT INTO spotify_links VALUES(?,?,?,?,'[]',0,0,0,0,0)").run(a.library,a.owner,a.session,grant);
+      db.prepare("INSERT INTO spotify_links VALUES(?,?,?,?,'[]',0,0,0,0,0,?)").run(a.library,a.owner,a.ownerLogin?'':a.session,grant,a.profile);
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error}
   }
@@ -97,16 +99,23 @@ function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
   }
   async function control(ctx,p,site){
     check(valid(ctx)&&p.library===ctx.library);
-    let row=read.get(ctx.library);
-    if(row&&!fresh(row)){remove.run(ctx.library);row=null}
+    const profile=p.profile??'';
+    check(typeof profile==='string'&&profile===profile.trim()&&profile.length<=40&&!/[\x00-\x1f]/.test(profile));
+    const profiles=()=>db.prepare('SELECT profile,session FROM spotify_links WHERE library=? ORDER BY profile').all(ctx.library)
+      .filter(r=>ctx.ownerLogin||r.session===ctx.session).map(r=>r.profile);
+    let row=read.get(ctx.library,profile);
+    if(row&&!fresh(row)){remove.run(ctx.library,profile);row=null}
     if(row&&row.session!==ctx.session&&!ctx.ownerLogin){
       check(p.action==='status');
-      return {enabled:!!client(),managed:true};
+      return {enabled:!!client(),profiles:profiles(),managed:true};
     }
-    if(p.action==='connect')return connect(ctx,site);
+    if(p.action==='connect'){
+      check(!profile||!row);
+      return connect({...ctx,profile,previous:row?.grant??null},site);
+    }
     if(p.action==='disconnect'){
-      remove.run(ctx.library);
-      for(const [key,a] of pending)if(a.library===ctx.library)pending.delete(key);
+      remove.run(ctx.library,profile);
+      for(const [key,a] of pending)if(a.library===ctx.library&&a.profile===profile)pending.delete(key);
       row=null;
     }else if(p.action!=='status'){
       check(row&&p.connectionId===row.grant);
@@ -130,20 +139,20 @@ function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
       }else if(p.action==='now'){
         if(!row.failures)db.prepare('UPDATE spotify_links SET due=? WHERE grant=?').run(now(),row.grant);
       }else check(false);
-      row=read.get(ctx.library);
+      row=read.get(ctx.library,profile);
     }
-    return {enabled:!!client(),connected:!!row,...(row&&{connectionId:row.grant,ids:JSON.parse(row.selection),
+    return {enabled:!!client(),profiles:profiles(),connected:!!row,...(row&&{connectionId:row.grant,ids:JSON.parse(row.selection),
       mirror:!!row.mirror,checked:row.checked,retrying:!!row.failures})};
   }
   async function tick(){
     if(busy||blockedUntil>now())return;
     const row=db.prepare("SELECT * FROM spotify_links WHERE selection!='[]' AND due<=? ORDER BY due LIMIT 1").get(now());
     if(!row||running.has(row.library))return;
-    if(!fresh(row)){remove.run(row.library);return}
+    if(!fresh(row)){remove.run(row.library,row.profile);return}
     busy=true;
     const ids=JSON.parse(row.selection),id=ids[row.cursor],saved=id==='saved';
     const current=()=>{
-      const next=read.get(row.library);
+      const next=read.get(row.library,row.profile);
       return fresh(row)&&next.selection===row.selection&&next.cursor===row.cursor&&next.mirror===row.mirror;
     };
     try{
@@ -162,7 +171,9 @@ function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
           for(const entry of page.items){
             const song=entry?.item??entry?.track;
             if(!song||song.type!=='track'||!idPattern.test(song.id)||!song.name||!song.artists?.[0]?.name)continue;
-            songs.push({id:song.id,title:song.name,artist:song.artists[0].name,duration:song.duration_ms/1000});
+            const art=song.album?.images;
+            const artwork=Array.isArray(art)?(art.find(image=>image?.width>=200&&image.width<=400)??art[0])?.url:undefined;
+            songs.push({id:song.id,title:song.name,artist:song.artists[0].name,duration:song.duration_ms/1000,...(artwork&&{artwork})});
           }
           offset+=page.items.length;
           check(offset<=total&&(!page.next||(page.items.length>0&&offset<total)));
@@ -170,7 +181,7 @@ function spotifyLibrary({db,root,valid,library,request=fetch,now=Date.now}){
         }while(offset<500);
         check(!total||songs.length);
         if(list.snapshot_id)check((await get('playlists/'+id+'?fields=snapshot_id')).snapshot_id===list.snapshot_id);
-        return {type:'playlist',source:'spotify',id,name:list.name,songs:songs.slice(0,500),mirror:!!row.mirror};
+        return {type:'playlist',source:'spotify',id:scopedList(row.profile,id),name:list.name,songs:songs.slice(0,500),mirror:!!row.mirror};
       });
       if(!current())return;
       library(row,s=>{check(s.library===row.library);applyMusic(s,[batch],now())});

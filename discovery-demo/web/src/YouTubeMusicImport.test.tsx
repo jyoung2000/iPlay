@@ -39,6 +39,20 @@ it('reads only music history and deduplicates a watch without exposing export da
   expect(playlistId('https://music.youtube.com/playlist?list=PL1234567890&si=example')).toBe('PL1234567890');
   expect(playlistId('https://evil.invalid/?list=PL1234567890')).toBe('');
 });
+it('reaches liked music after dozens of pages of non-music videos',async()=>{
+  let pages=0;
+  hubRequest.mockImplementation(async(route,q)=>{
+    expect(route).toBe('youtube');
+    expect(q.action).toBe('likes');
+    expect(q.accountId).toBe('secondary');
+    return ++pages===61?{songs:[song]}:{songs:[],nextPage:String(pages)};
+  });
+  const result=await readYouTubeSelection('mine','original',[],true,[],()=>{},new AbortController().signal,
+    async()=>{},{accountId:'secondary'});
+  expect(result.input.likes).toEqual([song]);
+  expect(pages).toBe(61);
+});
+
 it('imports only selected data after confirmation and reads all playlist pages',async()=>{
   open();
   fireEvent.click(await screen.findByText('On the road'));
@@ -198,4 +212,21 @@ it('hands a watch to Docker and stops it without needing the import dialog to st
   fireEvent.click(stop);
   await waitFor(()=>expect(screen.queryByRole('button',{name:'Stop Docker sync'})).toBeNull());
   expect(hubRequest).toHaveBeenCalledWith('youtube',{action:'watch-stop',library:'mine'});
+});
+
+it('routes a second YouTube selection to its own saved account',async()=>{
+  const original=hubRequest.getMockImplementation()!;
+  hubRequest.mockImplementation(async(route,p)=>{
+    if(p?.action==='watch-status')return {watching:false,profile:p.accountId||'',profiles:[{id:'other123',label:'Other channel'}]};
+    if(p?.action==='watch-start')return {watching:true,count:1};
+    return original(route,p);
+  });
+  open();
+  await screen.findByText('On the road');
+  fireEvent.click(await screen.findByRole('button',{name:'Other channel'}));
+  await waitFor(()=>expect(hubRequest).toHaveBeenCalledWith('youtube',expect.objectContaining({accountId:'other123',action:'library'})));
+  fireEvent.click(await screen.findByText('On the road'));
+  fireEvent.click(screen.getByRole('button',{name:'Watch selected music'}));
+  await screen.findByRole('button',{name:'Stop Docker sync'});
+  expect(hubRequest).toHaveBeenCalledWith('youtube',expect.objectContaining({accountId:'other123',action:'watch-start'}));
 });

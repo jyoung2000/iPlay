@@ -25,6 +25,7 @@ function loadHistory(key: string): Snapshot[] {
  * with a name and a percent; motion is a width transition only (the global reduced-motion rule stops it).
  */
 export function SoundCard({
+  preset,
   taste,
   listening,
   defaultOpen = false,
@@ -36,6 +37,7 @@ export function SoundCard({
   hideTitle = false,
   hideNote = false,
 }: {
+  preset?: React.ReactNode;
   taste: TasteSummary | null;
   listening: boolean;
   defaultOpen?: boolean;
@@ -105,6 +107,7 @@ export function SoundCard({
         </span>
       </button>
 
+      {preset}
       <GenreTicker entries={view?.leaves ?? []} />
       <div className={classNames('sound__bar', pulse && 'is-pulse')} role="img" aria-label={summary}>
         {view && view.families.length ? (

@@ -14,6 +14,54 @@ const key=()=>randomBytes(32).toString('base64url');
 const cfg={action:'youtube',clientId:'fixture.apps.googleusercontent.com',clientSecret:key()};
 const scope='openid email https://www.googleapis.com/auth/youtube.readonly';
 
+test('Liked Music follows the channel playlist in order, including songs outside category 10',async()=>{
+  const get=async(resource,p)=>{
+    if(resource==='playlistItems'){
+      assert.equal(p.playlistId,'LM');
+      if(p.pageToken){assert.equal(p.pageToken,'NEXT');return {items:[]}}
+      return {items:['fixture0001','fixture0002'].map(videoId=>({contentDetails:{videoId}})),nextPageToken:'NEXT'};
+    }
+    assert.equal(p.id,'fixture0001,fixture0002');
+    return {items:['fixture0002','fixture0001'].map(id=>({id,snippet:{title:id,channelTitle:'Artist',categoryId:'22'}}))};
+  };
+  const first=await readMusicPage({action:'likes'},get);
+  assert.deepEqual(first.songs.map(s=>s.id),['fixture0001','fixture0002']);
+  assert.equal(first.nextPage,'lm_NEXT');
+  assert.deepEqual(await readMusicPage({action:'likes',pageToken:first.nextPage},get),{songs:[]});
+  const fail=async()=>{throw Object.assign(Error('unavailable'),{status:429})};
+  await assert.rejects(readMusicPage({action:'likes'},fail),{status:429});
+  await assert.rejects(readMusicPage({action:'likes',pageToken:first.nextPage},async resource=>{
+    assert.equal(resource,'playlistItems');
+    throw Object.assign(Error('lost'),{status:404});
+  }),{status:404});
+});
+
+test('Liked Music follows all nine pages even if an entire page is inaccessible',async()=>{
+  // The playlist header can report more entries than playlistItems exposes.
+  const ids=Array.from({length:401},(_,i)=>'song'+String(i).padStart(7,'0'));
+  const unavailable=new Set(ids.slice(50,107));
+  const get=async(resource,p)=>{
+    if(resource==='playlistItems'){
+      assert.equal(p.playlistId,'LM');
+      const start=Number(p.pageToken||0);
+      return {items:ids.slice(start,start+50).map(videoId=>({contentDetails:{videoId}})),
+        nextPageToken:start+50<ids.length?String(start+50):undefined};
+    }
+    assert.equal(resource,'videos');
+    return {items:p.id.split(',').filter(id=>!unavailable.has(id)).reverse()
+      .map(id=>({id,snippet:{title:id,channelTitle:'Artist'}}))};
+  };
+  const songs=[];
+  let pageToken;
+  for(let page=0;page<9;page++){
+    const result=await readMusicPage({action:'likes',pageToken},get);
+    songs.push(...result.songs.map(s=>s.id));
+    pageToken=result.nextPage;
+    assert.equal(!!pageToken,page<8);
+  }
+  assert.deepEqual(songs,ids.filter(id=>!unavailable.has(id)));
+});
+
 test('selected playlists keep the source order and unavailable rows cannot erase page cursors',async()=>{
   const seen=[];
   const request=async(resource,p)=>{
@@ -117,7 +165,7 @@ test('paired HTTPS browsers reuse one OAuth setup and import with independent, r
       return Response.json({items:[{snippet:{title:who}}]});
     if(pathname.endsWith('/playlists')&&(p.get('mine')==='true'||p.get('id')==='PL'+who))
       return Response.json({items:[{id:'PL'+who,snippet:{title:who+' playlist'},contentDetails:{itemCount:1}}]});
-    if(pathname.endsWith('/playlistItems')&&p.get('playlistId')==='PL'+who)
+    if(pathname.endsWith('/playlistItems')&&['LM','PL'+who].includes(p.get('playlistId')))
       return Response.json({items:[{contentDetails:{videoId:'fixture0001'}}]});
     if(pathname.endsWith('/videos')&&(p.get('myRating')==='like'||p.get('id')==='fixture0001'))
       return Response.json({items:[{id:'fixture0001',snippet:{title:'Test',channelTitle:who,categoryId:'10'}}]});
@@ -204,11 +252,22 @@ test('paired HTTPS browsers reuse one OAuth setup and import with independent, r
   // No app or browser requests during this interval. Only the server timer runs.
   await new Promise(resolve=>setTimeout(resolve,5800));
   assert.ok((await ask(owner,'watch-status')).checked);
-  for(const client of [owner,phone,first]){
+  const clients=[owner,phone,first,second];
+  const cursors=new Map();
+  for(const client of clients){
     const delta=await post(client,'sync',{since:0,library,changes:{},events:[]});
+    cursors.set(client,delta.rev);
     assert.equal(delta.feedback.filter(e=>e.event_id==='imp-yt-live-'+row.id).length,1);
     assert.ok(Object.entries(delta.records).some(([k,v])=>k.startsWith('playlist:ytm-')&&v.name==='phone playlist'));
     assert.equal(delta.records.queue,undefined);
+  }
+  // The background service can retry an acknowledged row alongside the next play.
+  const next={...row,source:'ytmusic',id:'71aabf67-a325-4521-ac12-1dc8b74931da',title:'Next song',ts:row.ts+40};
+  assert.equal((await post(phone,'yt-listens',{library,rows:[row,next]})).ack,next.id);
+  for(const client of clients){
+    const delta=await post(client,'sync',{since:cursors.get(client),library,changes:{},events:[]});
+    assert.deepEqual(delta.feedback.map(e=>[e.event_id,e.track.title,e.listened,e.ts]),
+      [['imp-yt-live-'+next.id,next.title,30,next.ts]]);
   }
   assert.equal((await ask(owner,'watch-stop')).watching,false);
   await ask(first,'likes',{connectionId:saved.get(owner)},400);
@@ -242,6 +301,8 @@ for(const legacy of [false,true])test((legacy?'a legacy Android owner':'a linked
       return Response.json({items:[{id:'PLfixture',snippet:{title:'Drive'},contentDetails:{itemCount:2}}],nextPageToken:'A'});
     if(pathname.endsWith('/playlists')&&p.get('id')==='PLsaved')
       return Response.json({items:[{id:'PLsaved',snippet:{title:'Saved'},contentDetails:{itemCount:4}}]});
+    if(pathname.endsWith('/playlistItems')&&p.get('playlistId')==='LM')
+      return Response.json({error:{errors:[{reason:'playlistNotFound'}]}},{status:404});
     if(pathname.endsWith('/videos')&&p.get('myRating')==='like')
       return Response.json({items:['10','22'].map((categoryId,i)=>({id:'fixture000'+i,
         snippet:{title:'Recording',categoryId,channelTitle:'Studio - Topic'},contentDetails:{duration:'PT4M5S'}}))});
@@ -345,8 +406,14 @@ test('two linked clients never overlap credentialed requests for one Google gran
   const params=new URL(url).searchParams;
   params.set('code','approved');
   await service.callback(params,binding,'fixture.test',()=>true);
-  await Promise.all([0,1,2].map(()=>service.music(id,{action:'likes'},()=>true)));
+  const deadlines=[];
+  const timeout=AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal,'timeout',ms=>{deadlines.push(ms);return timeout(ms)});
+  await Promise.all([0,1,2].map(()=>service.music(id,{action:'likes',scheduled:true},()=>true)));
   assert.equal(peak,1);
+  assert.deepEqual(deadlines,[8000,8000,8000]);
+  await service.music(id,{action:'likes'},()=>true,{scheduled:true});
+  assert.equal(deadlines.at(-1),15000);
 });
 
 test('a malformed playlist continuation cannot be mistaken for a complete mirror',async()=>{

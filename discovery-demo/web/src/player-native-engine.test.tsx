@@ -384,6 +384,19 @@ it('an engine that loops the song itself (Android) is not counted a second time 
   expect(ops('play'), 'the engine is already playing it again').toHaveLength(0);
 });
 
+it('Play retries the selected recording after a native lookup miss instead of resuming the old deck', async () => {
+  render(createElement(Player, { ...props, playing: song('unmatched'), docked: true, canAdvance: false }));
+  await settle();
+  expect(screen.getByText(/No full recording matched/)).toBeTruthy();
+  vi.mocked(api.fullSong).mockResolvedValueOnce({ id: 'recovered01', source: 'match' });
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  await settle();
+  expect(api.fullSong).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'unmatched' }), true, [], { foreground: true });
+  expect(ops('play')).toHaveLength(0);
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'unmatched', source: expect.stringContaining('recovered01') } });
+  expect(screen.queryByText(/No full recording matched/)).toBeNull();
+});
+
 it.each([true, false])('offers encoded, opt-in searches for an unmatched song (phone dock=%s)', async docked => {
   if (!docked) vi.stubGlobal('AirwaveNative', { docker: true });
   const playing = song('private-key');
@@ -746,7 +759,7 @@ it('pressing Play on a playing preview rechecks full sources and replaces it whe
   await settle();
   fireEvent.click(screen.getByRole('button', { name: 'Play' }));
   await settle(); await settle();
-  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, []);
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [], { foreground: true });
   expect(ops('load').at(-1)?.['song']).toMatchObject({ source: 'https://music.youtube.com/watch?v=fullwake001' });
 });
 
@@ -761,7 +774,7 @@ it('pressing Play on a paused fallback preview rechecks full sources before repl
   await report({ id: playing.track.key, playing: false, playWhenReady: false, waiting: false });
   fireEvent.click(screen.getByRole('button', { name: 'Play' }));
   await settle(); await settle();
-  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, []);
+  expect(api.fullSong).toHaveBeenLastCalledWith(playing.track, true, [], { foreground: true });
   expect(ops('load').at(-1)?.['song']).toMatchObject({ source: 'https://music.youtube.com/watch?v=fullwake001' });
 });
 

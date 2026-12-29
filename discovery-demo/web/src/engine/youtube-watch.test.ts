@@ -78,6 +78,18 @@ it('acknowledges only after a durable import and accepts duplicate delivery',asy
   expect(phone).toHaveBeenLastCalledWith('mine','ack','event');
 });
 
+it('acknowledges opted-out listens alongside a saved listen but never a partial write',async()=>{
+  const row={id:'yt',artist:'Artist',title:'Song',ts:1234};
+  phone.mockResolvedValue({enabled:true,rows:[row,{...row,id:'sp',source:'spotify'}]});
+  const signal=new AbortController().signal;
+  history.mockResolvedValueOnce({recorded:0,duplicates:0,paused:1});
+  await expect(syncListens('mine',signal)).rejects.toThrow('Incomplete history write');
+  expect(phone).toHaveBeenCalledTimes(1);
+  history.mockResolvedValueOnce({recorded:1,duplicates:0,paused:1});
+  expect(await syncListens('mine',signal)).toBe(1);
+  expect(phone).toHaveBeenLastCalledWith('mine','ack','sp');
+});
+
 it('does not run a competing poll on a timeout and atomically adopts an old selection',async()=>{
   const signal=new AbortController().signal;
   setWatch(config);

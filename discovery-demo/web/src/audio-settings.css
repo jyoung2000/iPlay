@@ -264,7 +264,6 @@
   .blend-switch__track { outline: 1px solid ButtonText; }
   .blend-switch__track::after { forced-color-adjust: none; background: ButtonText; }
 }
-.audio-equalizer summary { cursor: pointer; min-height: 44px; padding-block: 13px; color: var(--accent); font-weight: 600; }
 
 @media (hover: hover) {
   .audio-settings .blend-switch:hover .blend-switch__track { filter: brightness(.91); }

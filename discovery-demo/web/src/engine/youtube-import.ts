@@ -2,7 +2,7 @@ import { api } from '../api';
 import { IMPORT_CAP } from './import';
 import { PLAYLISTS_MAX, PLAYLIST_TRACKS_MAX } from './playlists';
 
-export type YouTubeSong = {id:string; title:string; artist:string; duration?:number; time?:string};
+export type YouTubeSong = {id:string; title:string; artist:string; duration?:number; time?:string; artwork?:string};
 export type YouTubeImport = {
   history: YouTubeSong[];
   likes: YouTubeSong[];

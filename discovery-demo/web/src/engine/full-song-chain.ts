@@ -26,8 +26,8 @@
 import type { Track } from '../api';
 import { CancelToken } from './net';
 import { sourceIdentity } from './source-failure';
-import { matchRecordings } from './identity';
-import { verifiedSourceFor } from './verified-sources';
+import { artistKey, matchRecordings } from './identity';
+import { recordingCandidate, soundCloudCredit, verifiedSourceFor } from './verified-sources';
 
 export interface SearchSource {
   search(q: string, limit: number, c?: unknown): Promise<Track[]>;
@@ -73,6 +73,8 @@ export interface ChainOptions {
   startedAt?: number;
   /** Upper bound on searches per provider, so one song cannot spend the whole beat. */
   maxQueries?: number;
+  /** A user selection may overlap a slow first catalogue with the video search. */
+  foreground?: boolean;
   /** Results to ask each provider for. */
   limit?: number;
   /**
@@ -201,8 +203,16 @@ async function askSource(
     const same: Track[] = [];
     for (const r of results) {
       if (dead(r) || !downloadable(r)) continue; // already failed, or no link the downloader can fetch
-      const v = matchRecordings(t as never, r as never);
-      if (v.verdict !== 'same') continue;
+      const v = matchRecordings(t as never, recordingCandidate(t, r) as never);
+      if (v.verdict !== 'same') {
+        // Some uploads repeat the credited lead in the title. Strip only a
+        // redundant prefix, then require the same strict recording match.
+        const parts = /^(.+?)\s+[-–—]\s+(.+)$/.exec(r.title);
+        const lead = artistKey(t.artists?.[0] || t.artist || '');
+        if (!parts || !lead || !t.duration || !r.duration ||
+            artistKey(parts[1]!) !== lead || artistKey(r.artists?.[0] || r.artist || '') !== lead ||
+            matchRecordings(t as never, { ...r, title: parts[2]! } as never).verdict !== 'same') continue;
+      }
       if (!preferExplicit) return r;
       same.push(r);
     }
@@ -270,7 +280,7 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
 
   // A refused YouTube URL should reach another platform before paying for more YouTube mirrors.
   // This only changes search order: the same identity/version/duration checks still apply.
-  const scFirst = !o.explicitOnly && (o.musicSearchPaused || t.provider === 'spotify' || t.provider === 'soundcloud' ||
+  const scFirst = !o.explicitOnly && (soundCloudCredit(t) || o.musicSearchPaused || t.provider === 'spotify' || t.provider === 'soundcloud' ||
     (Array.isArray(t.also_on) && t.also_on.some(link => link?.provider === 'spotify' || link?.provider === 'soundcloud')) ||
     [...excluded].some(url => {
     try { const host = new URL(url).hostname; return host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com'); }
@@ -302,14 +312,32 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
     return (await probe) ?? resultFor(found, source);
   };
   if (preferredSc) return settle(preferredSc, 'soundcloud');
-  const exact = avoidYouTube ? null : await ask(s.ytm, prefer);
+  const music = avoidYouTube ? Promise.resolve(null) : ask(s.ytm, prefer);
+  let video: Promise<Track | null> | undefined;
+  if (o.foreground && !avoidYouTube && s.videos && !prefer) {
+    // Keep fast hits single-request. Once the music query stalls, accept
+    // the first verified recording. A fast miss cannot cancel a slower hit.
+    let timer: ReturnType<typeof setTimeout> | number | undefined;
+    const slow = new Promise<undefined>(resolve => { timer = setTimeout(resolve, 350); });
+    const early = await Promise.race([music, slow]);
+    clearTimeout(timer);
+    if (early === undefined) {
+      video = ask(s.videos);
+      const winner = await Promise.race([
+        music.then(track => ({ track, source: 'match' as const })),
+        video.then(track => ({ track, source: 'video' as const })),
+      ]);
+      if (winner.track) return resultFor(winner.track, winner.source);
+    }
+  }
+  const exact = await music;
   if (exact) return settle(exact, 'match');
 
   // A user upload is held to the strict bar: confident matches only, never a near miss. The
   // matcher's own version tokens (slowed, reverb, remix, cover) reject the re-uploads that make up
   // most of what a video search returns.
   if (s.videos && !avoidYouTube) {
-    const onVideo = await ask(s.videos, prefer);
+    const onVideo = await (video ?? ask(s.videos, prefer));
     if (onVideo) return settle(onVideo, 'video');
   }
 

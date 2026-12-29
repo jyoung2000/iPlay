@@ -239,6 +239,18 @@ it('starts a due source retry within ~2-3s of it coming due, with no library eve
   r.loader.dispose();
 });
 
+it('applies Android startup limits and cache size in one write before the first preload', async () => {
+  const r = rig();
+  await Promise.all([
+    r.loader.limits({ parallel: 1, preload: { target: 'count', count: 0 } }),
+    r.loader.protect(4),
+  ]);
+  expect(r.configure).toHaveBeenCalledTimes(1);
+  expect(r.configure).toHaveBeenCalledWith(4, [], [], 1);
+  expect(r.started).toEqual([]);
+  r.loader.dispose();
+});
+
 it('stops all maintenance once disposed', async () => {
   const r = rig(async () => ({ bytes: 10, limit: 1000 }));
   r.loader.update(tracks(2)); await tick();

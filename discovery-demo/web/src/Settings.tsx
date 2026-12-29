@@ -461,7 +461,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         <SettingsTopic title="Listening history" icon="history" hint="Spotify, YouTube, live listens and imports">
         <ListeningHistory />
         <PhoneListening/>
-        <ListeningChoices settings={settings} save={onSettings}/>
+        <ListeningChoices settings={settings} save={onSettings} onChanged={onMusicImported}/>
         <SpotifyImport onImported={onMusicImported}/>
         <YouTubeMusicImport onImported={onMusicImported}/>
         <div className="pref" aria-label="Listening history import">

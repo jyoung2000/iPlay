@@ -209,13 +209,28 @@ Open **Admin → YouTube sign-in** over HTTPS. Google sign-in works without an A
 2. Download the client JSON and choose **Import Google client JSON**. jPlay reads the file in your browser and saves only the client ID and secret on Docker. Keep this file private.
 3. Choose **Sign in with Google** in Admin and select the Google account to use for public searches. Completing consent enables public YouTube search for everyone, including guests. If the popup is blocked, Google opens in the current tab.
 
+### Control what a linked service teaches jPlay
+
+In **Settings → History → Listening sources by algorithm**, turn off **Use … for recommendations** to keep the imported data and stop using it to recommend music. You can also limit a service to specific algorithms. Each choice applies to all linked accounts for that service in the current jPlay library. YouTube and YouTube Music share one control.
+
+**Remove … data** lets you review and confirm either of two choices.
+
+- By default, remove imported history and likes and keep playlist copies syncing, including any saved Liked Music playlist.
+- Check **Also remove imported playlists** to remove those copies and edits to them from jPlay as well.
+
+Removal disables recommendations from the service and pauses imports of the removed data. **Resume imports** and the recommendation switch work independently. Link each device and let it sync to receive the change. Your own jPlay plays, personal playlists, downloads, account connections and originals on the service are preserved. To stop Android from monitoring playback, turn off that service under **Live listening** on the phone.
+
 ### Import from YouTube Music
 
-After an administrator sets up the Google web client once, go to **Settings → Listening history → Import from YouTube Music** in a signed-in HTTPS browser, an Android-linked browser or a paired Android app. Choose **Continue with Google** and pick your own Google account. Android opens the system browser. The client credentials stay on the server. The administrator’s public catalog connection, each linked browser and each phone use separate read-only grants. Revoking the browser removes its grant. Disconnecting Google leaves imported items in the linked library.
+After an administrator sets up the Google web client once, go to **Settings → Listening history → Import from YouTube Music** in a signed-in HTTPS browser, an Android-linked browser or a paired Android app. Choose **Continue with Google** and pick your own Google account. Android opens the system browser. The client credentials stay on the server. Sign in with the same jPlay password on Android, Windows and web to use your saved YouTube and Spotify connections. Owner connections stay on Docker after sign-out. Disconnect the provider to remove access. A code-paired viewer, a code-paired phone or a phone linked before this version needs a password sign-in to use owner connections. The administrator’s catalog connection remains separate.
+
+Compare the channel handle shown in the picker with the one under your avatar in YouTube Music. Google may offer several channels under one email. If the picker is empty, use **Switch Google account** and choose the matching channel. A completed poll can return zero songs. Docker reads the channel’s Liked Music playlist in order. If Google reports that playlist missing, it checks music-category videos from the general likes feed. Disconnecting Google leaves imported items in the linked library.
 
 Select individual playlists, save liked music as a playlist, or use liked music for recommendations. **Select all available** combines these options. Review your selections before choosing **Import selected**. The picker lists your own playlists. Use **Add a playlist from another channel** for an accessible playlist link saved from elsewhere. Your library can hold 50 playlists with up to 500 songs each. The picker shows the limit for larger collections. Reimporting preserves existing copies.
 
-**Keep Docker syncing while jPlay is closed.** Choose **Watch selected music**, or **Move sync to Docker** for an existing device watch. Confirm that Automatic sync says Docker is watching. Docker saves one selection per library in its persistent data volume and rotates through the sources roughly every five minutes. Larger selections, long playlists and retries can take longer. Use **Stop Docker sync** to end polling. Linked Android, Windows and web clients receive updates through normal library sync.
+**Keep Docker syncing while jPlay is closed.** Choose **Watch selected music**, or **Move sync to Docker** for an existing device watch. Confirm that Automatic sync says Docker is watching. Docker saves a separate selection for each Google profile in the library in its persistent data volume and rotates through the sources roughly every five minutes. Larger selections, long playlists and retries can take longer. Use **Stop Docker sync** to end polling. Linked Android, Windows and web clients receive updates through normal library sync.
+
+**Multiple channels.** Add a label under **Settings → Sources → YouTube accounts** for each Google account. In **Import from YouTube Music**, choose the label, connect the intended Google channel, select music and start the watch. Repeat for each channel. Selecting another channel leaves existing watches running. **Personal connection** opens the original connection. **Select all available** includes the playlists visible now. Select again to include playlists created later.
 
 **One sync owner.** Docker handles authenticated Google metadata calls. Requests for the same saved account run one at a time, including phone and web requests. Devices with an existing watch request a handoff. If Docker cannot confirm ownership they wait and retry. Offline playback, device cookies and keyless searches remain separate.
 
@@ -224,7 +239,8 @@ Select individual playlists, save liked music as a playlist, or use liked music 
 1. Register a Web API app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Use the exact redirect address shown in **Admin → Spotify** on the HTTPS server. Add authorized listeners there if the Spotify app restricts access.
 2. In **Admin → Spotify**, enter the public client ID. jPlay uses authorization code with PKCE. It never asks for a Spotify client secret. Keep the server data volume private, including the separate provider keys and encrypted refresh tokens.
 3. Sign in to your personal jPlay library. Under **Settings → Listening history → Import from Spotify**, connect Spotify, choose Liked Songs and accessible playlists, and select **Import once** or **Sync selection**. The server reads metadata only. It checks the latest 500 saved songs, with up to 50 lists and 500 tracks per playlist. Spotify limits which playlists expose their contents.
-4. Automatic updates replace linked copies in source order. A one-time copy keeps local edits. Stop the watch before starting a separate one-time import. Disconnecting removes the stored grant. Existing jPlay playlists stay in your library.
+4. To keep another account connected, enter a unique label under **Spotify accounts**, choose **Add Spotify account**, then connect and authorize the other Spotify account. Choose **Sync selection** for each account. Use the label buttons to change or stop one selection at a time.
+5. Automatic updates replace linked copies in source order. A one-time copy keeps local edits. Stop the watch before starting a separate one-time import. Disconnecting removes the stored grant. Existing jPlay playlists stay in your library.
 
 ### Live listening and recommendations
 

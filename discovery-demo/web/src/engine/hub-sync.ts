@@ -1,4 +1,4 @@
-import { listeningTargets } from './listening-targets';
+import { importPauses, listeningTargets } from './listening-targets';
 import { accountScope } from './account-storage';
 import type { Track } from '../api';
 import { phoneQueueAudio, preferLocal, type PreloadNetwork, type QueueAudioPlan } from './phone-queue-audio';
@@ -53,6 +53,7 @@ function preferences(value: unknown): Fields {
   }
   if (s.preload_target === 'all' || s.preload_target === 'count') out.preload_target=s.preload_target;
   if (s.listening_targets) out.listening_targets = listeningTargets(s.listening_targets);
+  if (s.import_pauses) out.import_pauses = importPauses(s.import_pauses);
   if (typeof s.active_algorithm === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.active_algorithm)) out.active_algorithm = s.active_algorithm;
   if (Array.isArray(s.algorithms)) {
     try { out.algorithms = validateAlgorithmList(s.algorithms); } catch { /* Leave the other client's valid presets intact. */ }
@@ -284,7 +285,13 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   if(incoming.length)await store.addSyncedEvents(incoming);
   if(reply.deleted.length){
-    store.dropSyncedEvents(new Set(reply.deleted));
+    const orphaned=store.dropSyncedEvents(new Set(reply.deleted));
+    if(orphaned.size && store.peek('import_meta')){
+      for(const list of parsePlaylists(store.peek('playlists')))for(const entry of list.entries)orphaned.delete(entry.key);
+      const meta=store.get<Fields>('import_meta')!;
+      for(const key of orphaned)delete meta[key];
+      await store.put('import_meta',meta);
+    }
     for(const id of reply.deleted)present.delete(id);
     changed=true;
   }

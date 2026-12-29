@@ -1,9 +1,8 @@
 import { NextPage } from './NextPage';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type RecItem } from './api';
-import { Art } from './Art';
+import { ImportedArt } from './ImportedArt';
 import { PlayDisc, playOnRowClick } from './RowPlay';
-import { ROW_COVER } from './row-cover';
 import { historyChanged, listeningHistory, recentPlays, type HistoryRow } from './engine/listening-history';
 
 const when = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -48,7 +47,9 @@ export function QueueHistory({ items, play, actions }: { items: RecItem[]; play:
         const item = row.id ? byId.get(row.id) : undefined;
         const replay = () => play(row, item);
         return <li className="rec history-row" key={row.at + '-' + i} onClick={playOnRowClick(replay)}>
-          <span className="rec__art"><Art src={item?.track.artwork} size={ROW_COVER} /></span>
+          <span className="rec__art"><ImportedArt imported={row.imported} song={item?.track.artwork ? item.track : {
+            title:row.title,artist:row.artist,artwork:row.artwork,provider:item?.track.provider,platform_id:item?.track.platform_id
+          }}/></span>
           <div className="rec__text">
             <strong className="rec__title">{row.title}</strong>
             <span className="rec__artist">{row.artist || 'Unknown artist'}</span>

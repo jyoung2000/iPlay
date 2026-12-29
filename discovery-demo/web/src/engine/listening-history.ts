@@ -1,7 +1,7 @@
 import { dl } from './downloads';
 import { engineAvailable } from './native-engine';
 
-export type HistoryRow = { title: string; artist: string; at: number; id?: string };
+export type HistoryRow = { title: string; artist: string; at: number; id?: string; artwork?: string; imported?: boolean };
 const week = 7 * 86400000;
 export function recentPlays(rows: HistoryRow[], now = Date.now()): HistoryRow[] {
   return rows.filter(r => r.at >= now - week && r.at <= now).sort((a, b) => b.at - a.at);

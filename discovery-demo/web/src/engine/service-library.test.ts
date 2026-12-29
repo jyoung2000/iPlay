@@ -10,6 +10,23 @@ const initial = () => ({ songs: [{ id: 'queue' }], playlists: [], tracks: [track
 const row = (id: string, name: string, keys: string[]) => ({ id, name, items: keys.map(key => ({ key, track: track(key) })) }) as PlaylistSummary;
 
 describe('phone and Android Auto use the same saved playlists', () => {
+  it('serves launch flags, empty seeds and car lists without profiling or enriching the library',async()=>{
+    const store=await Store.open(new MemoryBackend());
+    const api=new LocalApi({store,encoder:null,port:{request:async()=>{throw Error('no network')}}});
+    const taste=vi.spyOn(api,'taste');
+    const full=vi.spyOn(api as any,'playlistsNow');
+    const genres=vi.spyOn(api as any,'knownGenres');
+    await store.put('list_tracks',{b:track('b'),a:track('a')});
+    await store.put('playlists',[{id:'one',name:'One',created:1,entries:[{key:'b',added:2},{key:'a',added:1}]}]);
+    await store.addFeedback('local','b','like','artist',{...track('b')},0);
+    expect((await api.handle('GET','/api/seeds')).body).toMatchObject({seeds:[],playlist:null,can_restore:false});
+    expect((await api.handle('GET','/api/feedback/state?flags=1')).body).toEqual({state:{b:{like:true}},events:1});
+    expect(api.servicePlaylists()[0]?.items.map(i=>i.track?.key)).toEqual(['b','a']);
+    expect(taste).not.toHaveBeenCalled();
+    expect(genres).not.toHaveBeenCalled();
+    expect(full).not.toHaveBeenCalled();
+    expect((await api.handle('GET','/api/feedback/state')).body).toHaveProperty('taste');
+  });
   it('refreshes ready files without rebuilding every playlist from listening history on queue ticks', async () => {
     let url: string | null = null;
     const read = vi.fn(async () => [row('list', 'List', ['a'])]);

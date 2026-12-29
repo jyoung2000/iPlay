@@ -41,12 +41,13 @@ async function readMusicPage({action,pageToken,playlistId:list},get){
     // mine=true lists playlists owned by the chosen channel. Playlists
     // saved from another channel can be supplied by ID in the items action.
     const [channels,lists]=await Promise.all([
-      get('channels',{part:'snippet',mine:true,maxResults:1,fields:'items(snippet(title))'}),
+      get('channels',{part:'snippet',mine:true,maxResults:1,fields:'items(snippet(title,customUrl))'}),
       get('playlists',{...playlistFields,mine:true,...page}),
     ]);
     const channel=text(rows(channels)[0]?.snippet?.title,150);
+    const handle=text(rows(channels)[0]?.snippet?.customUrl,150);
     const playlists=rows(lists).map(playlist).filter(Boolean);
-    return {channel,playlists,...following(lists)};
+    return {channel,...(handle.startsWith('@')&&{handle}),playlists,...following(lists)};
   }
   if(action==='playlist'&&playlistId(list)){
     const found=rows(await get('playlists',{...playlistFields,id:list})).find(row=>row?.id===list);
@@ -55,6 +56,18 @@ async function readMusicPage({action,pageToken,playlistId:list},get){
     return result;
   }
   if(action==='likes'){
+    // LM is the signed-in channel's Liked Music playlist. General YouTube
+    // ratings include unrelated videos and miss music outside category 10.
+    // Pin each continuation to its original feed. Never switch on a partial
+    // response, expired grant, rate limit or network failure.
+    if(!pageToken||pageToken.startsWith('lm_')){
+      try{
+        const result=await readMusicPage({action:'items',playlistId:'LM',pageToken:pageToken?.slice(3)},get);
+        return {songs:result.songs,...(result.nextPage&&{nextPage:'lm_'+result.nextPage})};
+      }catch(error){
+        if(pageToken||error.status!==404)throw error;
+      }
+    }
     const videos=await get('videos',{...details,...page,myRating:'like'});
     return {songs:rows(videos).map(v=>song(v,true)).filter(Boolean),...following(videos)};
   }

@@ -18,6 +18,9 @@ function accounts(state,root){
   db.exec(`CREATE TABLE IF NOT EXISTS accounts(
     id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, salt BLOB NOT NULL, verifier BLOB NOT NULL, display_name TEXT);
     CREATE TABLE IF NOT EXISTS account_sessions(device TEXT PRIMARY KEY, account TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS owner_phones(device TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS logout_owner_phone AFTER DELETE ON devices
+      BEGIN DELETE FROM owner_phones WHERE device=OLD.id; END;
     CREATE TRIGGER IF NOT EXISTS logout_account AFTER DELETE ON devices
       BEGIN DELETE FROM account_sessions WHERE device=OLD.id; END;`);
   // Migrate the original email-required table without dropping profiles or sessions.
@@ -83,6 +86,7 @@ function accounts(state,root){
         if(action!=='login'||(phone&&!/^[\w-]{43}$/.test(native.syncKey)))return null;
         const {secret}=session(id,phone?'phone':'account',label);
         // Password login is independent of existing phone pairing codes and viewer sessions.
+        if(phone)db.prepare('INSERT INTO owner_phones VALUES(?)').run(hash(secret));
         if(phone)db.prepare('INSERT INTO phone_links VALUES(?,?,?)').run(hash(native.syncKey),id,hash(secret));
         return {secret,library:library({id},s=>s.library),...(phone?{}:{mode:'account-'+id})};
       }

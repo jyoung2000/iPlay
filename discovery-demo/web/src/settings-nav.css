@@ -39,6 +39,7 @@
 .app .settings { --settings-pad: clamp(14px, 2vw, 28px); min-width: 0; }
 .app .settings > .card:first-of-type { padding: 0; min-width: 0; gap: 0; }
 .settings .snav {
+  position: sticky; top: 0; z-index: 5; align-self: start;
   display: block; min-width: 0; padding: 0; margin: 0; border-bottom: 1px solid var(--hair);
   border-radius: 14px 14px 0 0; background: var(--chrome, linear-gradient(#fcfdff, #f3f6fa));
 }
@@ -106,7 +107,7 @@
   .settings .snav__menu ul::-webkit-scrollbar { display: none; }
 }
 
-.snav__results { display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; }
+.snav__results { max-height: 40dvh; overflow-y: auto; display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; }
 .snav__result {
   box-sizing: border-box;
   display: flex;
@@ -136,7 +137,7 @@
 }
 
 /* Where a jump lands: the heading clears the top edge, and the place is marked for a moment. */
-.settings :is(h2, h3, h4, .k, summary, label) { scroll-margin-top: 16px; }
+.settings :is(h2, h3, h4, .k, summary, label) { scroll-margin-top: 150px; }
 .snav-found { outline: 2px solid var(--focus, #0071e3); outline-offset: 4px; border-radius: 6px; animation: snav-found 2.2s ease-out both; }
 @keyframes snav-found {
   0%, 60% { outline-color: var(--focus, #0071e3); background-color: var(--accent-soft, #e6effb); }
@@ -230,7 +231,7 @@
   .settings .settings-toolbar h1 { font-size: 19px; }
 }
 
-.settings .setting-directory, .profile .setting-directory, .docker-admin .setting-directory {
+.profile .setting-directory, .docker-admin .setting-directory {
   display:block; min-width:0; width:100%; max-width:100%; min-height:44px; font-size:16px; text-overflow:ellipsis; margin-block:10px;
 }
 .settings-content .settings-topic[data-continued][open] > summary {

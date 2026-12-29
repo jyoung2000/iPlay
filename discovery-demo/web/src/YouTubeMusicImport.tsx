@@ -6,7 +6,7 @@ import { PLAYLISTS_MAX, PLAYLIST_TRACKS_MAX } from './engine/playlists';
 import { getWatch, setWatch, watchStatus, phoneHistory, watchChange } from './engine/youtube-watch';
 import { dl, hubRequest } from './engine/downloads';
 import { importYouTubeMusic, type YouTubeCounts } from './engine/youtube-import';
-import { playlistId, readYouTubeSelection, takeoutMusic, youtubeRequest,
+import { playlistId, readYouTubeSelection, takeoutMusic, youtubeRequest as requestForLibrary,
   type YouTubeLink, type YouTubeList, type YouTubeLibrary } from './engine/youtube-library';
 import './youtube-music-import.css';
 
@@ -16,6 +16,7 @@ const musicInfo = () => hubRequest<{library?:string;connected?:boolean;viewer?:b
 
 export function YouTubeMusicImport({onImported}:Props) {
   const [open,setOpen] = useState(false);
+  const [profile,select]=useState<string>();
   const shell = window.AirwaveNative;
   useEffect(()=>{
     const show=()=>setOpen(true);
@@ -26,13 +27,16 @@ export function YouTubeMusicImport({onImported}:Props) {
   return <section className="ytm-entry" aria-labelledby="ytm-entry-heading">
     <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Import or automatically sync playlists, liked music and listening history.</p></div>
     <button className="push" type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">Import from YouTube Music</button>
-    {open && createPortal(<MusicDialog onImported={onImported} close={()=>setOpen(false)}/>,document.body)}
+    {open && createPortal(<MusicDialog key={profile??'auto'} profile={profile} select={select} onImported={onImported} close={()=>{setOpen(false);select(undefined)}}/>,document.body)}
   </section>;
 }
 
-type ServerWatch = {watching:boolean;managed?:boolean;count?:number;likes?:boolean;checked?:number;retrying?:boolean};
+type ServerWatch = {profiles?:{id:string;label:string}[];profile?:string;watching:boolean;managed?:boolean;count?:number;likedCount?:number;likes?:boolean;checked?:number;retrying?:boolean};
 
-function MusicDialog({close,onImported}:Props & {close:()=>void}) {
+function MusicDialog({close,onImported,profile,select}:Props & {close:()=>void;profile?:string;select:(id:string)=>void}) {
+  const scope:Record<string,string>=profile===undefined?{}:profile?{accountId:profile}:{personal:'yes'};
+  const youtubeRequest=<T,>(library:string,action:string,params:Record<string,string>={})=>
+    requestForLibrary<T>(library,action,{...scope,...params});
   const dialog = useRef<HTMLDialogElement>(null);
   const popup = useRef<Window|null>(null);
   const active = useRef<AbortController|null>(null);
@@ -89,7 +93,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   async function configure(action:'watch-start'|'watch-stop'|'watch-now',selection?:ReturnType<typeof getWatch>) {
     setIssue(''); setSaving(true);
     try {
-      const result=await hubRequest<ServerWatch>('youtube',{action,library,...(selection??{})});
+      const result=await hubRequest<ServerWatch>('youtube',{action,library,...scope,...(selection??{})});
       if(typeof result.watching!=='boolean') throw Error();
       setServer(result);
       if(watch?.library===library) { setWatch();setWatching(undefined) }
@@ -226,7 +230,8 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       let pageToken=catalog.nextPage;
       // Stop when a full selection is possible. Larger libraries can still be
       // browsed manually, without exhausting the user's Google API quota.
-      while (pageToken && (!selectAll || lists.size<PLAYLISTS_MAX)) {
+      const eligible=()=>[...lists.values()].filter(list=>list.count<=PLAYLIST_TRACKS_MAX);
+      while (pageToken && (!selectAll || eligible().length<PLAYLISTS_MAX-1)) {
         if (visited.has(pageToken) || visited.size>=30) throw Error('Repeated playlist page');
         visited.add(pageToken);
         const page=await youtubeRequest<YouTubeLibrary>(library,'library',{connectionId,pageToken});
@@ -238,7 +243,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
       setCatalog({...catalog,playlists:[...lists.values()],nextPage:pageToken});
       if (selectAll) {
         setFilter(''); setLikes(true); setSaveLikes(true);
-        setSelected([...lists.keys()].slice(0,PLAYLISTS_MAX-1));
+        setSelected(eligible().slice(0,PLAYLISTS_MAX-1).map(list=>list.id));
       }
     } catch {
       if (!controller.signal.aborted) setIssue(id?'Could not open that playlist. Check its link and sharing settings.':'Could not load more playlists.');
@@ -268,7 +273,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
     setIssue('');setReading('Preparing import…');
     try {
       const {input,capped}=await readYouTubeSelection(library,link?.connectionId??'',choices,likes || saveLikes,
-        history?.songs??[],setReading,controller.signal);
+        history?.songs??[],setReading,controller.signal,undefined,scope);
       if (choices.length || likes || saveLikes) {
         const status=await youtubeRequest<YouTubeLink>(library,'status');
         if (!status.connected || status.connectionId!==link?.connectionId || (await musicInfo()).library!==library)
@@ -309,6 +314,14 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
         {limit && <p>{limit}</p>}</div> : <>
         <section className={catalog && !pending?'ytm-connected':undefined}>
           <h3>{catalog?.channel || 'Google account'}</h3>
+          {server?.profiles&&<>
+            <p>Add a Google account in Settings → Sources → YouTube accounts. Choose each account here and start its own watch. Other accounts keep syncing.</p>
+            {!!server.profiles.length&&<div className="ytm-row" role="group" aria-label="YouTube accounts">
+              {[{id:'',label:'Personal connection'},...server.profiles].map(a=>
+                <button type="button" className="push" key={a.id} disabled={busy||pending||a.id===server.profile}
+                  aria-pressed={a.id===server.profile} onClick={()=>select(a.id)}>{a.label}</button>)}
+            </div>}
+          </>}
           {hint ? <p>{hint}</p> : link && !link.enabled ? <p>Ask your administrator to set up Google sign-in once in Admin → YouTube sign-in.</p> :
             link?.enabled && <p>{link.connected ? 'Read-only access to Google. Imports sync to your jPlay library.' :
               'Your administrator has set up Google sign-in. Choose your own account to give jPlay read-only access.'}</p>}
@@ -326,11 +339,11 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
             </div>}
         </section>
         {catalog && !pending && <fieldset disabled={busy}>
+          {catalog.handle && <p>YouTube channel <strong>{catalog.handle}</strong></p>}
+          {!catalog.playlists.length && !catalog.nextPage && <p role="status">Google returned no owned playlists for this channel. Compare the handle with YouTube Music. Use Switch Google account to choose another channel, or add a saved playlist by link.</p>}
           <div className="ytm-row ytm-choice">
             <h3>Choose what to import</h3>
-            <button className="ytm-text" type="button" onClick={()=>void loadMore(undefined,true)}>
-              {cappedCatalog ? 'Select up to '+PLAYLISTS_MAX : 'Select all available'}
-            </button>
+            <button className="push" type="button" onClick={()=>void loadMore(undefined,true)}>Select all available</button>
             {(listCount>0 || likes) && <button className="ytm-text" type="button" onClick={()=>{
               setSelected([]);setLikes(false);setSaveLikes(false);
             }}>Clear selection</button>}
@@ -339,7 +352,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
             onChange={e=>setSaveLikes(e.target.checked)}/>Save liked music as a playlist</label>
           <label><input type="checkbox" checked={likes} onChange={e=>setLikes(e.target.checked)}/>Use liked music for recommendations</label>
           <h3>Playlists <span aria-live="polite">{listCount} selected{saveLikes?' including liked music':''}</span></h3>
-          {cappedCatalog && <p>jPlay holds up to {PLAYLISTS_MAX} playlists. Bulk selection includes Liked Music and the first {PLAYLISTS_MAX-1} playlists. Uncheck any to swap them.</p>}
+          {(cappedCatalog||catalog.nextPage||catalog.playlists.some(p=>p.count>PLAYLIST_TRACKS_MAX)) && <p>Select all includes Liked Music and up to {PLAYLISTS_MAX-1} playlists with {PLAYLIST_TRACKS_MAX} tracks or fewer. Uncheck any to swap them.</p>}
           {catalog.playlists.length>5 && <input type="search" className="field ytm-filter" aria-label="Filter loaded playlists"
             placeholder="Filter loaded playlists" value={filter} onChange={e=>setFilter(e.target.value)}/>}
           {!!catalog.playlists.length && <div className="ytm-lists">
@@ -364,6 +377,9 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
           {server?.watching && !server.managed && <>
             <p aria-live="polite">Docker watches {server.count} playlists{server.likes?' and liked music':''}.
               {' '}{server.retrying?'Retrying automatically.':server.checked?'Last checked '+new Date(server.checked).toLocaleString():'First check queued.'}</p>
+            {server.likes && server.likedCount!==undefined && <p role="status">{server.likedCount
+              ? server.likedCount+' liked songs found on the last check.'
+              : 'Google returned no liked music. Check the selected YouTube channel before syncing again.'}</p>}
             <div className="ytm-row">
               <button type="button" className="push" disabled={busy || server.retrying} onClick={()=>void configure('watch-now')}>Sync now</button>
               <button type="button" className="ytm-text" disabled={busy} onClick={()=>void configure('watch-stop')}>Stop Docker sync</button>
@@ -381,7 +397,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
             </div>
           </>}
           {catalog && link?.connectionId && !server?.managed && <>
-            <p>{server?'Docker checks every 5 minutes, even when jPlay is closed. All linked devices share one selection.':'Update or reconnect Docker to enable automatic sync.'} Large selections take longer. Sync supports playlists up to 500 songs and your latest 500 music likes. Changes replace linked copies, including local edits to those copies. Manual imports stay separate.</p>
+            <p>{server?'Docker checks every 5 minutes, even when jPlay is closed. Linked devices share this account’s selection.':'Update or reconnect Docker to enable automatic sync.'} Large selections take longer. Sync supports playlists up to 500 songs and your latest 500 music likes. Changes replace linked copies, including local edits to those copies. Manual imports stay separate.</p>
             <button type="button" className="push" disabled={checking || busy || !(choices.length || likes || saveLikes)}
               onClick={()=>{
                 const value={library,connectionId:link.connectionId!,ids:choices.map(list=>list.id),likes,saveLikes};

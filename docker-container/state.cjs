@@ -6,6 +6,9 @@ const queueWatch=require('./queue-watch.cjs');
 const {rememberQueue,ancestors,reconcileQueue}=require('./queue-reconcile.cjs');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=()=>randomBytes(32).toString('base64url');
+const importedList=id=>/^playlist:ytm-[a-f0-9]{64}$/.test(id)?'youtube':
+  /^playlist:sp-[a-f0-9]{64}$/.test(id)?'spotify':undefined;
+const importedEvent=origin=>origin==='import:youtube-music'?'youtube':origin==='import:spotify'?'spotify':undefined;
 const allowed=/^(queue|mood_manual|mood_log|favourite_artists|saved_dates|saved_tags|list_tracks|preferences|playlist:.{1,180})$/;
 const text=(v,n=500)=>typeof v==='string'?v.slice(0,n):'';
 function stationUrl(value){
@@ -226,6 +229,7 @@ class State {
           }
         }
       }
+      const newPauses={};
       for(const [key,value] of Object.entries(changes)){
         if(!allowed.test(key))throw Error('Unknown field');
         const old=read.get(key);
@@ -240,6 +244,13 @@ class State {
           const limits=['windows_preload','sample_mode','preload_target','preload_count','daily_mb','request_mb','cache_gb','dl_parallel'];
           record=Object.fromEntries([...shared,...limits].filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
           const targets=value.listening_targets ?? (old && JSON.parse(old.body)?.listening_targets);
+          // A client from before per-platform removal must not restart a paused import.
+          const pauses=value.import_pauses ?? (old && JSON.parse(old.body)?.import_pauses);
+          if(pauses && typeof pauses==='object'){
+            record.import_pauses={};
+            for(const source of ['youtube','spotify'])if(['history','all'].includes(pauses[source]))
+              record.import_pauses[source]=pauses[source];
+          }
           if(targets && typeof targets==='object'){
             record.listening_targets={};
             for(const source of ['youtube','spotify'])if(Array.isArray(targets[source]))
@@ -279,6 +290,12 @@ class State {
           continue;
         }
         if(key==='queue')rememberQueue(db,old,value,clear);
+        if(key==='preferences' && record?.import_pauses){
+          const previous=old && JSON.parse(old.body)?.import_pauses;
+          for(const [source,scope] of Object.entries(record.import_pauses)){
+            if(!previous?.[source] || (scope==='all' && previous[source]!=='all'))newPauses[source]=scope;
+          }
+        }
         save.run(key,++rev,body);
         if(key==='queue')queueChanged=true;
         if(clear||(key==='queue'&&value===null)){
@@ -287,8 +304,39 @@ class State {
         }
       }
       const append=db.prepare('INSERT OR IGNORE INTO events VALUES(?,?,?)');
+      const checkLists=Object.values(newPauses).includes('all') || Object.keys(changes).some(id=>importedList(id) && changes[id]!=null);
+      const paused=(events.length || checkLists) ? JSON.parse(read.get('preferences')?.body||'null')?.import_pauses : undefined;
+      // The last read on the removing device may predate a background delivery.
+      // Close that gap in the same transaction as the newly accepted preference.
+      if(Object.keys(newPauses).length){
+        for(const row of db.prepare("SELECT id,body FROM events WHERE rev>? AND body!='null'").all(since)){
+          if(newPauses[importedEvent(JSON.parse(row.body).origin)])
+            db.prepare("UPDATE events SET rev=?,body='null' WHERE id=?").run(++rev,row.id);
+        }
+      }
+      if(checkLists && (paused?.youtube==='all'||paused?.spotify==='all')){
+        const orphaned=new Set(), retained=new Set();
+        for(const row of db.prepare("SELECT id,body FROM records WHERE id LIKE 'playlist:%' AND body!='null'").all()){
+          const drop=paused[importedList(row.id)]==='all';
+          if(drop)save.run(row.id,++rev,'null');
+          const entries=JSON.parse(row.body)?.entries;
+          if(Array.isArray(entries))for(const entry of entries)(drop?orphaned:retained).add(entry?.key);
+        }
+        if(orphaned.size){
+          const tracks=JSON.parse(read.get('list_tracks')?.body||'null');
+          if(tracks){
+            for(const key of orphaned)if(!retained.has(key))delete tracks[key];
+            save.run('list_tracks',++rev,JSON.stringify(tracks));
+          }
+        }
+      }
+      const rejected=[];
       for(const event of events){
         if(!event || typeof event.event_id!=='string'||!event.event_id||typeof event.key!=='string'||typeof event.kind!=='string'|| !Number.isFinite(event.ts))throw Error('Invalid listening event');
+        if(paused?.[importedEvent(event.origin)]){
+          rejected.push(event.event_id);
+          continue;
+        }
         rev+=Number(append.run(event.event_id,rev+1,JSON.stringify(event)).changes);
       }
       for(const id of removed){
@@ -300,7 +348,7 @@ class State {
         .all(since,Number(independent)).map(x=>[x.id,JSON.parse(x.body)]));
       const rows=db.prepare('SELECT id,body FROM events WHERE rev>? ORDER BY rev').all(since);
       const feedback=rows.filter(x=>x.body!=='null').map(x=>JSON.parse(x.body));
-      const deleted=rows.filter(x=>x.body==='null').map(x=>x.id);
+      const deleted=[...new Set([...rows.filter(x=>x.body==='null').map(x=>x.id),...rejected])];
       const result={rev,records,feedback,deleted,conflicts};
       if(independent){
         const row=queueChanged||prior!==queueBaseRev ? read.get('queue') : undefined;

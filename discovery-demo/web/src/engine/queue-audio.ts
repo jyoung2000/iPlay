@@ -68,7 +68,7 @@ export interface QueueSource {
  * Like [resolveQueueSource], but also reports the public preview clip when nothing anywhere holds the
  * full recording, so the caller can play that instead of sitting silent.
  */
-export async function resolveQueueSourceDetailed(track: Track, retry = false, exclude: readonly string[] = [], avoidYouTube = false): Promise<QueueSource> {
+export async function resolveQueueSourceDetailed(track: Track, retry = false, exclude: readonly string[] = [], avoidYouTube = false, foreground = false): Promise<QueueSource> {
   // A song the app already knows a YouTube id for needs no search at all — unless that very link
   // is the one that keeps failing, in which case it has to go looking like any other (SOURCE-SWAP-001).
   // EXPLICIT-PREFER-001: a clean own id is not used directly while the listener prefers explicit versions.
@@ -81,6 +81,7 @@ export async function resolveQueueSourceDetailed(track: Track, retry = false, ex
   if (direct && !avoidYouTube && !rejected(direct)) return { url: direct };
   const match = avoidYouTube
     ? await api.fullSong(track, retry, exclude, { avoid_youtube: true })
+    : foreground ? await api.fullSong(track, retry, exclude, { foreground: true })
     : await api.fullSong(track, retry, exclude);
   // SOURCE-CHAIN-001: a SoundCloud match arrives as a link, a YouTube Music one as a video id.
   const url = match.url ?? sourceUrlFor(match.id) ?? rescueSource({ links: track.url ? [{ url: track.url }] : [], shell: true });

@@ -287,7 +287,7 @@ test('a profile Google connection stores the signed-in email and keeps the accou
       throw Error('Unexpected YouTube request');
     },
   };
-  const { base, post, cookie, mode } = await profile(t, lifecycle);
+  const { base, post, cookie, mode, password } = await profile(t, lifecycle);
   const admin = (body) => fetch(base + '/hub/admin', {
     method: 'POST', headers: { 'X-jPlay': mode, Origin: base, 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body),
   });
@@ -341,6 +341,16 @@ test('a profile Google connection stores the signed-in email and keeps the accou
   const phone=await (await native('youtube',{action:'status',accountId,library})).json();
   assert.equal(phone.connected,false,'a linked phone does not borrow browser OAuth');
   assert.equal(phone.diagnostics.requestsToday,0);
+  for(const platform of ['android','windows']){
+    const headers={'X-jPlay':'1','X-Forwarded-Proto':'https'};
+    const login=await fetch(base+'/hub/native-login',{method:'POST',headers,body:JSON.stringify({
+      name:'Accounts tester',password,platform,syncKey:randomBytes(32).toString('base64url')})});
+    const signed=await login.json();
+    const result=await fetch(base+'/hub/youtube',{method:'POST',headers:signed.mode?{'X-jPlay':signed.mode,Origin:base,Cookie:'jp='+signed.secret}:{...headers,authorization:'Bearer '+signed.secret},
+      body:JSON.stringify({action:'status',library,accountId})});
+    assert.equal(result.status,200,platform);
+    assert.equal((await result.json()).connectionId,tested.connectionId,platform);
+  }
   assert.equal((await native('youtube',{action:'test',accountId,library:'wrong'})).status,403);
   assert.deepEqual(await (await native('youtube-public',{query:'Example',limit:2,background:true})).json(),{items:[],status:'disabled'});
   const apiKey=randomBytes(24).toString('base64url');

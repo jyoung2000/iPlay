@@ -1,7 +1,8 @@
 import { NextPage } from './NextPage';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
-import { api, type ArtistTarget, type Profile } from './api';
+import { api, type ArtistTarget, type Profile, type Settings } from './api';
+import { ListeningChoices } from './MusicSync';
 import { QueueTop } from './QueueTop';
 import { CardIcon, PROFILE_SECTIONS, ProfileFilter, SECTION_LABEL, matchesQuery, toggleSection, type ProfileSection } from './ProfileFilter';
 import { favArtistsStore } from './fav-artists-store';
@@ -104,7 +105,11 @@ function engineNow(p: Profile, path: string): number | undefined {
 }
 
 /** "Your algorithm": everything the recommender tracks, what it learned, and how it uses it. Read-only. */
-export function ProfileView({ onOpenArtist, home, account }: { home?: React.ReactNode; account?: React.ReactNode; onOpenArtist?: (target: ArtistTarget) => void } = {}) {
+export function ProfileView({ onOpenArtist, home, account, settings, onSettings, onSaved, onMusicChanged, managePresets }: {
+  home?: React.ReactNode; account?: React.ReactNode; onOpenArtist?: (target: ArtistTarget) => void;
+  settings?: Settings|null; onSettings?: (patch:Partial<Settings>)=>void;
+  onSaved?: (next:Settings)=>void; onMusicChanged?:()=>void; managePresets?:boolean;
+} = {}) {
   const [p, setP] = useState<Profile | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,7 +117,7 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
   // PROFILE-FILTER-001: the search bar's words and the icon row's chosen kinds. Nothing chosen shows everything.
   const [q, setQ] = useState('');
   const [mapEpoch, resetMap] = useState(0);
-  const [sections, setSections] = useState<ReadonlySet<ProfileSection>>(() => new Set());
+  const [sections, setSections] = useState<ReadonlySet<ProfileSection>>(() => new Set<ProfileSection>(managePresets?['algorithm']:[]));
   const show = (s: ProfileSection) => sections.size === 0 || sections.has(s);
   const starred = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
   // ALGO-MANAGER-001: the same active algorithm Settings shows; its numbers drive the formula below.
@@ -163,8 +168,8 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
     {accountShown && account}
   </>;
   // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
-  const algorithmMatches = matchesQuery(q, 'algorithm', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
-  const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} /> : null;
+  const algorithmMatches = matchesQuery(q, 'algorithm listening preset sources remove history likes spotify youtube music', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
+  const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} onSaved={onSaved} /> : null;
 
   if (!p) {
     return (
@@ -468,6 +473,9 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
       </section>
       )}
 
+      {manager && settings && onSettings && <div className="card">
+        <ListeningChoices activeOnly settings={settings} save={onSettings} onChanged={()=>{load();onMusicChanged?.()}}/>
+      </div>}
       {manager && <details className="profile-fold" open={filtering}><summary>Customize recommendations</summary>{manager}</details>}
       {favShown && <FavArtistsCard query={q} onOpenArtist={onOpenArtist} />}
 

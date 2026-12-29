@@ -66,15 +66,23 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
   useEffect(() => {
     const r = root();
     if (!r) return;
-    const track = (event?: Event) => {
-      const opened = event?.target;
-      if (opened instanceof HTMLDetailsElement && opened.open && opened.matches('.settings-topic')) {
-        setActive(opened.querySelector<HTMLElement>('summary')?.dataset.topic??'');
-      } else if(!event) setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
+    // The next section mounts before it is visible. Follow the heading
+    // at the sticky bar, even when scrolling back up through loaded sections.
+    const track = () => {
+      const edge = (host.current?.getBoundingClientRect().bottom ?? 0) + 1;
+      const topics = [...r.querySelectorAll<HTMLElement>('.settings-topic[open]')];
+      const current = topics.find(topic => topic.getBoundingClientRect().bottom > edge) ?? topics[0];
+      if (current) setActive(current.querySelector<HTMLElement>('summary')?.dataset.topic ?? '');
     };
     track();
     r.addEventListener('toggle', track, true);
-    return () => r.removeEventListener('toggle', track, true);
+    window.addEventListener('scroll', track, true);
+    window.addEventListener('resize', track);
+    return () => {
+      r.removeEventListener('toggle', track, true);
+      window.removeEventListener('scroll', track, true);
+      window.removeEventListener('resize', track);
+    };
   }, []);
   const root = () => host.current?.closest<HTMLElement>('.settings') ?? null;
 
@@ -122,6 +130,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
     setActive(topic.querySelector<HTMLElement>('summary')?.dataset.topic??'');
   };
   const go = (e: SettingEntry) => {
+    setQ('');
     choose(e.el);
     returnTo.current = window.scrollY;
     revealSetting(e.el, e.focus, e.kind === 'section' ? 'start' : 'center');
@@ -138,6 +147,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
             setQ('');
             setActive('Playback');
             const page = root();
+            page?.scrollIntoView?.({block: 'start'});
             for (const detail of page?.querySelectorAll<HTMLDetailsElement>('.settings-topic') ?? []) {
               detail.removeAttribute('data-continued');
               detail.open = detail.querySelector('summary')?.dataset.topic === 'Playback';
@@ -176,13 +186,6 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
         )}
       </div>
       </div>
-      <select className="field setting-directory" aria-label="All settings" value="" onChange={event=>{
-        const entry=directory[Number(event.target.value)];
-        if(event.target.value && entry)go(entry);
-      }}>
-        <option value="">All settings…</option>
-        {directory.map(e=><option key={e.order} value={e.order} label={[...e.path,e.label].join(' › ')} />)}
-      </select>
       <p className="sr" aria-live="polite">{asked ? (results.length ? `${results.length} ${results.length === 1 ? 'setting' : 'settings'} found` : 'No settings found') : ''}</p>
       {asked ? (
         results.length ? (
@@ -224,6 +227,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
                   <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={event => {
                     if (s.el.dataset.topic && s.el.parentElement instanceof HTMLDetailsElement) {
                       choose(s.el);
+                      root()?.scrollIntoView?.({block: 'start'});
                       setActive(s.label);
                       event.currentTarget.scrollIntoView?.({block:'nearest', inline:'nearest'});
                       return;

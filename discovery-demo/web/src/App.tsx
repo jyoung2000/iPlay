@@ -42,6 +42,8 @@ import { Search } from './Search';
 import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-targets';
 import type { ArtistTarget } from './api';
 import { SoundCard } from './SoundCard';
+import { SoundPreset } from './SoundPreset';
+import { algorithmPlaylists } from './engine/listening-targets';
 import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
@@ -227,7 +229,9 @@ export function App() {
   };
   const searchMemory = useRef<SearchMemory | null>(null);
   const history = useRef<{ tab: Tab; pages: typeof pages; scroll: number; saved: string }[]>([]);
+  const [managePresets,setManagePresets]=useState(false);
   const setTab = (next: Tab) => {
+    if(next!=='profile')setManagePresets(false);
     if (next !== tab || pages.length) {
       history.current.push({ tab, pages, scroll: window.scrollY, saved: visibleSavedList });
       if (history.current.length > 24) history.current.shift();
@@ -405,6 +409,7 @@ export function App() {
   // PLAYLIST-KEEP-001: "no lists yet" and "the lists have not been read yet" are different things. Until the engine
   // has answered once, the car is not told the listener has no playlists.
   const [listsKnown, setListsKnown] = useState(false);
+  const learningLists=useMemo(()=>algorithmPlaylists(lists,settings??{}),[lists,settings?.active_algorithm,settings?.listening_targets]);
   const listsVersion = useRef(0);
   const setLists = useCallback((next: PlaylistSummary[]) => { listsVersion.current++; setListsRaw(next); setListsKnown(true); }, []);
   /**
@@ -510,7 +515,8 @@ export function App() {
   const initialSettings = useRef<Promise<Settings> | null>(null);
   // ---------------------------------------------------------------- load persisted state
   useEffect(() => {
-    Promise.all([api.seeds(), initialSettings.current ??= recoverDials(api.settings, api.putSettings), api.feedbackState()])
+    const fast=!!serviceClient();
+    Promise.all([api.seeds(), initialSettings.current ??= recoverDials(api.settings, api.putSettings), fast?api.feedbackState(true):api.feedbackState()])
       .then(([s, st, fb]) => {
         // Checking the clock can discard play counts. Wait for the persisted setting first.
         const launchFresh = launchDecision.current ??= st?.queue_auto_clear === true &&
@@ -551,6 +557,10 @@ export function App() {
           },
           () => setQueueRestoring(false),
         );
+        if(fast && !fb.taste){
+          // The queue request goes first. A missing queue must not suppress the taste chart.
+          void lastOnLaunch.current.then(refreshTaste,refreshTaste).catch(()=>undefined);
+        }
       })
       .catch(() => {
         setOffline(true);
@@ -2352,6 +2362,11 @@ export function App() {
     }, () => undefined);
   }, [setLists]);
   useEffect(() => watchMusic(musicUpdated), [musicUpdated]);
+  const algorithmSaved = (next: Settings) => {
+    setSettings(next);
+    window.dispatchEvent(new Event('jplay-settings-saved'));
+    musicUpdated();
+  };
   const refreshTaste = () => api.feedbackState().then((r) => setTaste(r.taste ?? null), () => undefined);
 
   type ListenKind = 'complete' | 'skip' | 'partial' | 'replay';
@@ -2657,8 +2672,17 @@ export function App() {
     // The lists are needed on Discover too, for the menu the like button opens.
     if (tab !== 'saved' && tab !== 'discover') return;
     const version = listsVersion.current;
-    return keepTrying(() => api.playlists(), (r) => { if (version === listsVersion.current) setLists(r.lists); });
-  }, [tab, flags]);
+    const read = () => keepTrying(() => api.playlists(), (r) => { if (version === listsVersion.current) setLists(r.lists); });
+    // Let Android answer the initial settings and queue requests before calculating
+    // genre and scoring details for every playlist. My Music always reads immediately.
+    if (tab === 'discover' && serviceClient() && !listsKnown) {
+      if (!loaded || queueRestoring) return;
+      let stop: (()=>void)|undefined;
+      const timer=window.setTimeout(()=>{stop=read()},0);
+      return ()=>{window.clearTimeout(timer);stop?.()};
+    }
+    return read();
+  }, [tab, flags, serviceClient() && !listsKnown && (queueRestoring || !loaded)]);
 
   // CAR-SAVE-HIDDEN-001 (owner, 2026-11-23): while this screen was away the car may have starred songs and added
   // them to playlists; the playback service's engine saves those. Back in front, read the stars again. The lists
@@ -3217,7 +3241,9 @@ export function App() {
               </div>
             </section>
 
-            <SoundCard taste={taste} listening={Boolean(playing)} />
+            <SoundCard taste={taste} listening={Boolean(playing)} preset={
+              <SoundPreset settings={settings} onSaved={algorithmSaved} manage={()=>{setManagePresets(true);setTab('profile')}}/>
+            } />
             {queueList && (
               <SoundCard
                 key={queueList.id}
@@ -3231,7 +3257,7 @@ export function App() {
               />
             )}
 
-            {!sample && (loaded ? <Suspense fallback={<QuickPicksSkeleton />}><QuickPicks pending={queueRestoring || checkingLink || running || similarBusy} onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={lists} manual={seeds} saved={saved} mood={moodSet}
+            {!sample && (loaded ? <Suspense fallback={<QuickPicksSkeleton />}><QuickPicks pending={queueRestoring || checkingLink || running || similarBusy} onQuickRows={setQuickRows} onArtistRows={setArtistRows} lists={learningLists} manual={seeds} saved={saved} mood={moodSet}
               discoveries={items} taste={taste}
               follow={moodOn} blocked={pickBlocked} heard={heardOnRecord} playingKey={playingKey} enqueue={Boolean(activeQueueKey())} onPick={playPick} /></Suspense> : <QuickPicksSkeleton />)}
             </div>
@@ -3442,6 +3468,7 @@ export function App() {
 
         {tab === 'profile' && <div className="tabpane algorithm-space" hidden={albumOpen}>
           <Suspense fallback={viewLoading}><ProfileView onOpenArtist={openArtist}
+            settings={settings} onSettings={patchSettings} onSaved={algorithmSaved} onMusicChanged={musicUpdated} managePresets={managePresets}
             home={<button className="brand-home settings-home" type="button" aria-label="jPlay · Back to Discover" onClick={() => setTab('discover')}>
               <BrandLogo tint={logoTint} />
             </button>}
@@ -3463,7 +3490,7 @@ export function App() {
             settings={settings}
             downloads={dls}
             onSettings={patchSettings}
-            onFormulaSaved={setSettings}
+            onFormulaSaved={algorithmSaved}
             onResetTaste={() =>
               api.resetTaste().then(
                 () => {

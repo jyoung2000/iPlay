@@ -1,30 +1,98 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Settings } from './api';
+import { api, type Settings } from './api';
 import { allAlgorithms } from './engine/algorithms';
-import { listeningTargets } from './engine/listening-targets';
+import { importPauses, listeningTargets, type ListeningSource } from './engine/listening-targets';
 import { dl, hubRequest } from './engine/downloads';
 import { phoneHistory, watchChange } from './engine/youtube-watch';
 import { providerLabel } from './engine/source-labels';
 import { NextPage } from './NextPage';
 import './music-sync.css';
 
-export function ListeningChoices({settings,save}:{settings:Settings|null;save:(patch:Partial<Settings>)=>void}){
+export function ListeningChoices({settings,save,onChanged,activeOnly=false}:{settings:Settings|null;save:(patch:Partial<Settings>)=>void;onChanged?:()=>void;activeOnly?:boolean}){
   const choices=allAlgorithms(settings?.algorithms??[]);
+  const active=choices.find(a=>a.id===settings?.active_algorithm)??choices[0]!;
   const targets=listeningTargets(settings?.listening_targets);
+  const pauses=importPauses(settings?.import_pauses);
+  const [confirm,setConfirm]=useState<ListeningSource>();
+  const [includeLists,setIncludeLists]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const remove=async(source:ListeningSource)=>{
+    setBusy(true);
+    setMessage('');
+    let removed=false;
+    try{
+      const shell=window.AirwaveNative;
+      const link=(shell?.docker||shell?.desktopHub||shell?.hubAvailable?.()) ?
+        await hubRequest<{connected:boolean;library:string}>('info') : undefined;
+      const sync=async()=>{
+        const status=await api.hubSync();
+        if(status.queuePending||status.conflicts.length)throw Error('Sync pending');
+      };
+      if(link?.connected){
+        await sync();
+        const current=await hubRequest<{connected:boolean;library:string}>('info');
+        if(!current.connected||current.library!==link.library)throw Error('Library changed');
+      }
+      const result=await api.removeImports(source,includeLists);
+      removed=true;
+      setConfirm(undefined);
+      save({listening_targets:result.listening_targets,import_pauses:result.import_pauses});
+      onChanged?.();
+      if(link?.connected)await sync();
+      setMessage(`Removed ${result.signals} listening records and ${result.playlists} playlists. Imports are paused for the removed data.`);
+    }catch{
+      setMessage(removed?'Removed on this device. Check Library sync to finish updating other devices.':
+        'Could not remove data. Check your connection and resolve any library sync conflicts first.');
+    }finally{setBusy(false)}
+  };
   return <section className="music-sync">
-    <h3>Listening sources by algorithm</h3>
-    <p>Choose which recommendations use imported history and YouTube likes. Clear every algorithm to keep history only.</p>
+    <h3>{activeOnly?'Listening sources for '+active.name:'Listening sources by algorithm'}</h3>
+    <p>{activeOnly?'Uncheck a service to stop using it for this preset. Removing its data affects every preset.':'Turn off a source to keep its data without using it for recommendations. Changes apply to all linked accounts on that platform in this jPlay library.'}</p>
     {(['spotify','youtube'] as const).map(source=>{
       const selected=targets[source];
-      const update=(ids?:string[])=>save({listening_targets:{...targets,[source]:ids}});
-      return <fieldset key={source} disabled={!settings}>
-        <legend>{source==='spotify'?'Spotify':'YouTube & YouTube Music'}</legend>
+      const name=source==='spotify'?'Spotify':'YouTube & YouTube Music';
+      const applied=choices.filter(a=>!selected||selected.includes(a.id));
+      const update=(ids?:string[])=>{
+        void Promise.resolve(save({listening_targets:{...targets,[source]:ids}})).then(()=>onChanged?.(),()=>setMessage('Could not save listening sources.'));
+      };
+      const toggle=(id:string,enabled:boolean)=>update(enabled?[...(selected??[]),id]:
+        (selected??choices.map(a=>a.id)).filter(key=>key!==id));
+      return <fieldset key={source} disabled={!settings||busy}>
+        <legend>{name}</legend>
+        {activeOnly?<label><input type="checkbox" checked={applied.includes(active)}
+          onChange={e=>toggle(active.id,e.target.checked)}/>Use {name} for {active.name}</label>:<>
+        <label><input type="checkbox" checked={selected?.length!==0}
+          onChange={e=>update(e.target.checked?undefined:[])}/>Use {name} for recommendations</label>
         <label><input type="checkbox" checked={!selected}
           onChange={e=>update(e.target.checked?undefined:[settings?.active_algorithm??choices[0]!.id])}/>All algorithms</label>
-        {selected&&choices.map(a=><label key={a.id}><input type="checkbox" checked={selected.includes(a.id)}
-          onChange={e=>update(e.target.checked?[...selected,a.id]:selected.filter(id=>id!==a.id))}/>{a.name}</label>)}
+        {(selected||choices.length>1)&&choices.map(a=><label key={a.id}><input type="checkbox" checked={applied.includes(a)}
+          onChange={e=>toggle(a.id,e.target.checked)}/>{a.name}</label>)}
+        </>}
+        <p className="note">{applied.length?'Used by '+applied.map(a=>a.name).join(', '):'No presets use this source.'}</p>
+        {pauses[source]&&<div className="source-removal">
+          <p>{pauses[source]==='all'?'All imports paused.':'History and like imports paused. Playlist sync stays on.'}</p>
+          <button type="button" className="push" onClick={()=>{
+            const next={...pauses};
+            delete next[source];
+            save({import_pauses:next});
+            setMessage('');
+          }}>Resume {name} imports</button>
+        </div>}
+        {confirm===source?<div className="source-removal" role="group" aria-label={'Remove '+name+' data'}>
+          <p>Remove {name} history and likes from this jPlay library on all synced devices? This also turns off recommendations from this source and pauses new imports of the removed data.</p>
+          <label><input type="checkbox" checked={includeLists} onChange={e=>setIncludeLists(e.target.checked)}/>Also remove imported playlists</label>
+          <p>{includeLists?'Imported playlists and your edits to them will be removed.':'All playlist copies stay, including liked songs saved as a playlist.'} Your jPlay activity, personal playlists, downloads and original {name} account stay intact.</p>
+          <div className="source-actions">
+            <button type="button" className="push" onClick={()=>setConfirm(undefined)}>Cancel</button>
+            <button type="button" className="push" onClick={()=>void remove(source)}>{busy?'Removing…':'Confirm removal'}</button>
+          </div>
+        </div>:<button type="button" className="push" onClick={()=>{
+          setMessage('');setIncludeLists(false);setConfirm(source);
+        }}>Remove {name} data…</button>}
       </fieldset>;
     })}
+    {message&&<p role="status">{message}</p>}
   </section>;
 }
 
@@ -95,22 +163,25 @@ export function SpotifyAdmin(){
   </section>;
 }
 
-type Link={enabled:boolean;connected?:boolean;managed?:boolean;connectionId?:string;ids?:string[];mirror?:boolean;checked?:number;retrying?:boolean};
+type Link={profiles?:string[];enabled:boolean;connected?:boolean;managed?:boolean;connectionId?:string;ids?:string[];mirror?:boolean;checked?:number;retrying?:boolean};
 type List={id:string;name:string;count:number};
 type Page={playlists:List[];next:number|null};
 export function SpotifyImport({onImported}:{onImported?:()=>void}){
   const [open,setOpen]=useState(false);
+  const [profile,select]=useState('');
   const shell=window.AirwaveNative;
   if(!shell?.docker&&!shell?.desktopHub&&!shell?.hubAvailable?.())return null;
   return <section className="music-sync">
     <h3>Spotify</h3>
     <p>Import Liked Songs and your playlists, or keep linked copies up to date through Docker. For live listening, enable Spotify on your linked Android phone.</p>
     <button type="button" className="push" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'Close Spotify':'Import from Spotify'}</button>
-    {open&&<SpotifyPanel onImported={onImported}/>}
+    {open&&<SpotifyPanel key={profile} profile={profile} select={select} onImported={onImported}/>}
   </section>;
 }
 
-function SpotifyPanel({onImported}:{onImported?:()=>void}){
+function SpotifyPanel({onImported,profile,select}:{onImported?:()=>void;profile:string;select:(value:string)=>void}){
+  const [label,setLabel]=useState('');
+  const scope=profile?{profile}:{};
   const [library,setLibrary]=useState('');
   const [link,setLink]=useState<Link>();
   const [issue,setIssue]=useState('');
@@ -131,7 +202,7 @@ function SpotifyPanel({onImported}:{onImported?:()=>void}){
       try{
         const info=await hubRequest<{connected:boolean;library:string;viewer?:boolean}>('info');
         if(!info.connected||!info.library||info.viewer)throw Error();
-        const next=await hubRequest<Link>('spotify',{action:'status',library:info.library});
+        const next=await hubRequest<Link>('spotify',{action:'status',library:info.library,...scope});
         if(!live||pending.current)return;
         if(next.connectionId!==grant.current){
           grant.current=next.connectionId;setSelected(next.ids??[]);setPage(undefined);
@@ -147,7 +218,7 @@ function SpotifyPanel({onImported}:{onImported?:()=>void}){
     window.addEventListener('focus',refresh);
     return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',refresh)};
   },[waiting]);
-  async function run(action:string,params:Record<string,unknown>={}){
+  async function run(action:string,params:Record<string,unknown>={},selectAll=false){
     if(pending.current)return;
     pending.current=true;setBusy(true);setIssue('');
     const docker=window.AirwaveNative?.docker;
@@ -156,7 +227,8 @@ function SpotifyPanel({onImported}:{onImported?:()=>void}){
       if(popup.current)popup.current.opener=null;
     }
     try{
-      const result=await hubRequest<Link&Page&{url?:string}>('spotify',{action,library,connectionId:grant.current,...params});
+      const request={action,library,...scope,connectionId:grant.current,...params};
+      const result=await hubRequest<Link&Page&{url?:string}>('spotify',request);
       if(action==='connect'){
         if(docker){
           const url=new URL(result.url??'');
@@ -166,7 +238,19 @@ function SpotifyPanel({onImported}:{onImported?:()=>void}){
         }
         setWaiting(true);
       }else if(action==='library'){
-        setPage(prev=>({next:result.next,playlists:[...new Map([...(prev?.playlists??[]),...result.playlists].map(p=>[p.id,p])).values()]}));
+        const lists=new Map([...(page?.playlists??[]),...result.playlists].map(p=>[p.id,p]));
+        const eligible=()=>[...lists.values()].filter(p=>p.count<=500);
+        let next=result.next;
+        const seen=new Set<number>();
+        while(selectAll && next!=null && eligible().length<49){
+          if(seen.has(next)||seen.size>=30)throw Error('Invalid playlist page');
+          seen.add(next);
+          const more=await hubRequest<Page>('spotify',{...request,offset:next});
+          for(const list of more.playlists)lists.set(list.id,list);
+          next=more.next;
+        }
+        setPage({next,playlists:[...lists.values()]});
+        if(selectAll)setSelected(['saved',...eligible().slice(0,49).map(p=>p.id)]);
       }else{
         setLink(result);
         if(action==='disconnect'){grant.current=undefined;setPage(undefined);setSelected([]);setWaiting(false)}
@@ -177,11 +261,34 @@ function SpotifyPanel({onImported}:{onImported?:()=>void}){
   return <div>
     {issue&&<p role="alert">{issue}</p>}
     {!link&&!issue&&<p role="status">Checking Spotify…</p>}
+    {link?.enabled&&link.profiles&&<fieldset disabled={busy||waiting}>
+      <legend>Spotify accounts</legend>
+      <p>Choose an account to manage its playlists. Other accounts keep syncing.</p>
+      <div className="ytm-row">
+        {[...new Set(['',...link.profiles,profile])].map(name=><button key={name} type="button"
+          className="push" aria-pressed={name===profile} disabled={name===profile}
+          onClick={()=>select(name)}>{name||'Main Spotify'}</button>)}
+      </div>
+      <label>New Spotify account label<input className="field" value={label} maxLength={40}
+        placeholder="e.g. Work" onChange={e=>setLabel(e.target.value)}/></label>
+      <button className="push" type="button"
+        disabled={!label.trim()||[...link.profiles,profile,'Main Spotify'].some(n=>n.toLowerCase()===label.trim().toLowerCase())}
+        onClick={()=>select(label.trim())}>Add Spotify account</button>
+    </fieldset>}
+    {waiting&&<button type="button" className="ytm-text" onClick={()=>{popup.current?.close();setWaiting(false)}}>Cancel Spotify sign-in</button>}
     {link?.managed?<p>Manage Spotify on the connecting device or sign in as the library owner.</p>:
       link&&!link.enabled?<p>Set up Spotify sign-in under Admin → Spotify.</p>:
       link&&!link.connected?<button className="push" type="button" disabled={busy} onClick={()=>void run('connect')}>{waiting?'Retry Spotify sign-in':'Connect Spotify'}</button>:null}
     {link?.connected&&<fieldset disabled={busy}>
       <legend>Choose your music</legend>
+      <div className="ytm-row">
+        <button type="button" className="push" onClick={()=>{
+          if(page && page.next==null)setSelected(['saved',...page.playlists.filter(p=>p.count<=500).slice(0,49).map(p=>p.id)]);
+          else void run('library',page?{offset:page.next}:{},true);
+        }}>Select all available</button>
+        <span role="status">{selected.length} selected</span>
+      </div>
+      <p>Select all includes Liked Songs and up to 49 playlists with 500 tracks or fewer.</p>
       <p>Up to 50 lists, 500 tracks per list and the latest 500 likes. A one-time import keeps local edits. Sync replaces linked copies, including local edits. Docker checks each selection about every five minutes. Larger selections take longer.</p>
       <div className="music-lists">
         {[{id:'saved',name:'Liked Songs',count:0},...(page?.playlists??[])].map(list=>

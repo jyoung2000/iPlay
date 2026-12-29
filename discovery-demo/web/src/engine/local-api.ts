@@ -1,4 +1,4 @@
-import { algorithmHistory, listeningTargets } from './listening-targets';
+import { algorithmHistory, algorithmPlaylists, importOrigins, importPauses, listeningTargets, playlistSource } from './listening-targets';
 import { listeningMix } from './listening-mix';
 /**
  * The app's own API (port of server/airwave_discovery/app.py), answered in-process so the Android APK
@@ -50,6 +50,7 @@ import { buildTasteBlend, liveSession, tasteFit2, type TasteBlend } from './tast
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { bootNow, bootRequest } from './boot-marks';
 import { fold, matchRecordings } from './identity';
+import { soundCloudCredit } from './verified-sources';
 import { sourceIdentity } from './source-failure';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
 import { setPreferExplicit } from './explicit-pref';
@@ -749,10 +750,21 @@ export class LocalApi {
         return ok(this.store.export());
       }
       if (m === 'POST' && path === '/api/feedback') return await this.feedback(body ?? {});
-      if (m === 'POST' && path === '/api/import/history') return await this.importHistory(body ?? {});
+      if (m === 'POST' && path === '/api/import/remove') {
+        const change=Promise.all([this.playlistWrite,this.settingsWrite]).then(()=>this.removeImports(body??{}));
+        this.playlistWrite=this.settingsWrite=change.then(()=>undefined,()=>undefined);
+        return await change;
+      }
+      if (m === 'POST' && path === '/api/import/history') {
+        const change=this.settingsWrite.then(()=>this.importHistory(body??{}));
+        this.settingsWrite=change.then(()=>undefined,()=>undefined);
+        return await change;
+      }
       if (m === 'POST' && path === '/api/import/youtube-music') {
         const change = this.playlistWrite.then(async () => {
           try {
+            const paused=importPauses(this.settings().import_pauses)[body?.source==='spotify'?'spotify':'youtube'];
+            if(paused && (paused==='all'||body?.type!=='playlist'))return fail(409,'Resume imports in Listening history first.');
             const counts = await saveYouTubeBatch(this.store, body as YouTubeBatch, this.storedPlaylists(), unixNow());
             if (counts.playlists) this.playlistsChanged();
             return ok(counts);
@@ -768,7 +780,7 @@ export class LocalApi {
       if (m === 'GET' && path === '/api/algorithm-data') { await this.settingsWrite; return ok(collectAlgorithmData(this.store)); }
       if (m === 'POST' && path === '/api/import/algorithm-data') return await this.importAlgorithmData(body);
       if (m === 'POST' && path === '/api/import/local') return await this.importLocal(body ?? {});
-      if (m === 'GET' && path === '/api/feedback/state') return ok(this.feedbackState());
+      if (m === 'GET' && path === '/api/feedback/state') return ok(q.get('flags')==='1'?this.store.feedbackFlags():this.feedbackState());
       if (m === 'POST' && path === '/api/impressions') return await this.impressions(body ?? {});
       if (m === 'POST' && path === '/api/full-song') return await this.fullSong(body ?? {});
       if (m === 'POST' && path === '/api/embed-local') return await this.embedLocal(body ?? {});
@@ -780,9 +792,19 @@ export class LocalApi {
       }
       if (m === 'GET' && path === '/api/history/youtube-music') {
         const cutoff=unixNow()-7*86400;
-        const plays=this.store.feedback().filter(row=>row.ts>=cutoff && row.kind==='qualified' &&
+        const feedback=this.store.feedback();
+        const covers=new Map<string,string>();
+        const remember=(key:string,t?:Dict|null)=>{
+          if(typeof t?.artwork==='string' && t.artwork) covers.set(key,t.artwork);
+        };
+        for(const field of [IMPORT_META_KEY,LIST_TRACKS_KEY]){
+          for(const [key,t] of Object.entries(this.store.peek<Record<string,Dict>>(field)??{}))remember(key,t);
+        }
+        for(const row of feedback)remember(row.key,row.track);
+        const plays=feedback.filter(row=>row.ts>=cutoff && row.kind==='qualified' &&
           (row.origin==='import:youtube-music'||row.origin==='import:spotify') && typeof row.track?.['title']==='string')
-          .map(row=>({id:row.key,title:row.track!['title'],artist:String((row.track?.['artists'] as string[])?.[0]??row.artist),at:row.ts*1000}));
+          .map(row=>({id:row.key,title:row.track!['title'],artist:String((row.track?.['artists'] as string[])?.[0]??row.artist),
+            at:row.ts*1000,imported:true,artwork:covers.get(row.key)}));
         return ok({plays});
       }
       if (m === 'POST' && path === '/api/history/track') {
@@ -1430,11 +1452,14 @@ export class LocalApi {
    */
   private seedsView(): Dict {
     const pl = this.store.get<{ id: string; name: string }>(QUEUE_PLAYLIST_KEY);
+    const source=this.store.seeds() as Dict[];
+    const context={playlist:pl?{id:pl.id,name:pl.name}:null,can_restore:this.store.peek(QUEUE_SAVED_KEY)!=null};
+    if(!source.length)return {seeds:[],...context};
     // GENRE-LOAD-001: a starting song with no tags of its own is shown with what is already known of it.
     const known = this.knownGenres();
     // TAGS-ALWAYS-001: or with genres looked up for it in the background (a starting song nothing knew).
     const found = this.store.get<Record<string, Tag[]>>(SAVED_TAGS_KEY) ?? {};
-    const tagged = (this.store.seeds() as Dict[]).map((t) => {
+    const tagged = source.map((t) => {
       if (((t['tags'] as unknown[] | undefined) ?? []).length) return t;
       const tags = known(t);
       if (tags.length) return { ...t, tags };
@@ -1445,7 +1470,7 @@ export class LocalApi {
     // GENRE-ALL-001: and with a main genre and a subgenre, like every row of the queue.
     const fill = this.genreFiller(((this.store.get<Dict>('last_result')?.['items'] ?? []) as Dict[]), tagged);
     const seeds = tagged.map((t) => ({ ...t, characteristics: fill(t, characteristicsOf(t, null)) }));
-    return { seeds, playlist: pl ? { id: pl.id, name: pl.name } : null, can_restore: (this.store.get(QUEUE_SAVED_KEY) ?? null) !== null };
+    return { seeds, ...context };
   }
 
   /** Every track the engine holds a copy of, by key: feedback rows, the list, starting songs. */
@@ -1464,7 +1489,9 @@ export class LocalApi {
       const file = held[k];
       const source = file?.['provider'] === 'imported' && typeof file['url'] === 'string' && file['url'].startsWith('imported:')
         ? withAlbumOf(file, t) : t;
-      byKey.set(k, withImportFactsOf(withImportFactsOf(withAlbumOf(source, prev), prev), file));
+      const merged=withImportFactsOf(withImportFactsOf(withAlbumOf(source, prev), prev), file);
+      // A notification for an existing playlist track can be just a title and artist.
+      byKey.set(k, !merged.artwork && prev?.artwork ? {...merged,artwork:prev.artwork} : merged);
     };
     for (const r of this.store.feedback()) if (r.track) put(r.key, r.track as Dict);
     for (const it of (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[]) {
@@ -1736,7 +1763,7 @@ export class LocalApi {
         if (held[key]) {
           held[key] = found;
           await this.store.put(LIST_TRACKS_KEY, held);
-        } else {
+          } else if (this.store.hasImportedFeedback(key)) {
           // IMPORT-GENRES-002: an imported play belongs to no list, so its answer is kept in its own map, which
           // `knownTracks` reads. Bounded, and the oldest answers go first when it is full.
           const meta = { ...(this.store.get<Record<string, Dict>>(IMPORT_META_KEY) ?? {}) };
@@ -2116,6 +2143,7 @@ export class LocalApi {
     // The EQ and the mixer are stored through their own parsers, so a hand-edited or stale value
     // cannot put an out-of-range gain or a NaN slider into the audio graph.
     if ('listening_targets' in body) cur.listening_targets = listeningTargets(body.listening_targets);
+    if ('import_pauses' in body) cur.import_pauses = importPauses(body.import_pauses);
     if ('eq' in body) cur['eq'] = parseEq(body['eq']);
     if ('local_mix' in body) cur['local_mix'] = body['local_mix'] === true;
     if ('mix' in body) cur['mix'] = clampSlider(Number(body['mix']));
@@ -4443,12 +4471,55 @@ export class LocalApi {
     return ok(counts);
   }
 
+  private async removeImports({source,playlists}:{source?:unknown;playlists?:unknown}):Promise<LocalResponse> {
+    if((source!=='youtube' && source!=='spotify') || typeof playlists!=='boolean')return fail(400,'Choose a listening source.');
+    const settings=this.store.get<Dict>('settings')??{};
+    const pauses=importPauses(settings.import_pauses);
+    pauses[source]=playlists||pauses[source]==='all'?'all':'history';
+    settings.import_pauses=pauses;
+    settings.listening_targets={...listeningTargets(settings.listening_targets),[source]:[]};
+    const events=this.store.feedback();
+    const forgotten=events.filter(e=>e.origin===importOrigins[source]);
+    const ids=new Set(forgotten.map(e=>e.event_id));
+    const keys=new Set(forgotten.map(e=>e.key));
+    const lists=this.storedPlaylists();
+    const keep=lists.filter(list=>!playlists||playlistSource(list.id)!==source);
+    const retained=new Set(keep.flatMap(list=>list.entries.map(e=>e.key)));
+    const writes:[string,unknown][]=[['settings',settings]];
+    if(keep.length!==lists.length){
+      const held=this.store.get<Dict>(LIST_TRACKS_KEY)??{};
+      for(const list of lists)if(!keep.includes(list))for(const {key} of list.entries){
+        keys.add(key);
+        if(!retained.has(key))delete held[key];
+      }
+      writes.push(['playlists',keep],[LIST_TRACKS_KEY,held]);
+    }
+    // A local play and a different service can refer to the same recording.
+    for(const e of events)if(!ids.has(e.event_id))retained.add(e.key);
+    const meta=this.store.get<Dict>(IMPORT_META_KEY);
+    if(meta){
+      for(const key of keys)if(!retained.has(key))delete meta[key];
+      writes.push([IMPORT_META_KEY,meta]);
+    }
+    await this.store.putBatch(writes);
+    // Keep the sync cursor intact. Its prior event IDs and playlist hashes
+    // let the next exchange propagate only these removals to linked devices.
+    this.store.dropSyncedEvents(ids);
+    await this.store.flush();
+    if(keep.length!==lists.length)this.playlistsChanged();
+    this.store.drop('last_pool');
+    this.pool=null;
+    return ok({signals:ids.size,playlists:lists.length-keep.length,listening_targets:settings.listening_targets,import_pauses:pauses});
+  }
+
   private async importHistory(body: Dict): Promise<LocalResponse> {
     const events = body['events'];
     if (!Array.isArray(events) || events.length === 0) return fail(400, 'events[] required (parse the file with engine/import first)');
     if (events.length > 2500) return fail(400, 'too many events in one call (cap 2500)');
     let recorded = 0;
     let duplicates = 0;
+    const pauses=importPauses(this.settings().import_pauses);
+    let paused=0;
     const now = unixNow();
     for (const raw of events) {
       const e = raw as Dict;
@@ -4461,6 +4532,10 @@ export class LocalApi {
       if (!Number.isFinite(ts) || ts <= 0 || ts > now + 86400) continue;
       const origin = e['origin'];
       if (origin !== 'import:spotify' && origin !== 'import:listenbrainz' && origin !== 'import:youtube-music') continue;
+      if ((origin===importOrigins.spotify && pauses.spotify)||(origin===importOrigins.youtube && pauses.youtube)) {
+        paused++;
+        continue;
+      }
       const listened = typeof e['listened'] === 'number' && Number.isFinite(e['listened']) ? Math.max(0, Math.min(36000, e['listened'])) : null;
       const confidence = typeof e['confidence'] === 'number' ? Math.max(0, Math.min(1, e['confidence'])) : 0.6;
       const track = { key, title: String(e['title'] ?? '').slice(0, 300), artists: [String(e['artist'] ?? '').slice(0, 300)] };
@@ -4469,14 +4544,11 @@ export class LocalApi {
       else duplicates += 1;
     }
     await this.store.flush();
-    return ok({ recorded, duplicates, skipped: events.length - recorded - duplicates });
+    return ok({ recorded, duplicates, skipped: events.length - recorded - duplicates - paused, ...(paused ? {paused} : {}) });
   }
 
   private feedbackState(): Dict {
-    const rows = this.store.feedback();
-    const state: Record<string, Dict> = {};
-    for (const r of rows) (state[r.key] ??= {})[r.kind] = true;
-    return { state, events: rows.length, taste: tasteSummary(this.taste()) };
+    return { ...this.store.feedbackFlags(), taste: tasteSummary(this.taste()) };
   }
 
   /** Saved plays with each hip-hop artist's remembered subgenres added to a track that only names the family. */
@@ -4592,7 +4664,8 @@ export class LocalApi {
     const now = unixNow();
     if (this.preferencesMemo?.version === this.store.version && now - this.preferencesMemo.at < 60) return this.preferencesMemo.value;
     const held = this.store.get<Record<string, Dict>>(LIST_TRACKS_KEY) ?? {};
-    const library = this.storedPlaylists().flatMap(list => list.entries.map(e => held[e.key]).filter((t): t is Dict => !!t));
+    const library = algorithmPlaylists(this.storedPlaylists(), this.store.peek<Dict>('settings') ?? {})
+      .flatMap(list => list.entries.map(e => held[e.key]).filter((t): t is Dict => !!t));
     const value = listenerPreferences(rows, this.favArtists().map(a => a.name), this.tagReader(), now, library);
     this.preferencesMemo = { version: this.store.version, at: now, value };
     return value;
@@ -4829,6 +4902,18 @@ export class LocalApi {
 
   private storedPlaylists(): Playlist[] {
     return parsePlaylists(this.store.get('playlists'));
+  }
+
+  /** Android Auto needs playback sources and ordering at launch. Genre inference,
+   * played counts and scoring belong to the full playlist view on the phone. */
+  servicePlaylists(): import('./service-library').ServicePlaylist[] {
+    const lists=this.storedPlaylists();
+    if(!lists.length)return [];
+    const tracks=this.knownTracks();
+    return lists.map(({id,name,album,entries})=>({
+      id,name,album:album??null,
+      items:entries.map(({key})=>({key,track:(tracks.get(key) as QueueTrack|undefined)??null})),
+    }));
   }
 
   /** Every song the listener has actually finished, which is what gates a list's own discovery. */
@@ -5251,7 +5336,9 @@ export class LocalApi {
     const own = t['provider'] === 'ytmusic' && t['platform_id'] ? String(t['platform_id']) : null;
     // EXPLICIT-PREFER-001: the preference picks a different recording, so it keeps answers of its own.
     const preferExplicit = this.settings()['prefer_explicit'] === true;
-    const key = `fullsong:${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}${preferExplicit ? '|explicit' : ''}`;
+    // A catalog correction must not reuse the old miss or seed a different release.
+    const credit = soundCloudCredit(t as never);
+    const key = `fullsong:${credit ? credit.apple + ':' + credit.soundcloud + ':' : ''}${t['title']}|${(t['artists'] as string[]).join('|')}|${t['duration']}${preferExplicit ? '|explicit' : ''}`;
     const hit = this.store.cacheGet(key);
     const cached = hit?.value as Dict | undefined;
     // A fresh match can outlive its source. A new press has no dead-link list
@@ -5378,7 +5465,7 @@ export class LocalApi {
         // platform holds the full recording (Apple iTunes first — it answers with no key at all).
         apple: this.apple as never,
         deezer: this.dz as never,
-      }, { ctx, startedAt, exclude, avoidYouTube, preferExplicit, musicSearchPaused:this.ytm.searchPaused() });
+      }, { ctx, startedAt, exclude, avoidYouTube, preferExplicit, foreground:ctx.meter.foreground, musicSearchPaused:this.ytm.searchPaused() });
       this.matching.set(request, { work, refresh: ctx.refresh, meter: ctx.meter });
       try { out = await work; }
       finally { this.matching.delete(request); }

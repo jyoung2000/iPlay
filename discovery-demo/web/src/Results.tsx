@@ -8,13 +8,14 @@ import { Glyph, type GlyphName } from '@now-playing/aqua-ui/icons';
 import { SimilarGlyph } from './icons';
 import { Marquee } from './Marquee';
 import { TagStrip } from './TagStrip';
-import { ROW_COVER } from './row-cover';
 import './song-row.css';
 import type { ArtistTarget, Characteristics, FeedbackKind, PlaylistSummary, RecItem, Track } from './api';
 import type { CacheState, CardCache } from './engine/queue-controls';
 import { useQueueControl } from './queue-transport';
 import { RowDownloadButton, RowPlayButton, playOnRowClick } from './RowPlay';
+import { ImportedArt } from './ImportedArt';
 import { Art } from './Art';
+import { ROW_COVER } from './row-cover';
 import { pickedCount } from './engine/queue-context';
 import { matchRecordings } from './engine/identity';
 import { SaveMenu } from './SaveMenu';
@@ -321,7 +322,7 @@ const StartingRow = memo(function StartingRow({
         aria-label={seedPlayable ? `${control.playing?'Pause':'Play'} ${s.title}` : `${s.title} has no player here`}
         tabIndex={-1}
       >
-        <Art src={s.artwork} size={ROW_COVER} />
+        {s.artwork ? <Art src={s.artwork} size={ROW_COVER} /> : <ImportedArt song={s} />}
         {seedPlayable && (
           <span className="rec__playover" aria-hidden="true">
             <Glyph name={control.playing ? "pause" : "play"} size={16} />
@@ -544,7 +545,7 @@ const QueueRow = memo(function QueueRow({
         {playing ? <Glyph name="speaker" size={12} /> : i + 1}
       </span>
       <button className="rec__art" type="button" onClick={control.press} disabled={!playable} aria-label={playable ? `${control.playing?'Pause':'Play'} ${t.title}` : `${t.title} has no player here`} tabIndex={-1}>
-        <Art src={t.artwork} size={ROW_COVER} />
+        {t.artwork ? <Art src={t.artwork} size={ROW_COVER} /> : <ImportedArt song={t} />}
         {playable && (
           <span className="rec__playover" aria-hidden="true">
             <Glyph name={control.playing ? "pause" : "play"} size={16} />

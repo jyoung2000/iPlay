@@ -6,6 +6,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SelectionOpensTest {
+  @Test fun newSelectionRunsBeforeSlowFileOpenReturns() {
+    val pool = SelectionOpens(2, "testFileOpen")
+    val opening = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val latest = CountDownLatch(1)
+    try {
+      pool.execute { opening.countDown(); release.await() }
+      assertTrue(opening.await(2, TimeUnit.SECONDS))
+      pool.execute { latest.countDown() }
+      assertTrue(latest.await(1, TimeUnit.SECONDS))
+    } finally {
+      release.countDown()
+      pool.shutdownNow()
+    }
+  }
+
   @Test fun saturatedWorkersDropSkippedRequestsAndRunTheLastSelection() {
     val pool = SelectionOpens(2, "testOpen")
     val held = CountDownLatch(2)

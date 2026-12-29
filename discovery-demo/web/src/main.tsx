@@ -16,6 +16,7 @@ import { watchTyping } from './typing-hides-player';
 // PRESS-FEEL-001: every press is seen (and, on the phone's player, felt). It brings press-feel.css.
 import { installPressFeel, nativeHaptic } from './press-feel';
 import { bootMark } from './engine/boot-marks';
+import { serviceClient } from './engine/service-client';
 import { startGuest } from './engine/guest-start';
 import './workspace.css';
 import './listing-layout.css';
@@ -43,11 +44,15 @@ if (window.AirwaveNative?.linked) {
   void import('./api').then(({ api }) => api.hubSync()).then(mount, () => {
     container.textContent = 'The linked library is unavailable. Reload to retry.';
   });
-} else if (accountScope && localStorage.getItem('jplay.auto-sync.'+accountScope)!=='off') {
+} else if (accountScope && !serviceClient() && localStorage.getItem('jplay.auto-sync.'+accountScope)!=='off') {
   // Restore the account before an empty database can start a new Discover queue.
   void import('./api').then(({ api })=>api.hubSync()).then(mount,mount);
 } else if (window.AirwaveNative?.docker && window.AirwaveNative.hubMode==='guest') {
   // Set up a new guest before auto-discovery can replace the starter queue.
   void startGuest().then(mount,mount);
-} else mount();
+} else {
+  // Android opens the scoped database in the media service. App's checkingLink
+  // already gates automatic discovery while useHubSync restores the remote queue.
+  mount();
+}
 requestAnimationFrame(() => bootMark('first-frame'));

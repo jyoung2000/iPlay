@@ -3,7 +3,7 @@ import type { YouTubeSong, YouTubeImport } from './youtube-import';
 
 export type YouTubeLink = { enabled:boolean; connected:boolean; url?:string; connectionId?:string };
 export type YouTubeList = { id:string; name:string; count:number };
-export type YouTubeLibrary = { channel:string; playlists:YouTubeList[]; nextPage?:string };
+export type YouTubeLibrary = { channel:string; handle?:string; playlists:YouTubeList[]; nextPage?:string };
 type Songs = { songs:YouTubeSong[]; nextPage?:string };
 const hosts = new Set(['www.youtube.com','youtube.com','m.youtube.com','music.youtube.com','youtu.be']);
 
@@ -68,7 +68,7 @@ export function musicRequestBudget(signal:AbortSignal,progress:(text:string)=>vo
 
 export async function readYouTubeSelection(library:string, connectionId:string, lists:YouTubeList[],
     likes:boolean, history:YouTubeSong[], progress:(text:string)=>void, signal:AbortSignal,
-    nextPageSlot=musicRequestBudget(signal,progress)) {
+    nextPageSlot=musicRequestBudget(signal,progress), scope:Record<string,string>={}) {
   const input:YouTubeImport = {history, likes:[], playlists:[]};
   const capped:string[]=[];
   async function load(list?:YouTubeList) {
@@ -78,13 +78,13 @@ export async function readYouTubeSelection(library:string, connectionId:string, 
     const visited = new Set<string>();
     do {
       signal.throwIfAborted();
-      if (visited.has(pageToken) || visited.size >= 30) throw Error('Invalid or excessive pagination');
+      if (visited.has(pageToken) || visited.size >= (list ? 30 : 100)) throw Error('Invalid or excessive pagination');
       visited.add(pageToken);
       await nextPageSlot();
       signal.throwIfAborted();
       progress('Reading ' + label + ' · ' + songs.length + ' songs');
       const page:Songs = await youtubeRequest(library, list ? 'items':'likes',
-        {connectionId,...(list?{playlistId:list.id}:{}),...(pageToken?{pageToken}:{})});
+        {...scope,connectionId,...(list?{playlistId:list.id}:{}),...(pageToken?{pageToken}:{})});
       signal.throwIfAborted();
       songs.push(...page.songs);
       pageToken = page.nextPage ?? '';

@@ -131,10 +131,13 @@ async function startService(n: FullBridge): Promise<void> {
     const limits = await api.settings().catch(() => null);
     if (limits) {
       window.AirwaveNative?.setQueueAutoClear?.(limits.queue_auto_clear === true);
-      await queue.limits({ parallel: limits.dl_parallel || 2, preload: {
-        target: limits.preload_target ?? 'count', count: limits.preload_count ?? START_QUEUE_TARGET,
-      } }).catch(() => undefined);
-      await queue.protect(limits.cache_gb ?? 2).catch(() => undefined);
+      // Set both before yielding so the preloader sends one native cache configuration.
+      await Promise.allSettled([
+        queue.limits({ parallel: limits.dl_parallel || 2, preload: {
+          target: limits.preload_target ?? 'count', count: limits.preload_count ?? START_QUEUE_TARGET,
+        } }),
+        queue.protect(limits.cache_gb ?? 2),
+      ]);
     }
     const fill = new BackgroundFill(queue, START_QUEUE_TARGET, () => api.openFill(),
       (finding, preparing) => n.musicWork?.(finding, preparing),
@@ -153,11 +156,7 @@ async function startService(n: FullBridge): Promise<void> {
     const savedContexts = new LibraryContexts(library);
     const savedLists = new ServiceLibrary({
       initial: library, contexts: savedContexts, source: t => queue.readyUrl(t), publish: pushServicePlaylists,
-      read: async () => {
-        const r = await local.handle('GET', '/api/playlists');
-        if (r.status !== 200) throw new Error('Saved playlists could not be read.');
-        return (r.body as { lists: import('./api').PlaylistSummary[] }).lists;
-      },
+      read: async () => local.servicePlaylists(),
     });
     local.onPlaylistsChanged(() => { void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); });
     bootMark('library');

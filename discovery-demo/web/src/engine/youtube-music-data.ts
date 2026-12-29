@@ -13,6 +13,7 @@ function songTrack(song:YouTubeSong,spotify=false) {
         typeof song.title!=='string'||!song.title.trim()||typeof song.artist!=='string'||!song.artist.trim()) return;
     return makeTrack({provider:'spotify',platformId:song.id,title:song.title.trim().slice(0,240),
       artists:[song.artist.trim().slice(0,180)],url:'https://open.spotify.com/track/'+song.id,
+      artwork:typeof song.artwork==='string' && /^https:\/\/i\.scdn\.co\/image\/[a-zA-Z0-9]{16,128}$/.test(song.artwork)?song.artwork:null,
       duration:typeof song.duration==='number' && song.duration>0 && song.duration<=36000?song.duration:null});
   }
   if (typeof song?.id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(song.id)) return;
@@ -70,18 +71,24 @@ export function planYouTubeBatch(batch:YouTubeBatch,lists:Playlist[],held:Record
     if (previous && batch.mirror !== true) return result;
 
     const keys = new Set<string>();
+    let updatedArt=false;
     for (const song of batch.songs) {
       const track = songTrack(song,spotify);
       if (!track || keys.has(track.key)) continue;
       keys.add(track.key);
       // A matching recording already saved from a file keeps that source.
-      held[track.key] ??= cleanTrack(track);
+      const previousTrack=held[track.key];
+      if(!previousTrack)held[track.key]=cleanTrack(track);
+      else if(previousTrack.provider===track.provider && !previousTrack.artwork && track.artwork){
+        held[track.key]={...previousTrack,artwork:track.artwork};
+        updatedArt=true;
+      }
     }
     if (!keys.size && (!previous || batch.songs.length)) return result;
     const name = availableName(lists.filter(list=>list.id!==id),batch.name,spotify?'Spotify':'YouTube Music');
     const added = new Map(previous?.entries.map(entry=>[entry.key,entry.added]));
     const entries = [...keys].map(key => ({key,added:added.get(key) ?? now}));
-    if (previous?.name === name && entries.length === previous.entries.length &&
+    if (!updatedArt && previous?.name === name && entries.length === previous.entries.length &&
         entries.every((entry,index)=>previous.entries[index]?.key===entry.key)) return result;
     const next = previous ? lists.map(list=>list.id===id ? {...previous,name,entries} : list)
       : createPlaylist(lists,name,now,id);

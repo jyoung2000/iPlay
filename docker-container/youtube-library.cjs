@@ -8,6 +8,9 @@ const {readMusicPage}=require('./youtube-music.cjs');
 const {youtubeAccounts:createYoutubeAccounts}=require('./youtube-accounts.cjs');
 // Cold searches can require an OAuth refresh followed by two separate Google requests.
 const tokenMs=10000,pageMs=8000,catalogWaitMs=tokenMs+2*pageMs+1000;
+// Background playlist reads can include a cold DNS lookup and TLS handshake.
+// Keep foreground catalog and interactive import deadlines independent.
+const watchPageMs=15000;
 const scope='https://www.googleapis.com/auth/youtube.readonly';
 const consentScope='openid email '+scope;
 // Separate from the credentials for any listener or linked library. Only an
@@ -520,7 +523,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       ()=>google('match','https://youtube.googleapis.com/youtube/v3/videos?'+query,{headers},pageMs));
     return result.items;
   }
-  async function music(id,input,authorized){
+  async function music(id,input,authorized,{scheduled=false}={}){
     // Never fall back to the catalog or API key for a private collection.
     if(!id||id===catalogId||id==='server'||id==='shared'||!settings.clientId)reject();
     const grant=connectionId(id);
@@ -538,7 +541,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         const query=new URLSearchParams(params);
         if(tracked)health.count(id);
         return withGrant(id,()=>authorized()&&connectionId(id)===grant,
-          ()=>google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs));
+          ()=>google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},scheduled?watchPageMs:pageMs));
       });
       verify();
       if(tracked)health.success(id);

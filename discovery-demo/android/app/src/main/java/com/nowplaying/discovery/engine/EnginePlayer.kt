@@ -134,7 +134,8 @@ class EnginePlayer(
   private fun tookControl() { transportRevision++; handoff = null }
 
   private val main = Handler(looper)
-  private val opener = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveOpen").apply { isDaemon = true } }
+  // A slow file/codec open from an old selection must not hold up a tap or car command.
+  private val opener = SelectionOpens(2, "AirwaveOpen")
   // Speculation must never hold a tapped cached file behind the next song's open.
   private val preparer = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwavePrepare").apply { isDaemon = true } }
   // Keep two workers available for confirmed Docker playback. A burst can borrow
@@ -1744,7 +1745,7 @@ class EnginePlayer(
     streamer.execute(discard = { claimed?.discard() }) {
       if (gen != loadGeneration || waitingFor != song.id) { claimed?.discard(); return@execute }
       val first = claimed?.let { job ->
-        runCatching { job.result.get(12, java.util.concurrent.TimeUnit.SECONDS) }
+        runCatching { job.result.get(750, java.util.concurrent.TimeUnit.MILLISECONDS) }
           .onFailure { job.discard() }.getOrNull()
       }
       if (gen != loadGeneration || waitingFor != song.id) { first?.data?.close(); return@execute }
@@ -2117,7 +2118,7 @@ class EnginePlayer(
       val entry = current
       val gen = loadGeneration
       fileProbeBusy = true
-      opener.execute {
+      opener.execute(discard = { fileProbeBusy = false }) {
         val landed = gen == loadGeneration && runCatching { resolve(entry.song) }.getOrNull() != null
         main.post {
           fileProbeBusy = false

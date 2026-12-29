@@ -1,17 +1,19 @@
-import type { PlaylistSummary, Track } from '../api';
+import type { PlaylistItem, PlaylistSummary, Track } from '../api';
 import { songFromTrack, type NativeFolder } from './media-native';
 import { LibraryContexts, type LibrarySnapshot } from './service-actor';
+
+export type ServicePlaylist = Pick<PlaylistSummary,'id'|'name'|'album'> & {items:Pick<PlaylistItem,'key'|'track'>[]};
 
 /** PLAYLIST-PARITY-001: the database owner, not a mounted phone screen, supplies car playlists. */
 export class ServiceLibrary {
   private current: LibrarySnapshot;
   private pending: Promise<void> = Promise.resolve();
-  private lastLists?: PlaylistSummary[];
+  private lastLists?: ServicePlaylist[];
   private signature = '';
   constructor(private readonly d: {
     initial: LibrarySnapshot;
     contexts: LibraryContexts;
-    read: () => Promise<PlaylistSummary[]>;
+    read: () => Promise<ServicePlaylist[]>;
     publish: (folders: NativeFolder[]) => void;
     source?: (track: Track) => string | null;
   }) { this.current = d.initial; }

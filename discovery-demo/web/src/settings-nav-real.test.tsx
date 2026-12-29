@@ -26,6 +26,10 @@ const search = (q: string) => {
 describe('Settings search and section menu on the real page', () => {
   it('sits at the top of Settings, above the first section', () => {
     const { container } = show();
+    expect(screen.queryByLabelText('All settings')).toBeNull();
+    expect(screen.getByRole('heading', {name:'10-band equalizer'}).closest('.audio-settings details')).toBeNull();
+    expect(screen.getByLabelText('EQ preset')).toBeTruthy();
+    expect(css('settings-nav.css')).toMatch(/\.settings \.snav \{\s*position: sticky; top: 0;/);
     const nav = container.querySelector('.snav')!;
     const title = screen.getByRole('heading', { level: 2, name: 'Settings' });
     expect(title.closest('.snav')).toBe(nav);
@@ -49,6 +53,21 @@ describe('Settings search and section menu on the real page', () => {
     expect(tab.getAttribute('aria-current')).toBe('true');
     fireEvent.keyDown(tab, {key:'ArrowRight'});
     expect(document.activeElement).toBe(tiles[2]);
+  });
+
+  it('keeps the current tab highlighted until the continued section reaches the sticky bar', () => {
+    show();
+    const topics = document.querySelectorAll<HTMLDetailsElement>('.settings-topic');
+    const first = topics[0]!, next = topics[1]!;
+    next.open = true;
+    const bounds = (bottom:number) => ({bottom} as DOMRect);
+    first.getBoundingClientRect = () => bounds(800);
+    next.getBoundingClientRect = () => bounds(1400);
+    fireEvent(next,new Event('toggle'));
+    expect(screen.getByRole('button',{name:'Go to Playback'}).getAttribute('aria-current')).toBe('true');
+    first.getBoundingClientRect = () => bounds(-10);
+    fireEvent.scroll(window);
+    expect(screen.getByRole('button',{name:'Go to Discovery'}).getAttribute('aria-current')).toBe('true');
   });
 
   it('finds real settings by name, by section and by what their help says', () => {

@@ -385,6 +385,12 @@ export class Store {
   feedback(): FeedbackRow[] {
     return structuredClone(this.fb.map(({ id: _id, ...r }) => r));
   }
+  /** Startup only needs flags, not thousands of full track and genre objects. */
+  feedbackFlags() {
+    const state:Record<string,Record<string,boolean>>=Object.create(null);
+    for(const row of this.fb)(state[row.key]??=Object.create(null))[row.kind]=true;
+    return {state,events:this.fb.length};
+  }
   /** A normal sync only needs new rows, not a second copy of the whole listening history. */
   feedbackDelta(known: ReadonlySet<string>): { present: Set<string>; events: FeedbackRow[] } {
     const present = new Set(this.fbIds);
@@ -415,14 +421,21 @@ export class Store {
   hasFeedback(eventId: string): boolean {
     return this.fbIds.has(eventId);
   }
+  hasImportedFeedback(key: string): boolean {
+    return this.fb.some(row => row.key === key && String(row.origin ?? '').startsWith('import:'));
+  }
   /** Replicate explicit removals (unlike, unsave, etc.) by immutable event ID. */
-  dropSyncedEvents(ids: Set<string>): void {
+  dropSyncedEvents(ids: Set<string>): Set<string> {
+    const orphaned = new Set<string>();
     this.fb = this.fb.filter(row => {
       if (!ids.has(row.event_id)) return true;
+      if (String(row.origin ?? '').startsWith('import:')) orphaned.add(row.key);
       this.fbIds.delete(row.event_id);
       this.write(() => this.be.del('feedback', String(row.id)));
       return false;
     });
+    if (orphaned.size) for (const row of this.fb) orphaned.delete(row.key);
+    return orphaned;
   }
   /**
    * RADIO-TASTE-001: remove the one event a fuller report of the same listen replaces. Only that

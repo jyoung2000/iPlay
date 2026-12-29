@@ -43,6 +43,10 @@ internal object WebViewWarmup {
 
   fun whenReady(task: Runnable) {
     queue.whenReady(task)
+    start()
+  }
+
+  fun start() {
     if (started) return
     started = true
     Thread({

@@ -41,7 +41,8 @@ export async function syncListens(library:string,signal:AbortSignal) {
     event_id:(source==='spotify'?'imp-sp-live-':'imp-yt-live-')+id,title,artist,ts,key:recordingKey(title,[artist]),kind:'qualified',
     origin:source==='spotify'?'import:spotify':'import:youtube-music',confidence:0.7,listened:30,
   })));
-  if(result.recorded+result.duplicates!==rows.length) throw Error('Incomplete history write');
+  // Discard opted-out listens so they cannot block another service or replay on resume.
+  if(result.recorded+result.duplicates+(result.paused??0)!==rows.length) throw Error('Incomplete history write');
   signal.throwIfAborted();
   await dl.musicListens(library,'ack',rows.at(-1)!.id);
   return result.recorded;

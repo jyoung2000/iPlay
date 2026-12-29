@@ -32,10 +32,15 @@ db.exec(`CREATE TRIGGER IF NOT EXISTS drop_youtube_native AFTER DELETE ON device
   BEGIN DELETE FROM youtube_credentials WHERE id='phone:'||OLD.id; END;
   CREATE TRIGGER IF NOT EXISTS drop_youtube_viewer AFTER DELETE ON devices WHEN OLD.kind='viewer'
   BEGIN DELETE FROM youtube_credentials WHERE id='viewer:'||OLD.id; END;`);
+// Only password logins share provider consent. Pairing codes grant library sync only.
+const signedPhone=db.prepare('SELECT 1 FROM owner_phones WHERE device=?');
+const ownerSession=(kind,session)=>kind==='account'||(kind==='phone'&&!!signedPhone.get(session));
+const liveOwner=db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0');
 function googleGrant(kind,session,account){
+  if(account&&ownerSession(kind,session))return account;
   if(kind==='phone'||kind==='android')return 'phone:'+session;
   if(kind==='viewer'&&account)return 'viewer:'+session;
-  if(kind==='account'&&account)return account;
+
 }
 const googleSession=db.prepare(`SELECT d.kind,u.id FROM devices d LEFT JOIN account_sessions a ON d.id=a.device
   LEFT JOIN accounts u ON a.account=u.id WHERE d.id=? AND (d.kind='android' OR u.disabled=0)`);
@@ -56,26 +61,37 @@ function validYoutubeSession(session,id,serverConsent){
   if(!grant||!m||m[1]!==grant.id)return false;
   return !!accounts.youtubeAccounts.snapshot(grant.id).accounts.find(a=>a.id===m[2]);
 }
-function youtubeGrantFor(user,device,accountId){
+function youtubeGrantFor(user,device,accountId,session){
   if(!user||!accountId||!accounts.youtubeAccounts.snapshot(user.id).accounts.find(a=>a.id===accountId))return null;
-  return (device==='phone'||device==='android'?'ytphone:':'yt:')+user.id+':'+accountId;
+  if(device==='viewer')return null;
+  return (ownerSession(device,session)?'yt:':'ytphone:')+user.id+':'+accountId;
 }
 const {musicWatch,phoneListens}=require('./youtube-watch.cjs');
 const musicWatcher=musicWatch({db,youtube,
   valid(row){
+    if(row.session===''&&row.owner&&liveOwner.get(row.owner)){
+      return row.grantId===row.owner||accounts.youtubeAccounts.snapshot(row.owner).accounts.some(
+        a=>row.grantId==='yt:'+row.owner+':'+a.id);
+    }
     const device=googleSession.get(row.session);
     if(!device||(device.id||'')!==row.owner||!validYoutubeSession(row.session,row.grantId,false))return false;
-    if(row.grantId.startsWith('yt:')||row.grantId.startsWith('ytphone:')){
-      return youtubeGrantFor({id:row.owner},device.kind,accounts.youtubeAccounts.snapshot(row.owner).activeId)===row.grantId;
-    }
+    // The active playback account can change independently of saved watches.
+    // validYoutubeSession above still requires a live grant and account membership.
     return true;
   },
   library:(row,fn)=>row.owner?accounts.library({id:row.owner},fn):fn(state),
 });
 const spotify=require('./spotify-library.cjs').spotifyLibrary({db,root,
-  valid:row=>!!row.owner&&googleSession.get(row.session)?.id===row.owner,
+  valid:row=>!!row.owner&&(row.session===''?!!liveOwner.get(row.owner):googleSession.get(row.session)?.id===row.owner),
   library:(row,fn)=>accounts.library({id:row.owner},fn),
 });
+// Preserve watches created by authenticated owners before the session split.
+// Never convert a ticket, sync-code viewer or old phone grant into owner consent.
+for(const table of ['music_watch','spotify_links']){
+  db.exec(`UPDATE ${table} SET session='' WHERE EXISTS (
+    SELECT 1 FROM devices d JOIN account_sessions a ON a.device=d.id
+    WHERE d.kind='account' AND a.account=${table}.owner AND d.id=${table}.session)`);
+}
 function youtubeAccountsView(user){
   const snap=accounts.youtubeAccounts.snapshot(user.id);
   return {...snap,accounts:snap.accounts.map(a=>{
@@ -1222,6 +1238,7 @@ const server=http.createServer(async(req,res)=>{
         catch{return json(res,{error:'Check the YouTube Data API key.'},400)}
       }
       if(action==='list')return json(res,youtubeAccountsView(user));
+      if(device==='viewer')fail(403);
       try{
         const result=accounts.youtubeAccounts.mutate(user.id,p.rev,action,p);
         const added=result.added;
@@ -1275,7 +1292,7 @@ const server=http.createServer(async(req,res)=>{
       const session=hash(secret);
       throttle('spotify:'+session,90);
       if(p.action==='connect')throttle('spotify-consent:'+address,8);
-      const ctx={owner:user.id,library:accounts.library(user,s=>s.library),session,ownerLogin:device==='account'};
+      const ctx={owner:user.id,library:accounts.library(user,s=>s.library),session,ownerLogin:ownerSession(device,session)};
       return json(res,await spotify.control(ctx,p,site));
     }
     if(route==='/hub/yt-listens'){
@@ -1285,11 +1302,12 @@ const server=http.createServer(async(req,res)=>{
     }
     if(route==='/hub/youtube'){
       const session=hash(secret);
-      let id=youtubeGrantFor(user,device,p.accountId);
+      let id=youtubeGrantFor(user,device,p.accountId,session);
       if(p.accountId&&!id)return json(res,{error:'Choose a saved YouTube account.',code:'unknown-account'},400);
+      if(p.personal==='yes'&&!p.accountId)id=googleGrant(device,session,user?.id);
       if(!id){
         const active=user?accounts.youtubeAccounts.snapshot(user.id).activeId:null;
-        const activeId=youtubeGrantFor(user,device,active);
+        const activeId=youtubeGrantFor(user,device,active,session);
         id=(activeId&&validYoutubeSession(session,activeId,false))?activeId:googleGrant(device,session,user?.id);
       }
       if(!validYoutubeSession(session,id,false))fail(403);
@@ -1299,9 +1317,15 @@ const server=http.createServer(async(req,res)=>{
         (device!=='account'||!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))))fail(403);
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
       if(['watch-start','watch-adopt','watch-stop','watch-status','watch-now'].includes(p.action)){
-        if(!p.library||p.accountId)fail(403);
+        if(!p.library)fail(403);
         throttle('yt-watch:'+session,30);
-        return json(res,musicWatcher.control({library:p.library,owner:user?.id||'',session,grantId:id,viewer:device==='viewer'},p));
+        const result=musicWatcher.control({library:p.library,owner:user?.id||'',session,ownerLogin:ownerSession(device,session),grantId:id,viewer:device==='viewer'},p);
+        if(user){
+          const snap=accounts.youtubeAccounts.snapshot(user.id);
+          result.profiles=snap.accounts.map(({id,label})=>({id,label}));
+          result.profile=p.accountId||(p.personal==='yes'?'':snap.activeId||'');
+        }
+        return json(res,result);
       }
       if(p.action==='test'||p.action==='retry'){
         if(!user||!p.accountId)fail();
@@ -1318,7 +1342,7 @@ const server=http.createServer(async(req,res)=>{
       }
       if(p.action==='connect')throttle('google:'+address,8);
       const site=native?'https://'+req.headers.host:new URL(origin).origin;
-      const {binding,...result}=youtube.account(p.action,id,site,session,p.externalBrowser===true);
+      const {binding,...result}=youtube.account(p.action,id,site,session,native||p.externalBrowser===true);
       if(binding)googleCookie(res,binding,secure);
       return json(res,result);
     }

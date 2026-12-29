@@ -710,9 +710,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     exhaustedRecovery.current = null;
     recoveryPlay.current = explicit ? true : null;
     setLoading(true);
-    setErr(terminalAge ? 'YouTube age restriction — trying another full recording…' : 'Source failed — trying another full recording…');
+    setErr(!url ? 'Looking for a full recording…' : terminalAge ? 'YouTube age restriction — trying another full recording…' : 'Source failed — trying another full recording…');
     // Same strict full-recording chain as the queue; never advance to a different song/preview.
-    void (dead.size <= 3 ? resolveQueueSourceDetailed(track, true, [...dead], terminalAge) : Promise.resolve({ url: null } as QueueSource)).then(({ url, preview }) => {
+    void (dead.size <= 3 ? resolveQueueSourceDetailed(track, true, [...dead], terminalAge, native && explicit) : Promise.resolve({ url: null } as QueueSource)).then(({ url, preview }) => {
       if (!mounted.current || selectedRequest.current !== token) return;
       setReplacement({ key: track.key, url: url && !dead.has(url) ? url : null });
       setRecoveryResolved({ key: track.key, url: url && !dead.has(url) ? url : null });
@@ -1815,7 +1815,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // On the phone the native player may still be waiting for a source when
   // the catalogue has already answered. A playing native deck takes priority.
   const nativeState = native ? engineState() : null;
-  const lookupMiss = !heldShown && !deferRestored && canLocal && !pending && !hasSound && !localSource &&
+  const lookupMiss = recovering.current !== selectedRequest.current && !heldShown && !deferRestored && canLocal && !pending && !hasSound && !localSource &&
     needsLookup && lookedUp && !found?.id && !found?.url && !importedSource &&
     !(nativeState?.id === key && (nativeState?.playing || nativeState?.soundingPlaying));
   const searchOffered = !heldShown && !deferRestored && !importedSource && !pending && !hasSound &&

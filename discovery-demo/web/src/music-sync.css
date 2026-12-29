@@ -1,6 +1,8 @@
 .music-sync { display:grid; gap:12px; min-width:0; overflow-wrap:anywhere }
 .music-sync fieldset { min-width:0; margin:0; padding:12px 16px; border:1px solid color-mix(in srgb,currentColor 18%,transparent); border-radius:14px }
 .music-sync legend { font-weight:600; padding-inline:5px }
+.music-sync .source-removal { display:grid; gap:8px; margin-block:12px; border-top:1px solid color-mix(in srgb,currentColor 18%,transparent); padding-top:12px }
+.music-sync .source-actions { display:flex; flex-wrap:wrap; gap:10px }
 .music-sync label { display:flex; align-items:center; gap:10px; min-height:44px }
 .music-sync input[type=checkbox] { width:19px; height:19px; flex:none }
 .music-sync .music-lists { max-height:42vh; overflow:auto; margin-block:12px }

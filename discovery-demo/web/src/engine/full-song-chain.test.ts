@@ -26,6 +26,49 @@ const cand = (o: Partial<Track> = {}): Track => ({
   duration: 180, ...o,
 } as Track);
 
+it('matches an Apple feature credit against a redundant upload prefix, retaining recording checks', async () => {
+  const song = track({provider:'apple', title:'TTS Castles (feat. Zukenee)', artists:['wavyrevenge'], duration:126});
+  const hit = cand({title:'wavyrevenge - TTS Castles', artists:['wavyrevenge'], duration:126});
+  const bad = [{...hit, duration:160}, {...hit, artists:['Other']}, {...hit, title:hit.title+' (remix)'}];
+  const resolve = (rows:Track[]) => findFullSong(song,{ytm:{search:async()=>rows},sc:null});
+  expect((await resolve(bad)).id).toBeNull();
+  expect((await resolve([hit])).id).toBe('abcdefghijk');
+});
+
+it('matches the Apple PunkStar credit to its specific SoundCloud upload without accepting near misses', async () => {
+  const song = track({ provider:'apple', platform_id:'1640611922', title:'TTS Castles (feat. Zukenee)',
+    artists:['wavyrevenge'], duration:126, album:'PunkStar' });
+  const hit = cand({ provider:'soundcloud', platform_id:'1326160078', artists:['wavysrevenge'],
+    title:'TTS Castles (feat. Zukenee) (Jasper+Mp5)', version:'Jasper+Mp5', duration:126,
+    url:'https://soundcloud.com/wavysrevenge/tts-castles' });
+  const search = vi.fn(async () => []);
+  const lookup = (base:Track, row:Track, exclude:string[] = []) =>
+    findFullSong(base, { ytm:{search}, sc:{search:async()=>[row]} }, {exclude});
+  expect(await lookup(song, hit)).toMatchObject({ source:'soundcloud', url:hit.url });
+  expect(search).not.toHaveBeenCalled();
+  for (const row of [{...hit, url:''}, {...hit, duration:141}, {...hit, version:'remix'},
+    {...hit, title:hit.title+' (slowed)'}, {...hit, title:'TTS Castles (feat. Someone Else)'},
+    {...hit, artists:['Other']}, {...hit, platform_id:'123'}]) {
+    expect((await lookup(song, row)).source).toBe('none');
+  }
+  expect((await lookup({...song, platform_id:'123'}, hit)).source).toBe('none');
+  expect((await lookup(song, hit, [hit.url!])).source).toBe('none');
+});
+
+it('a selected track can start on a verified video while the music query stalls', async () => {
+  vi.useFakeTimers();
+  try {
+    const search = vi.fn(async () => [cand()]);
+    const found = findFullSong(track(), {ytm:{search:()=>new Promise<Track[]>(()=>{})}, videos:{search},sc:null},{foreground:true});
+    await vi.advanceTimersByTimeAsync(349);
+    expect(search).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await found).toMatchObject({source:'video',id:'abcdefghijk'});
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(search).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
 it('searches a joined Apple credit by the lead artist and keeps the recording checks', async () => {
   const t = track({ provider: 'apple', title: 'Light', artists: ['BEYOND BORDERS, Hatsune Miku, slayr, XAMIYA & picco'], duration: 159 });
   const hit = cand({ title:'Light', artists:['BEYOND BORDERS'], duration:159 });

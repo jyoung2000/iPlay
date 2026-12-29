@@ -71,8 +71,6 @@ export function AudioSettings({ settings, onSettings }: Props) {
 
   return (
     <section className="audio-settings" aria-labelledby={`${id}-audio`}>
-      <details className="audio-equalizer" open>
-        <summary>Equalizer and presets</summary>
       <section className="audio-settings__section" aria-labelledby={`${id}-eq-heading`}>
         <h4 id={`${id}-eq-heading`}>10-band equalizer</h4>
         <label className="chk audio-settings__toggle">
@@ -154,7 +152,6 @@ export function AudioSettings({ settings, onSettings }: Props) {
         </p>
         <p className="note">Headroom trim: {(eq.on ? headroomTrimDb(eq) : 0).toFixed(1)} dB</p>
       </section>
-      </details>
       <h3 id={`${id}-audio`}>Audio</h3>
       <p className="note audio-settings__state" data-engine-reason={reason} aria-live="polite">
         {REASON_TEXT[reason]}

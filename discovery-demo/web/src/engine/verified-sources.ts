@@ -1,6 +1,29 @@
 import { fold } from './identity';
 import type { Track } from '../api';
 
+// Catalog credit differences are scoped to a pair of provider IDs. This is
+// a search hint only. The provider must still return a full, playable row
+// and the recording matcher must agree on title, version and duration.
+const catalogCredits = [
+  { apple: '1640611922', artist: 'wavyrevenge', title: 'TTS Castles (feat. Zukenee)',
+    soundcloud: '1326160078', uploader: 'wavysrevenge', suffix: ' (Jasper+Mp5)', duration: 126 },
+];
+
+export function soundCloudCredit(t: Track) {
+  if (t.provider !== 'apple') return;
+  return catalogCredits.find(c => c.apple === t.platform_id && t.duration === c.duration &&
+    fold(t.artists?.[0] || t.artist || '') === c.artist && fold(t.title) === fold(c.title));
+}
+
+export function recordingCandidate(t: Track, row: Track): Track {
+  if (row.provider !== 'soundcloud' || !row.duration) return row;
+  const credit = soundCloudCredit(t);
+  if (!credit || row.platform_id !== credit.soundcloud ||
+      fold(row.artists?.[0] || row.artist || '') !== credit.uploader ||
+      fold(row.title) !== fold(credit.title + credit.suffix)) return row;
+  return { ...row, artist: credit.artist, artists: [credit.artist] };
+}
+
 /**
  * Owner-verified full-song sources (SOURCE-VERIFIED-001).
  *
