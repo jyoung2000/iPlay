@@ -46,8 +46,8 @@ android {
     applicationId = "com.nowplaying.discovery"
     minSdk = 26
     targetSdk = 35
-    versionCode = 229
-    versionName = "0.20.171"
+    versionCode = 230
+    versionName = "0.20.172"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // The universal APK keeps x86_64 for emulators. An optional phone-only release removes those
     // native libraries without removing offline models or changing signing/version metadata.
@@ -78,6 +78,10 @@ android {
   }
 
   buildTypes {
+    // Install instrumented checks alongside a signed personal library.
+    debug {
+      if (providers.gradleProperty("jplayIsolatedQa").orNull == "true") applicationIdSuffix = ".coldqa"
+    }
     release {
       isMinifyEnabled = false
       signingConfigs.findByName("release")?.let { signingConfig = it }

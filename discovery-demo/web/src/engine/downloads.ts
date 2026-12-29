@@ -206,6 +206,9 @@ export interface YtCookieTest { ok: boolean; verdict: string; message: string; t
 export interface YtAccounts { active: string | null; accounts: Record<string, YtCookieStatus> }
 
 export const dl = {
+  musicListens: (library:string, action:'enable'|'disable'|'read'|'ack'|'status', ack?:string, source?:string) =>
+    call<{enabled:boolean;granted:boolean;sources?:string[];rows:{source?:string;id:string;artist:string;title:string;ts:number}[]}>(
+      {op:'yt-listens',library,action,ack,source}),
   exportAudio: (zip: boolean, songs: {url:string; title:string; artist:string; n:number}[], total: number) =>
     call<{saved:number; total:number; cancelled?:boolean; name?:string}>({op:'export-audio',zip,songs,total}, 3600000),
   listeningHistory: (clear: boolean) => call<{ plays: import('./listening-history').HistoryRow[] }>({ op: 'listening-history', clear }),

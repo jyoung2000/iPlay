@@ -1,3 +1,4 @@
+import { NextPage } from './NextPage';
 import { usePageBack } from './navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SIMILAR_PATHS } from './icons';
@@ -43,7 +44,7 @@ export function SettingsTopic({title, icon, hint, initial, children}: {
   title: string; icon: SettingsIcon; hint: string; initial?: boolean; children: React.ReactNode;
 }) {
   const [startOpen] = useState(initial);
-  return <details className="settings-topic" name="settings-topic" open={startOpen}>
+  return <details className="settings-topic" open={startOpen}>
     <summary data-topic={title} data-icon={icon}>
       <Icon name={icon} size={21} />
       <span><strong>{title}</strong><small>{hint}</small></span>
@@ -67,12 +68,9 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
     if (!r) return;
     const track = (event?: Event) => {
       const opened = event?.target;
-      // Older WebViews do not enforce exclusive <details name> groups.
       if (opened instanceof HTMLDetailsElement && opened.open && opened.matches('.settings-topic')) {
-        for (const other of r.querySelectorAll<HTMLDetailsElement>('.settings-topic[open]'))
-          if (other !== opened) other.open = false;
-      }
-      setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
+        setActive(opened.querySelector<HTMLElement>('summary')?.dataset.topic??'');
+      } else if(!event) setActive(r.querySelector<HTMLElement>('.settings-topic[open] > summary')?.dataset.topic ?? '');
     };
     track();
     r.addEventListener('toggle', track, true);
@@ -103,7 +101,8 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
 
   const asked = q.trim();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const results = useMemo<SettingEntry[]>(() => (asked ? searchSettings(collectSettings(root()), asked) : []), [asked, tick]);
+  const directory=useMemo(()=>collectSettings(root()),[tick]);
+  const results = useMemo<SettingEntry[]>(() => (asked ? searchSettings(directory, asked, Infinity) : []), [asked, directory]);
   const returnTo = useRef<number | null>(null);
   usePageBack(() => {
     if (returnTo.current !== null) {
@@ -113,7 +112,17 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
     else return false;
     return true;
   });
+  const choose = (el:HTMLElement) => {
+    const topic=el.closest('.settings-topic');
+    if(!topic)return;
+    for(const item of root()?.querySelectorAll<HTMLDetailsElement>('.settings-topic')??[]){
+      item.open=item===topic;
+      item.removeAttribute('data-continued');
+    }
+    setActive(topic.querySelector<HTMLElement>('summary')?.dataset.topic??'');
+  };
   const go = (e: SettingEntry) => {
+    choose(e.el);
     returnTo.current = window.scrollY;
     revealSetting(e.el, e.focus, e.kind === 'section' ? 'start' : 'center');
   };
@@ -130,6 +139,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
             setActive('Playback');
             const page = root();
             for (const detail of page?.querySelectorAll<HTMLDetailsElement>('.settings-topic') ?? []) {
+              detail.removeAttribute('data-continued');
               detail.open = detail.querySelector('summary')?.dataset.topic === 'Playback';
             }
             requestAnimationFrame(() => {
@@ -166,6 +176,13 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
         )}
       </div>
       </div>
+      <select className="field setting-directory" aria-label="All settings" value="" onChange={event=>{
+        const entry=directory[Number(event.target.value)];
+        if(event.target.value && entry)go(entry);
+      }}>
+        <option value="">All settings…</option>
+        {directory.map(e=><option key={e.order} value={e.order} label={[...e.path,e.label].join(' › ')} />)}
+      </select>
       <p className="sr" aria-live="polite">{asked ? (results.length ? `${results.length} ${results.length === 1 ? 'setting' : 'settings'} found` : 'No settings found') : ''}</p>
       {asked ? (
         results.length ? (
@@ -206,7 +223,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
                 <li key={s.key}>
                   <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={event => {
                     if (s.el.dataset.topic && s.el.parentElement instanceof HTMLDetailsElement) {
-                      s.el.parentElement.open = true;
+                      choose(s.el);
                       setActive(s.label);
                       event.currentTarget.scrollIntoView?.({block:'nearest', inline:'nearest'});
                       return;
@@ -226,4 +243,27 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
       )}
     </div>
   );
+}
+
+export function MoreSettings(){
+  const host=useRef<HTMLDivElement>(null);
+  const [next,setNext]=useState<HTMLDetailsElement>();
+  useEffect(()=>{
+    const content=host.current?.parentElement;
+    if(!content)return;
+    const scan=()=>{
+      const topics=[...content.querySelectorAll<HTMLDetailsElement>('.settings-topic')];
+      const last=topics.filter(t=>t.open).at(-1);
+      setNext(last?topics[topics.indexOf(last)+1]:undefined);
+    };
+    scan();
+    const observer=new MutationObserver(scan);
+    observer.observe(content,{childList:true,attributes:true,attributeFilter:['open'],subtree:true});
+    return ()=>observer.disconnect();
+  },[]);
+  const label=next?.querySelector<HTMLElement>('summary')?.dataset.topic;
+  return <div ref={host}>{next&&label&&<NextPage cursor={label} scrollOnly load={()=>{
+    next.dataset.continued='true';
+    next.open=true;
+  }}>Continue to {label}</NextPage>}</div>;
 }

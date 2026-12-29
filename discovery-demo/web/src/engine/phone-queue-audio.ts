@@ -4,7 +4,15 @@ import { activeSources, hubSource, shareable } from './hub-sources';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import { readySources } from './ready-source';
 
-export type QueueAudioPlan = { enabled: boolean; songs: number };
+export type PreloadNetwork = {mbps:number;waiting:boolean;songs:number};
+export type QueueAudioPlan = { enabled: boolean; songs: number; localFirst?:boolean; desktop?:boolean };
+/** Compare the active, unmetered interface against the Docker host. Keep a
+ * 20% margin for variable Wi-Fi estimates. Unknown rates retain the normal grace period. */
+export function preferLocal(link:number|undefined, server?:PreloadNetwork) {
+  const valid=(rate:number)=>Number.isSafeInteger(rate)&&rate>0&&rate<=1_000_000;
+  if (link===undefined || !server || !valid(link) || !valid(server.mbps)) return false;
+  return server.waiting===true || link>server.mbps*1.2;
+}
 type Pair = [string, string];
 type Result = {queued:boolean; busy?:boolean; copied?:number};
 const NEXT_BATCH_MS = 1_500;
@@ -16,6 +24,7 @@ const LEASE_MS = 75_000;
 // and opt-in before reading bytes. An offer does not make a row streamable.
 export class PhoneQueueAudio {
   private library = '';
+  private localFirst = false;
   private checkedAt = 0;
   private nextAt = 0;
   private pending = false;
@@ -52,6 +61,8 @@ export class PhoneQueueAudio {
     if (!this.active(now)) return;
     const since = this.firstSeen.get(key);
     if (since === undefined) return;
+    // Even a faster link leaves a short opportunity for a server cache hit.
+    if (this.localFirst) return now - since < 1500 ? 'wait' : 'backup';
     // Keep bulk work on Docker while it is actually filling this queue.
     // Heartbeats alone must never keep a stalled queue waiting indefinitely.
     const advancing = this.lastProgress > 0 && now - this.lastProgress < 45_000;
@@ -71,6 +82,7 @@ export class PhoneQueueAudio {
         !Number.isSafeInteger(plan.songs) || plan.songs < 1) { this.reset(); return; }
     if (library !== this.library || now < this.checkedAt || now-this.checkedAt >= LEASE_MS) this.reset();
     this.library = library;
+    this.localFirst = plan.localFirst===true;
     this.checkedAt = now;
     // Freeze only the authorized identities. A later cache event must never
     // offer an unsynced edit or a different library through a live callback.
@@ -93,7 +105,7 @@ export class PhoneQueueAudio {
     if (!this.rows.some(([key]) => this.firstSeen.has(key))) this.lastProgress = 0;
     else if (previousMissing.some(([key]) => current.has(key) && hubSource(key))) this.lastProgress = now;
     this.firstSeen = current;
-    if (!this.rows.length) {
+    if (!this.rows.length || plan.desktop) {
       this.unsubscribe?.();
       this.unsubscribe = undefined;
       this.cursor = '';

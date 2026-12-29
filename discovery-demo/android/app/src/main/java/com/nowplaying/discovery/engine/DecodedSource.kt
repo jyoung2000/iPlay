@@ -201,7 +201,15 @@ class DecodedSource(
         }
 
         if (!drainResampler(myGeneration)) { waitForSpace(myGeneration); continue }
-        if (outputDone) { waitForSpace(myGeneration, idle = true); continue }
+        // The last codec buffer can fill the ring. Publish EOF only after its
+        // resampled tail drains, even if that takes several turns of this loop.
+        if (outputDone) {
+          synchronized(lock) {
+            if (myGeneration == generation && !decodedToEnd) { decodedToEnd = true; lock.notifyAll() }
+          }
+          waitForSpace(myGeneration, idle = true)
+          continue
+        }
 
         if (!inputDone) {
           val idx = codec.dequeueInputBuffer(TIMEOUT_US)
@@ -238,9 +246,6 @@ class DecodedSource(
               outputDone = true
             }
           }
-        }
-        if (outputDone && drainResampler(myGeneration)) {
-          synchronized(lock) { if (myGeneration == generation) { decodedToEnd = true; lock.notifyAll() } }
         }
       }
     } catch (e: Throwable) {

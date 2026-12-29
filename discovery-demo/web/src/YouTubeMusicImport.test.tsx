@@ -5,7 +5,7 @@ import { YouTubeMusicImport } from './YouTubeMusicImport';
 import { playlistId, readYouTubeSelection, takeoutMusic } from './engine/youtube-library';
 
 const {hubRequest, save} = vi.hoisted(()=>({hubRequest:vi.fn(),save:vi.fn()}));
-vi.mock('./engine/downloads',()=>({hubRequest}));
+vi.mock('./engine/downloads',()=>({hubRequest,dl:{musicListens:async()=>({enabled:false,granted:false,rows:[]})}}));
 vi.mock('./engine/youtube-import',()=>({importYouTubeMusic:save}));
 const sample={title:'Watched Track one',header:'YouTube Music',time:'2026-01-01T10:00:00Z',
   subtitles:[{name:'Artist - Topic'}],titleUrl:'https://music.youtube.com/watch?v=fixture0001'};
@@ -113,7 +113,8 @@ it('lets a linked browser choose a personal account using the configured Google 
   await screen.findByText('Cancel sign-in');
   expect(replace).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?prompt=select_account');
   expect(document.querySelector('details.ytm-history[open]')).toBeNull();
-  expect(hubRequest.mock.calls.map(c=>c[0])).toEqual(['info','youtube','youtube']);
+  expect(hubRequest.mock.calls.map(([route,p])=>route==='youtube'?p.action:route))
+    .toEqual(['info','status','watch-status','connect']);
   grant='Personal account';
   await act(async()=>{window.dispatchEvent(new Event('focus'))});
   await screen.findByText('Personal account');
@@ -168,4 +169,33 @@ it('can cancel an oversized request burst without submitting the next page',asyn
   },active.signal);
   await expect(result).rejects.toThrow();
   expect(hubRequest).toHaveBeenCalledTimes(100);
+});
+
+it('watches selected playlists independently of one-time imports and lets the user stop',async()=>{
+  open();
+  fireEvent.click(await screen.findByText('On the road'));
+  fireEvent.click(screen.getByRole('button',{name:'Watch selected music'}));
+  expect(JSON.parse(localStorage.getItem('jplay.ytm.watch.v1')!)).toMatchObject({library:'mine',ids:['PL1234567890']});
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Stop playlist sync'}));
+  expect(localStorage.getItem('jplay.ytm.watch.v1')).toBeNull();
+});
+
+it('hands a watch to Docker and stops it without needing the import dialog to stay open',async()=>{
+  const original=hubRequest.getMockImplementation()!;
+  hubRequest.mockImplementation(async(route,p)=>{
+    if(p?.action==='watch-status'||p?.action==='watch-stop')return {watching:false};
+    if(p?.action==='watch-start')return {watching:true,count:1};
+    return original(route,p);
+  });
+  open();
+  fireEvent.click(await screen.findByText('On the road'));
+  fireEvent.click(screen.getByRole('button',{name:'Watch selected music'}));
+  const stop=await screen.findByRole('button',{name:'Stop Docker sync'});
+  expect(hubRequest).toHaveBeenCalledWith('youtube',{action:'watch-start',library:'mine',connectionId:'original',
+    ids:['PL1234567890'],likes:false,saveLikes:false});
+  expect(localStorage.getItem('jplay.ytm.watch.v1')).toBeNull();
+  fireEvent.click(stop);
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Stop Docker sync'})).toBeNull());
+  expect(hubRequest).toHaveBeenCalledWith('youtube',{action:'watch-stop',library:'mine'});
 });

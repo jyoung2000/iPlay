@@ -71,43 +71,7 @@ export function AudioSettings({ settings, onSettings }: Props) {
 
   return (
     <section className="audio-settings" aria-labelledby={`${id}-audio`}>
-      <h3 id={`${id}-audio`}>Audio</h3>
-      <p className="note audio-settings__state" data-engine-reason={reason} aria-live="polite">
-        {REASON_TEXT[reason]}
-      </p>
-      <section className="audio-settings__section" aria-labelledby={`${id}-mix-heading`}>
-        <h4 id={`${id}-mix-heading`}>DJ crossfade</h4>
-        <button type="button" role="switch" aria-checked={mix > 0} aria-describedby={`${id}-mix-help`}
-          className="audio-settings__toggle blend-switch"
-          onClick={() => onSettings(mix > 0 ? { mix: 0, dj_intensity: intensity } : { mix: intensity })}>
-          <span>Blend songs</span>
-          <span className="blend-switch__track" aria-hidden="true" />
-        </button>
-        <div className="audio-settings__heading">
-          <label htmlFor={`${id}-mix`}>Intensity</label>
-          <output id={`${id}-mix-output`} htmlFor={`${id}-mix`}>
-            {intensity}%
-          </output>
-        </div>
-        <div className="dial audio-settings__range">
-          <input
-            id={`${id}-mix`} type="range" min={1} max={MIX_MAX} step={1} value={intensity} disabled={!mix}
-            aria-valuetext={`${intensity}%`}
-            aria-describedby={`${id}-mix-output ${id}-mix-help`}
-            style={fill(intensity, 1, MIX_MAX)}
-            onChange={(event) => onSettings({ mix: clampSlider(Number(event.target.value)) })}
-          />
-        </div>
-        <div className="audio-settings__scale" aria-hidden="true">
-          <span>Subtle</span><span>Vivid</span>
-        </div>
-        <p className="note" id={`${id}-mix-help`}>
-          {mix ? 'jPlay chooses when to blend ready full songs. Higher intensity trades the bass between tracks and filters the outgoing song.'
-            : 'Play each song to the end. Turn on blending for automatic transitions between ready full songs.'}
-        </p>
-      </section>
-
-      <details className="audio-equalizer">
+      <details className="audio-equalizer" open>
         <summary>Equalizer and presets</summary>
       <section className="audio-settings__section" aria-labelledby={`${id}-eq-heading`}>
         <h4 id={`${id}-eq-heading`}>10-band equalizer</h4>
@@ -191,6 +155,43 @@ export function AudioSettings({ settings, onSettings }: Props) {
         <p className="note">Headroom trim: {(eq.on ? headroomTrimDb(eq) : 0).toFixed(1)} dB</p>
       </section>
       </details>
+      <h3 id={`${id}-audio`}>Audio</h3>
+      <p className="note audio-settings__state" data-engine-reason={reason} aria-live="polite">
+        {REASON_TEXT[reason]}
+      </p>
+      <section className="audio-settings__section" aria-labelledby={`${id}-mix-heading`}>
+        <h4 id={`${id}-mix-heading`}>DJ crossfade</h4>
+        <button type="button" role="switch" aria-checked={mix > 0} aria-describedby={`${id}-mix-help`}
+          className="audio-settings__toggle blend-switch"
+          onClick={() => onSettings(mix > 0 ? { mix: 0, dj_intensity: intensity } : { mix: intensity })}>
+          <span>Blend songs</span>
+          <span className="blend-switch__track" aria-hidden="true" />
+        </button>
+        <div className="audio-settings__heading">
+          <label htmlFor={`${id}-mix`}>Intensity</label>
+          <output id={`${id}-mix-output`} htmlFor={`${id}-mix`}>
+            {intensity}%
+          </output>
+        </div>
+        <div className="dial audio-settings__range">
+          <input
+            id={`${id}-mix`} type="range" min={1} max={MIX_MAX} step={1} value={intensity} disabled={!mix}
+            aria-valuetext={`${intensity}%`}
+            aria-describedby={`${id}-mix-output ${id}-mix-help`}
+            style={fill(intensity, 1, MIX_MAX)}
+            onChange={(event) => onSettings({ mix: clampSlider(Number(event.target.value)) })}
+          />
+        </div>
+        <div className="audio-settings__scale" aria-hidden="true">
+          <span>Subtle</span><span>Vivid</span>
+        </div>
+        <p className="note" id={`${id}-mix-help`}>
+          {mix ? 'jPlay chooses when to blend ready full songs. Higher intensity trades the bass between tracks and filters the outgoing song.'
+            : 'Play each song to the end. Turn on blending for automatic transitions between ready full songs.'}
+        </p>
+      </section>
+
+
     </section>
   );
 }

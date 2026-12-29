@@ -163,6 +163,25 @@ export function forgetShuffleNext(): void {
 }
 export const resetShuffleNextForTests = forgetShuffleNext;
 
+export function cueWindow(pinned: RecItem[], others: RecItem[], tier: (row: RecItem) => number, limit: number): RecItem[] {
+  // A cue is a small window, not the playlist. Keep lower-priority streams
+  // only as fallbacks and stop when enough ready songs have been found.
+  const held: RecItem[] = [];
+  const streams: RecItem[] = [];
+  for (const x of pinned) {
+    if (held.length >= limit) return held;
+    if (canPlayHere(x.playback)) held.push(x);
+  }
+  for (const x of others) {
+    if (held.length >= limit) break;
+    if (!canPlayHere(x.playback)) continue;
+    const rank = tier(x);
+    if (rank === 0) held.push(x);
+    else if (rank === 1 && streams.length < limit) streams.push(x);
+  }
+  return held.concat(streams.slice(0, limit - held.length));
+}
+
 export function stepQueue(
   items: RecItem[],
   fromKey: string | null,
@@ -186,6 +205,36 @@ export function stepQueue(
     peek?: boolean;
   },
 ): QueueStep | null {
+  // INPUT-FIRST-001: the usual Discover press needs one live file check, not
+  // two full ready lists. Finish the suffix, walk missed rows, then try streams.
+  if (o.discover && !o.shuffle && dir === 1) {
+    const start = items.findIndex(x => x.track.key === fromKey) + 1;
+    const first = (accept?: (track: Track) => boolean) => {
+      for (let offset = 0; offset < items.length; offset++) {
+        const row = items[(start + offset) % items.length]!;
+        const key = row.track.key;
+        if (key !== fromKey && !o.heard.has(key) && !hidden.has(key) &&
+            canPlayHere(row.playback) && (!accept || accept(row.track))) return row;
+      }
+      return undefined;
+    };
+    const item = first(o.ready) ?? (o.readyLater && first(o.readyLater));
+    return item ? { item, wrapped: false } : null;
+  }
+  // Previous normally stops at the first playable neighbour. Preserve the
+  // original fallback for an absent/hidden anchor, wrap, and shuffled trails.
+  if (!o.shuffle && dir === -1 && fromKey && !o.manual && o.repeat !== 'all') {
+    const at = items.findIndex(x => x.track.key === fromKey && !hidden.has(fromKey) && canPlayHere(x.playback));
+    if (at >= 0) {
+      for (let i = at - 1; i >= 0; i--) {
+        const item = items[i]!;
+        if (!hidden.has(item.track.key) && canPlayHere(item.playback) && (!o.ready || o.ready(item.track))) {
+          return { item, wrapped: false };
+        }
+      }
+      return null;
+    }
+  }
   const playable = items.filter((x) => !hidden.has(x.track.key) && canPlayHere(x.playback));
   /**
    * SEAMLESS-NEXT-001. In the installed shells a queue entry is not a playable song: only a
@@ -218,17 +267,6 @@ export function stepQueue(
     const others = xs.filter((x) => rowArtist(x.track) !== run);
     return others.length ? others : xs;
   };
-  if (o.discover && !o.shuffle && dir === 1) {
-    // A cache miss can put us ahead of an earlier song. Finish the suffix
-    // first, then collect any missed, now-playable rows before asking for more.
-    const at = items.findIndex(x => x.track.key === fromKey);
-    const ahead = [...items.slice(at + 1), ...items.slice(0, Math.max(0, at))];
-    const eligible = (x: RecItem) => x.track.key !== fromKey && !o.heard.has(x.track.key)
-      && !hidden.has(x.track.key) && canPlayHere(x.playback);
-    const item = ahead.find(x => eligible(x) && (!o.ready || o.ready(x.track)))
-      ?? (o.readyLater && ahead.find(x => eligible(x) && o.readyLater!(x.track)));
-    return item ? {item, wrapped:false} : null;
-  }
   if (o.shuffle && dir === 1) {
     const fresh = breakRun(choosable.filter((x) => x.track.key !== fromKey && !o.heard.has(x.track.key)));
     if (fresh.length) {

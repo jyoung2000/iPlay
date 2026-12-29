@@ -50,7 +50,7 @@ async function checkMusic(page) {
 for (const profile of ['desktop', 'iPhone 13', 'iPad Pro 11']) test('My Music imports, reopens and plays files on ' + profile, {
   skip:(profile === 'desktop' ? process.env.JPLAY_SMOKE : process.env.JPLAY_SAFARI_SMOKE) !== '1', timeout:65000,
 }, async t => {
-  const name='jplay-check-170';
+  const name='jplay-check-172';
   assert.ok(JSON.parse(execFileSync('docker',['inspect','--format','{{json .HostConfig.Tmpfs}}',name]))['/data']);
   assert.equal(execFileSync('docker',['port',name,'4546/tcp']).toString().trim(),'127.0.0.1:14546');
   const browser = await (profile === 'desktop' ? chromium : webkit).launch({headless:true});

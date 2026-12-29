@@ -106,6 +106,24 @@ describe('READY-FIRST-001: the links the shell held are blue before it answers',
       .toEqual({ after: 'missing', asked: 1, remembered: true });
   });
 
+  it('processes a 1,020-link service confirmation with bounded reads and at most one write', () => {
+    const store = memoryStore();
+    const reads = vi.spyOn(store, 'getItem');
+    const library = new LocalLibrary(shell(() => true).api, new ReadyMemo(store));
+    const links = Array.from({ length: 1020 }, (_, i) => `https://music.youtube.com/watch?v=batch${i}`);
+    library.markReadyMany(links);
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(store.writes).toHaveLength(1);
+    expect(store.stored()).toEqual(links);
+    reads.mockClear();
+    library.markReadyMany(links);
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(store.writes).toHaveLength(1);
+    const docker = new LocalLibrary(shell(() => true).api, new ReadyMemo(store), true);
+    docker.markReadyMany(['https://music.youtube.com/watch?v=dockeronly']);
+    expect(store.writes).toHaveLength(1);
+  });
+
   it('notes a link another shell component reports present, and stores it for the next launch', async () => {
     const url = 'https://music.youtube.com/watch?v=service-says-ready';
     const store = memoryStore();

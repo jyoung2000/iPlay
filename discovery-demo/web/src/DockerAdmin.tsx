@@ -1,3 +1,5 @@
+import { NextPage } from './NextPage';
+import { SpotifyAdmin } from './MusicSync';
 import { usePageBack } from './navigation';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { hubRequest } from './engine/downloads';
@@ -417,7 +419,7 @@ function AdminUsers({users,query,setQuery,...controls}:{users?:User[];query:stri
 const pages = [
   ['Access', 'Users', 'people'], ['Access', 'Guest listening', 'guest'], ['Access', 'Security', 'lock'],
   ['Server', 'Network & limits', 'taste'], ['Server', 'Storage', 'storage'], ['Server', 'Sources', 'sources'],
-  ['Server', 'YouTube', 'video'], ['Activity', 'User logs', 'log'], ['Activity', 'Preloads', 'data'],
+  ['Server', 'YouTube', 'video'], ['Server','Spotify','video'], ['Activity', 'User logs', 'log'], ['Activity', 'Preloads', 'data'],
 ] as const;
 type Page = typeof pages[number][1];
 
@@ -425,6 +427,7 @@ type Page = typeof pages[number][1];
 // endpoints or reads any credential fields.
 type Setting = readonly [Page,string,string];
 const settings:Setting[] = [
+  ['Users','Account details','email display name last seen devices sessions disconnect'],
   ['Users','Save playlist music on jPlay','my music allow block synced devices download docker per user'],
   ['Users','Private queue limit','account quota storage'],
   ['Users','User access','sign out disconnect suspend enable sessions'],
@@ -445,6 +448,9 @@ const settings:Setting[] = [
   ['Network & limits','Upcoming songs to prepare','preload depth'],
   ['Storage','Queue storage','disk clear files cache'],
   ['Sources','Source status','catalog refresh provider availability'],
+  ['Spotify','Spotify sign-in','client id playlists library oauth redirect uri'],
+  ['YouTube','Google accounts','catalog account switch rate limits retry credentials'],
+  ['YouTube','Public YouTube search','api key search public results'],
   ['YouTube','YouTube sign-in','google client api key credentials backup catalog'],
   ['User logs','User logs','errors history export apple checks'],
   ['Preloads','Preload activity','downloads errors history export'],
@@ -458,9 +464,13 @@ function AdminPanel(selection:GuestSelection){
   const results=query.trim()?settings.filter(row=>words.every(word=>row.join(' ').toLowerCase().includes(word)))
     .sort((a,b)=>score(b)-score(a)):[];
   const [page,setPage]=useState<Page>('Users');
-  const snapshot = page==='Users' || page==='Guest listening' || page==='Network & limits';
+  const [extra,setExtra]=useState(0);
+  const start=pages.findIndex(([,label])=>label===page);
+  const visible=pages.slice(start,start+extra+1).map(([,label])=>label);
+  const next=pages[start+extra+1]?.[1];
+  const snapshot = visible.some(label=>label==='Users'||label==='Guest listening'||label==='Network & limits');
   const show=(next:Page,setting?:Setting)=>{
-    setQuery('');setTarget(setting);setError('');setPage(next);
+    setQuery('');setTarget(setting);setError('');setPage(next);setExtra(0);
     if(content.current)content.current.scrollTop=0;
   };
   const search=(value:string)=>{setTarget(undefined);setQuery(value);if(content.current)content.current.scrollTop=0};
@@ -562,6 +572,13 @@ function AdminPanel(selection:GuestSelection){
       {pages.map(([,label])=><option key={label}>{label}</option>)}
     </select>
     <div className="admin-content" ref={content} key={page}>
+    <select className="field setting-directory" aria-label="All admin settings" value="" onChange={e=>{
+      const setting=settings[Number(e.target.value)];
+      if(e.target.value&&setting) show(setting[0],setting);
+    }}>
+      <option value="">All admin settings…</option>
+      {settings.map(([section,name],i)=><option key={name} value={i}>{section} › {name}</option>)}
+    </select>
     {query.trim()&&<div className="admin-results" aria-label="Matching settings">
       <small role="status">{results.length ? results.length+' matching setting'+(results.length===1?'':'s') : 'No matching settings'}</small>
       {results.map(row=><button key={row[1]} type="button" onClick={()=>show(row[0],row)}>
@@ -571,9 +588,10 @@ function AdminPanel(selection:GuestSelection){
     {target&&page==='Users'&&<p className="admin-hint">Open Details for the user to find <strong>{target[1]}</strong>.</p>}
     {error&&<p role="alert">{error}</p>}
     {snapshot&&!data&&!error&&<p role="status">Loading settings…</p>}
-    {page==='Users'&&<AdminUsers query={query} setQuery={search} users={data?.users} busy={busy} run={run}/>}
-    {page==='User logs'&&<AdminLogs read={readUserLog} search={query} setSearch={search}/>}
-    {page==='Guest listening'&&w&&<section className="hub-panel" aria-labelledby="guest-start-title">
+    {visible.map(section=><div className="admin-page" key={section}>
+      {section==='Users'&&<AdminUsers query={query} setQuery={search} users={data?.users} busy={busy} run={run}/>}
+      {section==='User logs'&&<AdminLogs read={readUserLog} search={query} setSearch={search}/>}
+      {section==='Guest listening'&&w&&<section className="hub-panel" aria-labelledby="guest-start-title">
       <h3 id="guest-start-title">Guest listening</h3>
       <label><input type="checkbox" checked={!!w.guestStart} disabled={busy || (!w.guestStart && !canShare)}
         aria-describedby="guest-start-help" onChange={e=>shareStarter(e.target.checked)}/> Start new guests with my preloaded music</label>
@@ -587,7 +605,7 @@ function AdminPanel(selection:GuestSelection){
         <button type="button" className="btn" disabled={busy||!canShare} onClick={()=>shareStarter(true)}>Update guest music</button>
       </>}
     </section>}
-    {page==='Network & limits'&&w&&<section className="hub-panel admin-network">
+      {section==='Network & limits'&&w&&<section className="hub-panel admin-network">
       <h3>Network and storage</h3>
       <label><input type="checkbox" checked={w.enabled} disabled={busy} onChange={e=>void run('work',{enabled:e.target.checked})}/> Find and preload the shared queue automatically</label>
       {w.enabled&&!w.linked&&<p>Linked phones with automatic sync and preloading enabled can prepare their queue even when the browser is closed.</p>}
@@ -644,12 +662,13 @@ function AdminPanel(selection:GuestSelection){
       <p>Audio changes apply to new background downloads. AAC is lossy. Lossless preserves the audio samples. jPlay keeps the source format if the conversion saves less than 20%.</p>
       <p>{(w.savedBytes/1024**3).toFixed(2)} GB saved. Lowering a limit keeps existing files. A full queue pauses new downloads until a song is removed or a played or skipped song can make room.</p>
     </section>}
-    {page==='Storage'&&<DockerStorage/>}
-    {page==='Sources'&&<AdminSources/>}
-    {page==='Preloads'&&<PreloadActivity/>}
-    {page==='YouTube'&&(window.isSecureContext ? <DockerYouTubeAdmin panel/> :
+      {section==='Storage'&&<DockerStorage/>}
+      {section==='Sources'&&<AdminSources/>}
+      {section==='Preloads'&&<PreloadActivity/>}
+      {section==='Spotify'&&<SpotifyAdmin/>}
+      {section==='YouTube'&&(window.isSecureContext ? <DockerYouTubeAdmin panel/> :
       <section className="hub-panel"><h3>YouTube sign-in</h3><p>Open jPlay over HTTPS to manage sign-in.</p></section>)}
-    {page==='Security'&&<form className="hub-panel admin-security" onSubmit={e=>{
+      {section==='Security'&&<form className="hub-panel admin-security" onSubmit={e=>{
       e.preventDefault();const form=e.currentTarget,fields=new FormData(form);
       if(fields.get('password')!==fields.get('confirmation')){setError('Passwords must match.');return}
       form.reset();void run('change',{current:fields.get('current'),password:fields.get('password')});
@@ -661,6 +680,8 @@ function AdminPanel(selection:GuestSelection){
       <label>Confirm new password<input type="password" autoComplete="new-password" name="confirmation" required/></label>
       <button type="submit" disabled={busy}>Change password</button>
     </form>}
+    </div>)}
+    {!query&&next&&<NextPage cursor={next} scrollOnly disabled={busy} load={()=>setExtra(n=>n+1)}>Continue to {next}</NextPage>}
     </div>
   </div>;
 }

@@ -1,5 +1,6 @@
+import { NextPage } from './NextPage';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { RecItem } from './api';
+import { api, type RecItem } from './api';
 import { Art } from './Art';
 import { PlayDisc, playOnRowClick } from './RowPlay';
 import { ROW_COVER } from './row-cover';
@@ -16,7 +17,8 @@ export function QueueHistory({ items, play, actions }: { items: RecItem[]; play:
     const load = async () => {
       const n = ++request;
       try {
-        const plays = await listeningHistory();
+        const [local, imported] = await Promise.all([listeningHistory(), api.youtubeHistory().catch(()=>({plays:[]}))]);
+        const plays = [...local,...imported.plays];
         if (n === request) { setRows(recentPlays(plays)); setFailed(false); }
       } catch { if (n === request) setFailed(true); }
     };
@@ -56,6 +58,6 @@ export function QueueHistory({ items, play, actions }: { items: RecItem[]; play:
         </li>;
       })}
     </ol>}
-    {rows && limit < rows.length && <button type="button" className="push" onClick={() => setLimit(n => n + 40)}>Show more plays</button>}
+    {rows && limit < rows.length && <NextPage cursor={limit} load={() => setLimit(n => n + 40)}>Show more plays</NextPage>}
   </>;
 }

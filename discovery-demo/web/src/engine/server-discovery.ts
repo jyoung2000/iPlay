@@ -1,3 +1,4 @@
+import { algorithmHistory } from './listening-targets';
 import type { Store } from './store';
 import type { Job } from './pipeline';
 import type { Dict } from './shape';
@@ -93,7 +94,7 @@ export function searchInput(store:Store,body:Dict,avoid:Set<string>,phone=false)
   for(const k of ['trigger','event_id','list_id','current_key'])if(allowed(body[k]))criteria[k]=body[k];
   for(const k of ['played','exclude'])if(Array.isArray(body[k]))criteria[k]=body[k].filter(allowed);
   for(const k of ['refresh','dry'])if(typeof body[k]==='boolean')criteria[k]=body[k];
-  const feedback=store.feedback().filter(e=>allowed(e.key)&&(!e.track||clean(e.track))).slice(-2500);
+  const feedback=algorithmHistory(store.feedback(),prefs).filter(e=>allowed(e.key)&&(!e.track||clean(e.track))).slice(-2500);
   const seeds=store.seeds().filter(clean);
   const fields:Dict=Object.fromEntries(['mood_manual','mood_log','favourite_artists','queue_playlist','seed_cursor']
     .filter(k=>store.peek(k)!=null).map(k=>[k,store.get(k)]));

@@ -276,8 +276,16 @@ object NativeStateCodec {
       if (!write(KEY_LIBRARY, c)) return false
       library = c
       // Songs that carry their original Track are remembered under its exact key.
-      c.optJSONArray("songs")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.optJSONObject("track")?.let { remember(it) } }
-      flushTracks()
+      var changed = false
+      c.optJSONArray("songs")?.let { a ->
+        for (i in 0 until a.length()) {
+          val track = a.optJSONObject(i)?.optJSONObject("track") ?: continue
+          if (remember(track)) changed = true
+        }
+      }
+      // Queue and browse updates usually contain no raw tracks. Rewriting the
+      // entire track cache on each skip competes with the player's own saves.
+      if (changed) flushTracks()
       return true
     }
 

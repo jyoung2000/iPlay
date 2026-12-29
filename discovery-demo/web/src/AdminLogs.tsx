@@ -1,3 +1,4 @@
+import { NextPage } from './NextPage';
 import { useEffect, useRef, useState } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { copyLogText } from './engine/copy-log-text';
@@ -213,7 +214,7 @@ export function AdminLogs({read,search,setSearch}:{read:ReadLogs; search:string;
         <span>Page {history.length+1} · {entries.length} {entries.length===1?'event':'events'}</span>
         <div>
           {before && <button type="button" disabled={busy} onClick={()=>changePage(history.slice(0,-1))}>Newer events</button>}
-          {page?.more && <button type="button" disabled={busy} onClick={()=>changePage([...history,entries.at(-1)!.id])}>Older events</button>}
+          {page?.more && <NextPage scrollOnly cursor={before??0} disabled={busy||!entries.length} load={()=>changePage([...history,entries.at(-1)!.id])}>Older events</NextPage>}
         </div>
       </footer>
     </> : !error && <p>{page ? 'No events match these filters.' : 'Loading user logs…'}</p>}

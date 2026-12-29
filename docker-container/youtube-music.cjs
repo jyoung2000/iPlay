@@ -10,7 +10,11 @@ const rows=data=>{
   if(!Array.isArray(data?.items))throw Error('Invalid YouTube metadata');
   return data.items.slice(0,50);
 };
-const following=data=>cursor(data.nextPageToken)?{nextPage:data.nextPageToken}:{};
+const following=data=>{
+  if(data.nextPageToken==null||data.nextPageToken==='')return {};
+  if(!cursor(data.nextPageToken))throw Error('Invalid continuation');
+  return {nextPage:data.nextPageToken};
+};
 const details={part:'snippet,contentDetails',
   fields:'nextPageToken,items(id,snippet(title,channelTitle,categoryId,liveBroadcastContent),contentDetails(duration))'};
 const playlistFields={part:'snippet,contentDetails',fields:'nextPageToken,items(id,snippet(title),contentDetails(itemCount))'};

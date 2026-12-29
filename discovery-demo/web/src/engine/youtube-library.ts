@@ -44,14 +44,12 @@ export function takeoutMusic(text:string) {
 export const youtubeRequest = <T>(library:string,action:string,params:Record<string,string>={}) =>
   hubRequest<T>('youtube',{library,action,...params});
 
-export async function readYouTubeSelection(library:string, connectionId:string, lists:YouTubeList[],
-    likes:boolean, history:YouTubeSong[], progress:(text:string)=>void, signal:AbortSignal) {
-  const input:YouTubeImport = {history, likes:[], playlists:[]};
-  const capped:string[]=[];
+export function musicRequestBudget(signal:AbortSignal,progress:(text:string)=>void) {
   // Leave headroom below the server's 120 metadata requests per minute for
   // the picker and other linked clients. Never delay a small selection.
   let windowStart=Date.now(), pages=0;
-  async function nextPageSlot() {
+  return async function nextPageSlot() {
+    signal.throwIfAborted();
     if (pages>=100 && Date.now()-windowStart<60_000) {
       progress('Large import · waiting for the next YouTube request window…');
       await new Promise<void>((resolve,reject)=>{
@@ -66,6 +64,13 @@ export async function readYouTubeSelection(library:string, connectionId:string, 
     if (pages>=100 || Date.now()-windowStart>=60_000) {pages=0;windowStart=Date.now()}
     pages++;
   }
+}
+
+export async function readYouTubeSelection(library:string, connectionId:string, lists:YouTubeList[],
+    likes:boolean, history:YouTubeSong[], progress:(text:string)=>void, signal:AbortSignal,
+    nextPageSlot=musicRequestBudget(signal,progress)) {
+  const input:YouTubeImport = {history, likes:[], playlists:[]};
+  const capped:string[]=[];
   async function load(list?:YouTubeList) {
     const label = list?.name ?? 'Liked music';
     const songs:YouTubeSong[]=[];

@@ -82,6 +82,26 @@ class AudioEngineTest {
     eng.close()
   }
 
+  @Test fun supersededPromotionCannotReplaceTheSoundingDeckDuringAnOutputWrite() {
+    val (eng, _, _) = engine()
+    val current = Tone(440.0, 5.0)
+    val next = Tone(660.0, 5.0)
+    eng.load("old", current)
+    eng.setNext("skipped", next)
+    eng.renderQuanta(2)
+    val before = current.positionFrames
+    var selected = true
+    var accepted: Boolean? = null
+    eng.playPrepared("skipped", true, stillSelected = { selected }) { accepted = it }
+    selected = false
+    eng.renderQuanta(2)
+    assertEquals(false, accepted)
+    assertEquals("old", eng.snapshot.key)
+    assertTrue(current.positionFrames > before)
+    assertEquals(0L, next.positionFrames)
+    eng.close()
+  }
+
   @Test fun manualNextReusesOnlyTheRequestedDeck() {
     val (eng, _, _) = engine()
     val current = Tone(440.0, 5.0)

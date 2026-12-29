@@ -241,6 +241,7 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         const status=await (probe ? api.hubSync(choice,probe) : api.hubSync(choice));
         if(!live||info.library!==link.library)return;
         if(window.AirwaveNative?.hubAvailable?.())info={...info};
+        if(status.changed)window.dispatchEvent(new Event('jplay-history-changed'));
         conflicts=status.conflicts;
         saved=!conflicts.some(k=>k.startsWith('playlist:') || k==='list_tracks');
         // A background owner can consume a server revision before this view
@@ -667,6 +668,44 @@ function AudioSyncNotice({personal}:{personal?:boolean}) {
   </p>;
 }
 
+function ProfileOptionsMenu({expand}:{expand:()=>void}) {
+  const [items,setItems]=useState<HTMLElement[]>([]);
+  const select=useRef<HTMLSelectElement>(null);
+  useEffect(()=>{
+    const panel=select.current?.closest('#music-server');
+    const options=panel?.querySelector('#profile-options');
+    if(!options)return;
+    const scan=()=>setItems([...options.querySelectorAll<HTMLElement>('h4, summary, label, button')].filter(el=>
+      !el.matches('[hidden], [aria-hidden=true]') && !el.closest('#profile-options [hidden],#profile-options [aria-hidden=true]') &&
+      !el.querySelector('input[type=hidden]') && !!el.textContent?.trim()));
+    scan();
+    const observer=new MutationObserver(scan);
+    observer.observe(options,{childList:true,subtree:true});
+    return ()=>observer.disconnect();
+  },[]);
+  return <select ref={select} className="field setting-directory" aria-label="Profile and device settings" value=""
+    onChange={e=>{
+      if(!e.target.value)return;
+      if(e.target.value==='profile'){
+        select.current?.closest('#music-server')?.querySelector<HTMLButtonElement>('[data-profile-open]')?.click();
+        return;
+      }
+      const item=items[Number(e.target.value)];
+      if(!item)return;
+      expand();
+      requestAnimationFrame(()=>{
+        if(!item.isConnected)return;
+        for(let d=item.closest('details');d;d=d.parentElement?.closest('details')??null) d.open=true;
+        item.scrollIntoView?.({block:'center'});
+        (item.querySelector<HTMLElement>('input,select')??item).focus({preventScroll:true});
+      });
+    }}>
+    <option value="">Profile and device settings…</option>
+    {select.current?.closest('#music-server')?.querySelector('[data-profile-open]')&&<option value="profile">Account and sign-in</option>}
+    {items.map((item,i)=><option key={i} value={i} label={item.getAttribute('aria-label')||item.textContent?.trim().slice(0,90)} />)}
+  </select>;
+}
+
 export function HubSettings({preloadLabel,overview=false,musicSettings}:{preloadLabel?:string;overview?:boolean;musicSettings?:()=>void}) {
   const [expanded,setExpanded]=useState(false);
   const [, draw] = useState(0);
@@ -956,6 +995,7 @@ export function HubSettings({preloadLabel,overview=false,musicSettings}:{preload
             });
           }}>Sync code</button>
       )}
+      {overview&&<ProfileOptionsMenu expand={()=>setExpanded(true)}/>}
       {overview && <button className="profile-expand" type="button"
         aria-expanded={expanded} aria-controls="profile-options" onClick={()=>setExpanded(open=>!open)}>
         {info.connected ? 'Sync and devices' : desktop ? 'Sign in or link' : 'Link a device'}

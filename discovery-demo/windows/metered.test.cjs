@@ -50,3 +50,12 @@ test('a failed question keeps the last answer', async () => {
   await m.settled();
   assert.equal(m.current(), true);
 });
+
+test('uses the active unrestricted Windows NIC and forgets stale rates',async()=>{
+  for(const cost of ['Fixed|False|False','Unrestricted|True|False','Unknown|False|False','none']){
+    let now=0;
+    const net=createMetered({ask:async()=>now?cost+'\n3000':'Unrestricted|False|False\r\n2500',clock:()=>now});
+    net.current();await net.settled();assert.equal(net.linkMbps(),2500);
+    now=60001;net.current();await net.settled();assert.equal(net.linkMbps(),0);
+  }
+});

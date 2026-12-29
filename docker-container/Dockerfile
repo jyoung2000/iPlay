@@ -14,7 +14,7 @@ COPY docker-container/resolve-public.py ./
 COPY docker-container/*.cjs docker-container/*.js ./
 COPY docker-container/.geo/city.mmdb ./.geo/city.mmdb
 COPY docker-container/.geo/node_modules/mmdb-lib ./.geo/node_modules/mmdb-lib
-RUN test -s ./engine.dist.cjs || (echo 'Run node docker-container/build-engine.cjs before building the image.' >&2 && exit 1)
+RUN test -s ./music-data.dist.cjs && test -s ./engine.dist.cjs || (echo 'Run node docker-container/build-engine.cjs before building the image.' >&2 && exit 1)
 COPY discovery-demo/.data/models/model_epoch_36.onnx* ./web/models/
 COPY discovery-demo/.data/models/whisper-tiny.en/ ./web/models/whisper-tiny.en/
 COPY discovery-demo/web/dist ./web

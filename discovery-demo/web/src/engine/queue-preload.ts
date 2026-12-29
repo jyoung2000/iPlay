@@ -56,6 +56,7 @@ interface Backend {
   rememberExpired?(key: string, expired: boolean): void;
   /** A hint may be persisted only once native storage confirms a complete file. */
   remember?(track: Track, url: string): void;
+  rememberMany?(pairs: { key: string; url: string }[]): void;
   /** Native evictable cache usage in bytes; omit to retain manual-only refill. */
   capacity?(): Promise<{ bytes: number; limit: number }>;
   library: Library;
@@ -329,7 +330,7 @@ export class QueuePreloader {
   }
   private listed(): Entry[] { return [...this.entries.values()].filter(e => !this.finishing.has(e.track.key)); }
   /** Unique songs in this list, not the global queue. Readiness always comes from the library. */
-  snapshotFor(tracks: readonly Track[]): QueueCacheStatus {
+  snapshotFor(tracks: readonly Track[], onActive?: (key:string)=>void): QueueCacheStatus {
     const result: QueueCacheStatus = { total: 0, ready: 0, active: 0, failed: 0, blocked: false, queued: 0, parallel: this.parallel, bulkActive: false, retrying: 0 };
     const observe: string[] = [];
     for (const track of new Map(tracks.map(t => [t.key, t])).values()) {
@@ -343,7 +344,7 @@ export class QueuePreloader {
       const state = url ? this.backend.library.status(url) : 'unknown';
       if (!this.blocked && this.manualKeys.has(track.key) && state !== 'ready' && e?.phase !== 'failed') result.bulkActive = true;
       if (state === 'ready' || this.served(track.key)) result.ready++;
-      else if (state === 'running' || e?.phase === 'preparing' || e?.phase === 'downloading') result.active++;
+      else if (state === 'running' || e?.phase === 'preparing' || e?.phase === 'downloading') { result.active++; onActive?.(track.key); }
       // Given up on: it reads as unavailable, and nothing is booked for it, so nothing may spin.
       else if (e?.phase === 'expired') result.failed++;
       else if (e?.phase === 'failed') {
@@ -728,10 +729,16 @@ export class QueuePreloader {
       this.setExpired(e.track.key, true);
       this.manualKeys.delete(e.track.key);
     }
+    const confirmed: { key: string; url: string }[] = [];
     for (const e of this.entries.values()) {
       if (!e.url || e.phase === 'preparing') continue;
       const state = this.backend.library.status(e.url);
-      if (state === 'ready') { e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined; this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false); this.backend.remember?.(e.track, e.url); }
+      if (state === 'ready') {
+        e.phase = 'ready'; e.attempts = 0; e.after = 0; e.firstTry = undefined;
+        this.manualKeys.delete(e.track.key); this.setExpired(e.track.key, false);
+        if (this.backend.rememberMany) confirmed.push({key:e.track.key, url:e.url});
+        else this.backend.remember?.(e.track, e.url);
+      }
       else if (e.phase === 'downloading' && state === 'missing') this.fail(e, this.backend.library.error(e.url));
       // DL-KEEP-RUNNING-001: the shell has no record of a transfer we believed running (a reset library, a
       // forgotten job): the song is asked for again rather than waited on forever. ensure() is idempotent.
@@ -750,6 +757,7 @@ export class QueuePreloader {
         e.phase = 'waiting'; e.attempts = 0; e.after = repair ? 0 : Infinity;
       }
     }
+    if (confirmed.length) this.backend.rememberMany?.(confirmed);
     // DL-KEEP-RUNNING-001: a song kept only for its transfer leaves once the transfer has ended, either way.
     let finished = false;
     for (const key of this.finishing) {
@@ -763,7 +771,17 @@ export class QueuePreloader {
     }
     // DL-KEEP-RUNNING-001: transfers finishing for songs no longer listed do not hold this list's slots; the shell
     // runs its own lanes (a pressed song goes in the foreground lane), so the next listed song is admitted now.
-    let active = this.snapshot().active;
+    // A skip can leave older rows listed but outside the new playback window.
+    // Keep those downloads alive without charging their slots to the new head.
+    // The native download manager still enforces the actual transfer limit.
+    const windowKeys = new Set([...this.automaticKeys].slice(0,NEXT_TRACKS+1));
+    const urgent = (e: Entry) => this.wantedKeys.has(e.track.key) &&
+      (windowKeys.has(e.track.key) || this.manualKeys.has(e.track.key));
+    let headActive = 0;
+    let active = this.snapshotFor(this.listed().map(e=>e.track), key=>{
+      const entry=this.entries.get(key);
+      if(entry && urgent(entry))headActive++;
+    }).active;
     // A lowered limit never cancels work in flight; it just stops new starts until active drops.
     // PRELOAD-FAIR-001: keep listening order within each group. Reserve a lane for
     // new songs while any are waiting. A single lane alternates after a retry.
@@ -774,7 +792,7 @@ export class QueuePreloader {
     let fresh = pending.filter(e => !e.attempts).length;
     let retries = 0;
     for (const e of this.entries.values()) {
-      if ((e.phase === 'preparing' || e.phase === 'downloading') && e.attempts > 1) retries++;
+      if (this.wantedKeys.has(e.track.key) && (e.phase === 'preparing' || e.phase === 'downloading') && e.attempts > 1) retries++;
     }
     // Give the server the bulk of an agreed queue. After a bounded grace
     // period a single phone lane can fill gaps. A tap or Save bypasses it.
@@ -784,7 +802,8 @@ export class QueuePreloader {
           && this.backend.serverPriority(key,now)) { backupBusy = true; break; }
     }
     if (!this.blocked) for (const e of pending) {
-      if (active >= this.parallel) break;
+      // A single configured lane is explicitly serial, including across skips.
+      if (active >= this.parallel && (this.parallel === 1 || !urgent(e) || headActive >= this.parallel)) continue;
       const priority = this.manualKeys.has(e.track.key) ? undefined : this.backend.serverPriority?.(e.track.key,now);
       if (priority === 'wait' || (priority === 'backup' && backupBusy)) continue;
       const retry = e.attempts > 0;
@@ -793,6 +812,7 @@ export class QueuePreloader {
       else fresh--;
       if (priority) backupBusy = true;
       this.lastWasRetry = retry;
+      if (urgent(e)) headActive++;
       e.phase = 'preparing'; e.attempts++; active++;
       e.firstTry ??= Date.now();
       e.resolvingUntil = Date.now() + ORDER_WAIT_MS;

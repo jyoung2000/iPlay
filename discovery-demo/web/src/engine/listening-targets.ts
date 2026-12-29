@@ -1,0 +1,26 @@
+import { activeAlgorithm } from './algorithms';
+import type { Dict } from './shape';
+
+export type ListeningTargets = { spotify?: string[]; youtube?: string[] };
+
+// Absent = all (including future algorithms). An empty selection keeps history only.
+export function listeningTargets(input: unknown): ListeningTargets {
+  const out: ListeningTargets = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  for (const source of ['youtube', 'spotify'] as const) {
+    const ids = (input as Dict)[source];
+    if (Array.isArray(ids)) out[source] = [...new Set(ids.filter((id): id is string =>
+      typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)))].slice(0, 51);
+  }
+  return out;
+}
+
+export function algorithmHistory<T extends {origin?: unknown}>(rows: T[], settings: Dict): T[] {
+  if (!settings.listening_targets) return rows;
+  const {spotify, youtube} = listeningTargets(settings.listening_targets);
+  const id = activeAlgorithm(settings).id;
+  const useSpotify = !spotify || spotify.includes(id);
+  const useYoutube = !youtube || youtube.includes(id);
+  return rows.filter(row => (useSpotify || row.origin !== 'import:spotify') &&
+    (useYoutube || row.origin !== 'import:youtube-music'));
+}

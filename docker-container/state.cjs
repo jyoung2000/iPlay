@@ -239,6 +239,12 @@ class State {
             'algorithms','similar_percent','queue_size','mood_plan','genre_run_limit','eq','mix','dj_intensity','play_through'];
           const limits=['windows_preload','sample_mode','preload_target','preload_count','daily_mb','request_mb','cache_gb','dl_parallel'];
           record=Object.fromEntries([...shared,...limits].filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
+          const targets=value.listening_targets ?? (old && JSON.parse(old.body)?.listening_targets);
+          if(targets && typeof targets==='object'){
+            record.listening_targets={};
+            for(const source of ['youtube','spotify'])if(Array.isArray(targets[source]))
+              record.listening_targets[source]=[...new Set(targets[source].filter(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(id)))].slice(0,51);
+          }
           if(old&&preferencesVersion!==3){
             const previous=JSON.parse(old.body);
             for(const field of limits)if(previous&&Object.hasOwn(previous,field))record[field]=previous[field];

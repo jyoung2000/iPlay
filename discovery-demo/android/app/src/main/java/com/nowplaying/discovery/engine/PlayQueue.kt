@@ -445,6 +445,29 @@ class PlayQueue<T>(
     restore(entries, saved.copy(index = first, staged = true, order = entries.map(identityOf), nextRound = emptyList()))
   }
 
+  /** INPUT-FIRST-001: the ordered Discover controller timeline already has
+   * the row at hand. Avoid a linear identity search for every row on every
+   * Media3 invalidation. Peer history remains scoped to recording identity. */
+  internal fun sequentialTimeline(): List<Int> {
+    val at = index
+    if (at !in items.indices) return items.indices.toList()
+    val result = ArrayList<Int>(items.size)
+    result.add(at)
+    for (offset in 1 until items.size) {
+      val i = (at + offset) % items.size
+      val row = items[i]
+      val id = identityOf(row)
+      if (!once || replaying(id) || (id !in sessionPlayed && !blocked(row))) result.add(i)
+    }
+    return result
+  }
+
+  /** Only page echoes may be elided. Explicit selections still call set. */
+  internal fun mirror(entries: List<T>, at: Int) {
+    if (!staged && index == at && items == entries) return
+    set(entries, at)
+  }
+
   fun set(items: List<T>, startIndex: Int) {
     val old = this.items
     val oldKey = current?.let(identityOf)

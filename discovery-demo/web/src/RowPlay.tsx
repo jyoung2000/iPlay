@@ -4,6 +4,7 @@ import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { Track } from './api';
 import type { CardCache } from './engine/queue-controls';
 import { CardCacheContext, useListSnapshot } from './card-cache-context';
+import { readySources } from './engine/ready-source';
 import { listPlayState, songRing } from './engine/play-state';
 import './play-state.css';
 import './row-play.css';
@@ -110,13 +111,13 @@ export function PlayDisc({ ready, local, playing, onPlay, label, title, size = 1
 export function usePreloadedCount(tracks: readonly Track[], cacheOf: (key: string) => CardCache | null) {
   const local = new Set(tracks.filter(isLocalTrack).map(t => t.key));
   const keys = tracks.map(t => t.key);
-  return Number(useListSnapshot(() => String(listPlayState(keys, cacheOf, k => local.has(k)).done)));
+  return Number(useListSnapshot(() => readySources.withSnapshot(() => String(listPlayState(keys, cacheOf, k => local.has(k)).done))));
 }
 
 export function useListProgress(tracks: readonly Track[], cacheOf: ((key: string) => CardCache | null) | null) {
   const local = new Set(tracks.filter(isLocalTrack).map((t) => t.key));
   const keys = tracks.map(t => t.key);
-  return JSON.parse(useListSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k))))) as ReturnType<typeof listPlayState>;
+  return JSON.parse(useListSnapshot(() => readySources.withSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k)))))) as ReturnType<typeof listPlayState>;
 }
 
 export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given, list }: { list?:string|null; tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {

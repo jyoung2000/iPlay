@@ -1,3 +1,4 @@
+import { NextPage } from './NextPage';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Glyph } from '@now-playing/aqua-ui/icons';
 import { api, type ArtistTarget, type Profile } from './api';
@@ -138,11 +139,28 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
     return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again); };
   }, []);
   const filtering = !!q || sections.size > 0;
+  const accountShown=!!account && (!filtering||(!sections.size&&matchesQuery(q,'profile account sign in name password email sync code devices linked library saved music folders preload')));
+  const [depth,setDepth]=useState(1);
+  useEffect(()=>setDepth(1),[q,sections]);
+  const nextSection=sections.size?PROFILE_SECTIONS.find(k=>!sections.has(k)):undefined;
   const filter = <>
     <ProfileFilter home={home} query={q} onQuery={setQ} selected={sections}
       onReset={() => { setQ(''); setSections(new Set()); resetMap(n => n + 1) }}
       onToggle={(s) => setSections((cur) => toggleSection(cur, s))} />
-    {!filtering && account}
+    {account&&<select aria-label="Profile sections" className="field setting-directory" value="" onChange={event=>{
+      const key=event.target.value;
+      setQ('');setSections(new Set(PROFILE_SECTIONS.filter(k=>k===key)));
+      if(key==='account')requestAnimationFrame(()=>{
+        const panel=document.getElementById('music-server');
+        panel?.querySelector<HTMLButtonElement>('.profile-expand[aria-expanded=false]')?.click();
+        panel?.scrollIntoView?.({block:'start'});
+      });
+    }}>
+      <option value="">All profile sections…</option>
+      <option value="account">Profile, sync and devices</option>
+      {PROFILE_SECTIONS.map(k=><option key={k} value={k}>{SECTION_LABEL[k].name}</option>)}
+    </select>}
+    {accountShown && account}
   </>;
   // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
   const algorithmMatches = matchesQuery(q, 'algorithm', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
@@ -239,9 +257,12 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
   const mapShown = show('taste') && (!q || playedShown.length > 0 || matchesQuery(q, 'taste map'));
   const starredShown = starred.filter((a) => matchesQuery(q, a.name));
   const favShown = show('artists') && (!q || starredShown.length > 0 || matchesQuery(q, 'your artists', 'starred'));
-  const artistsShown = show('artists') ? p.artists.filter((a) => matchesQuery(q, a.name)).slice(0, 20) : [];
-  const albumsShown = show('albums') ? albums.filter((a) => matchesQuery(q, a.name, a.artist)).slice(0, 12) : [];
-  const songsShown = show('songs') ? p.songs.filter((s) => matchesQuery(q, s.title, s.artist)).slice(0, 25) : [];
+  const artistsMatches = show('artists') ? p.artists.filter((a) => matchesQuery(q, a.name)) : [];
+  const artistsShown = artistsMatches.slice(0,20*depth);
+  const albumsMatches = show('albums') ? albums.filter((a) => matchesQuery(q, a.name, a.artist)) : [];
+  const albumsShown = albumsMatches.slice(0,12*depth);
+  const songsMatches = show('songs') ? p.songs.filter((s) => matchesQuery(q, s.title, s.artist)) : [];
+  const songsShown = songsMatches.slice(0,25*depth);
   const formulaRows = PARAM_FIELDS.filter((f) => matchesQuery(q, f.label, f.meaning));
   const formulaShown = show('algorithm') && (!q || formulaRows.length > 0 || matchesQuery(q, 'recommendation formula', alg.name));
   const weightsShown = p.algorithm.weights.filter((w) => matchesQuery(q, ...(FACTOR_TEXT[w.factor] ?? [w.factor, ''])));
@@ -259,7 +280,7 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
     algorithm: manager !== null || formulaShown || scoredShown || runShown,
     activity: summaryShown || activityShown || rawShown,
   };
-  const anyShown = PROFILE_SECTIONS.some((k) => kindShown[k]);
+  const anyShown = accountShown || PROFILE_SECTIONS.some((k) => kindShown[k]);
   // PROFILE-EMPTY-001 (owner: "the album button doesnt load anything"): a chosen kind with nothing to show says why.
   const emptyKinds = q ? [] : PROFILE_SECTIONS.filter((k) => sections.has(k) && !kindShown[k]);
 
@@ -840,6 +861,11 @@ export function ProfileView({ onOpenArtist, home, account }: { home?: React.Reac
       </section>
       )}
       </details>}
+      {(artistsMatches.length>artistsShown.length||albumsMatches.length>albumsShown.length||songsMatches.length>songsShown.length)
+        ? <NextPage cursor={depth} load={()=>setDepth(n=>n+1)}>More profile results</NextPage>
+        : nextSection&&!q&&<NextPage cursor={nextSection} scrollOnly load={()=>setSections(current=>toggleSection(current,nextSection))}>
+            Continue to {SECTION_LABEL[nextSection].name}
+          </NextPage>}
     </div>
   );
 }

@@ -1,3 +1,15 @@
+# jPlay 0.20.172 for Android, Windows and Docker
+
+- Keep the next ten distinct songs in playback order when skipping ahead. Late preview responses cannot take over a new selection.
+- Linked Android and Windows clients compare their active unmetered link with Docker's host adapter. Docker gets priority when the links are close. A faster device can help fill gaps while Google credentials stay on Docker.
+- Import Spotify Liked Songs and eligible playlists, or sync selected playlists and likes from YouTube Music. Configure the Spotify client ID and redirect URI under Admin → Spotify.
+- On a linked Android phone, choose Spotify, YouTube Music or YouTube under Settings → Listening history and grant notification access. Plays of at least 30 seconds can sync to your other devices. Choose all algorithms, individual algorithms or history only for each source.
+- Navigate Settings, Admin and Profile from the new menus and scroll to continue. EQ is directly below volume.
+
+Android version code 230. Choose ARM64 for most current phones, or universal for ARM64 and x86-64. Windows includes an installer and a portable build. Update Docker for the new sync features.
+
+See the [setup guide](https://github.com/jyoung2000/iPlay/blob/v0.20.172/docker-container/README.md) and [playback results](https://github.com/jyoung2000/iPlay/blob/v0.20.172/discovery-demo/docs/rapid-skip-172.md).
+
 # jPlay 0.20.171 for Android, Windows and Docker
 
 - On Windows and Docker web, the current song can keep playing while the next file buffers. Further skips replace the pending selection.

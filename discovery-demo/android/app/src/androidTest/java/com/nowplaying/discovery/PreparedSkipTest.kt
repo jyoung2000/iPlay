@@ -99,7 +99,9 @@ class PreparedSkipTest {
 
   @Test fun aBurstPastTenCanStartAConfirmedDockerFileOutsideTheWarmWindow() = burst(target = 16, warm = false)
 
-  private fun burst(target: Int, warm: Boolean) {
+  @Test fun aWarmBurstCanBypassAStalledWarmDecoder() = burst(target = 17, warm = true, allWarm = true)
+
+  private fun burst(target: Int, warm: Boolean, allWarm: Boolean = false) {
     val rows = (0 until 40).map {
       MediaHub.Song("burst$it", "Song $it", "Test", null, null, 60000, false, null)
     }
@@ -112,7 +114,7 @@ class PreparedSkipTest {
     instr.runOnMainSync {
       player = EnginePlayer(instr.targetContext, Looper.getMainLooper(), manageFocus = false, output = Output(),
         resolve = { null }, measure = null, hubSource = held::get, stream = { providers.add(it.id); null },
-        hubWarm = { warm && it !in stalled },
+        hubWarm = { allWarm || (warm && it !in stalled) },
         hubStream = { url, _ ->
           stalled[url]?.let { it.countDown(); releaseOld.await(15, TimeUnit.SECONDS) }
           Source().also { opens.add(url to it) }
@@ -158,6 +160,50 @@ class PreparedSkipTest {
       assertTrue(providers.isEmpty())
     } finally {
       releaseOld.countDown()
+      instr.runOnMainSync { player.release() }
+    }
+  }
+
+  @Test fun failedWarmDecoderKeepsTheSoundingSongAliveDuringProviderFallback() {
+    val rows = (0..2).map { MediaHub.Song("keep$it", "Song $it", "Test", null, null, 60000,
+      false, "https://soundcloud.com/held/keep$it") }
+    val first = Source()
+    val broken = object : PcmSource by Source() {
+      override val error = java.io.IOException("failed second range")
+    }
+    val replacement = Source()
+    val resolving = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    lateinit var player: EnginePlayer
+    instr.runOnMainSync {
+      player = EnginePlayer(instr.targetContext, Looper.getMainLooper(), manageFocus = false, output = Output(),
+        resolve = { null }, measure = null, hubSource = { id -> rows.firstOrNull { it.id == id }?.source },
+        hubWarm = { true }, hubStream = { url, _ -> when (url) {
+          rows[0].source -> first
+          rows[2].source -> broken
+          // Hold the intermediate selection unprimed so the first deck is
+          // deterministically the one sounding when the second press arrives.
+          else -> object : PcmSource by Source() { override val ready = false }
+        } }, scStream = { resolving.countDown(); release.await(8, TimeUnit.SECONDS); replacement })
+      player.linkedQueue(rows, shuffle = false, discover = false)
+      player.pageLoad(rows.first(), null, 0, true, Int.MAX_VALUE)
+    }
+    try {
+      until("first song audible") { first.positionFrames > 0 }
+      instr.runOnMainSync { player.seekToNext(); player.seekToNext() }
+      assertTrue(resolving.await(3, TimeUnit.SECONDS))
+      val before = first.positionFrames
+      until("old deck continues through failed open") { first.positionFrames > before }
+      release.countDown()
+      until("replacement audible") { replacement.positionFrames > 0 }
+      // The audio snapshot publishes after the output accepts the first chunk.
+      until("replacement published") {
+        var sounding = false
+        instr.runOnMainSync { sounding = player.snapshotForPage().optString("sounding") == "keep2" }
+        sounding
+      }
+    } finally {
+      release.countDown()
       instr.runOnMainSync { player.release() }
     }
   }

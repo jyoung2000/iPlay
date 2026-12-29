@@ -115,7 +115,7 @@ test('paired HTTPS browsers reuse one OAuth setup and import with independent, r
     const {pathname,searchParams:p}=new URL(address);
     if(pathname.endsWith('/channels')&&p.get('mine')==='true')
       return Response.json({items:[{snippet:{title:who}}]});
-    if(pathname.endsWith('/playlists')&&p.get('mine')==='true')
+    if(pathname.endsWith('/playlists')&&(p.get('mine')==='true'||p.get('id')==='PL'+who))
       return Response.json({items:[{id:'PL'+who,snippet:{title:who+' playlist'},contentDetails:{itemCount:1}}]});
     if(pathname.endsWith('/playlistItems')&&p.get('playlistId')==='PL'+who)
       return Response.json({items:[{contentDetails:{videoId:'fixture0001'}}]});
@@ -194,6 +194,23 @@ test('paired HTTPS browsers reuse one OAuth setup and import with independent, r
     assert.doesNotMatch(JSON.stringify(result),/access|refresh/);
   }
   assert.equal(new Set(saved.values()).size,4);
+  const config={connectionId:saved.get(phone),ids:['PLphone'],likes:false,saveLikes:false};
+  await ask(phone,'watch-start',{...config,connectionId:saved.get(second)},400);
+  assert.equal((await ask(phone,'watch-start',config)).watching,true);
+  const row={id:'71aabf67-a325-4521-ac12-1dc8b74931d9',title:'Phone song',artist:'Fixture',ts:Math.floor(Date.now()/1000)};
+  await post(owner,'yt-listens',{library,rows:[row]},403);
+  await post(phone,'yt-listens',{library:'other',rows:[row]},400);
+  for(let n=0;n<2;n++)assert.equal((await post(phone,'yt-listens',{library,rows:[row]})).ack,row.id);
+  // No app or browser requests during this interval. Only the server timer runs.
+  await new Promise(resolve=>setTimeout(resolve,5800));
+  assert.ok((await ask(owner,'watch-status')).checked);
+  for(const client of [owner,phone,first]){
+    const delta=await post(client,'sync',{since:0,library,changes:{},events:[]});
+    assert.equal(delta.feedback.filter(e=>e.event_id==='imp-yt-live-'+row.id).length,1);
+    assert.ok(Object.entries(delta.records).some(([k,v])=>k.startsWith('playlist:ytm-')&&v.name==='phone playlist'));
+    assert.equal(delta.records.queue,undefined);
+  }
+  assert.equal((await ask(owner,'watch-stop')).watching,false);
   await ask(first,'likes',{connectionId:saved.get(owner)},400);
   await ask(first,'likes',{connectionId:saved.get(second)},400);
   assert.deepEqual(await ask(second,'disconnect'),unlinked);
@@ -307,4 +324,32 @@ for(const legacy of [false,true])test((legacy?'a legacy Android owner':'a linked
   assert.equal((await revoked()).status,400);
   await ask('likes',{},401);
   await lifecycle.restart(db=>assert.equal(db.prepare("SELECT count(*) n FROM youtube_credentials WHERE id LIKE 'phone:%'").get().n,0));
+});
+
+test('two linked clients never overlap credentialed requests for one Google grant',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-grant-lane-')),db=new DatabaseSync(':memory:');
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true})});
+  let active=0,peak=0;
+  const service=youtubeLibrary(db,root,async url=>{
+    if(url==='https://oauth2.googleapis.com/token')return Response.json({scope,access_token:key(),refresh_token:key(),expires_in:3600});
+    if(url==='https://openidconnect.googleapis.com/v1/userinfo')return Response.json({email:'listener@example.test'});
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setTimeout(resolve,10));
+    active--;
+    return Response.json({items:[]});
+  });
+  service.configure(cfg);
+  const id='phone:'+key();
+  const ticket=new URL(service.account('connect',id,'https://fixture.test','session').url).searchParams.get('ticket');
+  const {binding,url}=service.launch(ticket,'fixture.test',()=>true);
+  const params=new URL(url).searchParams;
+  params.set('code','approved');
+  await service.callback(params,binding,'fixture.test',()=>true);
+  await Promise.all([0,1,2].map(()=>service.music(id,{action:'likes'},()=>true)));
+  assert.equal(peak,1);
+});
+
+test('a malformed playlist continuation cannot be mistaken for a complete mirror',async()=>{
+  await assert.rejects(readMusicPage({action:'items',playlistId:'PLfixture'},
+    async()=>({items:[],nextPageToken:'bad token'})),/continuation/);
 });

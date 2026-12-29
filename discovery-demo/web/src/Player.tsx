@@ -1174,10 +1174,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
         api.previewUrl(src).then(
           (r) => {
             if (!live || audio.current !== a) return;
-            begin(r.url);
+            if (selection === selectedRequest.current) begin(r.url);
           },
           (e: unknown) => {
-            if (!live) return;
+            if (!live || audio.current !== a || selection !== selectedRequest.current) return;
             setLoading(false);
             setPaused(true);
             setErr(e instanceof Error && e.message ? e.message : 'This preview could not be reached.');

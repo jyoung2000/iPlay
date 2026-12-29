@@ -117,6 +117,7 @@ function localQueue(): QueuePreloader {
     expiredKeys: () => unavailable.keys(),
     rememberExpired: (key, expired) => unavailable.remember(key, expired),
     remember: (track, url) => sources.remember(track.key, url),
+    rememberMany: pairs => sources.rememberMany(pairs),
     configure: (gb, protectedUrls, wanted, parallel, manualOnly) => dl.cacheConfig(gb, protectedUrls, wanted, parallel, manualOnly),
     capacity: async () => {
       const h = await dl.health();
@@ -172,14 +173,17 @@ export class SwitchingQueue implements QueueAudioPort {
   private memorize(): void {
     if (!this.shown.length) return;
     const pairs: { key: string; url: string }[] = [];
-    for (const t of this.shown) {
-      const url = this.target.sourceHint(t) ?? readySources.get(t.key);
-      if (!url) continue;
-      if (url === hubSource(t.key) && !this.target.readyUrl(t)) continue;
-      pairs.push({ key: t.key, url });
-      if (this.target.cardOf(t.key, { kept: false, percent: null }).state === 'ready') localLibrary.markReady(url);
-    }
-    readySources.rememberMany(pairs);
+    const ready: string[] = [];
+    readySources.withSnapshot(() => {
+      for (const t of this.shown) {
+        const url = this.target.sourceHint(t) ?? readySources.get(t.key);
+        if (!url || (url === hubSource(t.key) && !this.target.readyUrl(t))) continue;
+        pairs.push({ key: t.key, url });
+        if (this.target.cardOf(t.key, { kept: false, percent: null }).state === 'ready') ready.push(url);
+      }
+      readySources.rememberMany(pairs);
+    });
+    localLibrary.markReadyMany(ready);
   }
 
   private fire(): void { this.memorize(); for (const f of this.listeners) f(); }

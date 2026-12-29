@@ -172,7 +172,10 @@ class AudioEngine(
   }
 
   /** Manual Next can reuse the spare deck. Ownership never leaves the audio thread. */
-  fun playPrepared(key: String, play: Boolean, localSource: String? = null, accepted: (Boolean) -> Unit) = post {
+  fun playPrepared(key: String, play: Boolean, localSource: String? = null,
+                   stillSelected: () -> Boolean = { true }, accepted: (Boolean) -> Unit) = post {
+    // A second press may arrive while this command waits behind an output write.
+    if (!stillSelected()) { accepted(false); return@post }
     val spare = decks.getValue(other)
     val source = spare.given
     if (next != NextState.READY || spare.key != key || spare.localSource != localSource || source == null || source !== spare.source ||

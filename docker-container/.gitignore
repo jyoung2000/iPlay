@@ -4,4 +4,5 @@ secrets/
 *.tar
 *.tar.gz
 engine.dist.cjs
+music-data.dist.cjs
 .geo/

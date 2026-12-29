@@ -4,7 +4,7 @@ const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const {randomBytes}=require('node:crypto');
 const base='http://127.0.0.1:14546';
-const name='jplay-check-170';
+const name='jplay-check-172';
 test('mobile guest discovery continues through a frozen page, queue stays scrollable, direct playback works',{skip:process.env.JPLAY_SMOKE!=='1',timeout:85000},async t=>{
   const docker=(...args)=>execFileSync('docker',args,{stdio:['ignore','pipe','pipe']});
   assert.ok(JSON.parse(docker('inspect','--format','{{json .HostConfig.Tmpfs}}',name))['/data']);
@@ -62,19 +62,27 @@ test('mobile guest discovery continues through a frozen page, queue stays scroll
   assert.equal(denied.status,403,'Android linking never grants server-wide controls');
   const video='abcdefghij9',url='https://music.youtube.com/watch?v='+video;
   const audio=docker('exec',name,'ffmpeg','-loglevel','error','-f','lavfi','-i','sine=frequency=220:duration=12','-f','webm','-c:a','libopus','pipe:1');
-  const put=await fetch(base+'/hub/audio?u='+encodeURIComponent(url)+'&ext=webm',{method:'PUT',headers:{'X-jPlay':'1',Authorization:'Bearer '+secret},body:audio});
-  assert.equal(put.status,200);
+  const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  p.setDefaultTimeout(10500);
+  p.on('pageerror',e=>t.diagnostic(e.stack.slice(0,335)));
+  const linked=await p.request.post(base+'/hub/pair',{headers:{Origin:base,'X-jPlay':'guest'},data:{code:syncKey}});
+  assert.equal(linked.status(),200);
+  // Saved audio is opt-in even for a paired phone. Grant it only in the
+  // disposable tmpfs instance after checking that the default rejects it.
+  const upload=()=>fetch(base+'/hub/audio?u='+encodeURIComponent(url)+'&ext=webm',{method:'PUT',headers:{'X-jPlay':'1',Authorization:'Bearer '+secret},body:audio});
+  assert.equal((await upload()).status,403);
+  const password=randomBytes(32).toString('hex');
+  execFileSync('docker',['exec','-i',name,'sh','-c','umask 077; cat > /data/.admin-password'],{input:password});
+  const admin=data=>p.request.post(base+'/hub/admin',{headers:{Origin:base,'X-jPlay':'web'},data});
+  assert.equal((await admin({action:'unlock',password})).status(),200);
+  assert.equal((await admin({action:'work',allowSaved:true})).status(),200);
+  assert.equal((await upload()).status,200);
   const range=await fetch(base+'/local-audio?apple=1&u='+encodeURIComponent(url),{headers:{Authorization:'Bearer '+secret,Range:'bytes=4-7'}});
   assert.equal(range.status,206);assert.equal(await range.text(),'ftyp');
   const track={provider:'ytmusic',platform_id:video,key:'ytmusic:'+video,title:'Test tone',artists:['Local'],artist:'Local',url,duration_s:12};
   const queue={seeds:[],playlist:null,result:{phase:'final',count:1,items:[{track,rank:1,score:1,reasons:[],added:true,playback:{embed:{provider:'ytmusic',url},open:[]},sources:[],characteristics:{},factors:{},weights:{},uncertainty:[]}],timings:{},audio:{},sources:{},transfer:{}}};
   const snapshot=await post('sync',{since:0,library,changes:{},events:[]},secret);
   await post('sync',{since:snapshot.rev,library,changes:{queue},events:[]},secret);
-  const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-  p.setDefaultTimeout(10500);
-  p.on('pageerror',e=>t.diagnostic(e.stack.slice(0,335)));
-  const linked=await p.request.post(base+'/hub/pair',{headers:{Origin:base,'X-jPlay':'guest'},data:{code:syncKey}});
-  assert.equal(linked.status(),200);
   await p.goto(base,{waitUntil:'domcontentloaded'});
   const [file]=await Promise.all([
     p.waitForEvent('download'),

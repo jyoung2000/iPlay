@@ -291,6 +291,16 @@ it('gives the song the listener chose a freed slot ahead of the queue behind it 
   expect(r.started).not.toContain('url:t2');
   r.loader.dispose();
 });
+it('batches confirmed ready hints from one pump instead of one storage update per file', async () => {
+  const r = rig();
+  const batch = vi.fn();
+  const loader = new QueuePreloader({library:r.library,resolve:r.resolve,configure:r.configure,remember:r.remember,rememberMany:batch});
+  loader.update(tracks(3)); await tick();
+  r.finish('url:t0'); r.finish('url:t1'); await tick();
+  expect(batch).toHaveBeenCalledWith(expect.arrayContaining([{key:'t0',url:'url:t0'}, {key:'t1',url:'url:t1'}]));
+  expect(r.remember).not.toHaveBeenCalled();
+  loader.dispose(); r.loader.dispose();
+});
 it('records a source hint only after the native library reports a complete file', async () => {
   const r = rig();
   r.loader.update(tracks(1)); await tick();
@@ -1177,4 +1187,22 @@ it('Stop suspends automatic admissions through list changes and hidden fills unt
   loader.stopDiscovery(false);
   expect(loader.snapshot().total).toBeGreaterThan(1);
   loader.dispose();
+});
+
+it('refills the new ten after 16 skips even while old transfers remain in the library',async()=>{
+  const r=rig(), rows=tracks(32);
+  await r.loader.limits({parallel:2,preload:{target:'count',count:11}});
+  r.loader.update(rows);
+  await tick();
+  expect(r.started).toEqual(['url:t0','url:t1']);
+  for(let i=1;i<=16;i++)r.loader.playbackWindow(rows.slice(i,i+11).map(row=>row.key));
+  await tick();
+  expect(r.started.slice(2)).toEqual(['url:t16','url:t17']);
+  for(let i=16;i<=26;i++){
+    r.finish('url:t'+i);
+    await tick();
+  }
+  expect(r.started.slice(2)).toEqual(rows.slice(16,27).map(row=>'url:'+row.key));
+  expect(r.states.get('url:t0')).toBe('running');
+  r.loader.dispose();
 });

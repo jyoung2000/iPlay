@@ -13,6 +13,8 @@ import { bootMark, bootReportSoon } from './boot-marks';
 
 export interface ApiBridge {
   api(id: number, json: string): void;
+  /** Process-wide block number, unique across simultaneous and reloaded phone pages. */
+  apiIdBlock?(): number;
   /** SERVICE-CANCEL-001: optional; newer shells stop the engine's work for a request the page abandoned. */
   cancel?(id: number): void;
 }
@@ -49,6 +51,7 @@ const MAX_REQUEST_CHARS = 2_000_000;
 
 export class ServiceClient {
   private nextId = 1;
+  private block = 0;
   private answered = false;
   private readonly pending = new Map<number, Pending>();
   private readonly timeoutMs: number;
@@ -64,8 +67,14 @@ export class ServiceClient {
   request(method: string, path: string, body: unknown = null, signal?: AbortSignal | null): Promise<ServiceResponse> {
     if (signal?.aborted) return Promise.reject(new ServiceError('The request was cancelled.', 'aborted'));
     if (this.pending.size >= this.maxPending) return Promise.reject(new ServiceError('Too many requests are waiting for the engine.', 'busy'));
-    const id = this.nextId++;
-    if (this.nextId > Number.MAX_SAFE_INTEGER) this.nextId = 1;
+    // Local request numbers restart at 1 on each page, but the service and
+    // delayed replies outlive it. Reserve a fresh range before reusing any.
+    if (this.nextId === 1 && this.bridge.apiIdBlock) {
+      try { this.block = this.bridge.apiIdBlock(); }
+      catch { return Promise.reject(new ServiceError('The engine bridge is unavailable.', 'bridge')); }
+    }
+    const id = this.block * 65536 + this.nextId++;
+    if (this.nextId > (this.bridge.apiIdBlock ? 65535 : 0x7fffffff)) this.nextId = 1;
     let json: string;
     try {
       json = JSON.stringify({ method, path, body });
@@ -136,7 +145,7 @@ export class ServiceClient {
 }
 
 type BridgeWindow = {
-  AirwaveNative?: { api?: unknown; apiCancel?: unknown; apiMode?: unknown; claimLocal?: unknown; serviceApiVersion?: unknown };
+  AirwaveNative?: { api?: unknown; apiIdBlock?: () => number; apiCancel?: unknown; apiMode?: unknown; claimLocal?: unknown; serviceApiVersion?: unknown };
   __awApi?: (id: unknown, json: unknown) => boolean;
 };
 
@@ -160,7 +169,11 @@ export function nativeApiBridge(w: BridgeWindow | undefined = win()): ApiBridge 
   const cancel = typeof n.apiCancel === 'function'
     ? (id: number): void => { try { (n.apiCancel as (id: number) => void).call(n, id); } catch { /* the shell refused; the reply is still dropped here */ } }
     : undefined;
-  return { api: (id, json) => (n.api as (id: number, json: string) => void).call(n, id, json), ...(cancel ? { cancel } : {}) };
+  return {
+    api: (id, json) => (n.api as (id: number, json: string) => void).call(n, id, json),
+    ...(typeof n.apiIdBlock === 'function' ? { apiIdBlock: () => n.apiIdBlock!() } : {}),
+    ...(cancel ? { cancel } : {}),
+  };
 }
 
 function claimLocalOn(n: NonNullable<BridgeWindow['AirwaveNative']>): boolean {

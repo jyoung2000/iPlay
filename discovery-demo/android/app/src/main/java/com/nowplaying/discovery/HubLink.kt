@@ -257,10 +257,11 @@ internal object HubLink {
     } finally { c.disconnect() }
   }
 
-  internal fun youtubeLaunch(base: String, address: String): String {
-    val prefix = origin(base) + "/hub/youtube/launch?ticket="
+  internal fun youtubeLaunch(base: String, address: String, provider: String = "youtube"): String {
+    require(provider == "youtube" || provider == "spotify")
+    val prefix = origin(base) + "/hub/$provider/launch?ticket="
     require(address.startsWith(prefix) && Regex("[A-Za-z0-9_-]{43}").matches(address.removePrefix(prefix))) {
-      "Invalid Google sign-in link."
+      "Invalid music sign-in link."
     }
     return address
   }
@@ -285,7 +286,16 @@ internal object HubLink {
     val p = prefs(context)
     val data = req.optJSONObject("payload") ?: JSONObject()
     val action = req.optString("action")
-    if (action == "info") return info(p)
+    if (action == "info") return info(p).apply {
+      // A metered or unvalidated route must never get an early download lane.
+      val mbps = runCatching {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val caps = manager?.getNetworkCapabilities(manager.activeNetwork)
+        if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+          caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) caps.linkDownstreamBandwidthKbps / 1000 else 0
+      }.getOrDefault(0)
+      if (mbps in 1..1_000_000) put("linkMbps", mbps)
+    }
     if (action == "youtube-public") {
       val link = p.all
       val secret = link["secret"] as? String
@@ -347,18 +357,20 @@ internal object HubLink {
         return JSONObject().put("session",p.getString("session",session)).put("automatic",automatic)
           .apply { if (data.optBoolean("bootstrap") && p.getBoolean("preload",false)) put("cachedSources",JSONArray(sources.encode())) }
       }
-      "youtube" -> {
+      "youtube","spotify" -> {
         val link = p.all
         val operation = data.getString("action")
-        require(operation in setOf("status", "connect", "disconnect", "library", "playlist", "likes", "items"))
+        if (action == "spotify") require(operation in setOf("status","connect","disconnect","library","save","now","stop"))
+        else require(operation in setOf("status", "connect", "disconnect", "library", "playlist", "likes", "items",
+          "watch-start", "watch-adopt", "watch-status", "watch-now", "watch-stop"))
         require(link["library"] == data.getString("library") && link["secret"] != null)
         val base = link["url"] as String
-        val reply = post(connect(base,"/hub/youtube",link["secret"] as String), data)
+        val reply = post(connect(base,"/hub/$action",link["secret"] as String), data)
         check(p.getString("secret",null) == link["secret"]) { "Music server link changed" }
         if (operation == "connect") {
           // Google's account chooser belongs in the system browser. The
           // one-time launch ticket never travels through the WebView.
-          val address = youtubeLaunch(base, reply.getString("url"))
+          val address = youtubeLaunch(base, reply.getString("url"),action)
           reply.remove("url")
           context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))
             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

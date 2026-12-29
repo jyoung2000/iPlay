@@ -325,44 +325,53 @@ export interface MoodOrderOptions { plan?: number; minGain?: number; force?: boo
  */
 export function capRuns(order: string[], byKey: Map<string, MoodCandidate>, fixed = 0, limit: number = MOOD.runCap): string[] {
   const out = [...order];
-  const cap = limit;
-  const genre = (k: string | undefined): string | null => (k === undefined ? null : byKey.get(k)?.tags.mains[0] ?? null);
-  // Songs past the cap, counted inside their run. Zero means every run is within the cap.
-  const excess = (seq: string[]): number => {
-    let total = 0;
-    let run = 0;
-    let prev: string | null = null;
-    for (const k of seq) {
-      const g = genre(k);
-      run = g !== null && g === prev ? run + 1 : g !== null ? 1 : 0;
-      prev = g;
-      if (run > cap) total++;
-    }
-    return total;
+  const n = out.length, start = Math.max(1, fixed);
+  const cap = Math.floor(limit);
+  if (cap < 1 || cap >= n || start >= n) return out;
+  const genres = out.map(k => byKey.get(k)?.tags.mains[0] ?? null);
+  const left = new Int32Array(n), right = new Int32Array(n), removed = new Int32Array(n);
+
+  // A run of length r contributes exactly max(0, r - cap) equal-genre windows
+  // of size cap + 1. Only windows touching a swapped row can change. None
+  // can contain both rows, since their genres differ before and after.
+  const windows = (l: number, r: number) => Math.max(0, 1 + Math.min(l, cap) + Math.min(r, cap) - cap);
+  const added = (to: number, from: number) => {
+    const g = genres[from];
+    if (g == null) return 0;
+    // The source is about to change too: stop the neighboring run before it.
+    let l = genres[to - 1] === g ? left[to - 1]! : 0;
+    let r = genres[to + 1] === g ? right[to + 1]! : 0;
+    if (from < to) l = Math.min(l, to - from - 1);
+    else r = Math.min(r, from - to - 1);
+    return windows(l, r);
   };
-  // Local search: swap one song of an over-cap run (never the head) with a different-genre song (never the head).
-  // Each accepted swap strictly lowers the excess, so the loop ends; the nearest partner wins a tie.
-  for (let guard = 0; guard < out.length && excess(out) > 0; guard++) {
-    const block = new Array<number>(out.length).fill(1);
-    for (let i = 1; i < out.length; i++) if (genre(out[i]) !== null && genre(out[i]) === genre(out[i - 1])) block[i] = block[i - 1]! + 1;
-    for (let i = out.length - 2; i >= 0; i--) if (genre(out[i]) !== null && genre(out[i]) === genre(out[i + 1]) && block[i + 1]! > block[i]!) block[i] = block[i + 1]!;
-    const base = excess(out);
-    let best: { c: number; p: number; q: number } | null = null;
-    for (let p = Math.max(1, fixed); p < out.length; p++) {
-      const x = genre(out[p]);
-      if (!x || block[p]! <= cap) continue;
-      for (let q = Math.max(1, fixed); q < out.length; q++) {
-        if (q === p || genre(out[q]) === x) continue;
-        [out[p], out[q]] = [out[q]!, out[p]!];
-        const c = excess(out);
-        [out[p], out[q]] = [out[q]!, out[p]!];
-        if (c < base && (!best || c < best.c || (c === best.c && Math.abs(q - p) < Math.abs(best.q - best.p)))) best = { c, p, q };
+
+  // Rebuild run lengths only after an accepted swap. Each strictly reduces
+  // excess; keep the same scan order and nearest-partner tie break.
+  for (;;) {
+    for (let i = 0; i < n; i++) left[i] = i && genres[i] === genres[i - 1] ? left[i - 1]! + 1 : 1;
+    for (let i = n - 1; i >= 0; i--) {
+      right[i] = i + 1 < n && genres[i] === genres[i + 1] ? right[i + 1]! + 1 : 1;
+      removed[i] = genres[i] == null ? 0 : windows(left[i]! - 1, right[i]! - 1);
+    }
+    let bestGain = 0, distance = n, a = -1, b = -1;
+    for (let p = start; p < n; p++) {
+      if (!genres[p] || !removed[p]) continue;
+      for (let q = start; q < n; q++) {
+        if (genres[p] === genres[q]) continue;
+        const possible = removed[p]! + removed[q]!;
+        const gap = Math.abs(q - p);
+        if (possible < bestGain || (possible === bestGain && gap >= distance)) continue;
+        const gain = possible - added(p, q) - added(q, p);
+        if (gain > bestGain || (gain > 0 && gain === bestGain && gap < distance)) {
+          bestGain = gain; distance = gap; a = p; b = q;
+        }
       }
     }
-    if (!best) break;
-    [out[best.p], out[best.q]] = [out[best.q]!, out[best.p]!];
+    if (!bestGain) return out;
+    [out[a], out[b]] = [out[b]!, out[a]!];
+    [genres[a], genres[b]] = [genres[b]!, genres[a]!];
   }
-  return out;
 }
 
 /** Option 2 with no mood weight: the engine's order, changed only when the run cap moves a song. */

@@ -1,3 +1,4 @@
+import { BUILT_IN_ALGORITHM, createFrom } from './algorithms';
 import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,6 +43,9 @@ it('imports real preferences once with original history time and no current sess
   expect(store.seeds()).toEqual([]);
   expect(engine.heardQueueKeys().size).toBe(0);
   const reopened = await Store.open(backend);
+  expect((await engine.handle('GET','/api/history/youtube-music')).body).toMatchObject({
+    plays:[{id:key,title:song.title,artist:'Example Artist',at:Math.floor(Date.parse(time)/1000)*1000}],
+  });
   expect(reopened.feedback()).toMatchObject([
     {kind:'qualified',ts:Math.floor(Date.parse(time)/1000),key,origin:'import:youtube-music',listened:null,session:null,confidence:0.5},
     {kind:'keep',key,origin:'import:youtube-music',listened:null,session:null,confidence:0.8},
@@ -91,6 +95,20 @@ it('shares saved playlist order, recording identity and listening signals with a
   expect(peer.get('last_result')).toBeUndefined();
   expect((await local(peer).handle('POST',route,{type:'playlist',...list})).body).toEqual(empty);
   expect((await local(peer).handle('POST',route,{type:'history',songs:[{...song,time}]})).body).toEqual(empty);
+  const event={event_id:'imp-yt-live-device',key,title:song.title,artist:'Example Artist',ts:Math.floor(Date.now()/1000),
+    listened:30,kind:'qualified',origin:'import:youtube-music',confidence:0.7};
+  const post=()=>engine.handle('POST','/api/import/history',{events:[event]});
+  expect((await post()).body).toMatchObject({recorded:1});
+  expect((await post()).body).toMatchObject({duplicates:1});
+  await engine.handle('POST',route,{type:'playlist',...list,mirror:true});
+  for (const client of [source,peer]) await exchange(client,server.library,async delta=>server.sync(delta));
+  expect(peer.feedback()).toHaveLength(2);
+  expect((await local(peer).handle('GET','/api/history/youtube-music')).body).toMatchObject({
+    plays:[{id:key},{id:key,title:song.title,at:event.ts*1000}],
+  });
+  await engine.handle('POST',route,{type:'playlist',...list,mirror:true,songs:[next]});
+  for (const client of [source,peer]) await exchange(client,server.library,async delta=>server.sync(delta));
+  expect(parsePlaylists(peer.get('playlists'))[1]!.entries).toHaveLength(1);
 });
 
 it('validates untrusted metadata and cannot create invented listens or overwrite local hides',async()=>{
@@ -114,4 +132,48 @@ it('limits service messages and rejects a large playlist before sending a partia
   expect(calls).toHaveLength(0);
   await importYouTubeMusic({history:Array(2000).fill({...song,time}),likes:[],playlists:[]});
   expect(calls.map(batch=>batch.songs.length)).toEqual([500,500,500,500]);
+});
+
+it('mirrors reorder, removal and rename without modifying a manual import',async()=>{
+  const store=await Store.open(new MemoryBackend());
+  const engine=local(store);
+  const write=(songs:typeof list.songs,name:string,mirror=true)=>engine.handle('POST',route,{type:'playlist',...list,songs,name,mirror});
+  await write([song],'Manual',false);
+  await write([song,next],'Road');
+  await write([next,song],'Renamed');
+  const lists=()=>parsePlaylists(store.get('playlists'));
+  expect(lists()).toHaveLength(2);
+  expect(lists()[0]?.name).toBe('Manual');
+  expect(lists()[1]?.name).toBe('Renamed');
+  expect(lists()[1]?.entries[1]?.key).toBe(key);
+  expect((await write([next,song],'Renamed')).body).toEqual(empty);
+  await write([],'Renamed');
+  expect(lists()[1]?.entries).toEqual([]);
+});
+
+it('syncs opted-in live listening and the algorithm selection without losing either history',async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-live-'));
+  const require=createRequire(import.meta.url);
+  const {State}=require('../../../../docker-container/state.cjs');
+  const {phoneListens}=require('../../../../docker-container/youtube-watch.cjs');
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const source=await Store.open(new MemoryBackend()),peer=await Store.open(new MemoryBackend());
+  const ts=Math.floor(Date.now()/1000);
+  const rows=['spotify','ytmusic'].map((source,index)=>({source,artist:'Example',title:'Song '+index,ts,
+    id:'10000000-0000-4000-8000-00000000000'+index}));
+  const submit=()=>phoneListens(server,{library:server.library,rows});
+  submit();submit();
+  const alt=createFrom(BUILT_IN_ALGORITHM,'Second','second');
+  const targets={spotify:[alt.id],youtube:[BUILT_IN_ALGORITHM.id]};
+  expect((await local(source).handle('PUT','/api/settings',{algorithms:[alt],listening_targets:targets})).status).toBe(200);
+  for(const client of [source,peer]) await exchange(client,server.library,async delta=>server.sync(delta));
+  expect(peer.get('settings')).toMatchObject({listening_targets:targets});
+  const engine=local(peer);
+  expect(peer.feedback()).toHaveLength(2);
+  expect(engine.tasteRowsForTest().map(r=>r.key)).toEqual([recordingKey('Song 1',['Example'])]);
+  expect((await engine.handle('PUT','/api/settings',{active_algorithm:alt.id})).status).toBe(200);
+  expect(engine.tasteRowsForTest().map(r=>r.key)).toEqual([recordingKey('Song 0',['Example'])]);
+  expect((await engine.handle('GET','/api/history/youtube-music')).body).toMatchObject({plays:expect.arrayContaining([
+    expect.objectContaining({title:'Song 0'}),expect.objectContaining({title:'Song 1'})])});
 });

@@ -601,7 +601,22 @@ class MainActivity : Activity() {
     fun media(json: String) {
       if (json.length > 1_000_000) return
       val obj = runCatching { JSONObject(json) }.getOrNull() ?: return
-      MediaHub.apply(obj)
+      applyMedia(obj)
+    }
+
+    private val frames = MediaFrames()
+    private val frameRows = FrameRows(MediaHub::parseSong)
+
+    @JavascriptInterface
+    fun mediaFrame(json: String): Boolean {
+      if (web !== view || json.length > 1_000_000) return false
+      val obj = runCatching { frames.expand(JSONObject(json)) }.getOrNull() ?: return false
+      applyMedia(obj, frameRows)
+      return true
+    }
+
+    private fun applyMedia(obj: JSONObject, rows: FrameRows<MediaHub.Song>? = null) {
+      MediaHub.apply(obj, rows)
       val playing = obj.optJSONObject("state")?.optBoolean("playing", false) ?: false
       view.post {
         if (web !== view) return@post
@@ -659,6 +674,15 @@ class MainActivity : Activity() {
     fun downloads(id: Int, json: String) {
       val req = runCatching { JSONObject(json) }.getOrElse {
         view.post { replyDownload(view, id, JSONObject().put("error", "Invalid download request.")) }
+        return
+      }
+      if (req.optString("op") == "yt-listens") {
+        view.post {
+          if (web !== view) return@post
+          val result = runCatching { MusicListenService.request(this@MainActivity, req) }
+            .getOrElse { JSONObject().put("error", "Check your jPlay library and notification access.") }
+          replyDownload(view, id, result)
+        }
         return
       }
       if (req.optString("op") == "yt-sign-in") {
@@ -790,6 +814,9 @@ class MainActivity : Activity() {
     /** True when this page may open the original database: the service engine never opened it. */
     @JavascriptInterface
     fun claimLocal(): Boolean = web === view && ServiceApi.owner.claimUi(SystemClock.elapsedRealtime(), view)
+
+    @JavascriptInterface
+    fun apiIdBlock(): Int = ServiceApi.apiIdBlock()
 
     /** One request to the service engine; the reply comes back through `window.__awApi(id, json)`. */
     @JavascriptInterface

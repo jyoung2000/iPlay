@@ -4,7 +4,7 @@ import type { Track } from '../api';
 import { syncHub } from './hub-sync';
 import { MemoryBackend, Store } from './store';
 vi.mock('./radio-library',()=>({beginRadioSync:async()=>undefined}));
-import { PhoneQueueAudio, phoneQueueAudio } from './phone-queue-audio';
+import { PhoneQueueAudio, phoneQueueAudio, preferLocal } from './phone-queue-audio';
 import { requestSources, receiveSources } from './hub-sources';
 import { localLibrary } from './local-audio';
 import { readySources } from './ready-source';
@@ -154,4 +154,32 @@ it('lets Docker finish an advancing queue, then gives a stalled queue one backup
   expect(transfer.priority('track2',85000)).toBe('backup');
   transfer.reset();
   expect(transfer.priority('track2',85001)).toBeUndefined();
+});
+
+it('prefers Docker on close or unknown link speeds',()=>{
+  const host={mbps:1000,waiting:false,songs:100};
+  for(const rate of [undefined,0,-1,NaN,Infinity,250,1000,1200])expect(preferLocal(rate,host)).toBe(false);
+  expect(preferLocal(2500,host)).toBe(true);
+  expect(preferLocal(2500,{...host,mbps:-1})).toBe(false);
+  expect(preferLocal(100,{...host,waiting:true})).toBe(true);
+  expect(preferLocal(undefined,{...host,waiting:true})).toBe(false);
+});
+
+it.each(['windows','phone'])('gives a faster %s one early lane until a network change',async platform=>{
+  const {send}=setup();
+  vi.stubGlobal('AirwaveNative',platform==='windows'?{desktopHub:true}:{hubAvailable:()=>true});
+  const info={connected:true,library:'lib',automatic:true,preload:true,web:platform==='windows',viewer:false,linkMbps:2500};
+  const reply={rev:1,records:{},feedback:[],deleted:[],conflicts:[],queueAudio:platform==='phone'?plan:undefined,
+    preloadNetwork:{mbps:1000,waiting:false,songs:1000}};
+  send.mockImplementation(async action=>action==='info'?info:reply);
+  const store=await Store.open(new MemoryBackend());
+  const sync=()=>syncHub(store,undefined,false,undefined,undefined,undefined,()=>[song(1)]);
+  await sync();
+  expect(phoneQueueAudio.priority('track1',Date.now())).toBe('wait');
+  expect(phoneQueueAudio.priority('track1',Date.now()+2000)).toBe('backup');
+  info.linkMbps=80;
+  await sync();
+  expect(phoneQueueAudio.priority('track1',Date.now()+2000)).toBe('wait');
+  expect(phoneQueueAudio.priority('track1',Date.now()+76000)).toBeUndefined();
+  if(platform==='windows')expect(send.mock.calls.some(([op])=>op==='queue-audio')).toBe(false);
 });

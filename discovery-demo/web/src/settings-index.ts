@@ -41,6 +41,7 @@ export const SECTION_TABLE: readonly { test: RegExp; short: string; icon: Settin
   { test: /^discovery algorithm$/i, short: 'Algorithm', icon: 'algorithm' },
   { test: /^(?:mobile )?data allowance$/i, short: 'Data allowance', icon: 'data' },
   { test: /^listening history$/i, short: 'Listening history', icon: 'history' },
+  { test: /^spotify$/i, short: 'Spotify', icon: 'music' },
   { test: /^youtube music$/i, short: 'YouTube Music', icon: 'youtube' },
   { test: /^import listening history/i, short: 'History import', icon: 'history' },
   { test: /^microphone$/i, short: 'Microphone', icon: 'mic' },
@@ -89,8 +90,8 @@ function pathOf(el: Element, root: HTMLElement): string[] {
     while (k && !k.classList.contains('k')) k = k.previousElementSibling;
     if (k) out.unshift(clean(k.textContent));
   }
-  for (let s: Element | null = el.parentElement?.closest('section[aria-labelledby], details') ?? null; s && root.contains(s); s = s.parentElement?.closest('section[aria-labelledby], details') ?? null) {
-    const h = s.tagName === 'DETAILS' ? s.querySelector(':scope > summary') : root.ownerDocument.getElementById(s.getAttribute('aria-labelledby') ?? '');
+  for (let s: Element | null = el.parentElement?.closest('section[aria-labelledby], details, fieldset') ?? null; s && root.contains(s); s = s.parentElement?.closest('section[aria-labelledby], details, fieldset') ?? null) {
+    const h = s.tagName === 'FIELDSET' ? s.querySelector(':scope > legend') : s.tagName === 'DETAILS' ? s.querySelector(':scope > summary') : root.ownerDocument.getElementById(s.getAttribute('aria-labelledby') ?? '');
     const t = h && h !== el ? h.getAttribute('data-topic') || clean(h.textContent) : '';
     if (t && t !== 'Settings' && !out.includes(t)) out.unshift(t);
   }
@@ -112,7 +113,7 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
   let order = 0;
   const add = (kind: SettingEntry['kind'], raw: string, el: HTMLElement, focus: HTMLElement | null, control: Element | null) => {
     const label = short(clean(raw));
-    if (!label || label === 'Settings' || skipped(el)) return;
+    if (!label || label === 'Settings' || el.matches('.next-page') || skipped(el)) return;
     const path = pathOf(el, root).filter((p) => p !== label);
     const id = `${fold(label)}|${fold(path.join(' '))}`;
     if (seen.has(id)) return;

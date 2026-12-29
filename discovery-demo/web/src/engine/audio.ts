@@ -228,8 +228,7 @@ export function stripId3v2(data: Uint8Array): Uint8Array {
 }
 
 /** Clip to [-1, 1] and round-trip through int16, as the model's README prescribes. */
-export function int16RoundTrip(y: Float32Array): Float32Array {
-  const out = new Float32Array(y.length);
+export function int16RoundTrip(y: Float32Array, out = new Float32Array(y.length)): Float32Array {
   for (let i = 0; i < y.length; i++) {
     const c = Math.max(-1, Math.min(1, y[i]!));
     out[i] = Math.fround(Math.trunc(Math.fround(c * 32767)) / 32767);

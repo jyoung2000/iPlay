@@ -13,6 +13,33 @@ class PlayQueueTest {
   private fun queue(vararg s: S, seed: Int = 7) = PlayQueue<S>({ it.key }, { it.ready }, Random(seed))
     .apply { set(s.toList(), 0) }
 
+  @Test fun publishingDiscoverVisitsEachIdentityOnlyABoundedNumberOfTimes() {
+    var visits = 0
+    val q = PlayQueue<S>({ it.key }, { true }, identityOf = { visits++; it.key }, heardBefore = { it.key == "s2" })
+    val songs = List(1020) { S("s$it") }
+    q.playsOnce = true
+    q.set(songs,1)
+    visits = 0
+    val shown = q.sequentialTimeline()
+    assertEquals(listOf(1,3,4), shown.take(3))
+    assertEquals(0, shown.last())
+    assertEquals(1019, shown.size)
+    assertTrue("$visits identity reads", visits < 4096)
+    assertEquals(shown, listOf(1) + ((2..1019).toList() + 0).filterNot { q.alreadyPlayed(songs[it].key) })
+  }
+
+  @Test fun anIdenticalPageMirrorDoesNotInvalidateTheSavedQueue() {
+    val q = queue(S("a"), S("b"))
+    val before = q.version
+    q.mirror(listOf(S("a"),S("b")), 0)
+    assertEquals(before,q.version)
+    q.mirror(listOf(S("a"),S("b",false)), 0)
+    assertTrue(q.version > before)
+    assertTrue(!q.items[1].ready)
+    q.mirror(q.items,1)
+    assertEquals(1,q.index)
+  }
+
   @Test fun repeatedShuffleChangesNextWithoutReplayingOrMovingTheCurrentSong() {
     repeat(20) { seed ->
       val q = queue(S("a"), S("b"), S("c"), S("d"), seed = seed)

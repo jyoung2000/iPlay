@@ -1,3 +1,4 @@
+import { NextPage } from './NextPage';
 import { useEffect, useState } from 'react';
 import { historyChanged, listeningHistory, type HistoryRow } from './engine/listening-history';
 import './listening-history.css';
@@ -56,7 +57,7 @@ export function ListeningHistory() {
             <time dateTime={new Date(r.at).toISOString()}>{time.format(r.at)}<small>{date.format(r.at)}</small></time>
           </li>)}
       </ol>
-      {limit < rows.length && <button type="button" className="push" onClick={() => setLimit(n => n + 30)}>Show more plays</button>}
+      {limit < rows.length && <NextPage cursor={limit} load={() => setLimit(n => n + 30)}>Show more plays</NextPage>}
     </>}
   </section>;
 }

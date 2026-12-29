@@ -66,7 +66,7 @@ class ColdLibrarySkipTest {
         try { DecodedSource(context, Uri.parse(endpoint), data = data) }
         catch (e: Exception) { data.close(); throw e }
       }).apply { linkedQueue(rows,shuffle=false,discover=false);pageLoad(rows.first(),null,0,true,Int.MAX_VALUE) } }
-    val session = if(car) main { MediaSession.Builder(context,player).build() } else null
+    val session = if(car) main { MediaSession.Builder(context,player).setId("cold-library-test").build() } else null
     val control = session?.let { main { MediaController.Builder(context,it.token).buildAsync() }.get(8,TimeUnit.SECONDS) }
     fun waitFor(i: Int) {
       val deadline=SystemClock.elapsedRealtime()+12000

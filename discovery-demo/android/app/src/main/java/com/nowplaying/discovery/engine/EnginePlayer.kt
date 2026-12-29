@@ -137,17 +137,10 @@ class EnginePlayer(
   private val opener = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwaveOpen").apply { isDaemon = true } }
   // Speculation must never hold a tapped cached file behind the next song's open.
   private val preparer = Executors.newSingleThreadExecutor { r -> Thread(r, "AirwavePrepare").apply { isDaemon = true } }
-  /** Keep only the latest pending selection. Cold opens can outlive several
-   * skips, so a ready Docker prefix gets its own bounded decoder worker. */
-  private fun streamPool(size: Int, name: String) = java.util.concurrent.ThreadPoolExecutor(
-    size, size, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
-    java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
-    java.util.concurrent.ThreadFactory { r -> Thread(r, name).apply { isDaemon = true } },
-    java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
-  )
-  private val streamer = streamPool(2, "AirwaveStream")
-  private val warmStreamer = streamPool(1, "AirwaveWarmStream")
-  private val hubOverflow = streamPool(1, "AirwaveHubOverflow")
+  // Keep two workers available for confirmed Docker playback. A burst can borrow
+  // idle provider capacity even when every prefix needs another range for decoding.
+  private val streamer = SelectionOpens(2, "AirwaveStream")
+  private val hubOpens = SelectionOpens(2, "AirwaveHub")
   /** The song now playing from its source rather than from a file (STREAM-DL-001). */
   private var resolvingStream = -1
   private var streamingHosted = false
@@ -463,7 +456,7 @@ class EnginePlayer(
       when {
         // Receiving the library is not a play. Keep the first row eligible until a song is chosen.
         current == null || queue.staged -> if (shuffle) queue.stageLinked(entries) else queue.stage(entries)
-        at >= 0 -> queue.set(entries, at)
+        at >= 0 -> queue.mirror(entries, at)
         removed && !playingSelection() && !waitingForFresh() -> stageReplacement(entries)
         removed -> queue.set(listOf(current) + entries, 0)
         else -> queue.set(entries + current, entries.size)
@@ -804,10 +797,7 @@ class EnginePlayer(
    */
   private fun shownOrder(): List<Int> =
     if (queue.playsOnce && !queue.shuffle && !radioLive) {
-      val at=queue.index
-      if (at !in queue.items.indices) queue.items.indices.toList()
-      else listOf(at) + (1 until queue.items.size).map { (at + it) % queue.items.size }
-        .filterNot { queue.alreadyPlayed(queue.items[it].song.id) }
+      queue.sequentialTimeline()
     } else if (queue.shuffle && !radioLive) {
       // AA-SHUFFLE-ONCE-001: Android Auto is a Media3 controller and shuffles whatever timeline it is
       // given. A timeline that also carries the songs already played this round therefore lets the
@@ -835,19 +825,26 @@ class EnginePlayer(
   private fun canOfferRefill(shown: List<Int>): Boolean =
     !radioLive && (queue.shuffle || queue.playsOnce) && onQueueDry != null && shown.size == 1 && shown.first() == queue.index
 
+  private val timelineRows = TimelineRows<Entry, MediaItemData>()
+
   override fun getState(): State {
     val snap = engine.snapshot
     val shown = shownOrder()
+    timelineRows.size(queue.items.size)
     val playlist = shown.mapTo(mutableListOf()) { i ->
       val e = queue.items[i]
       // The uid stays the song's place in the queue, not its place in this order, so a reshuffle
       // of what is published does not read as a different song to the controller.
-      MediaItemData.Builder("${e.mediaId}#$i")
-        .setMediaItem(MediaItem.Builder().setMediaId(e.mediaId).setMediaMetadata(nowPlayingMetadata(e.song)).build())
-        .setMediaMetadata(nowPlayingMetadata(e.song))
-        .setDurationUs(durationUs(e.song, snap))
-        .setIsSeekable(true)
-        .build()
+      val duration = durationUs(e.song, snap)
+      timelineRows.get(i, e, duration) {
+        val metadata = nowPlayingMetadata(e.song)
+        MediaItemData.Builder("${e.mediaId}#$i")
+          .setMediaItem(MediaItem.Builder().setMediaId(e.mediaId).setMediaMetadata(metadata).build())
+          .setMediaMetadata(metadata)
+          .setDurationUs(duration)
+          .setIsSeekable(true)
+          .build()
+      }
     }
     // Media3 drops Next without a subsequent window, even when the service
     // can find more music. Never advertise a played song as that window.
@@ -1272,8 +1269,7 @@ class EnginePlayer(
     cancelHead()
     preparer.shutdownNow()
     streamer.shutdownNow()
-    warmStreamer.shutdownNow()
-    hubOverflow.shutdownNow()
+    hubOpens.shutdownNow()
     analyst.shutdownNow()
     return Futures.immediateVoidFuture()
   }
@@ -1503,6 +1499,8 @@ class EnginePlayer(
       song.deckSource(linked) == preparedSource && (origin != Origin.HUB || linked == preparedSource)
     val replacingWait = waitingFor != null && engine.snapshot.playing
     val gen = ++loadGeneration
+    primingStream?.close()
+    primingStream = null
     val prepared = preparedDecoder
     preparedDecoder = null
     openingGeneration = gen
@@ -1531,7 +1529,8 @@ class EnginePlayer(
       // Only file decks have a localSource. Network decoders stay on the audio thread,
       // and must never enter the previous-file cache when the listener skips again.
       whenPrimed(prepared, gen) {
-        engine.playPrepared(song.id, playWhenReady, song.source.takeIf { origin == Origin.FILE }) { ok ->
+        engine.playPrepared(song.id, playWhenReady, song.source.takeIf { origin == Origin.FILE },
+          stillSelected = { gen == loadGeneration }) { ok ->
           main.post {
             if (gen != loadGeneration) return@post
             if (!ok) { openSelected(song, gen, chosen, replacingWait); return@post }
@@ -1598,13 +1597,17 @@ class EnginePlayer(
           }
           return@post
         }
-        val seekMs = pendingStartMs
-        Log.i(TAG, "opened ${song.id} at $seekMs ms; queueMs=${openingAt - requestedAt} openMs=${SystemClock.elapsedRealtime() - openingAt} totalMs=${SystemClock.elapsedRealtime() - requestedAt}")
-        engine.load(song.id, source, seekMs * SAMPLE_RATE / 1000, play = playWhenReady, localSource = song.source)
-        loadedKey = song.id
-        invalidateState()
-        prepareNext()
-        emitSoon()
+        openingGeneration = gen
+        whenPrimed(source, gen, owned = true) {
+          openingGeneration = -1
+          val seekMs = pendingStartMs
+          Log.i(TAG, "opened ${song.id} at $seekMs ms; queueMs=${openingAt - requestedAt} openMs=${SystemClock.elapsedRealtime() - openingAt} totalMs=${SystemClock.elapsedRealtime() - requestedAt}")
+          engine.load(song.id, source, seekMs * SAMPLE_RATE / 1000, play = playWhenReady, localSource = song.source)
+          loadedKey = song.id
+          invalidateState()
+          prepareNext()
+          emitSoon()
+        }
       }
     }
   }
@@ -1719,15 +1722,8 @@ class EnginePlayer(
     if (hostedFallback && song.source?.contains("youtube.com/watch?") == true) resolvingStream = gen
     val url = song.source ?: return
     val confirmed = tryHub && hubStream != null && hubSource(song.id) == url
-    // Only a confirmed match may bypass a backlog. A jump past the warm
-    // window can still use Docker without occupying the warm decoder.
-    val priority = when {
-      !confirmed -> null
-      hubWarm(url) -> warmStreamer
-      streamer.activeCount >= streamer.maximumPoolSize -> hubOverflow
-      else -> null
-    }
-    if (priority != null) {
+    if (confirmed) {
+      val priority = if (hubOpens.busy && !streamer.busy) streamer else hubOpens
       cancelHead()
       priority.execute {
         // An eviction or bad header can still require fallback. Keep slow
@@ -1745,7 +1741,7 @@ class EnginePlayer(
     cancelHead()
     // Lookup and opening both stay on the stream's own thread: opening over the network takes
     // seconds, and the file opener must stay free for a download that lands first.
-    streamer.execute {
+    streamer.execute(discard = { claimed?.discard() }) {
       if (gen != loadGeneration || waitingFor != song.id) { claimed?.discard(); return@execute }
       val first = claimed?.let { job ->
         runCatching { job.result.get(12, java.util.concurrent.TimeUnit.SECONDS) }
@@ -1856,6 +1852,14 @@ class EnginePlayer(
         if (source == null) { emit(null); return@post }
         whenPrimed(source, gen, owned = true) {
           if (waitingFor != song.id) { source.close(); return@whenPrimed }
+          // An extractor can open successfully and then fail on the next range.
+          // Leave the sounding deck alone while its replacement falls back.
+          if (fromHub && (source.error != null || source.ended)) {
+            source.close()
+            HubLink.transfers.failed()
+            playFromSource(song, gen, tryHub = false)
+            return@whenPrimed
+          }
           waitingFor = null
           main.removeCallbacks(fileWatch)
           Log.i(TAG, if (fromHub) "stream origin=docker" else if (hosted) "stream origin=hosted" else "stream origin=provider")
@@ -1918,6 +1922,7 @@ class EnginePlayer(
     preparedSource = next.source
     preparedLinked = linked
     engine.takePrevious(next.id, next.source)?.let { back ->
+      preparedDecoder = back
       engine.setNext(next.id, back, next.source)
       return
     }

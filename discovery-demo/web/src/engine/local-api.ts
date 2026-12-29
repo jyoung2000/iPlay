@@ -1,3 +1,4 @@
+import { algorithmHistory, listeningTargets } from './listening-targets';
 import { listeningMix } from './listening-mix';
 /**
  * The app's own API (port of server/airwave_discovery/app.py), answered in-process so the Android APK
@@ -742,7 +743,7 @@ export class LocalApi {
       if (m === 'POST' && path === '/api/jobs/pending') return await this.trackPendingJob(String(body?.['job'] ?? ''));
       if (m === 'GET' && path === '/api/jobs/pending') return this.pendingJobs();
       const job = /^\/api\/jobs\/([A-Za-z0-9]+)$/.exec(path);
-      if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!);
+      if (job) return m === 'DELETE' ? this.cancelJob(job[1]!) : this.jobStatus(job[1]!, q);
       if (m === 'GET' && path === '/api/export') {
         await this.settingsWrite;
         return ok(this.store.export());
@@ -776,6 +777,13 @@ export class LocalApi {
         const known = this.knownTracks();
         const tracks = this.carHistory.replace(Array.isArray(body?.keys) ? body.keys : [], key => known.get(key) as QueueTrack | undefined);
         return ok({ tracks });
+      }
+      if (m === 'GET' && path === '/api/history/youtube-music') {
+        const cutoff=unixNow()-7*86400;
+        const plays=this.store.feedback().filter(row=>row.ts>=cutoff && row.kind==='qualified' &&
+          (row.origin==='import:youtube-music'||row.origin==='import:spotify') && typeof row.track?.['title']==='string')
+          .map(row=>({id:row.key,title:row.track!['title'],artist:String((row.track?.['artists'] as string[])?.[0]??row.artist),at:row.ts*1000}));
+        return ok({plays});
       }
       if (m === 'POST' && path === '/api/history/track') {
         const key = String(body?.['key'] ?? '');
@@ -2107,6 +2115,7 @@ export class LocalApi {
     }
     // The EQ and the mixer are stored through their own parsers, so a hand-edited or stale value
     // cannot put an out-of-range gain or a NaN slider into the audio graph.
+    if ('listening_targets' in body) cur.listening_targets = listeningTargets(body.listening_targets);
     if ('eq' in body) cur['eq'] = parseEq(body['eq']);
     if ('local_mix' in body) cur['local_mix'] = body['local_mix'] === true;
     if ('mix' in body) cur['mix'] = clampSlider(Number(body['mix']));
@@ -2337,7 +2346,7 @@ export class LocalApi {
         if (pause) return pause;
       }
       // LAST-PLAYS-SEED-001: last session's plays lead, run-only; the listener's own starting songs follow.
-      const lead = lastSessionSeeds(this.store.feedback() as never);
+      const lead = lastSessionSeeds(this.scoringRows() as never);
       const mood = need <= 0 ? this.moodStartSeeds(settings) : null;
       const first = new Map<string, Dict>();
       for (const t of [...(mood?.seeds ?? []), ...lead, ...seeds]) {
@@ -2352,7 +2361,7 @@ export class LocalApi {
         // Keep the full queue and add one small batch, without running a second fill.
         if (bootstrap) {
           const rows = this.store.get<Dict>('last_result')?.['items'] as { track: Dict }[] | undefined;
-          const feedback = E.buildFeedback2(this.store.feedback() as never, now);
+          const feedback = E.buildFeedback2(this.scoringRows() as never, now);
           const starter = rows?.find(({ track: t }) => t?.key && t.provider !== 'imported' &&
             !this.unavailableForPreload?.(t.key) && !feedback.hidden.has(t.key) && !feedback.excluded.has(t.key));
           if (!starter) return ok({ job: null, skip: 'no-seeds', reason: 'No eligible starting song or artist for a refresh.' });
@@ -2383,7 +2392,7 @@ export class LocalApi {
       if (allowance.paused) return ok({ job: null, reason: 'Finding songs is paused to save mobile data.', ...(allowance.resumes_at ? { resumes_at: allowance.resumes_at } : {}) });
       const mood = this.moodStartSeeds(settings);
       const seen = new Set<string>();
-      const refillSeeds = [...(mood?.seeds ?? []), ...lastSessionSeeds(this.store.feedback() as never), ...seeds]
+      const refillSeeds = [...(mood?.seeds ?? []), ...lastSessionSeeds(this.scoringRows() as never), ...seeds]
         .filter((t) => { const k = String(t['key']); if (seen.has(k)) return false; seen.add(k); return true; });
       const bootstrap = !refillSeeds.length && !this.coldStarters().length;
       const job = new Job(newId());
@@ -2486,7 +2495,7 @@ export class LocalApi {
       }
       // X-REMOVED-001: the page only sends what it has on screen, which after a Clear or a restart no longer holds
       // the songs the listener X'd. Every song X'd or removed is refused here from the feedback itself.
-      const fbNow = E.buildFeedback2(this.store.feedback() as never, unixNow());
+      const fbNow = E.buildFeedback2(this.scoringRows() as never, unixNow());
       for (const k of [...fbNow.excluded, ...fbNow.hidden]) exclude.add(k);
       const providers = [
         ['deezer', this.dz], ['ytmusic', this.ytm], ['soundcloud', this.sc], ['bandcamp', this.bandcamp],
@@ -2647,7 +2656,7 @@ export class LocalApi {
     // disliked came straight back, and songs they had already heard were offered as new ones. A removal lasts
     // until they like the song again (REMOVE-FOREVER-001), so those are dropped outright; an already-heard song is
     // held back and only used if nothing else can reach the floor of three (SIMILAR-MIN-001 still wins).
-    const fb = E.buildFeedback2(this.store.feedback() as never, unixNow());
+    const fb = E.buildFeedback2(this.scoringRows() as never, unixNow());
     const refused = new Set([...fb.excluded, ...fb.hidden]);
     const heard = this.heardKeys();
     const allowed = hits.filter((h) => !refused.has(h.track.key));
@@ -3044,7 +3053,7 @@ export class LocalApi {
     return seeds.length ? { seeds, leading: mood.leading } : null;
   }
 
-  private jobStatus(id: string): LocalResponse {
+  private jobStatus(id: string, query?: URLSearchParams): LocalResponse {
     const j = this.jobs.get(id);
     if (!j) return fail(404, 'unknown job');
     if (j.token.cancelled) return ok({ job: id, phase: 'cancelled', done: true, error: 'cancelled', progress: 'Stopped', result: null, elapsed_ms: 0, sources: j.sources, found: j.found });
@@ -3062,7 +3071,13 @@ export class LocalApi {
       found.eta_s = !timing.passSecs.length && found.added < found.target ? null
         : pressEta({ added: found.added, target: found.target, passSecs: timing.passSecs, elapsedS });
     }
-    return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result: j.result ? this.completed(j.result) : j.result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
+    // App.follow applies an intermediate queue only when its phase or size changes.
+    // Skip completion and serialization only for that caller's acknowledged batch.
+    // No server-side cursor: a new page, other callers and final replies still get everything.
+    const seen = !j.done && query && Array.isArray(j.result?.items) &&
+      query.get('seenPhase') === j.result.phase && query.get('seenSize') === String(j.result.items.length);
+    const result = seen ? null : j.result ? this.completed(j.result) : j.result;
+    return ok({ job: j.id, phase: j.phase, progress: j.progress, found, done: j.done, error: j.error, result, elapsed_ms: Math.round((unixNow() - j.started) * 1000), sources: j.sources });
   }
 
   private async trackPendingJob(id: string): Promise<LocalResponse> {
@@ -3676,12 +3691,12 @@ export class LocalApi {
       job.phase = 'gathering';
       job.progress = 'Asking the music services for related songs';
       // Feedback and impressions are ready before gathering so the first wave can be scored honestly.
-      const fb = settings['rank_v2'] !== false ? E.withSavedAlbums(E.buildFeedback2(this.store.feedback() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.store.feedback() as never, unixNow(), cfg);
+      const fb = settings['rank_v2'] !== false ? E.withSavedAlbums(E.buildFeedback2(this.scoringRows() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.scoringRows() as never, unixNow(), cfg);
       // DISCOVER-BREADTH-001: a share of every batch is kept for new artists who fit the mood.
       const breadth = breadthFor(seedViews as never, fb, es.adventurous);
       // ERA-FIT-001: the time period to aim at, from the starting songs and the songs the listening says they like.
       // It is plain data, so every wave of this run — and a re-rank after a restart — can carry it.
-      const eraBand = listeningEraBand(seedViews as never, this.store.feedback() as never);
+      const eraBand = listeningEraBand(seedViews as never, this.scoringRows() as never);
       job.timings['era_center'] = eraBand?.center ?? 0;
       const imps = this.store.impressions(unixNow() - cfg.exposureWindowDays * 86400);
       const v2 = settings['rank_v2'] !== false;
@@ -4005,7 +4020,7 @@ export class LocalApi {
       artistLoad: undefined,
       // ALGO-MANAGER-001: the algorithm active NOW ranks the pool, over the run's own engine base.
       cfg: { ...engineFromSettings(settings, cfg), queueSize: Math.max(pool.cands.length, 1) },
-      feedback: v2 ? E.withSavedAlbums(E.buildFeedback2(this.store.feedback() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.store.feedback() as never, unixNow(), cfg),
+      feedback: v2 ? E.withSavedAlbums(E.buildFeedback2(this.scoringRows() as never, unixNow(), cfg), this.savedAlbumKeys()) : E.buildFeedback(this.scoringRows() as never, unixNow(), cfg),
       impressions: this.store.impressions(unixNow() - cfg.exposureWindowDays * 86400),
       taste: this.taste(rows),
       rankV2: v2,
@@ -4445,7 +4460,7 @@ export class LocalApi {
       if (!eventId.startsWith('imp-') || !key || key.length > 512 || !['complete', 'skip', 'qualified'].includes(kind)) continue;
       if (!Number.isFinite(ts) || ts <= 0 || ts > now + 86400) continue;
       const origin = e['origin'];
-      if (origin !== 'import:spotify' && origin !== 'import:listenbrainz') continue;
+      if (origin !== 'import:spotify' && origin !== 'import:listenbrainz' && origin !== 'import:youtube-music') continue;
       const listened = typeof e['listened'] === 'number' && Number.isFinite(e['listened']) ? Math.max(0, Math.min(36000, e['listened'])) : null;
       const confidence = typeof e['confidence'] === 'number' ? Math.max(0, Math.min(1, e['confidence'])) : 0.6;
       const track = { key, title: String(e['title'] ?? '').slice(0, 300), artists: [String(e['artist'] ?? '').slice(0, 300)] };
@@ -4453,6 +4468,7 @@ export class LocalApi {
       if (added) recorded += 1;
       else duplicates += 1;
     }
+    await this.store.flush();
     return ok({ recorded, duplicates, skipped: events.length - recorded - duplicates });
   }
 
@@ -4474,6 +4490,10 @@ export class LocalApi {
   }
 
   private historyMemo?: { version: number; rows: FeedbackRow[] };
+
+  private scoringRows(): FeedbackRow[] {
+    return algorithmHistory(this.store.feedback(), this.store.peek<Dict>('settings') ?? {});
+  }
 
   private historyRows(): FeedbackRow[] {
     if (this.historyMemo?.version === this.store.version) return this.historyMemo.rows;
@@ -4502,7 +4522,7 @@ export class LocalApi {
       if (!out['release'] && better['release']) out['release'] = better['release'];
       return out;
     };
-    const rows = this.store.feedback().map(r => {
+    const rows = this.scoringRows().map(r => {
       if (!r.track) return r;
       const track = fill(r.track, r.key);
       const tags = tagsFor(track);

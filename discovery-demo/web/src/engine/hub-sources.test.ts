@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cachedSources, refreshLinkedSources, hubSource, receiveSources, requestSources, sourceSnapshot } from './hub-sources';
+import { cachedSources, refreshLinkedSources, hubStream, hubSource, receiveSources, requestSources, sourceSnapshot } from './hub-sources';
 import { applyPhoneUpdate } from './hub-sync';
 import * as downloads from './downloads';
 import { queueAudio } from './queue-audio';
@@ -18,6 +18,25 @@ afterEach(() => {
 });
 
 describe('Docker cache matches', () => {
+  it('checks native capability once across a queue scan but still honors offline, logout and a new bridge', () => {
+    const hubAvailable = vi.fn(() => true);
+    const phone = { AirwaveNative: {hubAvailable}, navigator: {onLine: true} };
+    vi.stubGlobal('window', phone);
+    requestSources('active');
+    receiveSources('active', {cachedSources: Array.from({length: 500}, (_, i) => [String(i), url])});
+    for (let i = 0; i < 500; i++) expect(hubStream(String(i))).toBe(url);
+    expect(hubAvailable).toHaveBeenCalledTimes(1);
+    phone.navigator.onLine = false;
+    expect(hubStream('1')).toBeUndefined();
+    phone.navigator.onLine = true;
+    phone.AirwaveNative = {hubAvailable: vi.fn(() => false)};
+    expect(hubStream('1')).toBeUndefined();
+    phone.AirwaveNative = {hubAvailable};
+    expect(hubStream('1')).toBe(url);
+    requestSources('other');
+    expect(hubStream('1')).toBeUndefined();
+  });
+
   it('confirms only current Docker files and rechecks removed mappings without assuming eviction', () => {
     const accept = vi.spyOn(localLibrary, 'acceptServerFiles').mockImplementation(() => {});
     const probe = vi.spyOn(localLibrary, 'checkHeld').mockResolvedValue();

@@ -1,6 +1,7 @@
+import { listeningTargets } from './listening-targets';
 import { accountScope } from './account-storage';
 import type { Track } from '../api';
-import { phoneQueueAudio, type QueueAudioPlan } from './phone-queue-audio';
+import { phoneQueueAudio, preferLocal, type PreloadNetwork, type QueueAudioPlan } from './phone-queue-audio';
 import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
@@ -51,6 +52,7 @@ function preferences(value: unknown): Fields {
         (!['preload_count','dl_parallel'].includes(key) || Number.isInteger(n))) out[key] = n;
   }
   if (s.preload_target === 'all' || s.preload_target === 'count') out.preload_target=s.preload_target;
+  if (s.listening_targets) out.listening_targets = listeningTargets(s.listening_targets);
   if (typeof s.active_algorithm === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.active_algorithm)) out.active_algorithm = s.active_algorithm;
   if (Array.isArray(s.algorithms)) {
     try { out.algorithms = validateAlgorithmList(s.algorithms); } catch { /* Leave the other client's valid presets intact. */ }
@@ -292,7 +294,7 @@ export async function exchange(store: Store, library: string, send:(d:Delta)=>Pr
   }
   return {changed,rev:reply.rev,conflicts:[],...queueStatus()};
 }
-type LinkInfo = {library:string;connected:boolean;preload?:boolean;web?:boolean;viewer?:boolean;automatic?:boolean};
+type LinkInfo = {linkMbps?:number;library:string;connected:boolean;preload?:boolean;web?:boolean;viewer?:boolean;automatic?:boolean};
 
 /** Android's foreground page and playback service have different JS heaps.
  * A cold foreground page needs a snapshot even when the service's hint
@@ -330,6 +332,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
     if(!info.connected||!info.library)throw Error('Connect a music server first');
     const publish=typeof window!=='undefined'&&window.AirwaveNative?.docker ? cachedSources(store) : [];
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
+    const desktop=typeof window!=='undefined' && window.AirwaveNative?.desktopHub;
     let plan: QueueAudioPlan | undefined;
     let radio=await beginRadioSync(info.library,!!phone);
     const send=async (delta:Delta)=>{
@@ -340,7 +343,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       // Any diagnostics arriving while sending belong to the next exchange.
       const batch=unsent.get(store);
       const events=automatic&&batch?.library===info.library?batch.events:[];
-      const reply=await hubRequest<Reply & SourceUpdate & {queueAudio?:QueueAudioPlan;profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
+      const reply=await hubRequest<Reply & SourceUpdate & {preloadNetwork?:PreloadNetwork;queueAudio?:QueueAudioPlan;profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
         queueOrder:order.delta,
         ...(queueProbe?{queueProbe}:{}),
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
@@ -362,7 +365,10 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       if(!reply.conflicts.includes('queue')||reply.queueCleared)order.receive(reply.queueOrder);
       if(nativeProfile && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
-      plan=reply.queueAudio;
+      const network=reply.preloadNetwork;
+      const localFirst=preferLocal(info.linkMbps,network);
+      plan=desktop&&network ? {enabled:true,songs:network.songs,desktop:true,localFirst} :
+        reply.queueAudio && {...reply.queueAudio,localFirst};
       if(radio){
         await radio.receive(reply.radio);
         radio=undefined;
@@ -390,10 +396,10 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       // consumed the change. Describe the committed queue even on a no-op.
       const settled = automatic && !status.queuePending && !status.conflicts.includes('queue');
       try {
-        const tracks=settled && (queueProbe || phone) ? queueTracks(info.library) : undefined;
+        const tracks=settled && (queueProbe || phone || (desktop && plan)) ? queueTracks(info.library) : undefined;
         if (tracks) status.committedQueue = queueFingerprint(tracks.map(t=>t.key).join('\n'));
-        if (phone) phoneQueueAudio.update(settled && info.preload ? library : '',plan,()=>tracks??[]);
-      } catch { if (phone) phoneQueueAudio.reset(); } // Optional work must not fail a completed sync.
+        if (phone || desktop) phoneQueueAudio.update(settled && (info.preload || desktop) ? library : '',plan,()=>tracks??[]);
+      } catch { if (phone || desktop) phoneQueueAudio.reset(); } // Optional work must not fail a completed sync.
     }
     if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
     return status;

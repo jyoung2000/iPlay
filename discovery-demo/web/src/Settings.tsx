@@ -11,7 +11,7 @@ import { AndroidAppDownload } from './AndroidAppDownload';
 import { HomeScreenInstall } from './HomeScreenInstall';
 import { BrowserPlaybackSetting, useAndroidLinked } from './HubSettings';
 import { AdminUnlock } from './DockerAdmin';
-import { SettingsNav, SettingsTopic } from './SettingsNav';
+import { MoreSettings, SettingsNav, SettingsTopic } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
 import { api, type Health, type Settings as S, type Status } from './api';
@@ -24,6 +24,7 @@ import { DownloadsSettings } from './DownloadsSettings';
 import { YouTubeSignIn } from './YouTubeSignIn';
 import { YouTubeAccounts } from './YouTubeAccounts';
 import { CatalogStatus } from './CatalogStatus';
+import { ListeningChoices, PhoneListening, SpotifyImport } from './MusicSync';
 import { YouTubeMusicImport } from './YouTubeMusicImport';
 import type { Downloads } from './Downloads';
 import { AudioSettings } from './AudioSettings';
@@ -288,9 +289,9 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         <SettingsTopic title="Playback" icon="audio" hint="Volume, transitions and equalizer" initial>
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
-        <BrowserPlaybackSetting />
         {directAudio() ? <p className="note">Turn off “Use browser audio” in Screen-off playback to enable the equalizer and crossfade.</p>
           : <AudioSettings settings={settings} onSettings={onSettings} />}
+        <BrowserPlaybackSetting />
         </SettingsTopic>
         <SettingsTopic title="Discovery" icon="discover" hint="Queue size, listening mood and similar songs">
         <section className="discovery-settings" aria-labelledby="discovery-h">
@@ -457,8 +458,11 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
           <p className="note">The “Find similar sound” button on any song in the now playing list adds only new songs whose analysed sound scores at least this much. It searches all seven full-song services, then compares available audio; songs without analysed audio never pass. The percentage is an audio-model match score, not a guarantee you’ll hear them as alike. Uses the discovery transfer allowance.</p>
         </section>
         </SettingsTopic>
-        <SettingsTopic title="Listening history" icon="history" hint="Recent plays and history imports">
+        <SettingsTopic title="Listening history" icon="history" hint="Spotify, YouTube, live listens and imports">
         <ListeningHistory />
+        <PhoneListening/>
+        <ListeningChoices settings={settings} save={onSettings}/>
+        <SpotifyImport onImported={onMusicImported}/>
         <YouTubeMusicImport onImported={onMusicImported}/>
         <div className="pref" aria-label="Listening history import">
           <span className="k">Import listening history (optional)</span>
@@ -866,6 +870,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
           )}
         </div>
         </SettingsTopic>
+        <MoreSettings/>
         </div>
         </div>
       </section>

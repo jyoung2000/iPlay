@@ -383,7 +383,7 @@ export class Store {
     return true;
   }
   feedback(): FeedbackRow[] {
-    return this.fb.map(({ id: _id, ...r }) => structuredClone(r));
+    return structuredClone(this.fb.map(({ id: _id, ...r }) => r));
   }
   /** A normal sync only needs new rows, not a second copy of the whole listening history. */
   feedbackDelta(known: ReadonlySet<string>): { present: Set<string>; events: FeedbackRow[] } {

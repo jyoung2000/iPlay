@@ -229,3 +229,11 @@
   .app .settings .snav__menu li { flex-basis:50%; }
   .settings .settings-toolbar h1 { font-size: 19px; }
 }
+
+.settings .setting-directory, .profile .setting-directory, .docker-admin .setting-directory {
+  display:block; min-width:0; width:100%; max-width:100%; min-height:44px; font-size:16px; text-overflow:ellipsis; margin-block:10px;
+}
+.settings-content .settings-topic[data-continued][open] > summary {
+  display:flex; gap:10px; align-items:center; margin-block:24px 16px; border-top:1px solid var(--line); padding-top:16px;
+}
+.settings-content .settings-topic[data-continued] > summary small { display:block; color:var(--ink-2); }

@@ -4,7 +4,7 @@
 function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallback}){
   const defaultOrigin='https://jplay.jymedia.cc';
   const actions=new Set(['info','pair','native-login','unlink','sync','preload','work','profile','password',
-    'playlist-link','youtube-accounts','youtube-public','youtube','playhead','queue-work','refresh-code','signout-all']);
+    'playlist-link','youtube-accounts','youtube-public','youtube','spotify','playhead','queue-work','refresh-code','signout-all']);
   function read(){
     if(!fs.existsSync(file))return null;
     const raw=safeStorage.decryptString(fs.readFileSync(file));
@@ -36,8 +36,9 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
     if(pairing)authorizing=true;
     try{
       const body=login?{name:payload.name,password:payload.password,platform:'windows'}:payload;
-      const consent=action==='youtube'&&body.action==='connect';
-      if(action==='youtube'&&(!session?.library||body.library!==session.library))throw Error('Sign in to a personal jPlay library first.');
+      const provider=action==='youtube'||action==='spotify';
+      const consent=provider&&body.action==='connect';
+      if(provider&&(!session?.library||body.library!==session.library))throw Error('Sign in to a personal jPlay library first.');
       if(consent)body.externalBrowser=true;
       const response=await request(origin+'/hub/'+action,{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(35000)});
       if(session && read()?.secret!==session.secret)throw Error('Music server link changed.');
@@ -54,7 +55,7 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
       }
       if(consent){
         const link=new URL(result.url);
-        if(link.origin!==origin||link.username||link.password||link.hash||link.pathname!=='/hub/youtube/launch'||
+        if(link.origin!==origin||link.username||link.password||link.hash||link.pathname!=='/hub/'+action+'/launch'||
            !/^\?ticket=[\w-]{43}$/.test(link.search))throw Error('Update your jPlay server to use browser sign-in.');
         if(read()?.secret!==session.secret)throw Error('Music server link changed.');
         await openExternal(link.href);
@@ -69,6 +70,10 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
         return {connected:true,library:result.library};
       }
       if(action==='unlink'||(action==='signout-all'&&result.ok))fs.rmSync(file,{force:true});
+      if(action==='info'&&result.connected) {
+        const speed=require('./metered.cjs').linkMbps();
+        if(speed) return {...result,linkMbps:speed};
+      }
       return action==='playlist-link'?{...result,origin}:result;
     }finally{if(pairing)authorizing=false}
   }

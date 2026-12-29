@@ -259,7 +259,7 @@
 .docker-admin .admin-index { display:none; }
 .docker-admin .admin-picker { margin:14px 14px 0; width:calc(100% - 28px); min-height:44px; font-size:16px; }
 .docker-admin .admin-content { min-width:0; padding:clamp(14px,2vw,26px); overflow-wrap:anywhere; }
-.app[data-docker] .docker-admin .admin-content > .hub-panel {
+.app[data-docker] .docker-admin .admin-content .admin-page > .hub-panel {
   padding:0; margin:0; border:0; background:transparent; border-radius:0; box-shadow:none; max-width:none;
 }
 .app[data-docker] .docker-admin .admin-content h3 { font-size:18px; margin-top:0; }
@@ -309,3 +309,5 @@
   .docker-admin .admin-search { order:3; flex-basis:100%; }
   .docker-admin .admin-search input[type=search] { font-size:16px; }
 }
+
+.admin-page + .admin-page { margin-top:24px; border-top:1px solid var(--line); padding-top:18px }

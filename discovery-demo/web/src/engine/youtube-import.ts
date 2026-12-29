@@ -10,7 +10,7 @@ export type YouTubeImport = {
 };
 export type YouTubeBatch =
   | {type:'history'|'likes'; songs:YouTubeSong[]}
-  | ({type:'playlist'} & YouTubeImport['playlists'][number]);
+  | ({type:'playlist'; source?:'spotify'; mirror?:boolean} & YouTubeImport['playlists'][number]);
 export type YouTubeCounts = {playlists:number; songs:number; signals:number};
 
 /** Only metadata crosses the Android service bridge. Each message holds at

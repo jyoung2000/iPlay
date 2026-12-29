@@ -472,6 +472,9 @@ export interface PressFound {
 }
 
 export interface Settings {
+  listening_targets?: import('./engine/listening-targets').ListeningTargets;
+  algorithms?: import('./engine/algorithms').Algorithm[];
+  active_algorithm?: string;
   fresh?: boolean;
   /** AGE-SLIDER-001: 0 older .. 1 newer; 0.5 neutral. Replaced the fresh checkbox. */
   newness?: number;
@@ -897,7 +900,10 @@ export const api = {
   /** NEXT-FAV-CUSTOM-001: Find my next favorite with chosen genres, artists, count, familiarity and era. */
   discoverCustom: (criteria: import('./engine/custom-discovery').CustomCriteria, exclude: string[]) =>
     call<{ job: string }>('/api/discover/custom', { method: 'POST', body: json({ criteria, exclude }) }),
-  job: (id: string, signal?: AbortSignal) => call<JobStatus>(`/api/jobs/${id}`, { ...(signal ? { signal } : {}) }),
+  job: (id: string, signal?: AbortSignal, seen?: { phase: string; size: number }) => {
+    const suffix = seen && inApp() ? `?seenPhase=${encodeURIComponent(seen.phase)}&seenSize=${seen.size}` : '';
+    return call<JobStatus>(`/api/jobs/${id}${suffix}`, { ...(signal ? { signal } : {}) });
+  },
   cancelJob: (id: string) => call<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   feedback: (kind: FeedbackKind, track: Track, extra: { event_id?: string; at?: number; listened?: number; duration?: number; coverage?: number; medium?: string; session?: string; origin?: string; confidence?: number; /** RADIO-TASTE-001: the earlier, shorter report of this same radio listen. */ supersedes?: string } = {}) =>
     call<{ recorded?: boolean; duplicate?: boolean; removed?: number }>('/api/feedback', { method: 'POST', body: json({ kind, track, ...extra }) }),
@@ -931,6 +937,9 @@ export const api = {
   previewUrl: (route: string) => call<{ url: string }>(route.replace('/api/preview/', '/api/preview-url/')),
   saved: () => call<{ items: SavedItem[] }>('/api/saved'),
   historyQueue: (keys: string[]) => call<{ tracks: Track[] }>('/api/history/queue', { method: 'POST', body: json({ keys }) }),
+  youtubeHistory: () => inApp()
+    ? call<{plays: import('./engine/listening-history').HistoryRow[]}>('/api/history/youtube-music')
+    : Promise.resolve({plays: []}),
   historyTrack: (key: string) => inApp()
     ? call<{ track: Track | null }>('/api/history/track', { method: 'POST', body: json({ key }) })
     : Promise.resolve({ track: null }),

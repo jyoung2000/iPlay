@@ -1,9 +1,7 @@
 'use strict';
 // Metadata only. Neither Google credentials nor playable provider URLs leave
 // this module. The linked phone gets existing, verified local library keys.
-const fs=require('node:fs');
-const path=require('node:path');
-const {randomBytes,createCipheriv,createDecipheriv,createHash}=require('node:crypto');
+const {randomBytes,createHash}=require('node:crypto');
 const {createMatching}=require('./youtube-matches.cjs');
 const {googleRequest}=require('./google-http.cjs');
 const {readMusicPage}=require('./youtube-music.cjs');
@@ -26,6 +24,26 @@ const reject=()=>{throw Error('Could not connect YouTube')};
 function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}){
   // Log only fixed stages, durations and status codes. Never log URLs, query
   // text, provider response bodies, tokens or account identifiers.
+  // The hub is the only OAuth executor. Phone and browser grants remain
+  // separate, but requests against the same saved account share one lane.
+  const lanes=new Map();
+  async function withGrant(id,valid,work) {
+    const key=(id||'catalog-key').replace(/^ytphone:/,'yt:');
+    const previous=lanes.get(key);
+    if(previous && previous.depth>=24) reject();
+    let release;
+    const turn={depth:(previous?.depth||0)+1,done:new Promise(done=>{release=done})};
+    lanes.set(key,turn);
+    const queued=Date.now();
+    try{
+      if(previous)await previous.done;
+      if(Date.now()-queued>25000||!valid())reject();
+      return await work();
+    }finally{
+      if(lanes.get(key)===turn)lanes.delete(key);
+      release();
+    }
+  }
   async function google(stage,address,options,timeout){
     const start=Date.now(),signal=AbortSignal.timeout(timeout),timing={};
     let status='network';
@@ -59,33 +77,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       report({stage,status,ms:Date.now()-start,...timing});
     }
   }
-  db.exec('CREATE TABLE IF NOT EXISTS youtube_credentials(id TEXT PRIMARY KEY, sealed BLOB NOT NULL)');
-  const read=db.prepare('SELECT sealed FROM youtube_credentials WHERE id=?');
-  let key;
-  function localKey(){
-    const file=path.join(root,'.youtube-key');
-    if(!key){
-      if(!fs.existsSync(file)&&!db.prepare('SELECT 1 FROM youtube_credentials LIMIT 1').get())
-        fs.writeFileSync(file,randomBytes(32),{flag:'wx',mode:0o600});
-      key=fs.readFileSync(file);
-    }
-    return key;
-  }
-  function get(id){
-    const value=read.get(id)?.sealed;
-    if(!value)return null;
-    const d=createDecipheriv('aes-256-gcm',localKey(),value.subarray(0,12));
-    d.setAAD(Buffer.from(id));
-    d.setAuthTag(value.subarray(12,28));
-    return JSON.parse(Buffer.concat([d.update(value.subarray(28)),d.final()]).toString());
-  }
-  function put(id,data){
-    if(!data)return db.prepare('DELETE FROM youtube_credentials WHERE id=?').run(id);
-    const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',localKey(),iv);
-    c.setAAD(Buffer.from(id));
-    const encrypted=Buffer.concat([c.update(JSON.stringify(data)),c.final()]);
-    db.prepare('INSERT OR REPLACE INTO youtube_credentials VALUES(?,?)').run(id,Buffer.concat([iv,c.getAuthTag(),encrypted]));
-  }
+  const {get,put,read}=require('./provider-vault.cjs')(db,root,'youtube');
   const catalogAccounts=createYoutubeAccounts(db,{now});
   const health=require('./youtube-health.cjs').youtubeHealth(db,now);
   const attempts=new Map(),access=new Map(),refreshing=new Map();
@@ -213,7 +205,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         refusal=health.blocked()||(resource==='search'&&health.budget(background));
         if(refusal)reject();
         health.count(id);
-        const {items}=await google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),{headers},pageMs);
+        const {items}=await withGrant(id,valid,()=>google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+new URLSearchParams(params),{headers},pageMs));
         if(!valid()||!Array.isArray(items))reject();
         return items.slice(0,10);
       }
@@ -394,7 +386,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
       if(health.blocked()?.status==='quota')return;
       const query=new URLSearchParams({part:'id',mine:'true',maxResults:'1',fields:'items(id)'});
       health.count(id);
-      const response=await google('channels','https://youtube.googleapis.com/youtube/v3/channels?'+query,{headers},pageMs);
+      const response=await withGrant(id,valid,()=>google('channels','https://youtube.googleapis.com/youtube/v3/channels?'+query,{headers},pageMs));
       if(!valid()||!Array.isArray(response?.items))reject();
       health.success(id);
     }catch(error){
@@ -501,7 +493,7 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     // Different queries on a cold server need only one refresh per grant.
     // Replacing or revoking a grant invalidates any late response.
     if(refreshing.has(id))return refreshing.get(id);
-    const job=exchange({grant_type:'refresh_token',refresh_token:refresh}).then(answer=>{
+    const job=withGrant(id,()=>get(id)===refresh,()=>exchange({grant_type:'refresh_token',refresh_token:refresh})).then(answer=>{
       if(refreshing.get(id)!==job||get(id)!==refresh)reject();
       access.set(id,{token:answer.access_token,until:Date.now()+1000*(Number(answer.expires_in)-60)});
       return answer.access_token;
@@ -517,13 +509,15 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
     return job;
   }
   async function load(id,ids){
+    const grant=connectionId(id), config=settings;
     const headers={};
     if(read.get(id)){
       headers.Authorization='Bearer '+await accessToken(id);
     }else if(settings.apiKey)headers['X-Goog-Api-Key']=settings.apiKey;
     else reject();
     const query=new URLSearchParams({part:'snippet,contentDetails',fields:'items(id,snippet(title,channelTitle),contentDetails(duration))',id:ids.join(',')});
-    const result=await google('match','https://youtube.googleapis.com/youtube/v3/videos?'+query,{headers},pageMs);
+    const result=await withGrant(grant?id:null,()=>config===settings&&connectionId(id)===grant,
+      ()=>google('match','https://youtube.googleapis.com/youtube/v3/videos?'+query,{headers},pageMs));
     return result.items;
   }
   async function music(id,input,authorized){
@@ -543,7 +537,8 @@ function youtubeLibrary(db,root,request=googleRequest,now=Date.now,report=()=>{}
         verify();
         const query=new URLSearchParams(params);
         if(tracked)health.count(id);
-        return google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs);
+        return withGrant(id,()=>authorized()&&connectionId(id)===grant,
+          ()=>google(resource,'https://youtube.googleapis.com/youtube/v3/'+resource+'?'+query,{headers},pageMs));
       });
       verify();
       if(tracked)health.success(id);

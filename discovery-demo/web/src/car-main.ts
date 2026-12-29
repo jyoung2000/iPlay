@@ -167,7 +167,7 @@ async function startService(n: FullBridge): Promise<void> {
     let libraryTick: ReturnType<typeof setTimeout> | null = null;
     queue.subscribe(() => {
       if (libraryTick !== null) return;
-      libraryTick = setTimeout(() => { libraryTick = null; void savedLists.refresh().catch(e => console.warn('Saved playlists:', e)); }, 250);
+      libraryTick = setTimeout(() => { libraryTick = null; void savedLists.refresh('sources').catch(e => console.warn('Saved playlists:', e)); }, 250);
     });
     const contexts = new ChainedContexts([local.carHistory, catalog, savedContexts]);
     const cars = new CarSources({ contexts, queue, emit: pushSourceUpdates });

@@ -1,8 +1,10 @@
+import { NextPage } from './NextPage';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { openConsent } from './DockerYouTube';
 import { PLAYLISTS_MAX, PLAYLIST_TRACKS_MAX } from './engine/playlists';
-import { hubRequest } from './engine/downloads';
+import { getWatch, setWatch, watchStatus, phoneHistory, watchChange } from './engine/youtube-watch';
+import { dl, hubRequest } from './engine/downloads';
 import { importYouTubeMusic, type YouTubeCounts } from './engine/youtube-import';
 import { playlistId, readYouTubeSelection, takeoutMusic, youtubeRequest,
   type YouTubeLink, type YouTubeList, type YouTubeLibrary } from './engine/youtube-library';
@@ -22,11 +24,13 @@ export function YouTubeMusicImport({onImported}:Props) {
   },[]);
   if (!shell?.docker && !shell?.desktopHub && !shell?.hubAvailable?.()) return null;
   return <section className="ytm-entry" aria-labelledby="ytm-entry-heading">
-    <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Choose playlists and liked music from your Google account, or add listening history.</p></div>
+    <div><h3 id="ytm-entry-heading">YouTube Music</h3><p>Import or automatically sync playlists, liked music and listening history.</p></div>
     <button className="push" type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">Import from YouTube Music</button>
     {open && createPortal(<MusicDialog onImported={onImported} close={()=>setOpen(false)}/>,document.body)}
   </section>;
 }
+
+type ServerWatch = {watching:boolean;managed?:boolean;count?:number;likes?:boolean;checked?:number;retrying?:boolean};
 
 function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -50,6 +54,57 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
   const [history,setHistory]=useState<ReturnType<typeof takeoutMusic>>();
   const [done,setDone]=useState<YouTubeCounts>();
   const [limit,setLimit]=useState('');
+  const [watch,setWatching]=useState(getWatch);
+  const [server,setServer]=useState<ServerWatch>();
+  const [checking,setChecking]=useState(true);
+  const [syncNote,setSyncNote]=useState('');
+  const [phone,setPhone]=useState<{enabled:boolean;granted:boolean}>();
+  useEffect(()=>{
+    if (!library) return;
+    try { setSyncNote(localStorage.getItem('jplay.ytm.status.'+library)??'') } catch { /* Optional */ }
+    const status=(event:Event)=>{
+      const detail=(event as CustomEvent).detail;
+      if(detail.library===library) setSyncNote(detail.message);
+    };
+    const check=()=>{
+      if(phoneHistory()) void dl.musicListens(library,'status').then(setPhone,()=>setPhone(undefined));
+    };
+    check();
+    window.addEventListener('focus',check);
+    window.addEventListener(watchStatus,status);
+    return ()=>{ window.removeEventListener('focus',check); window.removeEventListener(watchStatus,status) };
+  },[library]);
+  useEffect(()=>{
+    if(!library) return;
+    let live=true;
+    setChecking(true);
+    const check=()=>youtubeRequest<ServerWatch>(library,'watch-status')
+      .then(value=>{if(live && typeof value.watching==='boolean')setServer(value)},
+        ()=>{ /* A network error cannot designate a second owner. */ })
+      .finally(()=>{if(live)setChecking(false)});
+    void check();
+    const timer=window.setInterval(()=>{if(live && !document.hidden)void check()},30000);
+    return ()=>{live=false;clearInterval(timer)};
+  },[library,link?.connectionId]);
+  async function configure(action:'watch-start'|'watch-stop'|'watch-now',selection?:ReturnType<typeof getWatch>) {
+    setIssue(''); setSaving(true);
+    try {
+      const result=await hubRequest<ServerWatch>('youtube',{action,library,...(selection??{})});
+      if(typeof result.watching!=='boolean') throw Error();
+      setServer(result);
+      if(watch?.library===library) { setWatch();setWatching(undefined) }
+    } catch { setIssue('Could not update Docker sync. Check the server and Google connection.') }
+    finally {setSaving(false)}
+  }
+  async function listen(enable:boolean) {
+    try {
+      if(enable) localStorage.setItem('jplay.ytm.phone',library);
+      const state=await dl.musicListens(library,enable?'enable':'disable');
+      if(!enable && !state.sources?.length) localStorage.removeItem('jplay.ytm.phone');
+      setPhone(state);
+      window.dispatchEvent(new Event(watchChange));
+    } catch { setIssue('Enable automatic jPlay account sync and check Android notification access.') }
+  }
   const [attempt,setAttempt]=useState(0);
 
   function resetSelection() {
@@ -145,6 +200,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
     setIssue('');setReading('Disconnecting…');
     try {
       const next=await youtubeRequest<YouTubeLink>(library,'disconnect');
+      if(watch?.library===library) { setWatch(); setWatching(undefined) }
       resetSelection();setLink(next);notify();
     } catch {setIssue('Could not disconnect this account.')}
     finally {setReading('')}
@@ -294,7 +350,7 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
               <span>{list.name}</span><small>{list.count} {list.count===1?'track':'tracks'}</small>
             </label>)}
           </div>}
-          {catalog.nextPage && <button type="button" className="ytm-text" onClick={()=>void loadMore()}>Show more playlists</button>}
+          {catalog.nextPage && <NextPage cursor={catalog.nextPage} disabled={busy} load={()=>void loadMore()}>Show more playlists</NextPage>}
           <p>jPlay copies up to {PLAYLIST_TRACKS_MAX} songs per playlist and keeps your local edits.</p>
           <details><summary>Add a playlist from another channel</summary>
           <div className="ytm-row"><input className="field" type="url" value={url} onChange={e=>setUrl(e.target.value)}
@@ -302,6 +358,49 @@ function MusicDialog({close,onImported}:Props & {close:()=>void}) {
             <button type="button" className="push" disabled={!playlistId(url)||listCount>=PLAYLISTS_MAX} onClick={()=>void loadMore(playlistId(url))}>Add link</button></div>
           </details>
         </fieldset>}
+        {library && !pending && <section className="ytm-watch" aria-label="Automatic sync">
+          <h3>Automatic sync</h3>
+          {server?.managed && <p>Docker is syncing this library. Use the managing device or sign in as the owner to change it.</p>}
+          {server?.watching && !server.managed && <>
+            <p aria-live="polite">Docker watches {server.count} playlists{server.likes?' and liked music':''}.
+              {' '}{server.retrying?'Retrying automatically.':server.checked?'Last checked '+new Date(server.checked).toLocaleString():'First check queued.'}</p>
+            <div className="ytm-row">
+              <button type="button" className="push" disabled={busy || server.retrying} onClick={()=>void configure('watch-now')}>Sync now</button>
+              <button type="button" className="ytm-text" disabled={busy} onClick={()=>void configure('watch-stop')}>Stop Docker sync</button>
+            </div>
+          </>}
+          {watch?.library===library && !server?.watching && <>
+            {server && <button type="button" className="push" disabled={busy || watch.connectionId!==link?.connectionId}
+              onClick={()=>void configure('watch-start',watch)}>Move sync to Docker</button>}
+            <p aria-live="polite">{watch.ids.length} linked playlists{watch.likes || watch.saveLikes?' and liked music':''}.
+              {' '}{watch.connectionId===link?.connectionId ? syncNote || 'Waiting for Docker to confirm sync.' : 'Reconnect or choose playlists for this Google account.'}</p>
+            <div className="ytm-row">
+              <button type="button" className="push" disabled={busy || watch.connectionId!==link?.connectionId}
+                onClick={()=>setWatch(watch)}>Sync now</button>
+              <button type="button" className="ytm-text" onClick={()=>{setWatch();setWatching(undefined);setSyncNote('')}}>Stop playlist sync</button>
+            </div>
+          </>}
+          {catalog && link?.connectionId && !server?.managed && <>
+            <p>{server?'Docker checks every 5 minutes, even when jPlay is closed. All linked devices share one selection.':'Update or reconnect Docker to enable automatic sync.'} Large selections take longer. Sync supports playlists up to 500 songs and your latest 500 music likes. Changes replace linked copies, including local edits to those copies. Manual imports stay separate.</p>
+            <button type="button" className="push" disabled={checking || busy || !(choices.length || likes || saveLikes)}
+              onClick={()=>{
+                const value={library,connectionId:link.connectionId!,ids:choices.map(list=>list.id),likes,saveLikes};
+                if (server) { void configure('watch-start',value);return }
+                // Persist only an adoption request while Docker is unreachable.
+                try {setWatch(value);setWatching(value);setSyncNote('Waiting for Docker to confirm sync.')}
+                catch {setIssue('Could not save sync settings.')}
+              }}>{server?.watching || watch?.library===library?'Replace watched selection':'Watch selected music'}</button>
+          </>}
+          {phoneHistory() && <>
+            <h3>Listening history on this phone</h3>
+            <p>Android requires notification access. jPlay reads only the YouTube Music media session and records title and artist after 30 seconds. Plays from any YouTube Music account on this phone go to this jPlay library, even in the background. The phone sends plays to Docker in the background and retries when offline.</p>
+            {phone?.enabled && <p>{phone.granted?'Listening for YouTube Music plays.':'Waiting for Android notification access.'}</p>}
+            <div className="ytm-row">
+              {(!phone?.enabled || !phone.granted) && <button className="push" type="button" onClick={()=>void listen(true)}>Enable listening history</button>}
+              {phone?.enabled && <button className="ytm-text" type="button" onClick={()=>void listen(false)}>Stop listening and clear pending plays</button>}
+            </div>
+          </>}
+        </section>}
         <details className="ytm-history" open={!!hint || !!history || link?.enabled===false}>
           <summary>Listening history from Google Takeout <small>Optional</small></summary>
           <p>Google sign-in excludes watch history. In <a href="https://takeout.google.com/" target={docker?'_blank':'_self'} rel="noreferrer">Google Takeout</a>, export YouTube and YouTube Music history as JSON. Extract and choose watch-history.json.</p>

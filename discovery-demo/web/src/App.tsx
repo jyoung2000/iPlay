@@ -1,3 +1,4 @@
+import { watchMusic } from './engine/youtube-watch';
 import { MusicLoader } from './MusicLoader';
 import { useAppBack } from './navigation';
 import type { SearchMemory } from './Search';
@@ -89,7 +90,7 @@ import { adoptListeningId } from './engine/session';
 import { clearResume, readResume, LOCAL_RESUME_MS } from './engine/resume';
 import { clearStoppedAt, countPlay, IDLE_LIMIT_MS, isNewSession, listeningId, readStoppedAt, writeStoppedAt } from './engine/session';
 import { beginFreshSession, readPlays, writePlays } from './engine/session-state';
-import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, type QueueStep, type RepeatMode } from './util';
+import { PROVIDER_LABEL, QUEUE_SIZE_MAX, QUEUE_SIZE_MIN, addSeed, artistOf, canPlayHere, classNames, followReady, inOrderReady, dropExpired, expiredKeysOf, fmtBytes, LIST_LOOK_MS, keepFocus, historyStep, listStart, mergeRerank, nextRepeat, playbackOfTrack, readyFilter, settledWithin, similarSummary, stepQueue, cueWindow, type QueueStep, type RepeatMode } from './util';
 import { queueAudio } from './engine/queue-audio';
 import { lookupRecording } from './engine/recording-lookup';
 import { setPreferExplicit } from './engine/explicit-pref';
@@ -653,9 +654,9 @@ export function App() {
 
   // A temporary loss of contact with the service is not a Stop. Keep the button
   // available and resume observing the same job when the bridge recovers.
-  const pollDiscovery = async (id: string, generation: number): Promise<JobStatus | null> => {
+  const pollDiscovery = async (id: string, generation: number, seen?: { phase: string; size: number }): Promise<JobStatus | null> => {
     while (!stopped(generation)) {
-      try { return await api.job(id); }
+      try { return await (seen ? api.job(id, undefined, seen) : api.job(id)); }
       catch (error) {
         const status = (error as { status?: number }).status;
         if (status && status < 500) throw error;
@@ -676,7 +677,8 @@ export function App() {
       while (jobRef.current === id) {
         // A completed handoff can outlive the in-memory job on Android.
         const restored = snapshot !== undefined;
-        const s = snapshot ?? await pollDiscovery(id, generation).catch(error => {
+        const seen = lastSize < 0 ? undefined : { phase: lastPhase, size: lastSize };
+        const s = snapshot ?? await pollDiscovery(id, generation, seen).catch(error => {
           if (jobRef.current !== id || stopped(generation)) return null;
           jobRef.current = null;
           setJob(null);
@@ -703,7 +705,7 @@ export function App() {
           if (s.error) setRunErr(s.error);
           break;
         }
-        await new Promise((r) => setTimeout(r, !s.result && s.elapsed_ms < 2500 ? 200 : POLL_MS));
+        await new Promise((r) => setTimeout(r, !s.result && lastSize < 0 && s.elapsed_ms < 2500 ? 200 : POLL_MS));
       }
     },
     [applyResult],
@@ -1871,7 +1873,6 @@ export function App() {
     // every song in the list, because the player downloads the full track (QUEUE-PLAY-001); asking
     // for a streaming preview here silently dropped preview-less songs out of the queue, so they
     // were never cued and never blended into.
-    const playable = (x: RecItem) => canPlayHere(x.playback);
     const heard = stepHistory;
     // FORWARD-HISTORY-001: `nextKey` is the song a Back press walked away from — already heard, so the round's own
     // filter would hide it. It still belongs first here: this is the row the player cues and blends into, and it is
@@ -1890,9 +1891,7 @@ export function App() {
     const pinned = requested.length ? requested.filter(x => x.track.key !== playingKey) : nextKey ? ordered.filter((x) => x.track.key === nextKey) : [];
     const priority = new Set(pinned.map(x => x.track.key));
     const others = ordered.filter((x) => !priority.has(x.track.key));
-    return [...pinned, ...others.filter((x) => tier(x) === 0), ...others.filter((x) => tier(x) === 1)]
-      .filter(x => playable(x) && (priority.has(x.track.key) || tier(x) < 2))
-      .slice(0, window.AirwaveNative?.docker && appleTouch() ? 23 : 4)
+    return cueWindow(pinned, others, tier, window.AirwaveNative?.docker && appleTouch() ? 23 : 4)
       .map((x) => ({ key: x.track.key, title: x.track.title, artist: artistOf(x.track), artwork: x.track.artwork, preview: x.playback.preview, track: x.track }));
   }, [activeItems, inQueue, playingKey, shuffle, discoverOnce, hidden, nextKey, requested, readySignature, heardOnRecord, stepReady, laterReady, nativeRoundRevision, stepHistory]);
   const upNext = useMemo(() => projectedNext.slice(0,4), [projectedNext]);
@@ -2344,6 +2343,15 @@ export function App() {
   // Only the newest answer is applied, so two quick skips cannot show the older order.
   // The event id is derived from the playback instance, so a duplicated player callback or a UI
   // retry re-sends the SAME id and the store's dedupe actually catches it.
+  const musicUpdated = useCallback(() => {
+    window.dispatchEvent(new Event('jplay-history-changed'));
+    void api.feedbackState().then(r => setTaste(r.taste ?? null), () => undefined);
+    const version = ++listsVersion.current;
+    void api.playlists().then(r => {
+      if (version === listsVersion.current) setLists(r.lists);
+    }, () => undefined);
+  }, [setLists]);
+  useEffect(() => watchMusic(musicUpdated), [musicUpdated]);
   const refreshTaste = () => api.feedbackState().then((r) => setTaste(r.taste ?? null), () => undefined);
 
   type ListenKind = 'complete' | 'skip' | 'partial' | 'replay';
@@ -3451,13 +3459,7 @@ export function App() {
               <BrandLogo tint={logoTint} />
             </button>}
             beforeExport={() => settingWrites.current}
-            onMusicImported={() => {
-              void refreshTaste();
-              const version = ++listsVersion.current;
-              void api.playlists().then(r => {
-                if (version === listsVersion.current) setLists(r.lists);
-              }, () => undefined);
-            }}
+            onMusicImported={musicUpdated}
             settings={settings}
             downloads={dls}
             onSettings={patchSettings}

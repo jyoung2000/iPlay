@@ -60,6 +60,22 @@ function youtubeGrantFor(user,device,accountId){
   if(!user||!accountId||!accounts.youtubeAccounts.snapshot(user.id).accounts.find(a=>a.id===accountId))return null;
   return (device==='phone'||device==='android'?'ytphone:':'yt:')+user.id+':'+accountId;
 }
+const {musicWatch,phoneListens}=require('./youtube-watch.cjs');
+const musicWatcher=musicWatch({db,youtube,
+  valid(row){
+    const device=googleSession.get(row.session);
+    if(!device||(device.id||'')!==row.owner||!validYoutubeSession(row.session,row.grantId,false))return false;
+    if(row.grantId.startsWith('yt:')||row.grantId.startsWith('ytphone:')){
+      return youtubeGrantFor({id:row.owner},device.kind,accounts.youtubeAccounts.snapshot(row.owner).activeId)===row.grantId;
+    }
+    return true;
+  },
+  library:(row,fn)=>row.owner?accounts.library({id:row.owner},fn):fn(state),
+});
+const spotify=require('./spotify-library.cjs').spotifyLibrary({db,root,
+  valid:row=>!!row.owner&&googleSession.get(row.session)?.id===row.owner,
+  library:(row,fn)=>accounts.library({id:row.owner},fn),
+});
 function youtubeAccountsView(user){
   const snap=accounts.youtubeAccounts.snapshot(user.id);
   return {...snap,accounts:snap.accounts.map(a=>{
@@ -524,7 +540,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.171',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.172',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -579,6 +595,27 @@ const server=http.createServer(async(req,res)=>{
       diagnosticClients.observe(hash(session),req,device||'guest');
       if(!userLog.appleCheck(scope,input))fail();
       return json(res,{session:pageSession(session,device||'guest',mode||'guest')});
+    }
+    if(req.method==='GET'&&['/hub/spotify/launch','/hub/spotify/return'].includes(route)){
+      const host=req.headers.host;
+      if(!secure&&!/^(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host))fail(403);
+      throttle('spotify-login:'+address,30);
+      const cookie=binding=>res.setHeader('Set-Cookie','jpsp='+binding+'; Path=/hub/spotify/return; Max-Age='+
+        (binding?'600':'0')+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':''));
+      res.setHeader('Cache-Control','no-store');
+      res.setHeader('Referrer-Policy','no-referrer');
+      if(route.endsWith('/launch')){
+        const result=spotify.launch(url.searchParams.get('ticket'),host);
+        cookie(result.binding);
+        res.writeHead(302,{Location:result.url});
+        return res.end();
+      }
+      const binding=req.headers.cookie?.match(/(?:^|; *)jpsp=([\w-]{43})(?:;|$)/)?.[1];
+      cookie('');
+      res.setHeader('Content-Type','text/plain; charset=utf-8');
+      try{await spotify.callback(url.searchParams,binding,host)}
+      catch{res.statusCode=400;return res.end('Spotify sign-in failed or expired. Return to jPlay and try again.')}
+      return res.end('Spotify connected. Return to jPlay to choose your music.');
     }
     if(req.method==='GET'&&route==='/hub/youtube/launch'){
       if(!secure&&!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.host))fail(403);
@@ -859,6 +896,7 @@ const server=http.createServer(async(req,res)=>{
           throttle('user-log:'+hash(secret),240);
           return json(res,userLog.latest(input));
         }
+        if(input.action==='spotify')return json(res,spotify.configure(input));
         if(input.action==='youtube')return json(res,youtube.configure(input));
         if(input.action==='youtube-signin'){
           if(input.operation==='connect')throttle('google:'+address,8);
@@ -1081,7 +1119,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(personal){
       if(!['/hub/info','/hub/work','/hub/mp3','/hub/prepare-stream','/hub/youtube-public','/hub/apple-queue','/hub/queue-zip','/hub/downloads','/hub/request','/hub/discovery','/hub/saved-cache'].includes(route)&&
-         !(user&&['/hub/sync','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/password','/hub/youtube','/hub/youtube-accounts'].includes(route))&&
+         !(user&&['/hub/sync','/hub/yt-listens','/hub/queue-work','/hub/unlink','/hub/export','/hub/profile','/hub/password','/hub/youtube','/hub/spotify','/hub/youtube-accounts'].includes(route))&&
          !(user&&['account','phone'].includes(device)&&['/hub/refresh-code','/hub/signout-all'].includes(route))&&
          !(device==='account'&&['/hub/email','/hub/ticket','/hub/disconnect','/hub/name','/hub/avatar'].includes(route))&&
          !(device==='guest'&&['/hub/ticket','/hub/guest-start'].includes(route))&&
@@ -1096,7 +1134,7 @@ const server=http.createServer(async(req,res)=>{
       return await upload(req,res,url.searchParams.get('u'),url.searchParams.get('ext')||'');
     }
     if(req.method!=='POST')fail(405);
-    const p=await body(req,route==='/hub/prepare-stream'?256:route==='/hub/youtube'?4096:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
+    const p=await body(req,route==='/hub/prepare-stream'?256:route==='/hub/youtube'?8192:route==='/hub/yt-listens'?131072:route==='/hub/sync'?32*1024*1024:route==='/hub/discovery'||route==='/hub/queue-zip'?12*1024*1024:['/hub/avatar','/hub/profile','/hub/youtube-accounts'].includes(route)?50000:2*1024*1024);
     if(state.device(secret)!==device)fail(401);
     if(route==='/hub/refresh-code'||route==='/hub/signout-all'){
       if(!user||!['account','phone'].includes(device))fail(403);
@@ -1230,6 +1268,21 @@ const server=http.createServer(async(req,res)=>{
       return json(res,result);
     }
     if(route==='/hub/preload'&&!background.permitted(hash(secret)))return json(res,{count:0});
+    if(route==='/hub/spotify'){
+      if(!user||!['phone','account'].includes(device)||!p.library||(!native&&!origin))fail(403);
+      const site=native?'https://'+req.headers.host:new URL(origin).origin;
+      if(!secure&& !['127.0.0.1','[::1]'].includes(new URL(site).hostname))fail(403);
+      const session=hash(secret);
+      throttle('spotify:'+session,90);
+      if(p.action==='connect')throttle('spotify-consent:'+address,8);
+      const ctx={owner:user.id,library:accounts.library(user,s=>s.library),session,ownerLogin:device==='account'};
+      return json(res,await spotify.control(ctx,p,site));
+    }
+    if(route==='/hub/yt-listens'){
+      if(!native||!secure||!p.library)fail(403);
+      const append=s=>phoneListens(s,p);
+      return json(res,user?accounts.library(user,append):append(state));
+    }
     if(route==='/hub/youtube'){
       const session=hash(secret);
       let id=youtubeGrantFor(user,device,p.accountId);
@@ -1245,6 +1298,11 @@ const server=http.createServer(async(req,res)=>{
       }else if(!origin||(new URL(origin).protocol!=='https:'&&
         (device!=='account'||!['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname))))fail(403);
       if(p.library!==undefined&&p.library!==(user?accounts.library(user,s=>s.library):state.library))fail(403);
+      if(['watch-start','watch-adopt','watch-stop','watch-status','watch-now'].includes(p.action)){
+        if(!p.library||p.accountId)fail(403);
+        throttle('yt-watch:'+session,30);
+        return json(res,musicWatcher.control({library:p.library,owner:user?.id||'',session,grantId:id,viewer:device==='viewer'},p));
+      }
       if(p.action==='test'||p.action==='retry'){
         if(!user||!p.accountId)fail();
         const valid=()=>state.device(secret)===device&&validYoutubeSession(session,id,false);
@@ -1373,6 +1431,12 @@ const server=http.createServer(async(req,res)=>{
       if(snapshot.queueCleared && !snapshot.conflicts.includes('queue') &&
         (p.queueCleared===true || (p.changes?.queue===null && snapshot.records.queue===null)))background.reset(user);
       if(controlsQueue&&p.queueWork)background.control(user,hash(secret),p.queueWork);
+      if(user&&controlsQueue&&p.queueWork?.automatic&&p.queueWork.preload&&background.permitted(hash(secret))){
+        const {speed,waiting}=network.status();
+        // Only a measured host NIC is meaningful here. Container veth speed is synthetic.
+        if(Number.isSafeInteger(speed)&&speed>0&&speed<=1000000)
+          snapshot.preloadNetwork={mbps:speed,waiting,songs:Math.min(10000,background.plan().songs)};
+      }
       if(p.queueWork?.discovering===true)background.client(user);
       if(Object.hasOwn(p.changes,'queue')||Object.keys(p.changes).some(k=>k.startsWith('playlist:')||k==='list_tracks')||p.events?.length||
          p.wantSources===true||p.queueWork?.preload===true)background.schedule();
@@ -1488,6 +1552,8 @@ server.maxRequestsPerSocket=1000;
 server.once('listening',tunnel.start);
 server.once('close',tunnel.close);
 server.once('close',exportsQueue.close);
+musicWatcher.start();
+spotify.start();
 server.listen(4546,'0.0.0.0');
 publicResolver?.start();
-process.once('SIGTERM',()=>{publicResolver?.close();server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});
+process.once('SIGTERM',()=>{musicWatcher.close();spotify.close();publicResolver?.close();server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

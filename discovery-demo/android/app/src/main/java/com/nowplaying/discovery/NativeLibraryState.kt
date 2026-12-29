@@ -56,8 +56,8 @@ object NativeLibraryState {
     ))
   }
 
-  private var queueGeneration=0L
-  @Synchronized fun saveQueue(snapshot: NativeStateCodec.NativeQueue) {
+  @Volatile private var queueGeneration=0L
+  fun saveQueue(snapshot: NativeStateCodec.NativeQueue) {
     val generation=queueGeneration
     writer.execute {
       val state=NativeStateCodec.nativeJson(snapshot)
@@ -72,7 +72,7 @@ object NativeLibraryState {
     recordNativeState(JSONObject().put("queue",JSONArray()).put("index",-1).put("positionMs",0))
   }
 
-  @Synchronized fun savePosition(id: String, ms: Long, at: Long) {
+  fun savePosition(id: String, ms: Long, at: Long) {
     val generation=queueGeneration
     writer.execute {
       val json = JSONObject().put("id", id).put("positionMs", ms).put("savedAt", at)
@@ -85,8 +85,27 @@ object NativeLibraryState {
   /** For JVM tests: the same store over injected key/value IO. */
   @Synchronized internal fun initForTest(io: NativeStateCodec.Io?) { positionPrefs = null; store = io?.let { NativeStateCodec.Store(it) } }
 
+  // INPUT-FIRST-001: the live library has already been published. Only its
+  // cold-start mirror is replaceable. At most one pending write can wait
+  // behind the current one; enqueue never waits on JSON or SharedPreferences.
+  private val pendingSongs = java.util.concurrent.atomic.AtomicReference<JSONObject?>()
+  internal fun saveLibrarySongs(snapshot: JSONObject) {
+    require(snapshot.has("songs") && !snapshot.has("playlists"))
+    if (pendingSongs.getAndSet(snapshot) != null) return
+    writer.execute {
+      synchronized(this) {
+        pendingSongs.getAndSet(null)?.let { newest ->
+          runCatching { store?.recordLibrary(newest) }
+        }
+      }
+    }
+  }
   @Synchronized fun library(): JSONObject? = store?.library()
-  @Synchronized fun recordLibrary(snapshot: JSONObject): Boolean = store?.recordLibrary(snapshot) == true
+  @Synchronized fun recordLibrary(snapshot: JSONObject): Boolean {
+    // A synchronous clear/replacement supersedes an older pending song list.
+    if (snapshot.has("songs")) pendingSongs.set(null)
+    return store?.recordLibrary(snapshot) == true
+  }
   @Synchronized fun addToPlaylist(listId: String, song: JSONObject, startAs: String?): Boolean = store?.addToPlaylist(listId, song, startAs) == true
   @Synchronized fun nativeState(): JSONObject? = store?.nativeState()?.let { saved ->
     val position = runCatching { positionPrefs?.getString("last", null)?.let { JSONObject(it) } }.getOrNull()
