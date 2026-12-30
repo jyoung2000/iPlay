@@ -123,6 +123,8 @@ it('uses the linked listener on the car, switches both ways and rejects stale ch
       {id:BUILT_IN_ID,name:"bob's default",active:true},{id:'drive',name:'Drive',active:false}
     ] });
     expect(save).not.toHaveBeenCalled();
+    receiveProfile('one',{name:'Bobby',avatar:null});
+    expect(await ask('read')).toMatchObject({algorithms:[{name:"Bobby's default",active:true},{name:'Drive'}]});
     expect(await ask('algorithm/drive')).toMatchObject({algorithms:[{active:false},{active:true}]});
     expect(save).toHaveBeenCalledWith({active_algorithm:'drive'});
     link.mockResolvedValue({connected:true,library:'two'});

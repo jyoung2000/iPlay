@@ -67,7 +67,11 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('mobile Discover changes the linked pho
   await page.goto(base);
   await picker.getByRole('option',{name:'Drive',exact:true}).waitFor({state:'attached'});
   assert.equal(await picker.inputValue(),drive);
-  await picker.selectOption({label:"Listener's default"});
+  await post(phone,'profile',{action:'name',name:'New listener'});
+  await picker.getByRole('option',{name:"New listener's default",exact:true}).waitFor({state:'attached',timeout:20000});
+  assert.equal(await picker.inputValue(),drive);
+  assert.equal(await picker.getByRole('option',{name:"Listener's default",exact:true}).count(),0);
+  await picker.selectOption({label:"New listener's default"});
   const reset=await waitForSelection(p=>p?.active_algorithm==='airwave-default');
   await sync(reset.rev,{preferences:{...reset.records.preferences,active_algorithm:drive}});
   await page.waitForFunction(id=>document.querySelector('.sound__choice select')?.value===id,drive,{timeout:15000});

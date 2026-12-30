@@ -18,8 +18,8 @@ import { api } from './api';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); hubRequest.mockReset(); vi.restoreAllMocks(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
 
-it('uses the linked Android name only for its own default and clears it on account changes',async()=>{
-  (window as {AirwaveNative?: unknown}).AirwaveNative={hubAvailable:()=>true};
+it.each(['Android','Windows'])('refreshes the linked %s default after a rename and clears it on account changes',async platform=>{
+  (window as {AirwaveNative?: unknown}).AirwaveNative=platform==='Android'?{hubAvailable:()=>true}:{desktopHub:true};
   let link={connected:true,library:'bob-library'};
   receiveProfile(link.library,{name:'bob',avatar:null});
   hubRequest.mockImplementation(async action=>action==='info'?link:{});
@@ -34,11 +34,18 @@ it('uses the linked Android name only for its own default and clears it on accou
     const option=await screen.findByRole('option',{name:"bob's default"});
     expect(option.getAttribute('value')).toBe(BUILT_IN_ALGORITHM.id);
     expect(screen.getByRole('option',{name:'Drive'})).toBeTruthy();
+    vi.mocked(api.hubSync).mockImplementationOnce(async()=>{
+      receiveProfile(link.library,{name:'Bobby',avatar:null});
+      return {rev:1,changed:false,conflicts:[]};
+    });
+    act(()=>{window.dispatchEvent(new Event('online'))});
+    await screen.findByRole('option',{name:"Bobby's default"});
+    expect(screen.getByRole('option',{name:'Drive'})).toBeTruthy();
     first.unmount();
     link={connected:true,library:'another-library'};
     const other=render(<Discover/>);
     await screen.findByRole('option',{name:'jPlay default'});
-    expect(screen.queryByText("bob's default")).toBeNull();
+    expect(screen.queryByText("Bobby's default")).toBeNull();
     other.unmount();
     link={connected:false,library:''};
     render(<Discover/>);

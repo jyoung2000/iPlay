@@ -34,10 +34,14 @@ let info:Status = {connected:false};
 let message='', conflicts:string[]=[];
 let profileRevision=0;
 async function saveProfile(action:Change,value:string|null) {
-  await hubRequest(action,{[action]:value});
+  const library=info.library;
+  const saved=await hubRequest<{name?:string}>(action,{[action]:value});
+  if (!info.connected || library!==info.library) return;
   profileRevision++;
   window.dispatchEvent(new Event('jplay-profile-saved'));
-  info=await hubRequest<Status>('info');
+  // The server returns the accepted display name. Older hubs require a refresh.
+  if (action==='name' && saved?.name?.trim()) info={...info,account:saved.name.trim()};
+  else info=await hubRequest<Status>('info');
   notify();
 }
 async function linkedProfile(action:Change|'read',value?:string|null) {
@@ -140,9 +144,13 @@ export function useShareLibrary() {
 export function useAccountName() {
   return useSyncExternalStore(subscribeAccount, () => {
     if (!info.connected) return '';
-    const linked = !window.AirwaveNative?.docker && phoneProfile(info.library);
-    const name = info.signInName?.trim() || (linked && linked.name.trim()) || info.account?.trim();
-    return name && !name.includes('@') ? name : '';
+    const linked = window.AirwaveNative?.docker ? undefined : phoneProfile(info.library)?.name;
+    // The sign-in name stays fixed when the listener edits their display name.
+    for (const value of [linked, info.account, info.signInName]) {
+      const name=value?.trim();
+      if (name && !name.includes('@')) return name;
+    }
+    return '';
   });
 }
 
@@ -215,8 +223,10 @@ export function useHubSync(refresh:(queueCleared?:boolean)=>Promise<void>, track
         if(!live||revision!==profileRevision)return;
         if(!link.web && !link.work && link.library && info.library===link.library)link.work=info.work;
         const switched=link.library!==info.library || link.connected!==info.connected;
+        const renamed=link.account!==info.account;
         info=link;
         if(switched){retry.reset();deferred.current='';revisionSeen=0;recheckView=false;notify()}
+        else if(renamed)notify();
         if(!info.connected){
           if (switched && !window.AirwaveNative?.docker) {
             requestSources('');

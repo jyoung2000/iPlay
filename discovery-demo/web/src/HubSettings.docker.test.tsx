@@ -8,7 +8,9 @@ vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('.
 
 import { AccountMenu, HubSettings, useHubSync } from './HubSettings';
 import { SettingsView } from './Settings';
-import { api } from './api';
+import { api, type Settings } from './api';
+import { SoundPreset } from './SoundPreset';
+import { BUILT_IN_ALGORITHM, BUILT_IN_ID, createFrom } from './engine/algorithms';
 
 beforeEach(() => {
   vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
@@ -291,6 +293,30 @@ it('shows one mobile identity row and keeps the account editor available on tap'
   fireEvent.click(editor.getByRole('button',{name:'Done'}));
   await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.getByRole('button',{name:'Sync now'})).toBeTruthy();
+});
+
+it('updates the default label on a display name save without changing the login or custom algorithms', async () => {
+  const profile = {connected:true,web:true,library:'rename-owner',account:'bob',signInName:'bob'};
+  vi.spyOn(api,'hubSync').mockResolvedValue({conflicts:[],changed:false,rev:1});
+  hubRequest.mockImplementation(async (action:string, payload) => {
+    if(action==='info') return {...profile};
+    if(action==='name') {
+      profile.account=payload.name;
+      return {ok:true,name:profile.account};
+    }
+    return {};
+  });
+  const settings={algorithms:[createFrom(BUILT_IN_ALGORITHM,'Drive','drive')],active_algorithm:BUILT_IN_ID} as Settings;
+  render(<><SyncedSettings/><SoundPreset settings={settings} onSaved={vi.fn()} manage={vi.fn()}/></>);
+  const picker=screen.getByRole('combobox',{name:'Current algorithm'}) as HTMLSelectElement;
+  await within(picker).findByRole('option',{name:"bob's default"});
+  fireEvent.change(screen.getByLabelText('Display name'),{target:{value:'Bobby'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save display name'}));
+  await screen.findByText('Display name saved.');
+  expect(picker.selectedOptions[0]?.textContent).toBe("Bobby's default");
+  expect(picker.value).toBe(BUILT_IN_ID);
+  expect(within(picker).getByRole('option',{name:'Drive'})).toBeTruthy();
+  expect(screen.getByText('Your sign-in name stays bob.')).toBeTruthy();
 });
 
 it('edits the profile independently, confirms passwords, and preserves password whitespace', async () => {
