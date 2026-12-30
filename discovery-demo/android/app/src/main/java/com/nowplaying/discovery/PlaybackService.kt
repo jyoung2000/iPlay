@@ -941,6 +941,9 @@ class PlaybackService : MediaLibraryService() {
     return if (id.startsWith("${CarRadioFilters.PLACE}/")) Futures.immediateFuture(placeRows(next)) else filteredStationRows(0)
   }
 
+  private fun libraryFolder() = folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, history and search")
+  private fun historyFolder() = asRow(folderItem(CarPanel.HISTORY, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days"))
+
   private fun radioFolder(id: String): MediaItem? = filterFolder(id) ?: when (id) {
     RadioCatalog.ROOT -> folderItem(id, "Radio", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "World radio and favourite stations")
     RadioCatalog.ALL -> folderItem(id, "All stations", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Browse stations by initial: A–Z, # and 0–9")
@@ -963,7 +966,9 @@ class PlaybackService : MediaLibraryService() {
   )
 
   private fun radioChildren(id: String): ListenableFuture<List<MediaItem>> = when {
-    id == RadioCatalog.ROOT -> Futures.immediateFuture(listOfNotNull(radioFolder(RadioCatalog.FAVOURITES), radioFolder(CarRadioFilters.stations(0)), radioFolder(CarRadioFilters.FILTERS), radioFolder(RadioCatalog.ALL), radioFolder(RadioCatalog.SEARCH)))
+    id == RadioCatalog.ROOT -> Futures.immediateFuture(listOf(
+      RadioCatalog.FAVOURITES, CarRadioFilters.stations(0), CarRadioFilters.FILTERS, RadioCatalog.ALL, RadioCatalog.SEARCH
+    ).mapNotNull(::radioFolder).map(::asRow))
     id == CarRadioFilters.FILTERS -> Futures.immediateFuture(filterRoot())
     id == CarRadioFilters.GENRE -> Futures.immediateFuture(genreRows(RadioCatalog.carFilters(this)))
     id == CarRadioFilters.PLACE -> Futures.immediateFuture(placeRows(RadioCatalog.carFilters(this)))
@@ -1454,10 +1459,11 @@ class PlaybackService : MediaLibraryService() {
         return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(rows), params))
       }
       val items: List<MediaItem> = when {
+        // Keep the four car tabs stable. History remains accessible in Library.
         parentId == ROOT -> listOfNotNull(
           folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue"),
-          folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search"),
-          folderItem(CarPanel.HISTORY, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days"),
+          libraryFolder(),
+          radioFolder(RadioCatalog.ROOT),
           folderItem(CarPanel.ROOT, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Sliders, algorithm, mood and queue"),
         )
         parentId == FOLDER_SEARCH -> searchTab()
@@ -1508,7 +1514,7 @@ class PlaybackService : MediaLibraryService() {
           folderItem(CarPanel.QUICK, CarPanel.grids.getValue(CarPanel.QUICK), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Playlists and discoveries"),
           folderItem(CarPanel.STARRED, CarPanel.grids.getValue(CarPanel.STARRED), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Unheard releases and queue picks"),
           searchFolder(),
-          radioFolder(RadioCatalog.ROOT),
+          historyFolder(),
           settingsFolder(),
           moodDiscoverRow(),
           phoneFolder(),
@@ -1551,10 +1557,10 @@ class PlaybackService : MediaLibraryService() {
       val item: MediaItem? = when {
         mediaId == ROOT -> folderItem(ROOT, "jPlay", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_SONGS -> folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue")
-        mediaId == FOLDER_PLAYLISTS -> folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search")
+        mediaId == FOLDER_PLAYLISTS -> libraryFolder()
         CarPanel.gridOf(mediaId) != null -> folderItem(mediaId, CarPanel.grids.getValue(CarPanel.gridOf(mediaId)!!), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId.startsWith(CarPanel.PICK) -> MediaHub.findSong(mediaId.removePrefix(CarPanel.PICK))?.let { singlePick(it) }
-        mediaId == CarPanel.HISTORY -> folderItem(mediaId, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days")
+        mediaId == CarPanel.HISTORY -> historyFolder()
         mediaId == CarPanel.ALGORITHMS -> folderItem(mediaId, "Current algorithm", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         CarPanel.handles(mediaId) -> folderItem(mediaId, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_ALBUMS -> folderItem(FOLDER_ALBUMS, "Albums", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS, "Your saved albums")

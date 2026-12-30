@@ -115,11 +115,11 @@ class AutoBrowseTest {
       val root = rootResult.value!!
       assertTrue("car host can offer search", rootResult.params?.extras?.getBoolean("android.media.browse.SEARCH_SUPPORTED") == true)
       val sections = await { b.getChildren(root.mediaId, 0, 10, null) }.value!!
-      assertEquals(listOf("songs", "playlists", "car/history", "car/controls"), sections.map { it.mediaId })
-      assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), sections.map { it.mediaMetadata.title.toString() })
+      assertEquals(listOf("songs", "playlists", "radio", "car/controls"), sections.map { it.mediaId })
+      assertEquals(listOf("Now playing queue", "Library", "Radio", "Controls"), sections.map { it.mediaMetadata.title.toString() })
       assertTrue("top-level sections are browsable, not dead-end play buttons", sections.all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
       assertEquals("Your playback queue", sections[0].mediaMetadata.subtitle?.toString())
-      assertEquals("Playlists, radio and search", sections[1].mediaMetadata.subtitle?.toString())
+      assertEquals("Playlists, history and search", sections[1].mediaMetadata.subtitle?.toString())
       instr.runOnMainSync {
         assertTrue("search exposed to controllers", b.isSessionCommandAvailable(androidx.media3.session.SessionCommand.COMMAND_CODE_LIBRARY_SEARCH))
         for (cmd in listOf(androidx.media3.common.Player.COMMAND_PLAY_PAUSE, androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
@@ -137,10 +137,14 @@ class AutoBrowseTest {
       assertEquals(emptyList<String>(), ids(await { b.getChildren("songs", 2, 1, null) }))
 
       val playlists = await { b.getChildren("playlists", 0, 50, null) }.value!!
-      assertEquals(listOf("car/picks/quick", "car/picks/starred", "search", "radio", "car/settings", "car/mood/discover",
+      assertEquals(listOf("car/picks/quick", "car/picks/starred", "search", "car/history", "car/settings", "car/mood/discover",
         "playlist/airwave%3Aon-this-phone", "albums", "playlist/p1"), playlists.map { it.mediaId })
       assertTrue("library folders are browsable", playlists.all { it.mediaMetadata.isBrowsable == true })
       assertEquals("Search", playlists.single { it.mediaId == "search" }.mediaMetadata.title.toString())
+      val history = playlists.single { it.mediaId == "car/history" }
+      assertEquals("History", history.mediaMetadata.title.toString())
+      assertEquals("Last 7 days", history.mediaMetadata.subtitle.toString())
+      assertEquals("History", await { b.getItem(history.mediaId) }.value!!.mediaMetadata.title.toString())
 
       // ALBUM-SAVE-001: a saved album is under Albums, not Playlists, with its artist and cover, songs in order.
       val albums = await { b.getChildren("albums", 0, 50, null) }.value!!

@@ -170,7 +170,7 @@ class CarPlayerControlsTest {
     val c = connect()
     val car = connectCar()
     val tabs = children(car, main { car.root }).map { it.description.title.toString() }
-    assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), tabs)
+    assertEquals(listOf("Now playing queue", "Library", "Radio", "Controls"), tabs)
     main {
       EngineHub.fromPage(JSONObject().put("op", "load").put("song", song(2)).put("play", true).toString())
     }

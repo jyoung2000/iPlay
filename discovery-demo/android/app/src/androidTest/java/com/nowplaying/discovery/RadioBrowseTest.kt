@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -43,6 +44,8 @@ class RadioBrowseTest {
       val art = listOf(R.drawable.car_station_fav, R.drawable.car_radio, R.drawable.car_filter, R.drawable.car_alphabet, R.drawable.car_search)
       for ((item, resId) in categories.zip(art)) {
         val md = item.mediaMetadata
+        assertEquals("show the full category name", MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+          md.extras?.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM))
         assertNull("host must not have to fetch app-owned artwork", md.artworkUri)
         assertArrayEquals("${md.title} has the wrong/placeholder artwork", CarArt.bytes(ctx, resId), md.artworkData)
       }
@@ -108,8 +111,12 @@ class RadioBrowseTest {
     try {
       val root = await { browser.getLibraryRoot(null) }.value!!
       val tabs = await { browser.getChildren(root.mediaId, 0, 10, null) }.value!!
-      assertEquals(listOf("songs", "playlists", "radio", "search"), tabs.map { it.mediaId })
-      val children = await { browser.getChildren("radio", 0, 10, null) }.value!!
+      assertEquals(listOf("songs", "playlists", "radio", "car/controls"), tabs.map { it.mediaId })
+      val radio = tabs.single { it.mediaId == RadioCatalog.ROOT }
+      assertEquals("Radio", radio.mediaMetadata.title.toString())
+      assertEquals(true, radio.mediaMetadata.isBrowsable)
+      assertArrayEquals(CarArt.bytes(ctx, R.drawable.car_radio), radio.mediaMetadata.artworkData)
+      val children = await { browser.getChildren(radio.mediaId, 0, 10, null) }.value!!
       assertEquals(listOf("radio/favourites", "radio/filtered/0", "radio/filters", "radio/all", "radio/search"), children.map { it.mediaId })
       assertEquals("Filtered stations", children[1].mediaMetadata.title.toString())
       assertEquals("Radio filters", children[2].mediaMetadata.title.toString())

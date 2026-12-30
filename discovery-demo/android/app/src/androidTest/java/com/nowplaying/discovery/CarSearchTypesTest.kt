@@ -139,7 +139,7 @@ class CarSearchTypesTest {
   @Test fun searchTabOffersAllArtistsSinglesAlbumsFeaturesLyricsAndIdentifyAsIcons() {
     val b = connect()
     val tabs = children(b, b.root)
-    assertEquals(listOf("Now playing queue", "Library", "History", "Controls"), tabs.map { it.title })
+    assertEquals(listOf("Now playing queue", "Library", "Radio", "Controls"), tabs.map { it.title })
     val library = tabs.single { it.mediaId == "playlists" }
     val search = children(b, library.mediaId!!).single { it.mediaId == "search" }
     assertEquals("Search", search.title)
