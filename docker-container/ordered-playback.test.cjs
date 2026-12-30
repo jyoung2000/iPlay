@@ -2,6 +2,33 @@
 const {test}=require('node:test'), assert=require('node:assert/strict');
 const {chromium}=require('playwright'),{fixture}=require('./linked-audio.test.cjs');
 const path=require('node:path');
+test('an immediate replay shares an unfinished cache write only within the authorized tab',async()=>{
+  const origin='https://fixture.invalid',url=origin+'/local-audio?u=fixture';
+  const calls=[];
+  let handler,finish;
+  const saving=new Promise(resolve=>{finish=resolve});
+  const headers=new Headers({'Content-Type':'audio/wav','Content-Length':'8','X-jPlay-File':'session-file'});
+  const self={location:{origin},addEventListener(type,fn){if(type==='fetch')handler=fn}};
+  const fetch=async(_,opts)=>{
+    calls.push(opts?.method||'GET');
+    return {headers,status:200,ok:true,clone:()=>({blob:()=>saving})};
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname,'replay-worker.js'),'utf8'),
+    {self,fetch,URL,Headers,Response,setTimeout,clearTimeout});
+  const request=(clientId,range)=>new Promise(resolve=>handler({clientId,request:new Request(url,
+    {headers:range?{Range:'bytes=1-3'}:{}}),waitUntil(){},respondWith:resolve}));
+  await request('same');
+  const hit=request('same',true);
+  const peer=await request('peer',true);
+  assert.equal(peer.headers.get('X-jPlay-Replay'),null);
+  finish(new Blob(['abcdefgh'],{type:'audio/wav'}));
+  const response=await hit;
+  assert.equal(response.headers.get('X-jPlay-Replay'),'hit');
+  assert.equal(await response.text(),'bcd');
+  assert.equal(calls.filter(x=>x==='GET').length,2);
+  assert.ok(calls.includes('HEAD'));
+});
+
 function noise(seconds){
   const wave=Buffer.alloc(44+16000*seconds);
   wave.write('RIFF');wave.writeUInt32LE(wave.length-8,4);wave.write('WAVEfmt ',8);wave.writeUInt32LE(16,16);
@@ -151,6 +178,18 @@ test('linked desktop starts the queued file once, even on a slow connection, and
       assert.ok(pcm<850);
       assert.equal(requests.filter(id=>id===0||id==='replay 0').length,before);
     } finally { await page.context().setOffline(false); }
+    // Force a heartbeat before clicking Next. A lost offline claim used to
+    // turn the first successful update into a pause on the prepared deck.
+    const heartbeat=page.waitForResponse(r=>r.url()===base+'/hub/playhead'&&
+      r.request().postDataJSON()?.action==='update');
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    const reply=await (await heartbeat).json();
+    assert.equal(reply.own,true,'the same device must keep playing on reconnect');
+    const remote=await post('playhead',{library,client:'fixture-phone',action:'poll'},phone);
+    assert.equal(remote.point?.key,tracks[0].key);
+    assert.equal(remote.point.playing,true);
+    await page.waitForFunction(()=>window.signal()&&[...document.querySelectorAll('audio')].some(a=>
+      !a.paused&&a.currentTime>1&&a.currentSrc.endsWith('fixture0000')));
     const next=page.getByRole('button',{name:'Next song',exact:true}).first();
     await ready(1);
     const skip=await pick(1,next);

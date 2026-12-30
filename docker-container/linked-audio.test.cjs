@@ -15,7 +15,7 @@ function createDownloads({cacheDir,onCacheEvent}){
   let limitBytes=0;
   const health=()=>({tools:[],cache_limit_bytes:limitBytes});
   const sources=new Set();
-  return {localFile,knownUrls:()=>sources.keys(),hasLocal:url=>!!localFile(url),busy:()=>false,pump(){},shutdown(){},health,
+  return {localFile,knownUrls:()=>sources.keys(),hasLocal:url=>!!localFile(url),busy:()=>false,pump(){},shutdown(){},health,updateReleases(){},
     handle({op,url,urls,limitGb,background}){
       if(op==='health')return health();
       if(op==='cache-config'){

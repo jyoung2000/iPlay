@@ -37,6 +37,27 @@ test('accepted changes to playback wake the preloader without polling, rejected 
   assert.equal(count,4);
 });
 
+test('an offline Play can recover an unchanged idle session but cannot undo a handoff or clear',t=>{
+  const {ask}=setup(t);
+  const retry={action:'update',point,recoverClaim:true,since:-1};
+  const first=ask(retry);
+  assert.equal(first.own,true);
+  const peer={client:'another-device',action:'claim',point:{...point,key:'song-3'}};
+  const paused={...peer,point:{...peer.point,playing:false}};
+  assert.equal(ask(paused).accepted,false,'a queued pause cannot displace a playing device');
+  assert.equal(ask({...retry,client:peer.client,since:first.revision}).accepted,false);
+  const takeover=ask(peer);
+  assert.equal(takeover.own,true);
+  assert.equal(ask({...retry,since:first.revision}).accepted,false);
+  const idle=ask({...paused,action:'update'});
+  assert.equal(ask({...retry,since:first.revision}).accepted,false);
+  assert.equal(ask({...retry,since:idle.revision,recoverClaim:false}).accepted,false);
+  assert.equal(ask({...retry,since:idle.revision}).own,true);
+  ask({action:'clear'});
+  assert.equal(ask({...retry,since:idle.revision}).accepted,false);
+  assert.equal(ask({action:'poll'}).point,null);
+});
+
 test('only a playing owner heartbeat refreshes activity, and stale playback stays resumable',t=>{
   const {ask}=setup(t);
   assert.equal(ask({action:'poll'}).point,null);

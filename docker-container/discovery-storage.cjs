@@ -22,6 +22,7 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
   }
   const quota=db.prepare('SELECT gb FROM discovery_limits WHERE account=?');
   const permission=db.prepare('SELECT released FROM discovery_grants WHERE scope=? AND url=?');
+  const hasGrants=db.prepare('SELECT 1 FROM discovery_grants WHERE scope=? LIMIT 1');
   const entries=db.prepare('SELECT url,released FROM discovery_grants WHERE scope=?');
   const grant=db.prepare('INSERT OR REPLACE INTO discovery_grants VALUES(?,?,0)');
   // 0 = retained, 1 = played while still listed, 2 = subsequently absent.
@@ -86,6 +87,31 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
     const shared=options.sharedDiscovery&&!admin;
     const mayRead=url=>publicSource(url)&&!!permission.get(scope,url);
     const localFile=url=>worker.localFile(url)||(mayRead(url)?current().localFile(url):null);
+    // The private worker's probe cannot see grants. Check permission on every
+    // lookup, even if the pool recently confirmed the same URL for a peer.
+    const probe=mode=>url=>worker.queueProbe[mode](url)||
+      (mayRead(url)&&current().queueProbe[mode](url));
+    function setQueueOrder(urls,protect=0){
+      worker.setQueueOrder?.(urls,protect);
+      if(protect)updatePool([],urls.slice(0,protect));
+    }
+    function updatePool(drop,keep){
+      if(!hasGrants.get(scope))return;
+      const poolDrop=[],poolKeep=[];
+      for(const url of drop){
+        if(release.run(scope,url).changes&&!held.get(url))poolDrop.push(url);
+      }
+      for(const url of keep){
+        if(!permission.get(scope,url)?.released)continue;
+        grant.run(scope,url);
+        poolKeep.push(url);
+      }
+      if(poolDrop.length||poolKeep.length)current().updateReleases(poolDrop,poolKeep);
+    }
+    function updateReleases(drop,keep){
+      worker.updateReleases(drop,keep);
+      updatePool(drop,keep);
+    }
     async function handle(p){
       if(shared&&p.op==='health')return current().handle(p);
       if(p.op==='cache-config'){
@@ -107,7 +133,8 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
         return reply;
       }
       if(p.op==='evict'){
-        const result=await relinquish(scope,p.url,p.ifNeeded===true);
+        const result=p.ifNeeded===true&&worker.inPlaybackWindow?.(p.url)?null:
+          await relinquish(scope,p.url,p.ifNeeded===true);
         const own=await worker.handle(p);
         return result?.removed?result:own;
       }
@@ -138,7 +165,8 @@ function discoveryStorage(db,createPool,limit,fastSetup=false){
       }
       return answer;
     }
-    return {...worker,localFile,handle,
+    return {...worker,localFile,handle,setQueueOrder,updateReleases,
+      queueProbe:{fresh:probe('fresh'),recent:probe('recent')},
       busyUrl:url=>!!worker.busyUrl?.(url)||(mayRead(url)&&!!current().busyUrl?.(url)),
       cacheRetryAt:url=>shared&&publicSource(url)?current().cacheRetryAt?.(url):worker.cacheRetryAt?.(url),
       hasLocal:url=>worker.hasLocal(url)||(mayRead(url)&&current().hasLocal(url)),

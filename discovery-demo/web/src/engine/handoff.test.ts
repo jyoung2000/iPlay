@@ -65,6 +65,26 @@ it('discards a poll racing a listener play and persists the exact pause after an
   relay.clear();
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({action:'clear'}));
 });
+it('retries a lost Play against its original revision and only yields to a newer listener',async()=>{
+  const receive=vi.fn();
+  const send=vi.fn().mockResolvedValueOnce({...reply(4,false),point:null})
+    .mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('still offline'))
+    .mockResolvedValueOnce(reply(5,true)).mockResolvedValueOnce(reply(6,false));
+  const relay=new HandoffClient('member','page123456',order,send,receive);
+  await relay.poll();
+  receive.mockClear();
+  relay.observe(playing);
+  await Promise.resolve();
+  await relay.poll();
+  await relay.poll();
+  for(const [req] of send.mock.calls.slice(2,4))
+    expect(req).toMatchObject({action:'update',recoverClaim:true,since:4,point:{key:'a',playing:true}});
+  expect(receive).not.toHaveBeenCalled();
+  await relay.poll();
+  expect(send.mock.calls.at(-1)?.[0].recoverClaim).toBeUndefined();
+  expect(receive).toHaveBeenCalledWith(expect.objectContaining({key:'a'}),true);
+});
+
 it('drops late replies after account changes and never imports local device tracks', async()=>{
   const receive=vi.fn();
   const data=reply(1,false);

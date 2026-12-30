@@ -68,7 +68,14 @@ function playhead(state,secret,input,now=Date.now(),onPlaybackChange){
   let revision=last.revision||0;
   // Linked account points survive queue rollover. An explicit clear retires them.
   let own=last.owner===player;
-  const accepted=input.action==='poll'||input.action==='claim'||own;
+  const active=last.playing&&now-last.updatedAt<=25000;
+  // A buffered Play may have started offline. Retry it only against the
+  // exact idle point the listener saw. A handoff or clear wins the race.
+  const recover=input.action==='update'&&input.recoverClaim===true&&input.point?.playing===true&&
+    !active&&(input.since===revision||revision===0&&input.since===-1);
+  // A pause can replace a pending Play before it reaches the server.
+  const claim=input.action==='claim'&&(!active||input.point?.playing!==false);
+  const accepted=input.action==='poll'||claim||own||recover;
   if(accepted && input.action!=='poll'){
     const next=input.action==='clear'?{}:point(input.point,last,now);
     if(!next)return;

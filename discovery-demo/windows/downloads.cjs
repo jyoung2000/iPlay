@@ -194,10 +194,16 @@ function createDownloads(cfg) {
   // Docker's committed queue is shared by linked tabs and Android. Keep
   // its dispatch priority separate from each tab's cache retention plan.
   const queueRank = new Map();
-  function setQueueOrder(urls) {
+  let playbackWindow = 0;
+  function setQueueOrder(urls, protect = 0) {
     queueRank.clear();
     for (const url of urls) if (!queueRank.has(url)) queueRank.set(url, queueRank.size);
+    playbackWindow = cfg.retainQueue ? protect : 0;
   }
+  // A sleeping tab can still release a song that another device just selected.
+  // Keep that release for later, but never spend the active player's bytes.
+  const inPlaybackWindow = url => (queueRank.get(url) ?? Infinity) < playbackWindow;
+  const protectedNow = url => protectedUrls.has(url) || inPlaybackWindow(url);
   const priority = job => queueRank.get(job.url) ?? (queueRank.size + (wantedRank.get(job.url) ?? 10000));
   let backgroundParallel = PARALLEL_DEFAULT;
   let manualOnly = false;
@@ -249,7 +255,7 @@ function createDownloads(cfg) {
     const rankOf = (url) => (wantedRank.has(url) ? wantedRank.get(url) : -1);
     const mine = forUrl !== null && wantedRank.has(forUrl) ? wantedRank.get(forUrl) : null;
     const evictable = (url) => {
-      if (protectedUrls.has(url) || url === forUrl) return false;
+      if (protectedNow(url) || url === forUrl) return false;
       if (cfg.retainQueue) return cached.get(url)?.released === true;
       if (!wantedRank.has(url)) return true;
       if (!background) return true;
@@ -463,7 +469,7 @@ function createDownloads(cfg) {
     // `stream`: main.cjs serves /stream-audio, so the page may play a song while it downloads (STREAM-DL-001).
     let reclaimable = 0;
     if (cfg.retainQueue) for (const [url, entry] of cached) {
-      if (entry.released && !protectedUrls.has(url)) reclaimable += entry.bytes;
+      if (entry.released && !protectedNow(url)) reclaimable += entry.bytes;
     }
     return { ready: tools.every((t) => t.present), runs_spotdl: true, tools, saves_to: saveDir,
       ...(cfg.retainQueue ? { cache_reclaimable_bytes: reclaimable } : {}),
@@ -722,7 +728,7 @@ function createDownloads(cfg) {
     const running = [...jobs.values()].filter((x) => x.state === 'queued' || x.state === 'running').length;
     if (cache) budget?.touch();
     if (cfg.retainQueue && cache && cacheBytes() >= availableLimit() &&
-        ![...cached].some(([key, entry]) => entry.released && !protectedUrls.has(key))) {
+        ![...cached].some(([key, entry]) => entry.released && !protectedNow(key))) {
       throw Object.assign(new Error('Queue cache limit reached.'), { code: 507 });
     }
     if (running >= 20) throw new Error('Too many downloads are waiting. Let some finish first.');
@@ -952,7 +958,7 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
         const entry = cached.get(url);
         if (!entry) return { removed: false };
         if (cfg.retainQueue && req.ifNeeded === true) {
-          if (!entry.released) { entry.released = true; persistCache(); }
+          updateReleases([url], []);
           return { removed: false, released: true };
         }
         try { fs.unlinkSync(path.join(cacheDir, entry.name)); } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
@@ -1179,11 +1185,23 @@ ${r.stderr || ''}`) || 'spotDL found nothing for that search.');
   // Internal Docker metadata lookups must not count as plays or change eviction order.
   function* knownUrls() { yield* cached.keys(); yield* library.urls(); }
   const hasLocal = url => Boolean(library.peek(url) || cacheStat(cached.get(url)));
-  function hold(url) {
-    const entry = cached.get(url);
-    if (cfg.retainQueue && entry?.released) { delete entry.released; delete entry.releasedAbsent; persistCache(); }
+  // A linked queue jump can retire hundreds of rows at once. Persist one
+  // snapshot instead of blocking Range reads on a rewrite for each row.
+  function updateReleases(release, retain) {
+    if (!cfg.retainQueue) return;
+    let changed = false;
+    for (const url of release) {
+      const entry = cached.get(url);
+      if (entry && !entry.released) { entry.released = true; changed = true; }
+    }
+    for (const url of retain) {
+      const entry = cached.get(url);
+      if (entry?.released) { delete entry.released; delete entry.releasedAbsent; changed = true; }
+    }
+    if (changed) persistCache();
   }
-  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold, setQueueOrder,
+  const hold = url => updateReleases([], [url]);
+  return { handle, health, shutdown, localFile, exportFile, pump, busy, cacheStatus, knownUrls, hasLocal, hold, updateReleases, setQueueOrder, inPlaybackWindow,
     stageCache, busyUrl, importing, incomingSource:key=>incoming?.key===key?incoming?.url:null };
 }
 

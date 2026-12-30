@@ -6,7 +6,7 @@ export interface PlayOrder {
 }
 export type Progress = {key:string; playing:boolean; positionMs:number; durationMs:number};
 export type Handoff = PlayOrder & Progress & {updatedAt:number;track?:import('../api').Track};
-type Request = {library:string;client:string;compact:boolean;since:number;action:'claim'|'update'|'poll'|'clear';point?:Progress&PlayOrder};
+type Request = {library:string;client:string;compact:boolean;since:number;action:'claim'|'update'|'poll'|'clear';recoverClaim?:true;point?:Progress&PlayOrder};
 export type HandoffReply = {ok:boolean; own:boolean; accepted:boolean; revision:number; serverTime:number; point:Handoff|null};
 
 /** A playback point contains a bounded set of heard keys, never a navigation
@@ -29,6 +29,7 @@ export class HandoffClient {
   private notified=0;
   private lastWrite=0;
   private active=false;
+  private lostClaim=false;
   constructor(private library:string, private client:string, private order:()=>PlayOrder,
     private send:(req:Request)=>Promise<HandoffReply>,
     private receive:(p:Handoff|null, takeover:boolean)=>void){}
@@ -40,6 +41,7 @@ export class HandoffClient {
     if(value.playing && (!before?.playing || !this.active)){
       this.intent++;
       this.active=true;
+      this.lostClaim=false;
       this.next='claim';
     } else if (this.active && (seek || value.key!==before?.key || value.playing!==before?.playing ||
         (value.playing && Date.now()-this.lastWrite>=7000))) {
@@ -62,17 +64,20 @@ export class HandoffClient {
   }
   clear(){
     if(!this.active)return;
-    this.intent++;this.next='clear';this.current=undefined;this.active=false;
+    this.intent++;this.next='clear';this.current=undefined;this.active=false;this.lostClaim=false;
     void this.flush();
   }
   async flush(){
     if(this.running||this.closed||!this.next)return;
-    const action=this.next, intent=this.intent;
+    const recover=this.lostClaim&&this.current?.playing;
+    const action=recover?'update':this.next, intent=this.intent;
     this.running=true;this.next=undefined;this.lastWrite=Date.now();
     try{
       const res=await this.send({library:this.library,client:this.client,action,compact:true,since:this.lastRevision,
+        ...(recover?{recoverClaim:true}:{}),
         ...(this.current && (action==='claim'||action==='update')?{point:{...this.order(),...this.current}}:{})});
       if(this.closed||intent!==this.intent||!res?.ok||!Number.isSafeInteger(res.revision))return;
+      this.lostClaim=false;
       if(!res.own && action!=='clear' && (res.revision>this.lastRevision||this.active)){
         const wasActive=this.active;
         this.active=false;this.current=undefined;this.next=undefined;
@@ -87,8 +92,9 @@ export class HandoffClient {
       }
       this.lastRevision=res.revision;
     } catch {
-      // Keep local listening functional. A lost claim is retried as an update,
-      // so reconnecting cannot take the player back from another device.
+      // Keep playing locally. Never resend an unconditional claim after a
+      // disconnect, even if the first request never reached the server.
+      if(action==='claim'&&intent===this.intent)this.lostClaim=true;
     } finally {
       this.running=false;
       if(this.notified>this.lastRevision&&this.notified>0)this.next??='poll';

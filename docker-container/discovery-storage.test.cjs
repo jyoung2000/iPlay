@@ -9,7 +9,14 @@ function fake(name){
   const files=new Set(),released=new Set(),starts=[];
   const localFile=u=>files.has(u)?name:null;
   const health=()=>({cache_bytes:files.size,cache_limit_bytes:123});
-  return {files,released,starts,localFile,hasLocal:u=>files.has(u),health,
+  const queueProbe=require('./queue-sources.cjs').queueProbe(u=>files.has(u));
+  let active=[];
+  return {files,released,starts,localFile,hasLocal:u=>files.has(u),health,queueProbe,
+    setQueueOrder:(urls,n)=>{active=urls.slice(0,n)},inPlaybackWindow:u=>active.includes(u),
+    updateReleases(drop,keep){
+      for(const u of drop)released.add(u);
+      for(const u of keep)released.delete(u);
+    },
     knownUrls:()=>files.values(),hold:u=>released.delete(u),
     handle(p){
       if(p.op==='start'){
@@ -125,6 +132,55 @@ test('shared mode deduplicates only requested public discovery songs and keeps a
   await b.handle({op:'evict',url});
   assert.equal(pool.files.size,0);
   assert.equal(admin.localFile(url),'admin');
+});
+
+test('linked source probes include granted pool files without leaking cached hits after revocation',async t=>{
+  const {storage,pool}=fixture(t);
+  storage.configure({sharedDiscovery:true});
+  const a=storage.view(fake('phone'),'A',false,2);
+  const b=storage.view(fake('desktop'),'B',false,2);
+  await a.handle(start);
+  assert.equal(a.queueProbe.fresh(url),true);
+  assert.equal(a.queueProbe.recent(url),true);
+  assert.equal(b.queueProbe.recent(url),false);
+  await b.handle(start);
+  await a.handle({op:'evict',url});
+  assert.ok(pool.files.has(url));
+  assert.equal(a.queueProbe.recent(url),false);
+  assert.equal(b.queueProbe.fresh(url),true);
+});
+
+test('batched releases respect other accounts and do not grant access to unrequested files',async t=>{
+  const {storage,pool}=fixture(t);
+  storage.configure({sharedDiscovery:true});
+  const a=storage.view(fake('A'),'A',false,2),b=storage.view(fake('B'),'B',false,2);
+  await a.handle(start);
+  b.updateReleases([],[url]);
+  assert.equal(b.localFile(url),null);
+  await b.handle(start);
+  a.updateReleases([url],[]);
+  assert.equal(pool.released.has(url),false);
+  b.updateReleases([url],[]);
+  assert.equal(pool.released.has(url),true);
+  a.updateReleases([],[url]);
+  assert.equal(pool.released.has(url),false);
+});
+
+test('a sleeping device cannot release the shared file another linked player is using',async t=>{
+  const {storage,pool}=fixture(t);
+  storage.configure({sharedDiscovery:true});
+  const worker=fake('listener');
+  const player=storage.view(worker,'A',false,2),peer=storage.view(worker,'A',false,2);
+  await player.handle(start);
+  const played={op:'evict',url,ifNeeded:true};
+  await peer.handle(played);
+  assert.ok(pool.released.has(url));
+  player.setQueueOrder([url],11);
+  await peer.handle(played);
+  assert.equal(pool.released.has(url),false);
+  player.setQueueOrder([]);
+  await peer.handle(played);
+  assert.ok(pool.released.has(url));
 });
 
 test('only leaving and rejoining the wanted queue restores a shared hold after playback',async t=>{

@@ -367,6 +367,52 @@ test('Docker quota changes keep unplayed files and only reclaim a released song 
   reopened.shutdown();
 });
 
+test('Docker saves the cache index once per linked queue jump',async t=>{
+  const {dl,active,options}=controlled(t,undefined,true);
+  t.after(()=>dl.shutdown());
+  const songs=['first','second','third'];
+  for(const id of songs){
+    const job=start(dl,id);
+    await settle();
+    active.at(-1).finish();
+    assert.equal((await done(dl,job.id)).state,'done');
+  }
+  const writes=t.mock.method(fs,'renameSync');
+  const index=path.join(options.cacheDir,'index.json');
+  dl.updateReleases(songs.map(url),[]);
+  dl.updateReleases(songs.map(url),[]);
+  assert.equal(writes.mock.calls.filter(c=>c.arguments[1]===index).length,1);
+  assert.equal(dl.health().cache_reclaimable_bytes,60);
+  dl.updateReleases([],songs.slice(1).map(url));
+  assert.equal(writes.mock.calls.filter(c=>c.arguments[1]===index).length,2);
+  assert.equal(dl.health().cache_reclaimable_bytes,20);
+});
+
+test('Docker protects the active handoff window from stale releases and pressure after restart',async t=>{
+  const network=require('../../docker-container/network.cjs').networkGate();
+  t.after(()=>network.close());
+  const {dl,active,options}=controlled(t,network,true);
+  const config={op:'cache-config',limitGb:0.5,wanted:[],keepQueued:true};
+  dl.handle(config);
+  const job=start(dl,'next');
+  await settle();
+  const bytes=270*1024*1024;
+  active[0].finish(bytes);
+  assert.equal((await done(dl,job.id)).state,'done');
+  dl.handle({op:'evict',url:url('next'),ifNeeded:true});
+  dl.shutdown();
+  const reopened=createDownloads(options);
+  t.after(()=>reopened.shutdown());
+  reopened.setQueueOrder([...Array.from({length:10},(_,i)=>url('song'+i)),url('next')],11);
+  reopened.handle({...config,limitGb:0.25});
+  reopened.handle({op:'evict',url:url('next'),ifNeeded:true});
+  assert.equal(reopened.health().cache_reclaimable_bytes,0);
+  assert.throws(()=>start(reopened,'archive'),/cache limit/i);
+  assert.ok(reopened.hasLocal(url('next')));
+  reopened.setQueueOrder([url('archive')],11);
+  assert.equal(reopened.health().cache_reclaimable_bytes,bytes);
+});
+
 test('Docker supports a 300 GB queue without raising the desktop ceiling', t => {
   const network = require('../../docker-container/network.cjs').networkGate();
   t.after(() => network.close());

@@ -514,17 +514,14 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     });
     if(!settings){stop(r);return}
     const wanted=[...candidates.keys()].slice(0,songs);
-    r.worker.setQueueOrder?.(wanted);
+    r.worker.setQueueOrder?.(wanted,r.current?PLAYBACK_WINDOW:PLAYBACK_WINDOW-1);
     if(!r.id)prioritize(wanted);
-    for(const url of r.released)if(!played.has(url)||candidates.has(url)){
-      if(candidates.has(url))r.worker.hold?.(url);
-      r.released.delete(url);
-    }
-    for(const url of played)if(!candidates.has(url)&&!r.released.has(url)&&r.held(url)){
-      await r.worker.handle({op:'evict',url,ifNeeded:true});
-      if(scopes.get(r.id)!==r)return;
-      r.released.add(url);
-    }
+    const retain=[],release=[];
+    for(const url of r.released)if(candidates.has(url))retain.push(url);
+    for(const url of played)if(!candidates.has(url)&&!r.released.has(url)&&r.held(url))release.push(url);
+    if(release.length||retain.length)r.worker.updateReleases(release,retain);
+    for(const url of r.released)if(!played.has(url)||candidates.has(url))r.released.delete(url);
+    for(const url of release)r.released.add(url);
     const ready=[];
     for(const [key,url] of r.resolved)if(r.held(url))ready.push([key,url]);
     if(ready.length)r.library(s=>queueSources(s,{cachedSources:ready},{conflicts:[]},r.held));

@@ -22,6 +22,10 @@ const enabled={preload:true,automatic:true};
 function worker(){
   const local=new Set(),starts=[];
   return {local,starts,hasLocal:u=>local.has(u),
+    updateReleases(drop,keep){
+      for(const url of drop)this.handle({op:'evict',url,ifNeeded:true});
+      for(const url of keep)this.hold?.(url);
+    },
     handle(p){
       if(p.op==='start'){local.add(p.url);starts.push(p.url);return {job:{id:p.url}}}
       if(p.op==='local')return {running:false};
@@ -276,7 +280,10 @@ test('paused and sleeping account players keep the current song plus ten success
   head.updatedAt-=26000;
   setHead();
   const restart=open();
+  let protectedWindow;
+  a.dl.setQueueOrder=(urls,n)=>{protectedWindow=urls.slice(0,n)};
   for(let i=0;i<3;i++)await restart.tick();
+  assert.deepEqual(protectedWindow,expected.map(key=>'https://music.youtube.com/watch?v='+key.slice(4).padStart(11,'0')));
   a.library(s=>{
     const reply=queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal);
     assert.deepEqual(reply.cachedSources.slice(0,11).map(([key])=>key),expected);

@@ -2,6 +2,7 @@
 // A short, tab-local replay buffer. Never use CacheStorage, persist a file,
 // or answer a second play without checking access and identity on the hub.
 const recent=new Map();
+const writing=new Map();
 const maxFile=10*1024*1024;
 const expires=120000;
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
@@ -26,6 +27,15 @@ self.addEventListener('fetch',event=>{
   event.waitUntil(new Promise(resolve=>{done=resolve}));
   let saving;
   event.respondWith((async()=>{
+    // The media element can request a range just after consuming the last
+    // byte, before the cloned response finishes. Give that same tab a short
+    // chance to reuse the file without waiting on a slow transfer.
+    const pending=range&&writing.get(key);
+    if(pending&&!recent.has(key)){
+      let timeout;
+      await Promise.race([pending,new Promise(resolve=>{timeout=setTimeout(resolve,60)})]);
+      clearTimeout(timeout);
+    }
     const held=recent.get(key);
     const slice=held&&rangeOf(range,held.blob.size);
     if(slice){
@@ -50,7 +60,10 @@ self.addEventListener('fetch',event=>{
         recent.delete(key);
         recent.set(key,{blob,tag,until:Date.now()+expires});
         while(recent.size>3)recent.delete(recent.keys().next().value);
-      }).catch(()=>{});
+      }).catch(()=>{}).finally(()=>{
+        if(writing.get(key)===saving)writing.delete(key);
+      });
+      writing.set(key,saving);
     }
     return response;
   })().finally(()=>{if(saving)saving.then(done,done);else done()}));
