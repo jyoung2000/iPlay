@@ -4,6 +4,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nowplaying.discovery.engine.AudioOutput
@@ -26,7 +28,7 @@ import org.junit.runner.RunWith
 class PreparedSkipTest {
   private val instr = InstrumentationRegistry.getInstrumentation()
 
-  private class Output : AudioOutput {
+  private open class Output : AudioOutput {
     override val sampleRate = PcmSource.SAMPLE_RATE
     override fun write(interleaved: FloatArray, frames: Int): Int {
       SystemClock.sleep((frames * 1000L / sampleRate).coerceAtLeast(1))
@@ -47,7 +49,8 @@ class PreparedSkipTest {
     override val error: Throwable? = null
     override fun read(dst: Array<FloatArray>, offset: Int, frames: Int): Int {
       val n = minOf(frames.toLong(), durationFrames - positionFrames).toInt()
-      dst.forEach { it.fill(0.02f, offset, offset + n) }
+      // A DC level disappears through the mixer's high-pass filter.
+      for (ch in dst) for (i in 0 until n) ch[offset+i] = if ((positionFrames+i)%48 < 24) 0.02f else -0.02f
       positionFrames += n
       return n
     }
@@ -60,6 +63,126 @@ class PreparedSkipTest {
     while (!ready()) {
       assertTrue(reason, SystemClock.elapsedRealtime() < limit)
       SystemClock.sleep(5)
+    }
+  }
+
+  @Test fun emptyCarResumeDoesNotTakePlaybackBeforeTheFirstSelection() {
+    instr.runOnMainSync {
+      val player=EnginePlayer(instr.targetContext,Looper.getMainLooper(),manageFocus=false,output=Output(),measure=null)
+      try {
+        player.play()
+        assertTrue("an empty resumption has no audio to play",!player.playWhenReady)
+        val song=MediaHub.Song("first","First","Test",null,null,1000,false,null)
+        player.linkedQueue(listOf(song),shuffle=false,discover=false)
+        player.play()
+        assertTrue("first real Play was ignored",player.playWhenReady)
+      } finally { player.release() }
+    }
+  }
+
+  /** Alternating stale download hints must not turn every second handoff into
+   * a cold open. Exercise both car Next and decoder-end with the phone closed. */
+  @Test fun carKeepsPreparingConfirmedCopiesAfterLocalFilesDisappear() {
+    val rows = (0..12).map { i ->
+      MediaHub.Song("mixed$i","Fixture $i","Test",null,null,1000,i%2==1,"https://soundcloud.com/stale/song$i")
+    }
+    val held = rows.associate { it.id to "https://soundcloud.com/held/${it.id}" }
+    val opens = CopyOnWriteArrayList<Pair<String,Source>>()
+    val output = object : Output() {
+      @Volatile var last = 0L
+      @Volatile var gap = 0L
+      override fun write(interleaved: FloatArray, frames: Int): Int {
+        if ((0 until frames*2).any { kotlin.math.abs(interleaved[it]) > 0.0001f }) {
+          val now = SystemClock.elapsedRealtime()
+          if (last != 0L) gap = maxOf(gap,now-last)
+          last = now
+        }
+        return super.write(interleaved,frames)
+      }
+    }
+    lateinit var player: EnginePlayer
+    lateinit var session: MediaSession
+    val context = instr.targetContext
+    instr.runOnMainSync {
+      player = EnginePlayer(context,Looper.getMainLooper(),manageFocus=false,output=output,
+        resolve={null},measure=null,hubSource=held::get,stream={null},
+        hubStream={url,_ ->
+          SystemClock.sleep(220)
+          Source(PcmSource.SAMPLE_RATE.toLong()).also { opens.add(url to it) }
+        })
+      session = MediaSession.Builder(context,player).setId("mixed-car").build()
+      player.linkedQueue(rows,shuffle=false,discover=false)
+      player.pageLoad(rows.first(),null,0,true,Int.MAX_VALUE)
+    }
+    var controller: MediaController? = null
+    try {
+      val control=MediaController.Builder(context,session.token).setApplicationLooper(Looper.getMainLooper())
+        .buildAsync().get(5,TimeUnit.SECONDS)
+      controller=control
+      var slowestNext=0L
+      var pressed=0L
+      for ((i,row) in rows.withIndex()) {
+        until("missing PCM for ${row.id}") { (opens.getOrNull(i)?.second?.positionFrames ?: 0L)>0 }
+        if (pressed>0) slowestNext=maxOf(slowestNext,SystemClock.elapsedRealtime()-pressed)
+        assertEquals(held[row.id],opens[i].first)
+        pressed=0L
+        if (i%4<2) {
+          until("play before Next") { opens[i].second.positionFrames >= PcmSource.SAMPLE_RATE/2 }
+          if(i<rows.lastIndex) instr.runOnMainSync { pressed=SystemClock.elapsedRealtime();control.seekToNext() }
+        }
+      }
+      val report="12 car changes: max Next to PCM=$slowestNext ms, longest output interval=${output.gap} ms"
+      Log.i("CarHandoff",report)
+      assertEquals(held.values.toList(),opens.map { it.first })
+      assertTrue(report,slowestNext < 180 && output.gap in 1L until 180L)
+    } finally { instr.runOnMainSync { controller?.release();session.release();player.release() } }
+  }
+
+  /** A metered car retains only 16 KiB. Neither that nor a cold selection
+   * should force the Android extractor to index the song before first PCM. */
+  @Test fun carOpusStartsWithoutFetchingTheWholeRecording() {
+    org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("warmOpus") == "1")
+    val context = instr.targetContext
+    val bytes = java.io.File(context.filesDir, "warm.opus").readBytes()
+    assertTrue(bytes.size > 512 * 1024)
+    val delayPerBlock = InstrumentationRegistry.getArguments().getString("rangeDelayMs")?.toLong() ?: 0L
+    for (metered in listOf(true,false)) {
+      val requests = CopyOnWriteArrayList<Long>()
+      val transferred = java.util.concurrent.atomic.AtomicInteger()
+      val uri = "https://example.test/car.opus"
+      val blocks = AudioBlocks { offset ->
+        requests.add(offset)
+        SystemClock.sleep(45)
+        object : java.net.HttpURLConnection(java.net.URL(uri)) {
+          override fun connect() {}
+          override fun usingProxy() = false
+          override fun disconnect() {}
+          override fun getResponseCode() = 206
+          override fun getHeaderField(name: String?) = "bytes $offset-${bytes.lastIndex}/${bytes.size}"
+          override fun getInputStream() = object : java.io.ByteArrayInputStream(bytes, offset.toInt(), bytes.size-offset.toInt()) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+              super.read(b,off,len).also {
+                if (it > 0) {
+                  if (delayPerBlock > 0) SystemClock.sleep(delayPerBlock)
+                  transferred.addAndGet(it)
+                }
+              }
+          }
+        }
+      }
+      if (metered) blocks.keepPrefix()
+      val start=SystemClock.elapsedRealtime()
+      val decoded=DecodedSource(context,android.net.Uri.parse(uri),data=ProgressiveAudio(blocks))
+      try {
+        until("car audio did not prime") { decoded.ready }
+        val audio=Array(2) { FloatArray(2048) }
+        assertEquals(2048,decoded.read(audio,0,2048))
+        assertTrue(audio[0].any { kotlin.math.abs(it)>0.0001f })
+        val report="meteredPrefix=$metered toPCM=${SystemClock.elapsedRealtime()-start} ms, bytes=${transferred.get()}/${bytes.size}, requests=${requests.size}"
+        Log.i("CarOpus",report)
+        assertTrue(report,requests.size <= 4 && transferred.get() < bytes.size)
+        assertTrue(decoded.durationFrames > 20L * PcmSource.SAMPLE_RATE)
+      } finally { decoded.close() }
     }
   }
 

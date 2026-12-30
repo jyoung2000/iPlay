@@ -27,8 +27,15 @@ class ColdLibrarySkipTest {
   private fun exercise(car: Boolean) {
     org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("coldLibrary") == "1")
     val context = instr.targetContext
-    val rows = (0..28).map { MediaHub.Song("cold$it","Song $it","Library",null,null,180000,false,"https://soundcloud.com/fixture/song$it") }
-    val links = rows.associate { it.id to it.source!! }
+    // -e carNatural 1 uses short (under 10 s) fixtures. Every other local
+    // download has disappeared but the server still holds the same recording.
+    val natural = car && InstrumentationRegistry.getArguments().getString("carNatural") == "1"
+    val rows = (0..28).map {
+      val stale = natural && it%2 == 1
+      MediaHub.Song("cold$it","Song $it","Library",null,null,180000,stale,
+        "https://soundcloud.com/${if (stale) "old" else "fixture"}/song$it")
+    }
+    val links = rows.associate { it.id to it.source!!.replace("/old/","/fixture/") }
     val dhu = car && InstrumentationRegistry.getArguments().getString("dhu") == "1"
     val track = if (dhu) TrackOutput() else null
     val output = object : AudioOutput {
@@ -86,6 +93,23 @@ class ColdLibrarySkipTest {
       assertTrue(initial>0)
       val before = track?.underruns ?: 0
       output.gap=0
+      if (natural) {
+        for (i in 1..12) {
+          val prior=output.blocks
+          waitFor(i)
+          assertTrue("no audio before song $i",output.blocks>prior)
+          val state=main { player.snapshotForPage() }
+          assertEquals("cold$i",state.getString("id"))
+          assertTrue(state.getBoolean("fromHub"))
+        }
+        val underruns=(track?.underruns ?: 0)-before
+        instr.sendStatus(0,android.os.Bundle().apply {
+          putString("stream","12 automatic changes gap=${output.gap} ms blocks=${output.blocks-initial} underruns=$underruns\n")
+        })
+        assertEquals("AudioTrack underruns",0,underruns)
+        assertTrue("output gap ${output.gap}",output.gap<100)
+        return
+      }
       if (dhu) {
         instr.sendStatus(0, android.os.Bundle().apply { putString("stream","DHU_READY\n") })
       } else for(i in 1..16) {

@@ -38,6 +38,25 @@ class AudioBlocksTest {
     }
   }
 
+  @Test fun anOpusStartWithOnlyOneBlockAllowsDurationProbesButDefersTheMiddle() {
+    bytes = ByteArray(block * 160 + 123) { (it % 251).toByte() }
+    "OggS".toByteArray().copyInto(bytes)
+    AudioBlocks { response(it) }.use { reader ->
+      reader.keepPrefix()
+      assertFalse(reader.startPrepared)
+      assertTrue(reader.deferIndex())
+      assertTrue(reader.startProbeAllowed(0))
+      assertTrue(reader.startProbeAllowed(AudioBlocks.START_BYTES - 1L))
+      assertFalse(reader.startProbeAllowed(AudioBlocks.START_BYTES.toLong()))
+      assertFalse(reader.startProbeAllowed(bytes.size / 2L))
+      assertTrue(reader.startProbeAllowed(bytes.lastIndex.toLong()))
+      assertEquals(listOf(0L),opens)
+      val buf = ByteArray(12)
+      assertEquals(12,reader.readAt(bytes.size / 2L,buf,0,12))
+      assertArrayEquals(bytes.copyOfRange(bytes.size/2,bytes.size/2+12),buf)
+    }
+  }
+
   @Test fun preparedOpusCanProbeTheTailAndDecodeItsOpeningWhileTheNetworkIsStalled() {
     bytes = ByteArray(block * 80 + 123) { (it % 251).toByte() }
     "OggS".toByteArray().copyInto(bytes)

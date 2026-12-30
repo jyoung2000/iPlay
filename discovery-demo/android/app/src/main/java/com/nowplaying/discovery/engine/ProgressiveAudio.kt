@@ -37,8 +37,11 @@ internal class AudioBlocks(
     try { prefix = block(0) } catch (e: Exception) { close(); throw e }
   }
   private val ogg = prefix.size >= 4 && prefix.decodeToString(0, 4) == "OggS"
-  fun deferIndex() = ogg && startPrepared && tailStart() > START_BYTES
-  fun hasBlock(position: Long) = blocks.containsKey(position - position % BLOCK)
+  // The car often has just one block on mobile data. Indexing a whole Ogg
+  // here would download it before playback and again as the decoder advances.
+  // Permit the same header and final granule windows as a fully warmed start.
+  fun deferIndex() = ogg && tailStart() > START_BYTES
+  fun startProbeAllowed(position: Long) = position < START_BYTES || position >= tailStart()
 
   /** A speculative request retains just block zero. Do not keep a connection
    * or the decoder open between songs. Later reads resume at the next block. */
@@ -210,7 +213,7 @@ internal class ProgressiveAudio(private val blocks: AudioBlocks) : MediaDataSour
       private set
     override fun getSize() = blocks.size
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-      if (probing && position in 0 until blocks.size && !blocks.hasBlock(position)) {
+      if (probing && position in 0 until blocks.size && !blocks.startProbeAllowed(position)) {
         deferred = true
         return -1
       }

@@ -1153,6 +1153,9 @@ class EnginePlayer(
       return Futures.immediateVoidFuture()
     }
     if (!playWhenReady) holdResumptionPlay = false
+    // Media3 can still send Play after an empty car resumption fails. There
+    // is nothing to resume, so don't take audio focus from a sounding session.
+    if (playWhenReady && !radioLive && !pageLive && queue.items.isEmpty()) return Futures.immediateVoidFuture()
     changePlayWhenReady(playWhenReady)
     return Futures.immediateVoidFuture()
   }
@@ -1499,7 +1502,8 @@ class EnginePlayer(
     val origin = preparedOrigin
     val linked = hubSource(song.id)
     val reuse = startMs == 0L && song.id == preparedNextKey && preparedSource != null &&
-      song.deckSource(linked) == preparedSource && (origin != Origin.HUB || linked == preparedSource)
+      if (origin == Origin.HUB) linked != null && linked == preparedLinked
+      else song.deckSource(linked) == preparedSource
     val replacingWait = waitingFor != null && engine.snapshot.playing
     val gen = ++loadGeneration
     primingStream?.close()
@@ -1938,15 +1942,14 @@ class EnginePlayer(
       var origin = Origin.FILE
       var source: PcmSource? = local
       val link = next.source
-      // Keep a single decoder ahead on the same authorized transport. The
-      // current queue selection alone determines which song may be prepared.
-      if (source == null && link != null && (playingStream || linked == link) && gen == loadGeneration) {
-        val onDisk = {
-          resolve(next)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) }
-        }
-        if (linked == link && hubStream != null) {
+      // A queue snapshot can still mark an evicted local alias ready. After
+      // checking the actual file, use the paired copy for this exact song,
+      // just as openSelected does, even when the two URLs differ.
+      if (source == null && link != null && (playingStream || linked != null) && gen == loadGeneration) {
+        val onDisk = { localFile(next) }
+        if (linked != null && hubStream != null && hubSource(next.id) == linked) {
           origin = Origin.HUB
-          source = runCatching { hubStream?.invoke(link, onDisk) }.getOrNull()
+          source = runCatching { hubStream?.invoke(linked, onDisk) }.getOrNull()
         }
         if (source == null && playingStream && hostedFallback && HostedYouTube.accepts(link) && gen == loadGeneration) {
           if (!warmHosted) {
@@ -1971,7 +1974,11 @@ class EnginePlayer(
       }
       main.post {
         if (gen != loadGeneration || preparedNextKey != next.id || preparedSource != next.source || preparedLinked != linked) { source?.close(); return@post }
-        if (source == null) { preparedNextKey = null; return@post }
+        if (source == null || (origin == Origin.HUB && hubSource(next.id) != linked)) {
+          source?.close()
+          preparedNextKey = null
+          return@post
+        }
         preparedOrigin = origin
         preparedDecoder = source
         engine.setNext(next.id, source, if (origin == Origin.FILE) next.source else null)
