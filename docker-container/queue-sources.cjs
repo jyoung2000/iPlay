@@ -5,6 +5,27 @@ const {publicSource:shareable}=require('./saved-audio.cjs');
 const {recordingUrls}=require('./recording-id.js');
 const MAX_HINTS=1000;
 const MAX_STORED=10000;
+const PLAYBACK_WINDOW=11; // current plus ten distinct queue keys
+// A pooled disk can take seconds to stat an entire library. Share positive
+// results only within one download worker. Playback and transfer decisions
+// always open/check the file directly. Misses are never memoized.
+function queueProbe(hasLocal,now=Date.now){
+  const hits=new Map();
+  let sequence=0;
+  function fresh(url){
+    hits.delete(url);
+    if(!hasLocal(url))return false;
+    if(hits.size>=MAX_STORED)hits.delete(hits.keys().next().value);
+    // Stagger rechecks even when the initial queue arrived in one response.
+    hits.set(url,now()+8000+(sequence++%32)*125);
+    return true;
+  }
+  return {fresh,recent:url=>hits.get(url)>now()||fresh(url),
+    invalidate(action,url){
+      if(action==='cleared')hits.clear();
+      else if(url)hits.delete(url);
+    }};
+}
 const validKey=key=>typeof key==='string'&&key.length>0&&key.length<=512;
 function parse(text,fallback){
   try{return JSON.parse(text)}catch{return fallback}
@@ -28,6 +49,12 @@ function queueTracks(queue){
   for(const seed of seeds)if(queue.playlist||!listed.has(seed?.key))add(seed);
   for(const row of rows.slice(head))add(row?.track);
   return tracks;
+}
+// The 25-second owner heartbeat is for playback arbitration. A device can
+// still resume the last position after the app sleeps or another device opens.
+function resumable(head,now){
+  return !!head && now-head.updatedAt<3600000 &&
+    !(head.repeat==='off'&&!head.playing&&head.durationMs>0&&head.positionMs>=head.durationMs);
 }
 // Both download dispatch and the bounded source reply must follow the same
 // playhead. In sequential mode a jump to row 80 makes row 81 next, including
@@ -149,7 +176,7 @@ function sourcePlan(state,cache,matches){
   return plan;
 }
 
-function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,selection}={}) {
+function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,selection,tail}={}) {
   if(!request.wantSources&&!Array.isArray(request.cachedSources))return reply;
   // Old clients treat one bounded page as a complete replacement. Clients
   // opting in can reconcile the entire queue using the same version digest.
@@ -161,10 +188,11 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
   // Check each unique URL once in the caller's own library. A missing mount
   // or a file evicted between probes must never break a settings/queue sync.
   const checks=new Map();
+  let probe=held;
   function available(url){
     if(!shareable(url))return false;
     if(!checks.has(url)){
-      try{checks.set(url,!!held(url))}catch{checks.set(url,false)}
+      try{checks.set(url,!!probe(url))}catch{checks.set(url,false)}
     }
     return checks.get(url);
   }
@@ -197,14 +225,17 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
     const shared=parse(db.prepare("SELECT value FROM meta WHERE id='queue_order_v1'").get()?.value||'null',null);
     const order=shared ? (shared.keys.length ? shared.keys.filter(k=>tracks.has(k)) : [...tracks.keys()]) :
       Array.isArray(head?.order)?head.order:[];
-    const sequential=head?.playing&&!head.shuffle&&Date.now()-head.updatedAt<=25000;
-    const ahead=completeOrder(tracks,order,queueKeys(tracks,order,heard,{current:head?.key,sequential}));
+    const current=head?.updatedAt==null||resumable(head,Date.now())?head?.key:null;
+    const ahead=completeOrder(tracks,order,queueKeys(tracks,order,heard,{current,sequential:!head?.shuffle}));
     // A CarPlay list displays the committed order. Unlike sync it must not
     // move the playhead to the top or append unrelated saved-file hints.
     const keys=selection?[...ahead].filter(key=>selection.has(key)):
       visibleOnly?new Set([...order,...tracks.keys()]):
       new Set([...ahead,head?.key,...cache.keys(),...matches.keys()]);
     for(const key of keys){
+      // Never reuse a tail result for an upload, CarPlay selection, or
+      // the first playable rows following a seek to a new position.
+      if(tail&&!selection&&!visibleOnly&&ready.size>=PLAYBACK_WINDOW)probe=tail;
       if(ready.size===limit)break;
       const t=tracks.get(key);
       if(!validKey(key)||t?.provider==='imported'||t?.kind==='radio-programme'||key.startsWith('imported:'))continue;
@@ -241,4 +272,4 @@ function queueSources(state,request,reply,held,matched=[],{visibleOnly=false,sel
 function carplayQueue(state,held,matched){
   return queueSources(state,{wantSources:true},{conflicts:[]},held,matched,{visibleOnly:true});
 }
-module.exports={queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,carplayQueue};
+module.exports={queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,carplayQueue,resumable,queueProbe,PLAYBACK_WINDOW};

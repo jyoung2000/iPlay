@@ -50,6 +50,12 @@ for(const row of [{},...users]){
  const urls=t=>[...new Set([hints.get(t.key),...directSources(t)].filter(Boolean))];
  const first=tracks.values().next().value;
  const probe={firstReadyRow:flags.indexOf(true)+1,knownSources:0,firstSources:0,events:[]};
+ // Count only verified cache files in actual playback order. The operator
+ // does not need track names, account identifiers or streaming links.
+ const plan=require('./linked-queue.cjs').queuePlan(s,now);
+ const next=plan.ahead.filter(t=>t.key!==plan.current).slice(0,10).map(t=>keys.has(t.key));
+ probe.window={current:plan.current?keys.has(plan.current):null,upcoming:next.length,
+   ready:next.filter(Boolean).length,firstGap:next.indexOf(false)+1};
  // Optional operator check for one recording in a linked queue. No user
  // names, titles, paths, URLs or audio bytes are printed or sent anywhere.
  if(watch && phone.seen){

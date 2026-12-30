@@ -6,8 +6,8 @@ const {fixture}=require('./linked-audio.test.cjs');
 const key=()=>randomBytes(32).toString('base64url');
 
 // The fixture launches a disposable local server with a fresh database and offline providers.
-async function linked(t, registered){
-  const base=await fixture(t);
+async function linked(t, registered, webDir){
+  const base=await fixture(t,webDir);
   async function browser(){
     const page=await fetch(base);
     await page.text();
@@ -32,8 +32,46 @@ async function linked(t, registered){
   const pair=await post({'X-jPlay':'1'},'pair',{code,syncKey});
   const phone={'X-jPlay':'1',authorization:'Bearer '+pair.secret};
   await post(viewer,'pair',{code:syncKey});
-  return {post,owner,viewer,phone,password,email,syncKey,browser};
+  return {post,owner,viewer,phone,password,email,syncKey,browser,base,library:pair.library};
 }
+
+if(process.env.JPLAY_QUEUE_UI==='1')test('mobile Discover changes the linked phone algorithm and accepts its change back',{timeout:45000},async t=>{
+  const {post,owner,phone,base,library}=await linked(t,true,require('node:path').resolve(__dirname,'../discovery-demo/web/dist'));
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const [name,value]=owner.cookie.split('=');
+  await context.addCookies([{url:base,name,value}]);
+  const page=await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  await page.goto(base);
+  const picker=page.getByRole('combobox',{name:'Current algorithm'});
+  await picker.getByRole('option',{name:"Listener's default",exact:true}).waitFor({state:'attached'});
+  await picker.selectOption({label:'Manage algorithms…'});
+  await page.getByRole('button',{name:'Create',exact:true}).click();
+  await page.getByRole('textbox',{name:'Name for the new algorithm'}).fill('Drive');
+  await page.getByRole('button',{name:'Create algorithm',exact:true}).click();
+  const sync=(since=0,changes={})=>post(phone,'sync',{library,since,changes,events:[]});
+  async function waitForSelection(match){
+    for(let i=0;i<40;i++){
+      const result=await sync();
+      if(match(result.records.preferences))return result;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    assert.fail('the paired phone did not receive the selection');
+  }
+  const created=await waitForSelection(p=>p?.algorithms?.[0]?.name==='Drive' && p.active_algorithm===p.algorithms[0].id);
+  const drive=created.records.preferences.active_algorithm;
+  await page.goto(base);
+  await picker.getByRole('option',{name:'Drive',exact:true}).waitFor({state:'attached'});
+  assert.equal(await picker.inputValue(),drive);
+  await picker.selectOption({label:"Listener's default"});
+  const reset=await waitForSelection(p=>p?.active_algorithm==='airwave-default');
+  await sync(reset.rev,{preferences:{...reset.records.preferences,active_algorithm:drive}});
+  await page.waitForFunction(id=>document.querySelector('.sound__choice select')?.value===id,drive,{timeout:15000});
+});
 
 test('a linked browser and phone can edit display details without owner access',async t=>{
   const {post,owner,viewer,phone,password,email,syncKey,browser}=await linked(t,true);

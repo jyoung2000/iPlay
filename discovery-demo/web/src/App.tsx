@@ -43,6 +43,8 @@ import { albumTargetKey, artistTargetKey, type AlbumTarget } from './view-target
 import type { ArtistTarget } from './api';
 import { SoundCard } from './SoundCard';
 import { SoundPreset } from './SoundPreset';
+import { saveAlgorithmSettings } from './useAlgorithms';
+import { clearAlgorithmDrafts } from './useAlgorithmDraft';
 import { algorithmPlaylists } from './engine/listening-targets';
 import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
@@ -2544,7 +2546,13 @@ export function App() {
         } else {
           const writes = settingWrites.current;
           void writes.then(() => api.settings()).then(s => {
-            if (writes === settingWrites.current) setSettings(s);
+            if (writes === settingWrites.current) {
+              if (s.active_algorithm !== settings?.active_algorithm) {
+                clearAlgorithmDrafts();
+                void favArtistsStore.reload();
+              }
+              setSettings(s);
+            }
           }, () => undefined);
           const seq = ++moodSeq.current;
           void api.moodManual().then(m => {
@@ -2552,7 +2560,13 @@ export function App() {
           }, () => undefined);
         }
       },
-      panelActions: { save: patchSettings, mood: patchMood, resolvePick: resolveCarPick, preparePick: prioritisePress, clear: async (idle) => {
+      panelActions: { save: patchSettings, mood: patchMood, resolvePick: resolveCarPick, preparePick: prioritisePress,
+        selectAlgorithm: async id => {
+          const next = await saveAlgorithmSettings({active_algorithm:id});
+          clearAlgorithmDrafts();
+          algorithmSaved(next);
+        },
+        clear: async (idle) => {
         if (idle && (!autoClear || queueRestoring || finding() || songPlaying || radioStation)) throw new Error('Session busy');
         if (!await clearList(idle,true)) throw new Error('Queue busy');
         if (idle) resetListening();

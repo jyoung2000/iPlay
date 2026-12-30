@@ -22,15 +22,22 @@ internal class LinkedPreloadPlan {
   fun window(
     now: Long, current: MediaHub.Song?, next: List<MediaHub.Song>,
     cachedSource: (String) -> String?,
+  ): Work? = window(now, current, next, cachedSource, idle = false)
+
+  fun window(
+    now: Long, current: MediaHub.Song?, next: List<MediaHub.Song>,
+    cachedSource: (String) -> String?, idle: Boolean,
+    canWarm: Boolean = true, canSubmit: Boolean = true,
   ): Work? {
     if (current == null) { warmed.clear(); return null }
     val ahead = next.filterNot { it.id == current.id }.distinctBy { it.id }.take(NEXT_TRACKS)
-    val held = ahead.filterNot { it.ready && it.source != null }.mapNotNull { cachedSource(it.id) }.toSet()
+    val candidates = if (idle) listOf(current) + ahead else ahead
+    val held = candidates.filterNot { it.ready && it.source != null }.mapNotNull { cachedSource(it.id) }.toSet()
     warmed.keys.retainAll(held)
     // Re-sample the playhead between small batches, even on a slow connection.
-    val prefixes = held.filter { (warmed[it] ?: 0L) <= now }.take(2)
+    val prefixes = if (!canWarm) emptyList() else held.filter { (warmed[it] ?: 0L) <= now }.take(2)
     for (url in prefixes) warmed[url] = now + COOLDOWN
-    val urls = (listOf(current) + ahead)
+    val urls = if (idle || !canSubmit) emptyList() else (listOf(current) + ahead)
       .filterNot { it.heldForPlayback(cachedSource) }
       .mapNotNull { it.source }.distinct()
       .filter { url -> url !in held && (submitted[url] ?: 0L) <= now && hubPublicPage.matches(url) }

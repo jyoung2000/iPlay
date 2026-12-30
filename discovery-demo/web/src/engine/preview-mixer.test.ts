@@ -21,6 +21,24 @@ function setup() {
 const next = { key: 'b', preview: 'b.wav' };
 
 describe('post-completion transition lifecycle', () => {
+  it('retries only the stalled spare file on reconnect, never the active, buffered or cancelled track', async () => {
+    const {m,a,b,resolve} = setup();
+    await m.prepare(next, true);
+    const loads = b.load.mock.calls.length;
+    m.retryPreload();
+    expect(b.load).toHaveBeenCalledTimes(loads);
+    Object.assign(b, {readyState:0, networkState:3, error:{code:4}});
+    m.retryPreload();
+    expect(b.load).toHaveBeenCalledTimes(loads+1);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(a.load).not.toHaveBeenCalled();
+    expect(a.paused).toBe(false);
+    m.cancel();
+    b.load.mockClear();
+    m.retryPreload();
+    expect(b.load).not.toHaveBeenCalled();
+  });
+
   it('adopts an exact full song even while the first frame is arriving without fetching it twice', async () => {
     const {m,b} = setup();
     await m.prepare(next, true);

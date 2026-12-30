@@ -9,11 +9,43 @@ vi.mock('./engine/downloads', async (orig) => ({ ...(await orig<typeof import('.
 vi.mock('./DockerAdmin', () => ({ AdminUnlock: () => null }));
 
 import { HubSettings, useHubSync } from './HubSettings';
+import { SoundPreset } from './SoundPreset';
+import { BUILT_IN_ALGORITHM, createFrom } from './engine/algorithms';
+import type { Settings } from './api';
 import { SettingsNav } from './SettingsNav';
 import { forgetPhoneProfile, phoneProfile, receiveProfile } from './engine/phone-profile';
 import { api } from './api';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); hubRequest.mockReset(); vi.restoreAllMocks(); delete (window as { AirwaveNative?: unknown }).AirwaveNative; });
+
+it('uses the linked Android name only for its own default and clears it on account changes',async()=>{
+  (window as {AirwaveNative?: unknown}).AirwaveNative={hubAvailable:()=>true};
+  let link={connected:true,library:'bob-library'};
+  receiveProfile(link.library,{name:'bob',avatar:null});
+  hubRequest.mockImplementation(async action=>action==='info'?link:{});
+  vi.spyOn(api,'hubSync').mockResolvedValue({rev:1,changed:false,conflicts:[]});
+  const settings={algorithms:[createFrom(BUILT_IN_ALGORITHM,'Drive','drive')]} as Settings;
+  function Discover(){
+    useHubSync(async()=>{},[],()=>false);
+    return <SoundPreset settings={settings} onSaved={vi.fn()} manage={vi.fn()}/>;
+  }
+  try {
+    const first=render(<Discover/>);
+    const option=await screen.findByRole('option',{name:"bob's default"});
+    expect(option.getAttribute('value')).toBe(BUILT_IN_ALGORITHM.id);
+    expect(screen.getByRole('option',{name:'Drive'})).toBeTruthy();
+    first.unmount();
+    link={connected:true,library:'another-library'};
+    const other=render(<Discover/>);
+    await screen.findByRole('option',{name:'jPlay default'});
+    expect(screen.queryByText("bob's default")).toBeNull();
+    other.unmount();
+    link={connected:false,library:''};
+    render(<Discover/>);
+    await screen.findByRole('option',{name:'jPlay default'});
+    expect(BUILT_IN_ALGORITHM.name).toBe('jPlay default');
+  } finally {forgetPhoneProfile()}
+});
 
 it('Android Settings offers Accept sync code and submits the code with the server address', async () => {
   (window as { AirwaveNative?: unknown }).AirwaveNative = { hubAvailable: () => true, downloads: () => undefined };

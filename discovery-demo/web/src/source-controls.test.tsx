@@ -3,11 +3,29 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {api,type Settings,type SearchResponse} from './api';
 import {SoundPreset} from './SoundPreset';
+import {SoundCard} from './SoundCard';
 import {QueueHistory} from './QueueHistory';
 import {BUILT_IN_ALGORITHM,createFrom} from './engine/algorithms';
 import {favArtistsStore} from './fav-artists-store';
 
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()});
+
+it('keeps Current algorithm visible and accessible in Your sound before the first play and when collapsed',()=>{
+  const settings={algorithms:[createFrom(BUILT_IN_ALGORITHM,'Drive','drive')],active_algorithm:'drive'} as Settings;
+  render(<SoundCard taste={null} listening={false} preset={
+    <SoundPreset settings={settings} onSaved={vi.fn()} manage={vi.fn()}/>
+  }/>);
+  const toggle=screen.getByRole('button',{name:/Your sound/});
+  for(const [step,expanded] of [false,true,false].entries()){
+    if(step)fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
+    const picker=screen.getByRole('combobox',{name:'Current algorithm'}) as HTMLSelectElement;
+    expect(screen.getByText('Current algorithm').closest('label')?.control).toBe(picker);
+    expect(screen.queryByText(/preset/i)).toBeNull();
+    expect(picker.selectedOptions[0]?.textContent).toBe('Drive');
+    expect(picker.disabled).toBe(false);
+  }
+});
 
 it('changes the real algorithm, refreshes its artists and keeps the previous preset on failure',async()=>{
   const settings={algorithms:[createFrom(BUILT_IN_ALGORITHM,'Drive','drive')],active_algorithm:BUILT_IN_ALGORITHM.id} as Settings;
@@ -16,7 +34,7 @@ it('changes the real algorithm, refreshes its artists and keeps the previous pre
   const artists=vi.spyOn(favArtistsStore,'reload').mockResolvedValue(undefined);
   const onSaved=vi.fn(),manage=vi.fn();
   const {rerender}=render(<SoundPreset settings={settings} onSaved={onSaved} manage={manage}/>);
-  const select=screen.getByLabelText('Listening algorithm preset') as HTMLSelectElement;
+  const select=screen.getByLabelText('Current algorithm') as HTMLSelectElement;
   fireEvent.change(select,{target:{value:'drive'}});
   await waitFor(()=>expect(onSaved).toHaveBeenCalledWith(active));
   expect(save).toHaveBeenCalledWith({active_algorithm:'drive'});

@@ -75,6 +75,13 @@ export class PreviewMixer {
     if (restore || wasPending) this.bus()?.cut(this.active);
   }
   cancel(): void { this.clear(true); }
+  /** A browser can leave the spare deck in NETWORK_NO_SOURCE after a
+   * disconnect. Retry only the current cue and only on network recovery. */
+  retryPreload(): void {
+    if (!this.ready || !this.local || !this.candidate || this.holding || this.pending || this.joined) return;
+    const spare = this.decks[this.other];
+    if (spare?.paused && spare.src && !spare.readyState && !spare.seeking) spare.load();
+  }
   interrupt(): void {
     this.disarm();
     if (!this.joined && !this.pending) return;

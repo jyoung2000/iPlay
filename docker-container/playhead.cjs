@@ -51,7 +51,7 @@ function point(input,previous,now){
 // The server clock and authenticated session arbitrate possession. Merely
 // opening a page, restoring a paused deck or retrying a progress write cannot
 // take a session away from a different player. No media URL is exchanged.
-function playhead(state,secret,input,now=Date.now()){
+function playhead(state,secret,input,now=Date.now(),onPlaybackChange){
   if(!input||input.library!==state.library||typeof input.client!=='string'||
     !/^[\w-]{8,96}$/.test(input.client)||!['claim','update','poll','clear'].includes(input.action))return;
   const {db}=state;
@@ -76,10 +76,14 @@ function playhead(state,secret,input,now=Date.now()){
       const track=(last.key===next.key && last.track)||identify(state,next.key);
       if(track)next.track=track;
     }
+    const moved=input.action!=='update'||next.key!==last.key||next.playing!==last.playing||
+      next.shuffle!==last.shuffle||next.list!==last.list||next.repeat!==last.repeat||
+      next.order.length!==last.order?.length||next.order.some((key,i)=>key!==last.order[i]);
     own=input.action!=='clear';
     last={...next,owner:own?player:null,revision:++revision};
     db.prepare('INSERT OR REPLACE INTO meta(id,value) VALUES(?,?)').run(slot,JSON.stringify(last));
     queueWatch.changed(state.library);
+    if(moved)onPlaybackChange?.();
   }
   // A player already knows the point it just wrote. Idle followers need no
   // copy of the order or metadata until the library revision advances.

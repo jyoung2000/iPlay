@@ -16,7 +16,7 @@ internal class LinkedPlayback(
   private val context:Context, private val player:EnginePlayer, private val main:Handler
 ):AutoCloseable {
   private val worker=Executors.newSingleThreadExecutor()
-  private val preparation=Executors.newSingleThreadExecutor()
+  private val preparation=Executors.newFixedThreadPool(2)
   private val watcher=Executors.newSingleThreadExecutor()
   private var cursor=QueueWatchCursor()
   private var watchAfter=0L
@@ -30,28 +30,40 @@ internal class LinkedPlayback(
   private var retryAt=0L
   @Volatile private var closed=false
   private var preparing=false
+  private var submitting=false
 
-  /** Uncached rows request priority on the server. For confirmed files keep
-   * just the first block, one request at a time on the background worker. */
+  /** Keep confirmed ranges ahead of provider work, off the playback thread. */
   private fun prioritize(link:HubLink.Session, now:Long) {
-    if (!link.preload || preparing) return
+    if (!link.preload || (preparing && submitting)) return
     val (song,next)=player.linkedSources()
     val plan=priority
-    val (urls,held)=plan.window(now,song,next,HubLink::cachedSource) ?: return
+    val idle = !player.playWhenReady
+    val (urls,held)=plan.window(now,song,next,HubLink::cachedSource,idle,
+      canWarm = !preparing, canSubmit = !submitting) ?: return
+    // A slow server admission must not stall range preparation, or vice versa.
+    // One batch per kind, then resample instead of queuing stale playheads.
+    if (urls.isNotEmpty()) {
+      submitting=true
+      preparation.execute {
+        val count=runCatching {
+          if (closed || MusicPause.shared.updating || link!=HubLink.session(context)) return@runCatching 0
+          HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls))).optInt("count",0)
+        }.getOrDefault(0)
+        main.post {
+          submitting=false
+          if (!closed && priority === plan) plan.admitted(SystemClock.elapsedRealtime(),urls,count)
+          refill.run()
+        }
+      }
+    }
+    if (held.isEmpty()) return
     preparing=true
     preparation.execute {
       try {
         if (closed || link!=HubLink.session(context)) return@execute
-        // Give a missing current song first claim on the server. A failed
-        // request must not prevent the already held next file from warming.
-        if (urls.isNotEmpty()) runCatching {
-          val reply=HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls)))
-          val count=reply.optInt("count",0)
-          main.post { if (!closed && priority === plan) plan.admitted(SystemClock.elapsedRealtime(),urls,count) }
-        }
         for (source in held) {
           if (closed || MusicPause.shared.updating || link != HubLink.session(context)) break
-          runCatching { HubLink.warm(context,source) }
+          runCatching { HubLink.warm(context,source,idle) }
         }
       } catch (_:Exception) { /* A cache miss never blocks a transport action. */ }
       finally {
@@ -87,7 +99,7 @@ internal class LinkedPlayback(
     player.linkedChange = {
       // A slow playhead sync must not defer a new preload window. Coalesce
       // changes in one looper turn without retaining a backlog of old queues.
-      if (exchanging && !preparing) {
+      if (exchanging && (!preparing || !submitting)) {
         main.removeCallbacks(refill)
         main.post(refill)
       }

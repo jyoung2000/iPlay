@@ -8,7 +8,7 @@ const {State,hash}=require('./state.cjs');
 const queueWatch=require('./queue-watch.cjs');
 const {librarySaving,setLibrarySaving}=require('./library-saving.cjs');
 const {savedPair,publicSource}=require('./saved-audio.cjs');
-const {queueSources,heldWatchAlias,carplayQueue}=require('./queue-sources.cjs');
+const {queueSources,heldWatchAlias,carplayQueue,queueProbe}=require('./queue-sources.cjs');
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
@@ -123,11 +123,13 @@ const adoptedCache=db.prepare('SELECT directory FROM account_cache WHERE account
 const savedAudio=require('./saved-audio.cjs').savedAudio(db,root,()=>background.status());
 for(const dir of ['Music','Inbox','Work','Cache'])fs.mkdirSync(join(dir),{recursive:true});
 function downloader(dir,scope='Shared',onEvent){
+  let probe;
   const options={
     youtubeBackoff,queueBudget:queueBudget.open(storage.identity(dir)),
     toolsDir:'/tools',ytdlp:()=>'/opt/tools/bin/yt-dlp',saveDir:path.join(dir,'Music'),libraryDir:dir,
     cacheRetryAt:url=>preloadLog.retryAt(options.cacheScope,url),cacheIdentity:retrySource,
     cacheScope:scope,compressCache,retainQueue:true,onCacheEvent:(action,details)=>{
+      probe?.invalidate(action,details?.url);
       preloadLog.event(action,options.cacheScope,details);
       // Direct browser jobs are not part of the linked scheduler's job
       // list. Wake that library's source watchers on actual disk changes.
@@ -142,7 +144,9 @@ function downloader(dir,scope='Shared',onEvent){
   worker.cacheRetryAt=options.cacheRetryAt;
   worker.setCacheScope=next=>{options.cacheScope=next};
   worker.watchSources=library=>{options.cacheLibrary=library};
-  return savedAudio.attach(worker,dir);
+  savedAudio.attach(worker,dir);
+  probe=worker.queueProbe=queueProbe(worker.hasLocal);
+  return worker;
 }
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
 // playback starts in seconds instead of waiting for the full file.
@@ -556,7 +560,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.172',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.173',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1056,7 +1060,7 @@ const server=http.createServer(async(req,res)=>{
       if(state.device(secret)!==device)fail(401);
       if(watch!==undefined&&(!watch||input.action!=='poll'||input.compact!==true||
          ![watch.rev,watch.order,watch.playback].every(v=>Number.isSafeInteger(v)&&v>=0)))fail();
-      const exchange=s=>require('./playhead.cjs').playhead(s,secret,input);
+      const exchange=s=>require('./playhead.cjs').playhead(s,secret,input,Date.now(),background.schedule);
       if(watch?.sync!==undefined&&(!Number.isSafeInteger(watch.sync)||watch.sync<0))fail();
       const snapshot=()=>{
         const point=user?accounts.library(user,exchange):exchange(state);
@@ -1462,8 +1466,10 @@ const server=http.createServer(async(req,res)=>{
           snapshot.preloadNetwork={mbps:speed,waiting,songs:Math.min(10000,background.plan().songs)};
       }
       if(p.queueWork?.discovering===true)background.client(user);
-      if(Object.hasOwn(p.changes,'queue')||Object.keys(p.changes).some(k=>k.startsWith('playlist:')||k==='list_tracks')||p.events?.length||
-         p.wantSources===true||p.queueWork?.preload===true)background.schedule();
+      // A passive source poll is not a queue edit. Grant changes, finished
+      // transfers and playhead changes already wake the same scheduler.
+      if(Object.hasOwn(p.changes,'queue')||Object.keys(p.changes).some(k=>k.startsWith('playlist:')||k==='list_tracks')||
+         p.events?.length||p.queueOrder)background.schedule();
     }
     if(user&&route==='/hub/info')return json(res,accounts.library(user,s=>({web:true,youtubePublic:youtube.publicEnabled(user.id),plan:background.plan(),account:user.displayName||user.name,avatar:user.avatar,connected:true,library:s.library,
       viewer:device!=='account',canSetPassword,canClaim,hasPassword:!!user.password_set,
@@ -1482,7 +1488,8 @@ const server=http.createServer(async(req,res)=>{
         ...(libraryWorker().savedSources?.()||[]),
         ...youtube.matches(user.id,s,libraryWorker,native)
       ]:[];
-      return queueSources(s,p,snapshot,url=>libraryWorker().hasLocal(url),matched);
+      return queueSources(s,p,snapshot,url=>libraryWorker().queueProbe.fresh(url),matched,
+        {tail:url=>libraryWorker().queueProbe.recent(url)});
     }));
     if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,youtubePublic:youtube.publicEnabled(),plan:background.plan()}:{youtubePublic:youtube.publicEnabled(),library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
     if(route==='/hub/unlink'){
@@ -1500,7 +1507,7 @@ const server=http.createServer(async(req,res)=>{
         ...(dl.savedSources?.()||[]),
         ...youtube.matches('shared',state,()=>dl,native)
       ]:[];
-      return json(res,queueSources(state,p,snapshot,dl.hasLocal,matched));
+      return json(res,queueSources(state,p,snapshot,dl.queueProbe.fresh,matched,{tail:dl.queueProbe.recent}));
     }
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&
       !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);

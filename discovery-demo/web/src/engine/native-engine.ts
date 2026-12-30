@@ -80,6 +80,8 @@ export interface EngineState {
   playing: boolean;
   playWhenReady: boolean;
   buffering: boolean;
+  /** Keys with a primed decoder or retained startup ranges on this phone. */
+  preparedKeys?: string[];
   /** The chosen song's file is not on the phone yet; it starts when it is. */
   waiting: boolean;
   /** STREAM-DL-001: the engine plays this song from its source while the file downloads. */

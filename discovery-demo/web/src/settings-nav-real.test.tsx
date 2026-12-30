@@ -41,13 +41,16 @@ describe('Settings search and section menu on the real page', () => {
     show();
     const tiles = within(screen.getByRole('navigation', { name: 'Settings sections' })).getAllByRole('button');
     const names = tiles.map((t) => t.textContent);
-    expect(names).toEqual(['Playback','Discovery','History','Devices','Sources','Advanced']);
-    const topic = document.querySelector<HTMLElement>('summary[data-topic="Discovery"]')!;
+    expect(names).toEqual(['Playback','Discovery','History','Devices','Sources','Advanced','Live logs']);
+    const topic = document.querySelector<HTMLElement>('.settings-topic[data-topic="Discovery"]')!;
+    topic.scrollIntoView = vi.fn();
     const tab = screen.getByRole('button', {name:'Go to Discovery'});
     tab.scrollIntoView = vi.fn();
     tab.focus();
     fireEvent.click(tab);
-    expect(topic.closest('details')?.open).toBe(true);
+    expect(topic.scrollIntoView).toHaveBeenCalledWith({block:'start'});
+    expect(document.querySelector('details.settings-topic')).toBeNull();
+    expect(screen.getByLabelText('Live events').closest('.settings-topic')?.getAttribute('data-topic')).toBe('Live logs');
     expect(tab.scrollIntoView).toHaveBeenCalled();
     expect(document.activeElement).toBe(tab);
     expect(tab.getAttribute('aria-current')).toBe('true');
@@ -55,15 +58,14 @@ describe('Settings search and section menu on the real page', () => {
     expect(document.activeElement).toBe(tiles[2]);
   });
 
-  it('keeps the current tab highlighted until the continued section reaches the sticky bar', () => {
+  it('keeps the current tab highlighted until the next section reaches the sticky bar', () => {
     show();
-    const topics = document.querySelectorAll<HTMLDetailsElement>('.settings-topic');
+    const topics = document.querySelectorAll<HTMLElement>('.settings-topic');
     const first = topics[0]!, next = topics[1]!;
-    next.open = true;
     const bounds = (bottom:number) => ({bottom} as DOMRect);
     first.getBoundingClientRect = () => bounds(800);
     next.getBoundingClientRect = () => bounds(1400);
-    fireEvent(next,new Event('toggle'));
+    fireEvent.scroll(window);
     expect(screen.getByRole('button',{name:'Go to Playback'}).getAttribute('aria-current')).toBe('true');
     first.getBoundingClientRect = () => bounds(-10);
     fireEvent.scroll(window);
@@ -88,7 +90,7 @@ describe('Settings search and section menu on the real page', () => {
     search('crossfade');
     fireEvent.click(screen.getByRole('button', {name: 'Show default settings view'}));
     expect((screen.getByRole('searchbox', {name: 'Search settings'}) as HTMLInputElement).value).toBe('');
-    expect(document.querySelector('.settings-topic[open] > summary')?.getAttribute('data-topic')).toBe('Playback');
+    expect(screen.getByRole('button',{name:'Go to Playback'}).getAttribute('aria-current')).toBe('true');
   });
 
   it('choosing a result puts the keyboard on that very control', () => {

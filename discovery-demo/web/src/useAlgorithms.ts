@@ -7,7 +7,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type Settings } from './api';
 import { favArtistsStore } from './fav-artists-store';
-import { allAlgorithms, findAlgorithm, migrateAlgorithmSettings, type Algorithm, type AlgorithmSettings } from './engine/algorithms';
+import { algorithmLabel, allAlgorithms, findAlgorithm, migrateAlgorithmSettings, type Algorithm, type AlgorithmSettings } from './engine/algorithms';
+import { useAccountName } from './HubSettings';
+
+/** Personalize only the display. Drafts, sync and exports use the original algorithm. */
+export function useAlgorithmLabel() {
+  const name = useAccountName();
+  return (algorithm: Algorithm) => algorithmLabel(algorithm, name);
+}
 
 export type AlgorithmView = { algorithms: Algorithm[]; active: string };
 export type SettingsWithAlgorithms = Settings & AlgorithmSettings;

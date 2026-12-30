@@ -13,7 +13,7 @@ import { Art } from './Art';
 import { AlgorithmManager } from './AlgorithmManager';
 import { FavArtistsCard } from './FavArtists';
 import { PARAM_FIELDS, formulaText, getParam } from './engine/algorithms';
-import { useAlgorithms } from './useAlgorithms';
+import { useAlgorithmLabel, useAlgorithms } from './useAlgorithms';
 import { useAlgorithmDraft } from './useAlgorithmDraft';
 import './algorithm-manager.css';
 
@@ -123,6 +123,7 @@ export function ProfileView({ onOpenArtist, home, account, settings, onSettings,
   // ALGO-MANAGER-001: the same active algorithm Settings shows; its numbers drive the formula below.
   const algs = useAlgorithms(null);
   const alg = algs.active;
+  const algorithmLabel = useAlgorithmLabel();
   // ALGO-FORM-001: the unsaved edits of the form above, so this card never contradicts it.
   const draft = useAlgorithmDraft(alg);
 
@@ -168,7 +169,7 @@ export function ProfileView({ onOpenArtist, home, account, settings, onSettings,
     {accountShown && account}
   </>;
   // The algorithm form answers to its own words: the algorithms' names and every parameter's label and meaning.
-  const algorithmMatches = matchesQuery(q, 'algorithm listening preset sources remove history likes spotify youtube music', ...algs.all.map((a) => a.name), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
+  const algorithmMatches = matchesQuery(q, 'algorithm listening preset sources remove history likes spotify youtube music', ...algs.all.map(algorithmLabel), ...PARAM_FIELDS.flatMap((f) => [f.label, f.meaning]));
   const manager = show('algorithm') && algorithmMatches ? <AlgorithmManager state={algs} onChanged={load} onSaved={onSaved} /> : null;
 
   if (!p) {
@@ -269,7 +270,7 @@ export function ProfileView({ onOpenArtist, home, account, settings, onSettings,
   const songsMatches = show('songs') ? p.songs.filter((s) => matchesQuery(q, s.title, s.artist)) : [];
   const songsShown = songsMatches.slice(0,25*depth);
   const formulaRows = PARAM_FIELDS.filter((f) => matchesQuery(q, f.label, f.meaning));
-  const formulaShown = show('algorithm') && (!q || formulaRows.length > 0 || matchesQuery(q, 'recommendation formula', alg.name));
+  const formulaShown = show('algorithm') && (!q || formulaRows.length > 0 || matchesQuery(q, 'recommendation formula', algorithmLabel(alg)));
   const weightsShown = p.algorithm.weights.filter((w) => matchesQuery(q, ...(FACTOR_TEXT[w.factor] ?? [w.factor, ''])));
   const scoredShown = show('algorithm') && (!q || weightsShown.length > 0 || matchesQuery(q, 'how songs are scored', ...Object.values(LIMIT_LABEL), ...Object.values(TIER_LABEL)));
   const seedsShown = p.seeds.filter((s) => matchesQuery(q, s.title, s.artist, ...s.genres));
@@ -564,14 +565,14 @@ export function ProfileView({ onOpenArtist, home, account, settings, onSettings,
       <section className="card algo" aria-labelledby="pf-formula">
         <div className="card__head">
           <CardIcon section="algorithm" /><h2 id="pf-formula">Recommendation formula</h2>
-          <span className="note">“{alg.name}” · Value is set, Now is in use</span>
+          <span className="note">“{algorithmLabel(alg)}” · Value is set, Now is in use</span>
         </div>
         {draft.unsaved && (
           <p className="note" role="status">
-            Showing unsaved changes to “{alg.name}”. The Now column changes when they are saved.
+            Showing unsaved changes to “{algorithmLabel(alg)}”. The Now column changes when they are saved.
           </p>
         )}
-        <pre className="formula algo__formula" aria-label={`Formula of ${alg.name} as scored`}>{formulaText(draft.shown)}</pre>
+        <pre className="formula algo__formula" aria-label={`Formula of ${algorithmLabel(alg)} as scored`}>{formulaText(draft.shown)}</pre>
         <div className="algo__scroll">
           <table className="ptable algo__table">
             <thead>

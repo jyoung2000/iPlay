@@ -400,7 +400,7 @@ class PlaybackService : MediaLibraryService() {
     ListeningHistory.onChanged = {
       mainHandler.post {
         session?.notifyChildrenChanged(CarPanel.HISTORY, 1, null)
-        session?.notifyChildrenChanged(CarPanel.ROOT, 8, null)
+        session?.notifyChildrenChanged(CarPanel.ROOT, CarPanel.ROOT_COUNT, null)
       }
     }
     EngineHub.onCarLabels = { refreshCarButtons(); mainHandler.post { for ((id, n) in listOf(CarSettings.ROOT to 3, CarSettings.EQ to CarSettings.PRESETS.size + 1, CarSettings.DISCOVERY to CarSettings.LEVELS.size, FOLDER_PLAYLISTS to 8)) session?.notifyChildrenChanged(id, n, null) } }
@@ -1419,7 +1419,12 @@ class PlaybackService : MediaLibraryService() {
               listOf(note("Queue cleared", "Your listening history and playlists are saved"))
             }
             else -> {
-              if (action != "read") session.notifyChildrenChanged(CarPanel.ROOT, 8, null)
+              if (action != "read") {
+                session.notifyChildrenChanged(CarPanel.ROOT, CarPanel.ROOT_COUNT, null)
+                if (action.startsWith("algorithm/")) {
+                  session.notifyChildrenChanged(CarPanel.ALGORITHMS, state.optJSONArray("algorithms")?.length() ?: 0, null)
+                }
+              }
               page(panel.rows(parentId, state).map {
                 asRow(folderItem(it.id, it.title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, it.subtitle))
               }, page, pageSize)
@@ -1453,7 +1458,7 @@ class PlaybackService : MediaLibraryService() {
           folderItem(FOLDER_SONGS, "Now playing queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Your playback queue"),
           folderItem(FOLDER_PLAYLISTS, "Library", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, "Playlists, radio and search"),
           folderItem(CarPanel.HISTORY, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days"),
-          folderItem(CarPanel.ROOT, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Discovery, queue and listening mood"),
+          folderItem(CarPanel.ROOT, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Sliders, algorithm, mood and queue"),
         )
         parentId == FOLDER_SEARCH -> searchTab()
         parentId == IDENTIFY -> return Futures.transform(identifyItems(), { LibraryResult.ofItemList(ImmutableList.copyOf(page(it!!, page, pageSize)), params) }, MoreExecutors.directExecutor())
@@ -1550,6 +1555,7 @@ class PlaybackService : MediaLibraryService() {
         CarPanel.gridOf(mediaId) != null -> folderItem(mediaId, CarPanel.grids.getValue(CarPanel.gridOf(mediaId)!!), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId.startsWith(CarPanel.PICK) -> MediaHub.findSong(mediaId.removePrefix(CarPanel.PICK))?.let { singlePick(it) }
         mediaId == CarPanel.HISTORY -> folderItem(mediaId, "History", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "Last 7 days")
+        mediaId == CarPanel.ALGORITHMS -> folderItem(mediaId, "Current algorithm", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         CarPanel.handles(mediaId) -> folderItem(mediaId, "Controls", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         mediaId == FOLDER_ALBUMS -> folderItem(FOLDER_ALBUMS, "Albums", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS, "Your saved albums")
         mediaId == FOLDER_SEARCH -> searchFolder()

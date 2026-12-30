@@ -8,6 +8,7 @@ import { ownVideoId } from './engine/explicit-pref';
 import { songSources } from './engine/song-sources';
 import { readySources } from './engine/ready-source';
 import { cacheStateOf, type CardCache } from './engine/queue-controls';
+import { engineAvailable, engineState, subscribeEngineState } from './engine/native-engine';
 
 export const POLL_BUSY_MS = 300;
 export const POLL_IDLE_MS = 4000;
@@ -67,6 +68,21 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
   const available = downloadsAvailable();
   const held = useRef<Rings>({});
   const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+  const native = engineAvailable();
+  const prepared = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!native) return;
+    const update = (state: {preparedKeys?: string[]}) => {
+      const keys = state.preparedKeys ?? [];
+      const prev = prepared.current;
+      if (keys.length === prev.size && keys.every(key => prev.has(key))) return;
+      const next = new Set(keys);
+      prepared.current = next;
+      publishCards(key => prev.has(key) !== next.has(key));
+    };
+    update(engineState() ?? {});
+    return subscribeEngineState(update);
+  }, [native]);
   const source = useMemo(() => {
     const rows = new Map<string, { track: Track; direct: string | null }>();
     for (const track of tracks) {
@@ -163,7 +179,13 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const verified = docker && !!url && localLibrary.verified(url);
       let card = queueAudio.cardOf(key, { kept: kept.has(key) && (!docker || verified), percent: ring ? ring.percent : null });
       if (url?.startsWith('imported:') && localLibrary.status(url) === 'ready') {
-        return { ...card, state: 'ready', glyph: '✓', text: 'Local file', progress: 100, indeterminate: false };
+        return { ...card, state: 'ready', fromServer: false, glyph: '✓', text: 'Local file', progress: 100, indeterminate: false };
+      }
+      if (card.fromServer && native) {
+        if (url && localLibrary.verified(url) && localLibrary.status(url) === 'ready') {
+          return { ...card, fromServer: false, text: 'Ready in queue cache' };
+        }
+        return { ...card, prepared: prepared.current.has(key) };
       }
       if (card.state === 'ready') {
         if (!docker || verified) return card;
@@ -183,5 +205,5 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const p = ring.percent;
       return { ...card, state: 'downloading', glyph: '↓', text: p === null ? 'Caching' : `Caching · ${p}%`, progress: p ?? 0, indeterminate: p === null };
     };
-  }, [available, source, kept, docker]);
+  }, [available, source, kept, docker, native]);
 }

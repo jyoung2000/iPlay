@@ -136,6 +136,16 @@ export function useShareLibrary() {
   return useSyncExternalStore(subscribeAccount,()=>info.connected ? info.library??'' : '');
 }
 
+/** Match the current session, including a linked phone whose profile arrives after pairing. */
+export function useAccountName() {
+  return useSyncExternalStore(subscribeAccount, () => {
+    if (!info.connected) return '';
+    const linked = !window.AirwaveNative?.docker && phoneProfile(info.library);
+    const name = info.signInName?.trim() || (linked && linked.name.trim()) || info.account?.trim();
+    return name && !name.includes('@') ? name : '';
+  });
+}
+
 export function useLinkedLibrary() {
   return useSyncExternalStore(subscribeAccount,()=>info.connected && automatic() ? info.library??'' : '');
 }

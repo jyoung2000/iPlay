@@ -9,6 +9,34 @@ class LinkedPreloadPlanTest {
     MediaHub.Song(id, id, "Artist $id", null, null, 90000, ready, url)
   private fun page(id: String) = "https://soundcloud.com/fixtures/$id"
 
+  @Test fun idleWindowWarmsHeldCurrentAndNextWithoutSubmittingProviderJobs() {
+    val now = song("current")
+    val ahead = (1..13).map { song(it.toString(),ready=it==2) }
+    val plan = LinkedPreloadPlan()
+    val calls = mutableListOf<String>()
+    repeat(6) {
+      val work = plan.window(5,now,ahead,{ id -> if (id=="3") null else page(id) }, idle=true)
+      if (work != null) {
+        assertTrue(work.urls.isEmpty())
+        calls.addAll(work.prefixes)
+      }
+    }
+    assertEquals(listOf("current","1","4","5","6","7","8","9","10").map(::page),calls)
+    assertEquals(listOf(page("3")),plan.window(7,now,ahead,{ id -> if (id=="3") null else page(id) })?.urls)
+  }
+
+  @Test fun slowServerAdmissionDoesNotLosePrefixesOrSubmitStaleTracks() {
+    val plan = LinkedPreloadPlan()
+    val cached: (String) -> String? = { if (it == "1") page(it) else null }
+    val ahead = listOf(song("1"), song("2"))
+    val warm = plan.window(1,song("0"),ahead,cached,idle=false,canSubmit=false)!!
+    assertTrue(warm.urls.isEmpty())
+    assertEquals(listOf(page("1")),warm.prefixes)
+    val submit = plan.window(2,song("1"),ahead.drop(1),cached,idle=false,canWarm=false)!!
+    assertTrue(submit.prefixes.isEmpty())
+    assertEquals(listOf(page("2")),submit.urls)
+  }
+
   @Test fun windowFollowsTheCurrentSongAndDoesNotCountItOrConsumeQueueState() {
     val rows = (0..16).map { song(it.toString()) }
     val q = PlayQueue<MediaHub.Song>({ it.id }, { true })

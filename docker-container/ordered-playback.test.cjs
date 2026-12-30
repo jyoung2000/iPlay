@@ -2,13 +2,79 @@
 const {test}=require('node:test'), assert=require('node:assert/strict');
 const {chromium}=require('playwright'),{fixture}=require('./linked-audio.test.cjs');
 const path=require('node:path');
-test('linked desktop starts the queued file once, even on a slow connection, and walks forward after a jump back', {
-  skip:process.env.JPLAY_UI_CHECK!=='1', timeout:70000
-},async t=>{
-  const wave=Buffer.alloc(640044);
+function noise(seconds){
+  const wave=Buffer.alloc(44+16000*seconds);
   wave.write('RIFF');wave.writeUInt32LE(wave.length-8,4);wave.write('WAVEfmt ',8);wave.writeUInt32LE(16,16);
   wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);
   wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write('data',36);wave.writeUInt32LE(wave.length-44,40);
+  // Low-level synthetic noise makes silent playback and stalled decoders observable.
+  for(let i=44;i<wave.length;i+=2)wave.writeInt16LE(((i*3917)%513)-256,i);
+  return wave;
+}
+
+function observeAudio(){
+  const connect=AudioNode.prototype.connect;
+  const taps=[];
+  AudioNode.prototype.connect=function(...args){
+    const result=connect.apply(this,args);
+    if(args[0] instanceof AudioDestinationNode){
+      const meter=this.context.createAnalyser();
+      meter.fftSize=512;
+      connect.call(this,meter);
+      taps.push(meter);
+    }
+    return result;
+  };
+  const samples=new Float32Array(512);
+  window.signal=()=>taps.some(meter=>{
+    meter.getFloatTimeDomainData(samples);
+    return samples.some(v=>Math.abs(v)>0.000001);
+  });
+  document.addEventListener('click',()=>window.clickAt=performance.now(),true);
+}
+
+test('offline blue playback honors 15 rapid Next clicks beyond the preload window', {
+  skip:process.env.JPLAY_UI_CHECK!=='1',timeout:40000
+},async t=>{
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1250,height:820}});
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(observeAudio);
+  await page.goto(base);
+  await page.getByRole('button',{name:'My Music',exact:true}).first().click();
+  // Each file has a unique duration so a stale decoder cannot pass just by changing the label.
+  await page.getByLabel('Local audio files').setInputFiles(Array.from({length:18},(_,i)=>({
+    name:'Track '+String(i).padStart(2,'0')+'.wav',mimeType:'audio/wav',buffer:noise(12+i)
+  })));
+  const play=page.locator('button[data-ready="true"][aria-label*="Track 00"]').first();
+  await play.waitFor();
+  await page.context().setOffline(true);
+  assert.equal(await page.evaluate(()=>window.signal()),false);
+  await play.click();
+  await page.waitForFunction(()=>window.signal(),null,{timeout:2000});
+  const pcm=await page.evaluate(()=>Math.round(performance.now()-window.clickAt));
+  assert.ok(pcm<850,'Offline press to audio took '+pcm+' ms');
+  const sounding=i=>page.waitForFunction(n=>window.signal()&&[...document.querySelectorAll('audio')].some(a=>
+    !a.paused&&a.duration===12+n&&a.currentTime>0.1),i,{timeout:3000});
+  await sounding(0);
+  const next=page.getByRole('button',{name:'Next song',exact:true}).first();
+  const box=await next.boundingBox();
+  // Dispatch separate input events without waiting for a render or decode between presses.
+  for(let i=0;i<15;i++)await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await sounding(15);
+  assert.match(await page.locator('.np').first().innerText(),/^Track 15\b/);
+  await page.getByRole('button',{name:'Previous song',exact:true}).first().click();
+  await sounding(14);
+  await next.click();
+  await sounding(15);
+});
+
+test('linked desktop starts the queued file once, even on a slow connection, and walks forward after a jump back', {
+  skip:process.env.JPLAY_UI_CHECK!=='1', timeout:70000
+},async t=>{
+  const wave=noise(40);
   const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'),{silence:wave});
   const browser=await chromium.launch();
   t.after(()=>browser.close());
@@ -39,6 +105,7 @@ test('linked desktop starts the queued file once, even on a slow connection, and
     const song=Number(new URL(response.url()).searchParams.get('u').slice(-4));
     requests.push(response.headers()['x-jplay-replay']==='hit'?'replay '+song:song);
   });
+  await page.addInitScript(observeAudio);
   await page.addInitScript(()=>{
     window.timings=[];
     const media=navigator.mediaSession;
@@ -47,7 +114,6 @@ test('linked desktop starts the queued file once, even on a slow connection, and
       if(action==='nexttrack')window.pressNext=handler;
       install(action,handler);
     };
-    document.addEventListener('click',()=>window.clickAt=performance.now(),true);
     document.addEventListener('playing',e=>{
       if(e.target.tagName==='AUDIO')window.timings.push([Number(e.target.currentSrc.slice(-4)),Math.round(performance.now()-window.clickAt)]);
     },true);
@@ -69,7 +135,22 @@ test('linked desktop starts the queued file once, even on a slow connection, and
       return time;
     };
     await ready(0);
-    const start=await pick(0,row(0).locator('.playbtn').first());
+    const blue=row(0).locator('.playbtn[data-ready="true"]').first();
+    await blue.waitFor();
+    assert.equal(await page.evaluate(()=>window.signal()),false);
+    // A prepared tap must be playable while new requests are stalled. Leave
+    // the queue and session intact for the following skips and replay checks.
+    const before=requests.filter(id=>id===0||id==='replay 0').length;
+    await page.context().setOffline(true);
+    let start;
+    try {
+      start=await pick(0,blue);
+      await page.waitForFunction(()=>window.signal(),null,{timeout:2000});
+      const pcm=await page.evaluate(()=>Math.round(performance.now()-window.clickAt));
+      console.log('blue press to audio output with network offline (ms)',pcm);
+      assert.ok(pcm<850);
+      assert.equal(requests.filter(id=>id===0||id==='replay 0').length,before);
+    } finally { await page.context().setOffline(false); }
     const next=page.getByRole('button',{name:'Next song',exact:true}).first();
     await ready(1);
     const skip=await pick(1,next);

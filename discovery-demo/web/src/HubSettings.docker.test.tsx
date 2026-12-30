@@ -428,7 +428,7 @@ it('opens the linked profile from My Algorithm, hides the Android download and r
   fireEvent.click(modal.getByRole('button',{name:'Done'}));
   const editor=within(screen.getByRole('region',{name:'Profile'}));
   const admin=screen.getByRole('heading',{name:'Admin mode'});
-  expect(admin.closest('section')).toBe(admin.closest('.settings')?.lastElementChild);
+  expect(admin.closest('.settings [data-topic]')?.getAttribute('data-topic')).toBe('Advanced');
   expect(editor.queryByText('Admin mode')).toBeNull();
   fireEvent.click(editor.getByRole('button',{name:'Sync and devices'}));
   fireEvent.click(editor.getByText('Sign in as owner'));

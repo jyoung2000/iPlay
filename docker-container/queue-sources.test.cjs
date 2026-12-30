@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
-const {queueSources}=require('./queue-sources.cjs');
+const {queueSources,queueProbe}=require('./queue-sources.cjs');
 
 function fixture(t){
   const db=new DatabaseSync(':memory:');
@@ -12,6 +12,34 @@ function fixture(t){
 }
 const direct='https://music.youtube.com/watch?v=fixture0001';
 const saved='https://soundcloud.com/fixture/saved';
+test('a second sync rechecks the playback window but shares verified tail hits only inside the same worker',t=>{
+  const state=fixture(t), urls=Array.from({length:100},(_,i)=>'https://soundcloud.com/fixture/file-'+i);
+  const rows=urls.map((url,i)=>({track:{provider:'soundcloud',key:'row-'+i,url}}));
+  state.db.prepare("INSERT INTO records VALUES('queue',?)").run(JSON.stringify({result:{items:rows}}));
+  const local=new Set(urls),checked=[];
+  let now=0;
+  const probe=queueProbe(url=>{checked.push(url);return local.has(url)},()=>now);
+  const sync=()=>queueSources(state,{wantSources:true},{conflicts:[]},probe.fresh,[],{tail:probe.recent}).cachedSources;
+  assert.equal(sync().length,100);
+  checked.length=0;
+  assert.equal(sync().length,100);
+  assert.deepEqual(checked,urls.slice(0,11));
+  assert.equal(queueProbe(()=>false).recent(urls[60]),false);
+  local.delete(urls[60]);
+  probe.invalidate('evicted',urls[60]);
+  assert.equal(sync().length,99);
+  local.add(urls[60]);
+  assert.equal(sync().length,100,'misses never conceal a newly supplied copy');
+  local.delete(urls[75]);
+  state.db.prepare("INSERT INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify({key:'row-70',updatedAt:Date.now(),playing:false}));
+  assert.equal(sync().length,99,'the new successors are checked on the very next handoff');
+  local.delete(urls[95]);
+  now+=13000;
+  assert.equal(sync().length,98,'external changes expire even without a cache event');
+  local.clear();
+  probe.invalidate('cleared');
+  assert.equal(sync().length,0);
+});
 test('exact recording hints are local to a library, prefer a held watch alias and disappear on eviction',t=>{
   const state=fixture(t);
   const known={key:'dz:1',title:'#FreePretti',artist:'prettifun',provider:'deezer'};

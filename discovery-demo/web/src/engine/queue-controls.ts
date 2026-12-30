@@ -12,6 +12,9 @@ export type CacheState = 'ready' | 'downloading' | 'queued' | 'failed' | 'blocke
 
 export interface CardCache {
   state: CacheState;
+  /** The paired server holds the file. This does not imply a local copy. */
+  fromServer?: boolean;
+  prepared?: boolean;
   /** Paired with text, never the only signal — colour alone may not carry state. */
   glyph: string;
   text: string;
@@ -31,7 +34,7 @@ export interface CardCache {
 
 export function streamingCard(card:CardCache, available:boolean):CardCache {
   if (!available || card.state==='ready') return card;
-  return { ...card, state:'ready', glyph:'✓', text:'Ready to stream from jPlay', progress:100, indeterminate:false };
+  return { ...card, state:'ready', fromServer:true, glyph:'✓', text:'Ready to stream from jPlay', progress:100, indeterminate:false };
 }
 
 export function cacheStateOf(o: {

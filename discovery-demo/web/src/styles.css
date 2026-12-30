@@ -3463,20 +3463,65 @@ html {
   min-width: 0;
 }
 .sound__preset {
+  /* Give the name the larger golden section. Keep the label readable on narrow screens. */
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, 1.618fr);
   align-items: center;
-  gap: 12px;
-  font-size: 0.875rem;
-  font-weight: 600;
+  column-gap: 13px;
+  margin-block: -5px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  line-height: 1.38;
+  cursor: pointer;
 }
-.sound__preset select.field {
+.sound__choice {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  color: var(--accent);
+}
+.sound__choice select {
+  appearance: none;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
   min-height: 44px;
-  padding: 6px 10px;
-  border-radius: 10px;
+  padding: 5px 0;
+  padding-inline-end: 22px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: none;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: end;
+  text-align-last: end;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
   text-overflow: ellipsis;
+}
+.sound__choice option {
+  color: var(--ink);
+  background: var(--panel);
+}
+.sound__choice select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sound__choice > span {
+  position: absolute;
+  inset-inline-end: 0;
+  display: flex;
+  pointer-events: none;
+  transition: transform 160ms ease-out;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .sound__preset:hover .sound__choice > span {
+    transform: translateY(2px);
+  }
 }
 .sound__head {
   all: unset;

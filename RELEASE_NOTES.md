@@ -1,3 +1,12 @@
+# jPlay 0.20.173 for Android, Windows and Docker
+
+- In Android Auto, open Controls to adjust the three discovery sliders, select a saved algorithm, clear the listening mood or review a queue clear. Clearing the queue keeps saved music and history.
+- In Discover, use Your sound → Current algorithm to switch algorithms. The built-in choice uses your signed-in name when available.
+- Keep playback ready across rapid skips and reconnects. The blue Play button reflects audio ready on the current device.
+- Access settings and live logs from the sticky navigation on smaller screens.
+
+Android version code 231. Choose ARM64 for most phones, or universal for ARM64 and x86-64. Windows includes setup and portable builds. See the [Docker setup guide](https://github.com/jyoung2000/iPlay/blob/v0.20.173/docker-container/README.md).
+
 # jPlay 0.20.172 for Android, Windows and Docker
 
 - Keep the next ten distinct songs in playback order when skipping ahead. Late preview responses cannot take over a new selection.

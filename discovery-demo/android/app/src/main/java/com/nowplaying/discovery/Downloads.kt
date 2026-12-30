@@ -391,6 +391,21 @@ object Downloads {
     context.getSharedPreferences(LIBRARY, Context.MODE_PRIVATE).edit().putString(url, uri.toString()).apply()
   }
 
+  /** The player only needs a URI. Published cache names point at finalized files.
+   * Never queue playback behind a whole-library eviction scan or descriptor probe.
+   * The extractor still opens the file itself and handles a concurrent eviction. */
+  internal fun playbackUri(context: Context, url: String): Uri? {
+    if (url.startsWith(FolderImportText.PREFIX)) return FolderImport.localFile(context, url)?.first
+    if (!urlAllowed(url)) return null
+    val file = cacheFile(context, url)
+    if (file != null && file.isFile && file.length() > 0) {
+      file.setLastModified(System.currentTimeMillis())
+      return Uri.fromFile(file)
+    }
+    return context.getSharedPreferences(LIBRARY, Context.MODE_PRIVATE)
+      .getString(url, null)?.let(Uri::parse)
+  }
+
   /** The held file for a link (its URI, size and MIME type), for the activity to serve at the app origin. */
   fun localFile(context: Context, url: String): Triple<Uri, Long, String>? {
     // FOLDER-IMPORT-ANDROID-001: a song from an imported folder is its own file, while the folder stays imported.

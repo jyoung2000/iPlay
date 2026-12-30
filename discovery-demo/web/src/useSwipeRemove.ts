@@ -1,5 +1,5 @@
 import './swipe.css';
-import { createElement, useRef, type CSSProperties, type LiHTMLAttributes, type MouseEvent, type PointerEvent, type Ref } from 'react';
+import { createElement, useRef, type CSSProperties, type LiHTMLAttributes, type MouseEvent, type PointerEvent, type ReactElement, type Ref } from 'react';
 
 /** How far a row must travel before letting go removes it. */
 export const SWIPE_MIN_PX = 80;
@@ -91,7 +91,7 @@ export function useSwipeRemove(onRemove?: (() => void) | undefined, onSwipeLeft?
 }
 
 /** A list row a touch swipe removes (SWIPE-REMOVE-001). Takes every ordinary <li> prop. */
-export function SwipeLi({ onRemove, onSwipeLeft, style, children, ref, ...li }: LiHTMLAttributes<HTMLLIElement> & { onRemove?: (() => void) | undefined; onSwipeLeft?: (() => void) | undefined; ref?: Ref<HTMLLIElement> }) {
+export function SwipeLi({ onRemove, onSwipeLeft, style, children, ref, ...li }: LiHTMLAttributes<HTMLLIElement> & { onRemove?: (() => void) | undefined; onSwipeLeft?: (() => void) | undefined; ref?: Ref<HTMLLIElement> }): ReactElement {
   const swipe = useSwipeRemove(onRemove, onSwipeLeft);
   // React 19 passes ref as a prop to function components; hand it to the real <li>.
   return createElement('li', { ...li, ...swipe, ref, style: { ...style, ...swipe.style } }, children);

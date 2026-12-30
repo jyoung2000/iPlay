@@ -140,7 +140,7 @@ class HubLinkTest {
     val cache = HubPrefixes()
     val link = HubLink.Session("library","phone","session",true)
     val calls = mutableListOf<Reply>()
-    for (i in 0..10) {
+    for (i in 0..11) {
       val blocks = HubLink.streamBlocks(source, { null }, { paired }, true) { Reply(it).also(calls::add) }!!
       blocks.keepPrefix()
       cache.put("url$i",link,1,blocks)
@@ -152,7 +152,7 @@ class HubLinkTest {
     assertNull(cache.take("url3",link.copy(preload=false),2))
     cache.take("url6",link,2)!!.use { blocks ->
       assertEquals(16,blocks.readAt(0,ByteArray(16),0,16))
-      assertEquals(11,calls.size)
+      assertEquals(12,calls.size)
     }
     assertNull(cache.take("url6",link,2))
     assertNull(cache.take("url7",link,600001))

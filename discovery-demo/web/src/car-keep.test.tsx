@@ -61,23 +61,23 @@ describe('how jPlay was installed', () => {
     mount({ verdict: 'PLAY_NAME_ONLY' });
     const line = screen.getByText(INSTALL_LINE.PLAY_NAME_ONLY);
     expect(line.textContent).toContain("installed from a computer in Google Play's name");
-    expect(line.textContent).toContain('Android Auto may hide it again once it checks with Google Play');
-    expect(screen.getByText(/To keep jPlay in the car without a computer/)).toBeTruthy();
+    expect(line.textContent).toContain('Android Auto may hide it');
+    expect(screen.getByText(/If jPlay is missing from the list/)).toBeTruthy();
   });
 
-  it('really installed by Google Play: says Android Auto keeps it', () => {
+  it('points Play installs to the launcher without asking for developer access', () => {
     mount({ verdict: 'PLAY', initiating: 'com.android.vending' });
     const line = screen.getByText(INSTALL_LINE.PLAY);
     expect(line.textContent).toContain('Google Play installed jPlay');
-    expect(line.textContent).toContain('Android Auto keeps');
-    expect(screen.getByText(/If jPlay ever goes missing from the car/)).toBeTruthy();
+    expect(screen.getByText(/Customize launcher/)).toBeTruthy();
+    expect(screen.queryByText(/Unknown sources|developer mode/i)).toBeNull();
   });
 
   it('installed directly: says Android Auto hides it unless Unknown sources is on', () => {
     mount({ verdict: 'SIDELOADED', installer: null });
     const line = screen.getByText(INSTALL_LINE.SIDELOADED);
-    expect(line.textContent).toContain('not by Google Play');
-    expect(line.textContent).toContain('"Unknown sources"');
+    expect(line.textContent).toContain('directly');
+    expect(screen.getByText(/Unknown sources/)).toBeTruthy();
   });
 
   it('the three wordings differ', () => {
@@ -86,18 +86,14 @@ describe('how jPlay was installed', () => {
 });
 
 describe('the steps and the small print', () => {
-  it('lists the Unknown sources and Customize launcher steps in order', () => {
+  it('checks the launcher first and explains how to restore a missing APK while parked', () => {
     mount();
+    const card = screen.getByRole('region', { name: 'Android Auto' }).textContent!;
+    expect(card).toMatch(/parked.*Customize launcher.*Open Android Auto settings.*If jPlay is missing from the list/);
+    expect(card).toMatch(/other.*apps/);
     const items = screen.getAllByRole('listitem').map((li) => li.textContent);
     expect(items).toEqual([...STEPS]);
-    expect(items).toEqual([
-      'Open Android Auto settings and scroll to the bottom.',
-      'Tap "Version" ten times, then accept developer mode.',
-      'Open the three-dot menu and choose "Developer settings".',
-      'Turn on "Unknown sources".',
-      'Open "Customize launcher" and make sure jPlay is ticked.',
-      'Reconnect the car.',
-    ]);
+    expect(items.join(' ')).toMatch(/Version.*Version and permission info.*10 times.*Developer settings.*Unknown sources.*Customize launcher.*jPlay.*reconnect/i);
     expect(document.querySelector('ol.carkeep__steps')).toBeTruthy();
   });
 

@@ -82,7 +82,7 @@ class EnginePlayer(
   cuePlanner: CuePlanner? = CrossfadeCuePlanner,
   /** Measures a downloaded song's cues; runs off the main thread. Null in tests without real files. */
   private val measure: ((Uri) -> TrackCues?)? = { uri -> CueReader.read(context, uri) },
-  private val resolve: (MediaHub.Song) -> Uri? = { song -> song.source?.let { Downloads.localFile(context, it)?.first } },
+  private val resolve: (MediaHub.Song) -> Uri? = { song -> song.source?.let { Downloads.playbackUri(context, it) } },
   private val lookup: (String) -> MediaHub.Song? = { id -> MediaHub.findSong(id) },
   output: AudioOutput = TrackOutput(),
   initialEq: EqConfig = EqConfig.DEFAULTS,
@@ -601,9 +601,9 @@ class EnginePlayer(
 
   /** The service loader and the paired cache must follow the same playhead.
    * Reuse the projection across player heartbeats, including a long shuffle. */
-  private fun preloadWindow(): List<MediaHub.Song> {
+  private fun preloadWindow(includeIdle: Boolean = false): List<MediaHub.Song> {
     val current = queue.current?.song ?: return emptyList()
-    if (radioLive || !playWhenReady || ended || error != null) return emptyList()
+    if (radioLive || (!playWhenReady && !includeIdle) || ended || error != null) return emptyList()
     val next = preparedNextKey ?: cue?.id
     if (windowVersion != queue.version || windowCue != next || windowRows.firstOrNull()?.id != current.id) {
       windowVersion = queue.version
@@ -614,7 +614,9 @@ class EnginePlayer(
   }
 
   internal fun linkedSources(): Pair<MediaHub.Song?, List<MediaHub.Song>> {
-    val window = preloadWindow()
+    // An idle library can retain bounded server ranges. It never claims playback
+    // or starts the service page's download work (preloadKeys stays empty).
+    val window = preloadWindow(includeIdle = true)
     val current = window.firstOrNull() ?: return null to emptyList()
     val next = upcoming()
     if (loadedKey != null && next?.let { hubSource(it.id) } != preparedLinked) prepareNext()
@@ -2234,6 +2236,20 @@ class EnginePlayer(
       .put("at", SystemClock.elapsedRealtime())
       // QUEUE-HEARD-001: with no phone page open the service page records listens and tops the queue up.
       .put("pageLive", pageLive)
+      .apply {
+        if (pageLive && hubStream != null) {
+          // Queue membership or a server hit alone says nothing about bytes on this device.
+          val held = HubLink.preparedSources(context)
+          val keys = JSONArray()
+          if (held.isNotEmpty()) for (song in preloadWindow(includeIdle = true)) {
+            if (hubSource(song.id) in held) keys.put(song.id)
+          }
+          preparedNextKey?.takeIf { preparedDecoder?.ready == true && preparedDecoder?.error == null }
+            ?.let { keys.put(it) }
+          if (loadedKey != null && loadedKey == snap.key && !snap.buffering && !ended) keys.put(loadedKey)
+          put("preparedKeys", keys)
+        }
+      }
       .put("preloadKeys", JSONArray(preloadWindow().map { it.id }))
       // AA-TOPUP-60-002: every song that has been in the player this session, however briefly, so the service page can
       // top the queue up at 60% of it (a 0-second skip leaves no listen on record).

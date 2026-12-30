@@ -17,9 +17,25 @@ function setup(t){
   const state={db,library:token()};
   const secret=token();
   const put=(id,body)=>db.prepare('INSERT OR REPLACE INTO records(id,body) VALUES(?,?)').run(id,JSON.stringify(body));
-  const ask=(input,now=10000)=>playhead(state,secret,{library:state.library,client,...input},now);
+  const ask=(input,now=10000,wake)=>playhead(state,secret,{library:state.library,client,...input},now,wake);
   return {ask,put};
 }
+
+test('accepted changes to playback wake the preloader without polling, rejected updates or position noise',t=>{
+  const {ask}=setup(t);
+  let count=0;
+  const post=input=>ask(input,10000,()=>count++);
+  post({action:'claim',point});
+  assert.equal(count,1);
+  post({action:'poll'});
+  post({action:'update',point:{...point,positionMs:18000}});
+  post({action:'update',client:'another-device',point:{...point,key:'song-3'}});
+  assert.equal(count,1);
+  post({action:'update',point:{...point,key:'song-3'}});
+  post({action:'claim',client:'another-device',point});
+  post({action:'clear',client:'another-device'});
+  assert.equal(count,4);
+});
 
 test('only a playing owner heartbeat refreshes activity, and stale playback stays resumable',t=>{
   const {ask}=setup(t);

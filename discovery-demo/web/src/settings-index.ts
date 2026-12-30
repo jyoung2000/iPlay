@@ -90,8 +90,8 @@ function pathOf(el: Element, root: HTMLElement): string[] {
     while (k && !k.classList.contains('k')) k = k.previousElementSibling;
     if (k) out.unshift(clean(k.textContent));
   }
-  for (let s: Element | null = el.parentElement?.closest('section[aria-labelledby], details, fieldset') ?? null; s && root.contains(s); s = s.parentElement?.closest('section[aria-labelledby], details, fieldset') ?? null) {
-    const h = s.tagName === 'FIELDSET' ? s.querySelector(':scope > legend') : s.tagName === 'DETAILS' ? s.querySelector(':scope > summary') : root.ownerDocument.getElementById(s.getAttribute('aria-labelledby') ?? '');
+  for (let s: Element | null = el.parentElement?.closest('section[aria-labelledby], .settings-topic, details, fieldset') ?? null; s && root.contains(s); s = s.parentElement?.closest('section[aria-labelledby], .settings-topic, details, fieldset') ?? null) {
+    const h = s.matches('.settings-topic') ? s : s.tagName === 'FIELDSET' ? s.querySelector(':scope > legend') : s.tagName === 'DETAILS' ? s.querySelector(':scope > summary') : root.ownerDocument.getElementById(s.getAttribute('aria-labelledby') ?? '');
     const t = h && h !== el ? h.getAttribute('data-topic') || clean(h.textContent) : '';
     if (t && t !== 'Settings' && !out.includes(t)) out.unshift(t);
   }
@@ -120,8 +120,9 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
     seen.add(id);
     out.push({ label, path, help: helpOf(control, el, root), kind, el, focus, icon: iconFor(path, label), order: order++ });
   };
-  const walk = root.querySelectorAll<HTMLElement>(`${HEADINGS}, label, summary, button, input, select, textarea`);
+  const walk = root.querySelectorAll<HTMLElement>(`${HEADINGS}, .settings-topic, label, summary, button, input, select, textarea`);
   for (const el of walk) {
+    if (el.dataset.topic) { add('section', el.dataset.topic, el, null, null); continue; }
     if (el.matches(HEADINGS)) { add('section', el.textContent ?? '', el, null, null); continue; }
     if (el.tagName === 'SUMMARY') {
       const topic = el.dataset.topic;
@@ -152,7 +153,7 @@ export function collectSettings(root: HTMLElement | null): SettingEntry[] {
 /** The section menu: the headings the table knows, in page order. */
 export function navSections(root: HTMLElement | null): NavSection[] {
   if (!root) return [];
-  const topics = [...root.querySelectorAll<HTMLElement>('.settings-topic > summary[data-topic]')];
+  const topics = [...root.querySelectorAll<HTMLElement>('.settings-topic[data-topic]')];
   if (topics.length) return topics.map(el => {
     const label = el.dataset.topic!;
     const short: Record<string, string> = {
@@ -206,11 +207,6 @@ export function searchSettings(entries: readonly SettingEntry[], query: string, 
  */
 export function revealSetting(el: HTMLElement, focus: HTMLElement | null, block: 'start' | 'center'): void {
   for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null) (d as HTMLDetailsElement).open = true;
-  if (el.matches('.settings-topic > summary')) {
-    const button = [...(el.closest('.settings')?.querySelectorAll<HTMLButtonElement>('.snav__tile') ?? [])]
-      .find(item => item.title === el.dataset.topic);
-    if (button) { button.scrollIntoView?.({block:'nearest', inline:'nearest'}); button.focus(); return; }
-  }
   el.scrollIntoView?.({ block, behavior: 'auto' });
   const target = focus ?? el;
   if (!focus && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');

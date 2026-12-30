@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { api, type Track } from '../api';
 import { dl } from './downloads';
 import { carPanel } from './car-panel';
+import * as downloads from './downloads';
+import { BUILT_IN_ALGORITHM, BUILT_IN_ID, createFrom } from './algorithms';
+import { forgetPhoneProfile, receiveProfile } from './phone-profile';
 import { listeningId } from './session';
 import { CarHistory, HISTORY_LIST } from './car-history';
 import { LocalApi } from './local-api';
@@ -102,6 +105,33 @@ it('browses seven days newest first and resolves a selection to the full history
   expect(history.contextOf(id + 'x')).toBeNull();
   history.replace([], track);
   expect(history.contextOf(id)).toBeNull();
+});
+
+it('uses the linked listener on the car, switches both ways and rejects stale choices even during mood outages', async () => {
+  const drive = createFrom(BUILT_IN_ALGORITHM,'Drive','drive');
+  const settings = { algorithms:[drive], active_algorithm:BUILT_IN_ID };
+  vi.spyOn(api,'settings').mockImplementation(async () => settings as never);
+  vi.spyOn(api,'moodManual').mockRejectedValue(new Error('unavailable'));
+  vi.stubGlobal('window',{AirwaveNative:{hubAvailable:() => true}});
+  const link=vi.spyOn(downloads,'hubRequest').mockResolvedValue({connected:true,library:'one'});
+  receiveProfile('one',{name:'bob',avatar:null});
+  const onChange = vi.fn();
+  const save = vi.fn(async patch => Object.assign(settings,patch));
+  const ask = (action:string) => carPanel(action,{save,onChange});
+  try {
+    expect(await ask('read')).toMatchObject({ algorithms:[
+      {id:BUILT_IN_ID,name:"bob's default",active:true},{id:'drive',name:'Drive',active:false}
+    ] });
+    expect(save).not.toHaveBeenCalled();
+    expect(await ask('algorithm/drive')).toMatchObject({algorithms:[{active:false},{active:true}]});
+    expect(save).toHaveBeenCalledWith({active_algorithm:'drive'});
+    link.mockResolvedValue({connected:true,library:'two'});
+    expect(await ask('algorithm/'+BUILT_IN_ID)).toMatchObject({algorithms:[{name:'jPlay default',active:true},{active:false}]});
+    settings.algorithms.length=0;
+    await expect(ask('algorithm/drive')).rejects.toThrow('unavailable');
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  } finally { forgetPhoneProfile(); }
 });
 
 it('applies individual slider changes, mood locks and clears through the settings owner', async () => {

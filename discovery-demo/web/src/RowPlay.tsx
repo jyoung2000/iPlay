@@ -26,10 +26,12 @@ export function isLocalTrack(t: RowSource): boolean {
 export function RowPlayButton({ track, cache, onPlay, size = 16 }: { track: Track; cache: CardCache | null | undefined; onPlay: () => void; size?: number }) {
   const control = useQueueControl(track.key, onPlay);
   const local = isLocalTrack(track);
-  const ready = local || cache?.state === 'ready';
+  const ready = local || (cache?.state === 'ready' && cache.prepared !== false);
   // PLAY-LIVE-001: a song still to download wears a blue ring filled to its real download progress.
   const ring = songRing(cache, local);
-  const title = local ? 'Play — local file' : ready ? 'Play — ready locally' : ring && ring.progress > 0 ? `Play — downloading, ${ring.progress}%` : ring?.moving ? 'Play — downloading' : 'Play';
+  const title = local ? 'Play — local file' : cache?.fromServer
+    ? cache.prepared ? 'Play — preloaded from jPlay' : 'Play — stream from jPlay'
+    : ready ? 'Play — ready locally' : ring && ring.progress > 0 ? `Play — downloading, ${ring.progress}%` : ring?.moving ? 'Play — downloading' : 'Play';
   return <PlayDisc ready={ready} local={local} ring={ring} playing={control.playing} onPlay={control.press} label={`${control.playing ? 'Pause' : 'Play'} ${track.title}`} title={control.playing ? 'Pause' : title} size={size} />;
 }
 

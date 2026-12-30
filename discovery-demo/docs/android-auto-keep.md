@@ -4,13 +4,29 @@ CAR-KEEP-001. Owner report: "the play certificate only works once then when I tu
 the app disappears, make a way that android auto will permanently recognize the app without having
 my computer nearby all the time".
 
-Short answer, two ways, neither needing the computer again:
+## If the jPlay icon is missing
 
-- **On the phone, free, five minutes:** turn on **Unknown sources** in Android Auto's developer
-  settings, once. jPlay's Settings has an **Android Auto** card with the steps and a button that
-  opens Android Auto's settings.
-- **For good, through Google Play:** install jPlay from your own Google Play internal testing track
-  ("The Google Play way"). This is the only thing that makes Google Play itself recognise jPlay.
+While parked, go to **jPlay → Settings → App and devices → Android Auto → Open Android Auto settings**.
+Look in **Customize launcher**. If jPlay is listed, check it and reconnect the car.
+
+For a directly installed APK missing from that list, Android Auto can allow other eligible apps
+from outside Google Play too. If you want to allow them, tap **Version** at the bottom of
+Android Auto settings, then tap **Version and permission info** ten times and accept developer mode.
+Go to **⋮ → Developer settings → Unknown sources**. Enable it, check jPlay under **Customize launcher**
+and reconnect. Installing through a Google Play internal testing track also works without this change.
+See [Google's Android Auto testing guide](https://developer.android.com/training/cars/testing).
+
+## Emulator check, 29 December 2026
+
+With the same signed 0.20.172 APK on Android 14 and Android Auto 17.9.664044, disabling
+**Unknown sources** removed jPlay from **Customize launcher**. Enabling it restored the entry.
+Google's Desktop Head Unit showed the icon and opened the library. After disconnecting and stopping
+the idle jPlay process, reconnecting started the playback service and restored the launcher entry.
+This exercise covers emulator projection. The Android Auto settings on the owner's phone and the
+physical car still need to be checked separately.
+
+`AndroidAutoRegistrationTest` checks the installed media browser service and compiled car descriptor.
+It cannot check Android Auto's launcher policy or the user's selection.
 
 ## Measured on the owner's phone, 23 November 2026
 

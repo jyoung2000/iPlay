@@ -7,7 +7,7 @@ const {publicSource}=require('./saved-audio.cjs');
 const {retrySource}=require('./preload-log.cjs');
 const {catalogWaitMs}=require('./youtube-library.cjs');
 const {officialCandidate}=require('./discovery.cjs');
-const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,resumable,PLAYBACK_WINDOW}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 
 const array=value=>Array.isArray(value)?value:[];
@@ -51,15 +51,13 @@ function queuePlan(db,now,scope={}){
   const head=JSON.parse(read(db,'listening_handoff_v1')||'null');
   const recent=head&&now-head.updatedAt<3600000&&tracks.has(head.key);
   const shuffle=head?.shuffle&&!head.list&&!queue.playlist;
-  const ended=shuffle&&head.repeat==='off'&&!head.playing&&head.durationMs>0&&head.positionMs>=head.durationMs;
-  const current=recent&&!ended?head.key:null;
+  const current=recent&&resumable(head,now)?head.key:null;
   const heard=new Set(recent||shuffle?array(head.heard):[]);
   if(shuffle&&head.key&&(head.playing||head.positionMs>0))heard.add(head.key);
   const shared=JSON.parse(read(db,'queue_order_v1')||'null');
   const ordered=shared ? array(shared.keys).filter(k=>tracks.has(k)) : [];
   const preferred=items[0]?.pickedFirst ? items[0].track.key : ordered[0];
-  const active=!!current&&head.playing&&now-head.updatedAt<=25000;
-  const first=active?current:preferred??tracks.keys().next().value;
+  const first=current??preferred??tracks.keys().next().value;
   // Manual non-shuffle orders may deliberately begin again. Discovery
   // shuffle keeps the listening history even across edits and appends.
   const last=JSON.parse(read(db,'queueFillRevision')||'null');
@@ -74,7 +72,7 @@ function queuePlan(db,now,scope={}){
   }
   const order=shared?ordered:recent?array(head.order):[];
   const keys=queueKeys(tracks,order,heard,{current,first:shuffle&&heard.has(first)?null:first,
-    sequential:active&&!shuffle,skip:k=>history?.skipped.has(k)&&history.keys.get(k)>baseline});
+    sequential:!!current&&!shuffle,skip:k=>history?.skipped.has(k)&&history.keys.get(k)>baseline});
   const ahead=[...keys].map(k=>tracks.get(k));
   const earlier=[...completeOrder(tracks,order,keys)].slice(ahead.length).map(k=>tracks.get(k));
   return {queue,items,tracks,ahead,earlier,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
@@ -134,7 +132,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
   function stop(scope){
     if(!scope||search?.scope===scope)stopSearch();
     for(const [slot,worker] of resolvers)if(!scope||worker.scope===scope){
-      resolvers.delete(slot);void worker.task.terminate();
+      resolvers.delete(slot);clearTimeout(worker.timer);void worker.task.terminate();
     }
     for(const [id,r] of scopes)if(!scope||scope===r){
       r.worker.setQueueOrder?.([]);
@@ -231,7 +229,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       // A newly selected song or source repair has priority. If a whole
       // catalog request deadline passes without progress, let the spare
       // worker try untouched rows rather than idle for the 3-minute batch.
-      const urgent=tracks.filter(t=>t.key===r.current||excluded(r,t.key).length);
+      const urgent=tracks.filter(t=>r.window.has(t.key)||excluded(r,t.key).length);
       if(urgent.length||now()-main.progress<20000)tracks=urgent;
     }
     if(!tracks.length)return;
@@ -239,8 +237,10 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     // Do not let a batch of bad links repeatedly take every resolver slot.
     // A due head retry cannot wait behind hundreds of untouched metadata
     // rows. Reserve one slot, then sweep the remaining queue before retries.
-    const rest=tracks.slice(1);
-    const batch=[tracks[0],...rest.filter(t=>!r.lookup.has(t.key)).slice(0,parallel*3-1)];
+    const batch=[tracks[0]];
+    while(batch.length<parallel*3&&batch.length<tracks.length&&r.window.has(tracks[batch.length].key))batch.push(tracks[batch.length]);
+    const rest=tracks.slice(batch.length);
+    if(batch.length<parallel*3)batch.push(...rest.filter(t=>!r.lookup.has(t.key)).slice(0,parallel*3-batch.length));
     if(batch.length<parallel*3)batch.push(...rest.filter(t=>r.lookup.has(t.key)).slice(0,parallel*3-batch.length));
     const pending=new Set(batch.map(t=>t.key));
     function retry(key){
@@ -272,6 +272,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       schedule();
     };
     const timer=setTimeout(finish,180000);timer.unref();
+    batchState.timer=timer;
     task.on('message',m=>{
       if(resolvers.get(slot)?.task!==task)return;
       if(m.catalogId){
@@ -394,13 +395,20 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       }
       const plan=r.musicOnly?{tracks:new Map(),ahead:[],earlier:[],settings:record(s.db,'preferences')||{}}:queuePlan(s.db,now(),r);
       const music=r.mirror?musicTracks(s.db,r):null;
+      const moved=plan.current&&r.current!==plan.current;
       r.current=plan.current;
+      // The active playback window always precedes archive work. The queue
+      // plan already deduplicates keys and follows the committed play order.
+      const near=new Set(plan.ahead.slice(0,PLAYBACK_WINDOW).map(track=>track.key));
+      r.window=plan.current?near:new Set();
       const wantedKey=key=>plan.tracks.has(key)||music?.tracks.has(key);
       for(const key of r.resolved.keys())if(!wantedKey(key))r.resolved.delete(key);
       for(const [slot,worker] of resolvers)if(worker.scope===r){
         for(const key of worker.pending)if(!wantedKey(key))worker.pending.delete(key);
-        if(!worker.pending.size){
-          resolvers.delete(slot);void worker.task.terminate();
+        // A skip can strand the single repair slot on the previous window.
+        // Keep useful in-flight work and never interrupt another account.
+        if(!worker.pending.size||moved&&slot==='repair'&&![...worker.pending].some(k=>r.window.has(k))){
+          resolvers.delete(slot);clearTimeout(worker.timer);void worker.task.terminate();
         }
       }
       if(r.activeDevice&&plan.rev&&r.admittedRev!==plan.rev)admit.run(r.activeDevice,plan.rev);
@@ -410,26 +418,31 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       let alternate;
       function choose(track){
         const key=track.key;
+        const probe=r.worker.queueProbe;
+        const check=probe?(near.has(key)?probe.fresh:probe.recent):r.held;
         // The phone is supplying these bytes to this library. Keep the
         // row in position without scheduling a competing source lookup.
         const incoming=r.worker.incomingSource?.(key);
         if(incoming){localOnly.add(incoming);return incoming}
         // Different watch hosts name the same recording. Match already held
         // files only, even if the file disappears before dispatch.
-        const aliases=recordingUrls(track),local=aliases.find(r.held);
+        const aliases=recordingUrls(track),local=aliases.find(check);
         if(local){localOnly.add(local);return local}
         const links=[...new Set([r.resolved.get(key),hints.get(key),saved.get(key),...directSources(track)])]
           .filter(u=>publicSource(u)&&allowed(u));
         // A failed catalogue lookup only delays the next lookup. A newly
         // synced direct link or a file already on disk can be used now.
-        const ready=links.find(r.held);
+        const ready=links.find(check);
+        if(ready)localOnly.add(ready);
         if(!ready)for(const link of links){
           if(aliases.includes(link))continue;
-          const alias=heldWatchAlias(link,r.held);
+          const alias=heldWatchAlias(link,check);
           if(alias){localOnly.add(alias);return alias}
         }
         if(!ready)alternate??=libraryAlternates(s.db,plan.tracks,hints,saved,r.held);
-        const choice=ready||alternate(track)||links.find(u=>{
+        const other=ready?null:alternate(track,check);
+        if(other)localOnly.add(other);
+        const choice=ready||other||links.find(u=>{
           // Another tab, phone, or pre-restart job can already have proved
           // the preferred link unavailable. Try the next link on this row
           // immediately, before reserving a slot for the row after it.
@@ -453,7 +466,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       for(const track of plan.earlier){
         const url=choose(track);
         if(url)played.add(url);
-        if(complete&&(!url||!r.held(url)&&!r.released.has(url)))behind.push([track,url]);
+        if(complete&&(!url||!localOnly.has(url)&&!r.released.has(url)&&!r.held(url)))behind.push([track,url]);
       }
       for(const track of plan.ahead){
         if(candidates.size>=songs)break;

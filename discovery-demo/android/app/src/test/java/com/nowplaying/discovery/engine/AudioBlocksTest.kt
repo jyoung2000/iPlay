@@ -38,6 +38,44 @@ class AudioBlocksTest {
     }
   }
 
+  @Test fun preparedOpusCanProbeTheTailAndDecodeItsOpeningWhileTheNetworkIsStalled() {
+    bytes = ByteArray(block * 80 + 123) { (it % 251).toByte() }
+    "OggS".toByteArray().copyInto(bytes)
+    var offline = false
+    AudioBlocks { start ->
+      check(!offline) { "A prepared start requested another range at $start" }
+      response(start)
+    }.use { reader ->
+      reader.prepareStart()
+      assertEquals(listOf(0L, 71L * block), opens)
+      assertEquals(2, disconnected)
+      offline = true
+      val buf = ByteArray(80)
+      for (index in listOf(0, 80, 79, 72, 71, 0, 1, 2, 3, 4, 5, 6, 7)) {
+        val offset = index * block
+        assertEquals(buf.size, reader.readAt(offset.toLong(), buf, 0, buf.size))
+        assertArrayEquals(bytes.copyOfRange(offset, offset + buf.size), buf)
+      }
+      offline = false
+      assertEquals(buf.size, reader.readAt(8L * block, buf, 0, buf.size))
+      assertEquals(8L * block, opens.last())
+    }
+  }
+
+  @Test fun preparedShortOggRetainsItsTailWithoutDuplicateOverlappingRanges() {
+    bytes = ByteArray(block * 12 + 123) { (it % 251).toByte() }
+    "OggS".toByteArray().copyInto(bytes)
+    AudioBlocks { response(it) }.use { reader ->
+      reader.prepareStart()
+      assertEquals(listOf(0L, AudioBlocks.START_BYTES.toLong()),opens)
+      assertFalse(reader.deferIndex())
+      val buf = ByteArray(100)
+      assertEquals(100,reader.readAt(bytes.size - 100L,buf,0,100))
+      assertArrayEquals(bytes.takeLast(100).toByteArray(),buf)
+      assertEquals(2,opens.size)
+    }
+  }
+
   @Test fun firstReadUsesOnlyAvailableStartupBytes() {
     val initial = response(0)
     // Simulate an in-flight download which has delivered just 16 KiB.

@@ -258,6 +258,57 @@ test('an active sequential queue sends the current song and its successors befor
   assert.deepEqual(reply.cachedSources.map(([_,url])=>url),expected);
 });
 
+test('paused and sleeping account players keep the current song plus ten successors across restart and sync',async t=>{
+  const {phone,open,opts}=setup(t),a=phone();
+  const rows=Array.from({length:42},(_,i)=>({track:{key:'row-'+i,provider:'ytmusic',platform_id:String(i).padStart(11,'0')}}));
+  const order=rows.map(r=>r.track.key);
+  const head={key:'row-25',positionMs:5000,durationMs:100000,playing:false,shuffle:false,updatedAt:opts.now};
+  const expected=order.slice(25,36);
+  const setHead=()=>a.library(s=>s.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head)));
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  setHead();
+  const service=open();
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[25,26,27].map(i=>'https://music.youtube.com/watch?v='+String(i).padStart(11,'0')));
+  service.stop();
+  head.playing=true;
+  head.updatedAt-=26000;
+  setHead();
+  const restart=open();
+  for(let i=0;i<3;i++)await restart.tick();
+  a.library(s=>{
+    const reply=queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal);
+    assert.deepEqual(reply.cachedSources.slice(0,11).map(([key])=>key),expected);
+    assert.equal(queuePlan(s.db,opts.now+3600000).ahead[0].key,order[0]);
+  });
+  head.positionMs=head.durationMs;
+  head.repeat='off';
+  head.playing=false;
+  setHead();
+  assert.equal(a.library(s=>queuePlan(s.db,opts.now).current),null);
+});
+
+test('a jump past ten rows immediately resolves the new successors even when a tail batch is stalled',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
+  const rows=Array.from({length:40},(_,i)=>({track:{key:'row-'+i,provider:'catalog'}}));
+  rows[18]=song(5);
+  rows[32]=song(6);
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(resolvers.length,1);
+  for(const [key,idx] of [['test-5',19],['test-6',33]]){
+    const head={key,playing:true,updatedAt:opts.now};
+    a.library(s=>s.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head)));
+    await service.tick();
+    assert.deepEqual(resolvers.at(-1).input.resolveTracks.map(x=>x.track.key),[idx,idx+1,idx+2].map(i=>'row-'+i));
+  }
+  resolvers[1].task.emit('message',{key:'row-19',url:media(2)});
+  await service.tick();
+  assert.ok(!a.dl.starts.includes(media(2)));
+});
+
 test('a prefix on cooldown from another client does not consume this pass or its download slots',async t=>{
   const {phone,open,opts}=setup(t),a=phone();
   a.library(s=>write(s,{queue:from(Array.from({length:10},(_,i)=>song(i))),preferences:{discover_while_listening:false}}));
@@ -710,7 +761,8 @@ test('playhead order, skips, taste, artists and mood drive append-only discovery
   await engine.tick();
   assert.deepEqual(dl.starts,[media(2),media(5),media(3),media(6)],'appending a result must not reload skipped songs');
   assert.deepEqual(queuePlan(state.db,opts.now+26000).ahead.map(t=>t.key),
-    ['test-1','test-2','test-5','test-3','test-6'],'idle starts with the first visible song even after a previous listen');
+    ['test-2','test-5','test-3','test-6'],'an expired heartbeat keeps the resumable position and skips');
+  assert.equal(queuePlan(state.db,opts.now+3600001).ahead[0].key,'test-1','idle starts with the first visible song once the handoff expires');
   opts.now+=70000;await engine.tick();
   jobs[1].items=[song(7)];
   const replacement=from([song(9)]);
@@ -1045,6 +1097,19 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   const originalViewport = page.viewportSize();
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width,height:860});
+    const preset=page.getByRole('combobox',{name:'Current algorithm'});
+    assert.ok(await preset.isVisible());
+    assert.ok(await preset.isEnabled());
+    assert.ok(await preset.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      const bare=[el,el.parentElement].every(node=>{
+        const style=getComputedStyle(node);
+        return style.borderWidth==='0px' && style.boxShadow==='none' && style.backgroundColor==='rgba(0, 0, 0, 0)';
+      });
+      return bare && box.height>=44 && box.width>=100 && box.left>=0 && box.right<=innerWidth && !!el.selectedOptions[0]?.textContent;
+    }));
+    if(process.env.JPLAY_UI_CAPTURE)await preset.locator('xpath=ancestor::section[1]').screenshot({
+      path:path.join(process.env.JPLAY_UI_CAPTURE,'sound-'+width+'.png')});
     const buttons = await queue.locator('.rec:first-child .rec__actions button.iconbtn').evaluateAll(nodes =>
       nodes.map(b => {
         const s = getComputedStyle(b);
@@ -1080,14 +1145,31 @@ if(process.env.JPLAY_QUEUE_UI==='1')test('a paired browser preserves the phone o
   assert.equal(sync.records.queue.result.items[0].track.title,'Fixture 1','the original queue is preserved');
   assert.deepEqual(sync.cachedSources,[['test-2',media(2)]]);
   await page.getByRole('button',{name:'Settings',exact:true}).first().click({timeout:5000});
-  await page.locator('.listen-log + .ytm-entry + [aria-label="Listening history import"]').waitFor({state:'attached',timeout:5000});
+  // Live listening, influence and Spotify controls sit between history and YouTube.
+  await page.locator('.listen-log ~ .ytm-entry + [aria-label="Listening history import"]').waitFor({state:'attached',timeout:5000});
   const historyNav = page.getByRole('button',{name:'Go to Listening history'});
-  if (await historyNav.isVisible()) await historyNav.click();
-  else await page.locator('summary[data-topic="Listening history"]').click();
+  await historyNav.click();
   await page.getByRole('button',{name:'Import from YouTube Music',exact:true}).click({timeout:5000});
   const dialog=page.getByRole('dialog',{name:'Import from YouTube Music'});
   await dialog.getByRole('button',{name:'Close import'}).click({timeout:5000});
   await dialog.waitFor({state:'hidden',timeout:3000});
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({width,height:844});
+    const nav=page.locator('.settings .snav');
+    await page.evaluate(()=>window.scrollTo(0,850));
+    await page.waitForFunction(()=>window.scrollY > 500,null,{timeout:2500});
+    assert.ok(Math.abs((await nav.boundingBox()).y)<2, 'settings header stays pinned at '+width);
+    const topics=page.locator('.settings-topic');
+    assert.ok(await topics.evaluateAll(rows=>rows.length>5 && rows.every(row=>row.offsetHeight>0)),
+      'scrolling can reach every panel without expanding a section');
+    const logs=page.getByRole('button',{name:'Go to Live logs'});
+    await logs.click({timeout:3000});
+    const heading=page.locator('#logs-title');
+    const bar=await nav.boundingBox(), box=await heading.boundingBox();
+    assert.ok(box && box.y>=bar.y+bar.height-1 && box.y<650,'logs visible below the menu at '+width);
+    await page.getByRole('button',{name:'Go to Playback',exact:true}).click({timeout:3000});
+    assert.ok(await page.locator('.volset').evaluate(el=>el.getBoundingClientRect().top<300));
+  }
 });
 
 test('queue repair uses only the active library catalogue, filters variants and drops late replies after unlink',async t=>{

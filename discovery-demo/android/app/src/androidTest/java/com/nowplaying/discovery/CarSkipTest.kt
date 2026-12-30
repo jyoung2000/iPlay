@@ -69,7 +69,7 @@ class CarSkipTest {
   }
 
   private fun seed() {
-    MediaHub.apply(
+    MediaHub.applyTestLibrary(
       JSONObject(
         """
         {"library":{
@@ -124,7 +124,7 @@ class CarSkipTest {
 
   @Before fun setUp() {
     fixtureLinks.forEachIndexed { i, link -> storeTone(link, 300.0 + i * 90) }
-    seed()
+    instr.runOnMainSync { seed() }
     val token = SessionToken(ctx, ComponentName(ctx, PlaybackService::class.java))
     controller = await { MediaController.Builder(ctx, token).buildAsync() }
     // The service outlives each test: a shuffle or repeat mode one test set must not carry into the next.
@@ -138,8 +138,11 @@ class CarSkipTest {
     // The next test class shares this service: leave it with shuffle and repeat off, as it was found.
     instr.runOnMainSync {
       controller?.shuffleModeEnabled = false; controller?.repeatMode = Player.REPEAT_MODE_OFF
+      controller?.stop()
+      controller?.clearMediaItems()
       controller?.release()
     }
+    instr.runOnMainSync { com.nowplaying.discovery.engine.EngineHub.forgetQueueForTests() }
     controller = null
     // Take the fixture audio back out: this test writes real files into the app's own cache.
     val prefs = ctx.getSharedPreferences("airwave-private-audio", Context.MODE_PRIVATE)
@@ -167,7 +170,7 @@ class CarSkipTest {
       controller!!.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
       controller!!.prepare()
     }
-    instr.waitForIdleSync()
+    assertEquals(mediaId, awaitCurrent(mediaId))
   }
 
   @Test fun tappingASongInTheQueueLeavesTheRestOfTheQueueToSkipThrough() {

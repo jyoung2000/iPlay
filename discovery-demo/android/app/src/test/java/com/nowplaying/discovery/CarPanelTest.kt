@@ -59,6 +59,22 @@ class CarPanelTest {
     assertEquals("history", panel.action(CarPanel.HISTORY))
   }
 
+  @Test fun algorithmPickerIsBesideTheDialsAndOnlyExplicitChoicesChangeIt() {
+    val panel = CarPanel()
+    val state = JSONObject("""{"algorithms":[{"id":"airwave-default","name":"bob's default","active":true},{"id":"night","name":"Night drive"}]}""")
+    val controls = panel.rows(CarPanel.ROOT, state)
+    assertEquals(CarPanel.ROOT_COUNT, controls.size)
+    assertEquals(CarPanel.Row(CarPanel.ALGORITHMS, "Current algorithm", "bob's default"), controls[4])
+    val choices = panel.rows(controls[4].id, state)
+    assertEquals(listOf("bob's default", "Night drive"), choices.map { it.title })
+    assertEquals("read", panel.action(choices.first().id))
+    assertEquals("algorithm/night", panel.action(choices.last().id))
+    assertEquals("read", panel.action(choices.last().id))
+    assertEquals("read", panel.action("car/controls/apply/algorithm/night"))
+    assertTrue(controls.any { it.id == CarPanel.CONFIRM })
+    assertTrue(controls.any { it.title == "Clear mood" })
+  }
+
   @Test fun clearingRequiresConfirmationAndBrowserReloadCannotRepeatIt() {
     val panel = CarPanel()
     assertEquals("read", panel.action(CarPanel.CONFIRM))

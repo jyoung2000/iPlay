@@ -16,7 +16,7 @@ import {
   serializeAlgorithm, uniqueName, type Algorithm, type AlgorithmSettings,
 } from './engine/algorithms';
 import { applyRankingFormula, DEFAULT_RANKING_FORMULA, FORMULA_FACTORS, MAX_FORMULA_LENGTH, rankingInputs } from './engine/ranking-formula';
-import { saveAlgorithmSettings, type AlgorithmsState } from './useAlgorithms';
+import { saveAlgorithmSettings, useAlgorithmLabel, type AlgorithmsState } from './useAlgorithms';
 import { clearAlgorithmDrafts, useAlgorithmDraft } from './useAlgorithmDraft';
 import './algorithm-manager.css';
 
@@ -54,6 +54,9 @@ export interface AlgorithmFormProps {
 
 export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved }: AlgorithmFormProps) {
   const { view, all, active } = state;
+  const label = useAlgorithmLabel();
+  const activeName = label(active);
+  const defaultName = label(BUILT_IN_ALGORITHM);
   const at = PLACES[place];
   const users = view?.algorithms ?? [];
   const [panel, setPanel] = useState<Panel>(null);
@@ -88,7 +91,8 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
 
   const select = (id: string) => {
     if (id === active.id || busy) return;
-    const name = all.find((a) => a.id === id)?.name ?? id;
+    const selected = all.find((a) => a.id === id);
+    const name = selected ? label(selected) : id;
     setPanel(null);
     void run(async () => { await persist({ active_algorithm: id }); clearAlgorithmDrafts(); return `“${name}” is now the active algorithm.`; });
   };
@@ -102,24 +106,24 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       await persist({ algorithms: [...users, copy], active_algorithm: copy.id });
       if (artists.length) await favArtistsStore.setAll(artists);
       clearAlgorithmDrafts(); setPanel(null); setNewName('');
-      return `Created “${copy.name}” from “${active.name}”. It is now active and editable.`;
+      return `Created “${copy.name}” from “${activeName}”. It is now active and editable.`;
     });
   };
 
   const resetClick = () => {
-    if (active.builtIn) { setPanel(null); setFailure(''); setMessage(`“${BUILT_IN_ALGORITHM.name}” is already the active algorithm.`); return; }
+    if (active.builtIn) { setPanel(null); setFailure(''); setMessage(`“${defaultName}” is already the active algorithm.`); return; }
     open('reset');
   };
   const useBuiltIn = () => void run(async () => {
     await persist({ active_algorithm: BUILT_IN_ID });
     clearAlgorithmDrafts(); setPanel(null);
-    return `“${BUILT_IN_ALGORITHM.name}” is active again. “${active.name}” is kept in the list.`;
+    return `“${defaultName}” is active again. “${activeName}” is kept in the list.`;
   });
   const resetValues = () => void run(async () => {
     const reset: Algorithm = { ...active, params: { ...BUILT_IN_ALGORITHM.params, seedWeights: { ...BUILT_IN_ALGORITHM.params.seedWeights }, globalWeights: { ...BUILT_IN_ALGORITHM.params.globalWeights } }, finalFormula: BUILT_IN_ALGORITHM.finalFormula };
     await persist({ algorithms: users.map((a) => (a.id === active.id ? reset : a)) });
     clearAlgorithmDrafts(); setPanel(null);
-    return `“${active.name}” now uses the built-in values.`;
+    return `“${activeName}” now uses the built-in values.`;
   });
 
   const readFile = async (file: File | undefined) => {
@@ -161,7 +165,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       const text = serializeAlgorithm(active, favArtistsStore.get(), data);
       const saved = await saveJsonFile(file, text);
       const n = data.feedback.length;
-      setMessage(saved ? `Exported “${active.name}” with ${n.toLocaleString()} ${n === 1 ? 'event' : 'events'} and ${data.seeds.length} starting ${data.seeds.length === 1 ? 'song' : 'songs'} as ${file}.` : 'Export cancelled.');
+      setMessage(saved ? `Exported “${activeName}” with ${n.toLocaleString()} ${n === 1 ? 'event' : 'events'} and ${data.seeds.length} starting ${data.seeds.length === 1 ? 'song' : 'songs'} as ${file}.` : 'Export cancelled.');
     } catch (e) { setFailure(`Export failed: ${(e as Error).message}`); }
   };
 
@@ -172,7 +176,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       const next: Algorithm = { ...active, params: draft.params };
       await persist({ algorithms: users.map((a) => (a.id === active.id ? next : a)) });
       draft.clearValues();
-      return `Saved “${active.name}”. The next discovery or re-rank uses it.`;
+      return `Saved “${activeName}”. The next discovery or re-rank uses it.`;
     });
   };
 
@@ -187,12 +191,12 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
         const copy = { ...createFrom(active, uniqueName(MIGRATED_NAME, users)), finalFormula: source };
         await persist({ algorithms: [...users, copy], active_algorithm: copy.id });
         clearAlgorithmDrafts();
-        setFinalNote(`“${active.name}” is built in and read-only, so your formula was saved as a new algorithm “${copy.name}”, which is now active.`);
+        setFinalNote(`“${activeName}” is built in and read-only, so your formula was saved as a new algorithm “${copy.name}”, which is now active.`);
       } else {
         // Only the final step: unsaved values stay a draft until their own Save.
         await persist({ algorithms: users.map((a) => (a.id === active.id ? { ...a, finalFormula: source } : a)) });
         draft.clearFinal();
-        setFinalNote(`Formula saved to “${active.name}”. It will be used by the next discovery or listening re-rank.`);
+        setFinalNote(`Formula saved to “${activeName}”. It will be used by the next discovery or listening re-rank.`);
       }
       onChanged?.();
     } catch (e) { setFinalFailure((e as Error).message); }
@@ -229,12 +233,12 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       <div className="algo__toolbar">
         <label htmlFor={`${id}-select`} className="algo__label">Algorithm</label>
         <select id={`${id}-select`} className="field algo__select" value={active.id} disabled={idle} onChange={(e) => select(e.target.value)}>
-          {all.map((a) => <option key={a.id} value={a.id}>{a.builtIn ? `${a.name} (built-in)` : a.name}</option>)}
+          {all.map((a) => <option key={a.id} value={a.id}>{a.builtIn ? `${label(a)} (built-in)` : a.name}</option>)}
         </select>
         {/* ALGO-ACTIONS-LABEL-001 (owner): one title above the buttons saying what they act on. */}
         <span id={`${id}-manage`} className="algo__label algo__manage-label">Selected algorithm’s settings: create, reset, import or export</span>
         <div className="algo__buttons" role="group" aria-labelledby={`${id}-manage`}>
-          <button type="button" className="push" disabled={idle} aria-expanded={panel === 'create'} onClick={() => { setNewName(uniqueName(`${active.name} copy`, users)); open('create'); }}>Create</button>
+          <button type="button" className="push" disabled={idle} aria-expanded={panel === 'create'} onClick={() => { setNewName(uniqueName(`${activeName} copy`, users)); open('create'); }}>Create</button>
           <button type="button" className="push" disabled={idle} aria-expanded={panel === 'reset'} onClick={resetClick}>Reset</button>
           <button type="button" className="push" disabled={idle} aria-expanded={panel === 'import'} onClick={() => open('import')}>Import</button>
           <button type="button" className="push" disabled={idle} onClick={doExport}>Export</button>
@@ -246,7 +250,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
           <label htmlFor={`${id}-new-name`}>Name for the new algorithm</label>
           <input ref={nameField} id={`${id}-new-name`} className="field" value={newName} maxLength={60} disabled={busy}
             onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') create(); if (e.key === 'Escape') setPanel(null); }} />
-          <p className="note">Copies every value of “{active.name}” into a new algorithm you can edit.</p>
+          <p className="note">Copies every value of “{activeName}” into a new algorithm you can edit.</p>
           <div className="algo__buttons">
             <button type="button" className="push push--default" disabled={busy || Boolean(nameError(newName))} onClick={create}>Create algorithm</button>
             <button type="button" className="push" disabled={busy} onClick={() => setPanel(null)}>Cancel</button>
@@ -256,10 +260,10 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
 
       {panel === 'reset' && !active.builtIn && (
         <div className="algo__panel" role="group" aria-label="Reset options">
-          <p>Make “{BUILT_IN_ALGORITHM.name}” active again, or put the built-in values into “{active.name}”?</p>
+          <p>Make “{defaultName}” active again, or put the built-in values into “{activeName}”?</p>
           <div className="algo__buttons">
-            <button type="button" className="push push--default" disabled={busy} onClick={useBuiltIn}>Use {BUILT_IN_ALGORITHM.name}</button>
-            <button type="button" className="push" disabled={busy} onClick={resetValues}>Reset “{active.name}” to built-in values</button>
+            <button type="button" className="push push--default" disabled={busy} onClick={useBuiltIn}>Use {defaultName}</button>
+            <button type="button" className="push" disabled={busy} onClick={resetValues}>Reset “{activeName}” to built-in values</button>
             <button type="button" className="push" disabled={busy} onClick={() => setPanel(null)}>Cancel</button>
           </div>
         </div>
@@ -353,7 +357,7 @@ export function AlgorithmManager({ state, place = 'profile', onChanged, onSaved 
       </details>
 
       <Heading level={sub} className="algo__subhead">Formula{draft.unsaved ? ' (unsaved changes)' : ''}</Heading>
-      <pre className="formula algo__formula" aria-label={`Formula of ${active.name}`}>{formulaLines(shown).join('\n')}</pre>
+      <pre className="formula algo__formula" aria-label={`Formula of ${activeName}`}>{formulaLines(shown).join('\n')}</pre>
       <Heading level={sub} className="algo__subhead" id={`${id}-notes`}>How the engine applies this formula</Heading>
       <ul className="algo__notes" aria-labelledby={`${id}-notes`}>{formulaNotes(shown).map((n) => <li key={n}>{n}</li>)}</ul>
     </section>

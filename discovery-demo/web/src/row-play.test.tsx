@@ -61,6 +61,22 @@ describe('single tap song playback', () => {
 });
 
 describe('the play button shows a song is ready (ROW-PLAY-001)', () => {
+  it('keeps server hits playable and only marks them blue when the phone has startup audio', () => {
+    const play = vi.fn();
+    const button = (prepared: boolean) => <RowPlayButton track={t('hub')} onPlay={play}
+      cache={{state:'ready',fromServer:true,prepared} as never} />;
+    const {rerender} = render(button(false));
+    const row = screen.getByRole('button', {name:'Play Song hub'});
+    expect(row.title).toContain('stream from jPlay');
+    expect(row.dataset.ready).toBeUndefined();
+    fireEvent.click(row);
+    expect(play).toHaveBeenCalledTimes(1);
+    rerender(button(true));
+    expect(row.title).toContain('preloaded');
+    expect(row.dataset.ready).toBe('true');
+    rerender(button(false));
+    expect(row.dataset.ready).toBeUndefined();
+  });
   it('a local (imported) song is ready and filled', () => {
     expect(isLocalTrack(t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' }))).toBe(true);
     render(<RowPlayButton track={t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' })} cache={null} onPlay={() => {}} />);

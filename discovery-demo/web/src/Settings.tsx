@@ -11,7 +11,7 @@ import { AndroidAppDownload } from './AndroidAppDownload';
 import { HomeScreenInstall } from './HomeScreenInstall';
 import { BrowserPlaybackSetting, useAndroidLinked } from './HubSettings';
 import { AdminUnlock } from './DockerAdmin';
-import { MoreSettings, SettingsNav, SettingsTopic } from './SettingsNav';
+import { SettingsNav, SettingsTopic } from './SettingsNav';
 import { SourceMark } from './SourceMark';
 import { RefreshGlyph } from './icons';
 import { api, type Health, type Settings as S, type Status } from './api';
@@ -286,7 +286,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         <div className="settings-layout">
         <SettingsNav home={home} showTitle />
         <div className="settings-content">
-        <SettingsTopic title="Playback" icon="audio" hint="Volume, transitions and equalizer" initial>
+        <SettingsTopic title="Playback" icon="audio" hint="Volume, transitions and equalizer">
         {/* VOLUME-SETTINGS-001 (owner, 2026-11-22): the app's volume, moved here from the player's controls. */}
         <VolumeSetting />
         {directAudio() ? <p className="note">Turn off “Use browser audio” in Screen-off playback to enable the equalizer and crossfade.</p>
@@ -713,7 +713,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         </section>
       )}
         </SettingsTopic>}
-        <SettingsTopic title="Advanced" icon="gear" hint="Ranking, diagnostics, export and reset">
+        <SettingsTopic title="Advanced" icon="gear" hint="Ranking, export and reset">
         <RankingFormulaSettings settings={settings} onSaved={onFormulaSaved} />
         <div className="pref">
           <span className="k">Ranking engine</span>
@@ -804,7 +804,6 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         {!window.AirwaveNative?.docker && <p className="note">
           In the installed apps, added and discovered full songs load into the local queue cache for playback. These metadata and preview allowances do not cap that separate audio storage limit.
         </p>}
-        <Diagnostics />
         <div className="panefoot">
           <button type="button" className="push" disabled={exportBusy} onClick={() => void exportData()}>
             {exportBusy ? 'Exporting…' : 'Export my data'}
@@ -869,12 +868,14 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
             </button>
           )}
         </div>
+        {window.AirwaveNative?.docker && <AdminUnlock/>}
         </SettingsTopic>
-        <MoreSettings/>
+        <SettingsTopic title="Live logs" icon="data" hint="View, copy and clear recent events">
+          <Diagnostics />
+        </SettingsTopic>
         </div>
         </div>
       </section>
-      {window.AirwaveNative?.docker && <AdminUnlock/>}
     </div>
   );
 }

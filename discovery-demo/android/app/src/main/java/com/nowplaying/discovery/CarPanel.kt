@@ -32,6 +32,16 @@ internal class CarPanel {
   fun action(id: String) = if (id == HISTORY) "history" else actions.remove(id) ?: "read"
 
   fun rows(id: String, state: JSONObject): List<Row> {
+    val algorithms = state.optJSONArray("algorithms")
+    val options = (0 until (algorithms?.length() ?: 0)).mapNotNull { i ->
+      algorithms?.optJSONObject(i)?.takeIf { it.optString("id").isNotBlank() && it.optString("name").isNotBlank() }
+    }
+    val currentAlgorithm = options.firstOrNull { it.optBoolean("active") }
+    if (id == ALGORITHMS) return options.map { option ->
+      val name = option.getString("name")
+      if (option === currentAlgorithm) Row(ROOT, name, "Current algorithm")
+      else choice("algorithm/" + option.getString("id"), name, "Switch algorithm")
+    }
     val dial = id.removePrefix("$ROOT/")
     dials[dial]?.let { (low, high) ->
       val current = percent(state, dial)
@@ -47,6 +57,7 @@ internal class CarPanel {
     val status = when { !state.optBoolean("following", true) -> "Off"; locked -> "Locked"; else -> "Following" }
     return listOf(Row(CarSettings.ROOT, "Listening mood · $status", mood.ifBlank { "No mood yet" })) +
       dials.map { (key, ends) -> Row("$ROOT/$key", "${ends.first} to ${ends.second}", "${percent(state, key)}%") } +
+      listOfNotNull(currentAlgorithm?.let { Row(ALGORITHMS, "Current algorithm", it.getString("name")) }) +
       listOf(
         choice("reset", "Reset sliders"),
         if (locked) choice("unlock", "Unlock mood") else choice("lock", "Lock mood"),
@@ -56,7 +67,7 @@ internal class CarPanel {
   }
 
   private fun percent(s: JSONObject, key: String) =
-    Math.round(s.optDouble(key, if (key == "adventurous") 1.0 else 0.5).coerceIn(0.0, 1.0) * 100).toInt()
+    Math.round(s.optDouble(key, 0.5).coerceIn(0.0, 1.0) * 100).toInt()
 
   companion object {
     const val QUICK = "car/picks/quick"
@@ -71,6 +82,8 @@ internal class CarPanel {
     const val HISTORY = "car/history"
     const val LIST = "jplay-history-7d"
     const val ROOT = "car/controls"
+    const val ALGORITHMS = "$ROOT/algorithms"
+    const val ROOT_COUNT = 9
     const val CONFIRM = "$ROOT/confirm"
     fun handles(id: String) = id == HISTORY || id == ROOT || id.startsWith("$ROOT/")
   }

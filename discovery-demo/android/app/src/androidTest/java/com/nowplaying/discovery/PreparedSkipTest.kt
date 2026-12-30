@@ -7,6 +7,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nowplaying.discovery.engine.AudioOutput
+import com.nowplaying.discovery.engine.AudioBlocks
+import com.nowplaying.discovery.engine.DecodedSource
+import com.nowplaying.discovery.engine.ProgressiveAudio
 import com.nowplaying.discovery.engine.EnginePlayer
 import com.nowplaying.discovery.engine.PcmSource
 import java.util.concurrent.CopyOnWriteArrayList
@@ -57,6 +60,119 @@ class PreparedSkipTest {
     while (!ready()) {
       assertTrue(reason, SystemClock.elapsedRealtime() < limit)
       SystemClock.sleep(5)
+    }
+  }
+
+  /** Opt-in with -e warmOpus 1. Supply a long, synthetic Opus fixture to the
+   * isolated test app at files/warm.opus. No provider or listener library. */
+  @Test fun preparedRangesStartTheRealDecoderWhileFurtherReadsAreBlocked() {
+    org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("warmOpus") == "1")
+    val context = instr.targetContext
+    val file = java.io.File(context.filesDir, "warm.opus")
+    val bytes = file.readBytes()
+    assertTrue(bytes.size > 512 * 1024)
+    val release = CountDownLatch(1)
+    var primed = false
+    val uri = "https://example.test/fixture.opus"
+    val blocks = AudioBlocks { offset ->
+      if (primed) check(release.await(3,TimeUnit.SECONDS)) { "Extractor waited on range at $offset" }
+      object : java.net.HttpURLConnection(java.net.URL(uri)) {
+        override fun connect() {}
+        override fun usingProxy() = false
+        override fun disconnect() {}
+        override fun getResponseCode() = 206
+        override fun getHeaderField(name: String?) = "bytes $offset-${bytes.lastIndex}/${bytes.size}"
+        override fun getInputStream() = bytes.inputStream(offset.toInt(), bytes.size-offset.toInt())
+      }
+    }
+    blocks.prepareStart()
+    primed = true
+    val start=SystemClock.elapsedRealtime()
+    var source: DecodedSource? = null
+    try {
+      val decoded=DecodedSource(context,android.net.Uri.parse(uri),data=ProgressiveAudio(blocks))
+      source=decoded
+      assertTrue(decoded.durationFrames > 20L * PcmSource.SAMPLE_RATE)
+      until("no decoded audio with the remaining ranges blocked") { decoded.ready }
+      val audio=Array(2) { FloatArray(2048) }
+      assertEquals(2048,decoded.read(audio,0,2048))
+      assertTrue(audio[0].any { kotlin.math.abs(it)>0.0001f })
+      val elapsed=SystemClock.elapsedRealtime()-start
+      Log.i("BlueStart","prepared Opus to first PCM: $elapsed ms")
+      assertTrue("waited for the simulated network stall",elapsed<3000)
+      release.countDown()
+      // The opening probe must not truncate the duration, forward reads or seeking.
+      val target = decoded.durationFrames * 3 / 4
+      decoded.seekTo(target)
+      until("could not seek beyond the prepared head") { decoded.ready }
+      assertEquals(2048,decoded.read(audio,0,2048))
+      assertTrue(audio[0].any { kotlin.math.abs(it)>0.0001f })
+      assertEquals(target + 2048, decoded.positionFrames)
+      decoded.seekTo(0)
+      until("could not return to the beginning") { decoded.ready }
+      assertEquals(2048,decoded.read(audio,0,2048))
+    } finally {
+      release.countDown()
+      source?.close() ?: blocks.close()
+    }
+  }
+
+  @Test fun heldFileStartsWhileBackgroundCacheMaintenanceIsBlocked() {
+    val context = instr.targetContext
+    // Keep the fixture out of the listener's installed application.
+    org.junit.Assume.assumeTrue(context.packageName.endsWith(".coldqa"))
+    val url = "https://www.youtube.com/watch?v=cachetest01"
+    val name = "a".repeat(64) + ".wav"
+    val file = java.io.File(context.filesDir, "audio-cache/$name")
+    val prefs = context.getSharedPreferences("airwave-private-audio", 0)
+    val song = MediaHub.Song("held", "Fixture", "Fixture", null, null, 3000, true, url)
+    val size = 48000 * 2 * 3
+    val pcm = java.nio.ByteBuffer.allocate(size + 44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    pcm.put("RIFF".toByteArray()).putInt(size+36).put("WAVEfmt ".toByteArray()).putInt(16)
+      .putShort(1).putShort(1).putInt(48000).putInt(96000).putShort(2).putShort(16)
+      .put("data".toByteArray()).putInt(size)
+    repeat(size/2) { pcm.putShort(if (it%64<32) 1200 else -1200) }
+    file.parentFile!!.mkdirs()
+    file.writeBytes(pcm.array())
+    prefs.edit().putString(url,name).commit()
+    val lock = Downloads::class.java.getDeclaredField("libraryLock").apply { isAccessible = true }.get(Downloads)!!
+    lateinit var player: EnginePlayer
+    instr.runOnMainSync {
+      player = EnginePlayer(context, Looper.getMainLooper(), manageFocus=false, output=Output(), measure=null)
+    }
+    try {
+      synchronized(lock) {
+        val start=SystemClock.elapsedRealtime()
+        instr.runOnMainSync { player.pageLoad(song,null,0,true,Int.MAX_VALUE) }
+        until("held song must start before a slow cache scan releases its lock") {
+          var audible=false
+          instr.runOnMainSync {
+            val state=player.snapshotForPage()
+            audible = state.optString("sounding")==song.id && state.optLong("soundingMs")>0
+          }
+          audible
+        }
+        Log.i("BlueStart", "first PCM position after ${SystemClock.elapsedRealtime()-start} ms")
+      }
+    } finally {
+      instr.runOnMainSync { player.release() }
+      prefs.edit().remove(url).commit()
+      file.delete()
+    }
+  }
+
+  @Test fun pausedLibraryKeepsTheNextTenAvailableToWarmWithoutStartingPlayback() {
+    val rows=(0..15).map { MediaHub.Song("row$it","Fixture","Fixture",null,null,90000,false,null) }
+    instr.runOnMainSync {
+      val player=EnginePlayer(instr.targetContext,Looper.getMainLooper(),manageFocus=false,output=Output(),measure=null)
+      try {
+        player.linkedQueue(rows,shuffle=false,discover=false)
+        val (current, ahead) = player.linkedSources()
+        assertEquals("row0",current?.id)
+        assertEquals(rows.slice(1..10).map { it.id },ahead.map { it.id })
+        assertTrue(!player.playWhenReady)
+        assertEquals(0,player.snapshotForPage().getJSONArray("preloadKeys").length())
+      } finally { player.release() }
     }
   }
 

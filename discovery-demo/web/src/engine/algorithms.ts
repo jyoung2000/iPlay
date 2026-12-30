@@ -438,6 +438,12 @@ export function allAlgorithms(userAlgorithms: Algorithm[]): Algorithm[] {
   return [BUILT_IN_ALGORITHM, ...userAlgorithms];
 }
 
+/** Keep the account name out of the stored algorithm, sync records and exports. */
+export function algorithmLabel(algorithm: Algorithm, name?: string): string {
+  const user = name?.trim();
+  return user && !user.includes('@') && algorithm.id === BUILT_IN_ID ? `${user}'s default` : algorithm.name;
+}
+
 export function findAlgorithm(userAlgorithms: Algorithm[], id: string | null | undefined): Algorithm {
   return userAlgorithms.find((a) => a.id === id) ?? BUILT_IN_ALGORITHM;
 }

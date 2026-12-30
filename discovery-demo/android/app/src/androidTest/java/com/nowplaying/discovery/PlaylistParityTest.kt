@@ -22,7 +22,7 @@ class PlaylistParityTest {
   private val instr get() = InstrumentationRegistry.getInstrumentation()
   private val ctx: Context get() = ApplicationProvider.getApplicationContext()
   private var requestId = 70_000
-  private fun request(method: String, path: String, body: JSONObject? = null): JSONObject {
+  private fun request(method: String, path: String, body: JSONObject? = null, expected: Int = 200): JSONObject {
     val id = ++requestId
     val done = CountDownLatch(1)
     val result = AtomicReference<String>()
@@ -35,7 +35,7 @@ class PlaylistParityTest {
     try { assertTrue("$method $path answered", done.await(45, TimeUnit.SECONDS)) }
     finally { instr.runOnMainSync { ServiceApi.core.toUi = previous } }
     val reply = JSONObject(result.get())
-    assertEquals("$method $path: $reply", 200, reply.getInt("status"))
+    assertEquals("$method $path", expected, reply.getInt("status"))
     return reply.getJSONObject("body")
   }
   private fun track(key: String) = JSONObject().put("key", key).put("title", "Parity $key").put("provider", "deezer")
@@ -46,6 +46,78 @@ class PlaylistParityTest {
     val until = System.currentTimeMillis() + 20_000
     do { if (check()) return; Thread.sleep(100) } while (System.currentTimeMillis() < until)
     assertTrue(label, check())
+  }
+
+  /** Writes a disposable library only. Run with -e isolatedControls true on a fresh emulator. */
+  @Test fun controlsPersistThroughTheServiceWithNoPhoneActivity() {
+    org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedControls") == "true" &&
+      android.os.Build.MODEL.startsWith("sdk_gphone"))
+    assertFalse(MediaHub.hasPage())
+    val connected = CountDownLatch(1)
+    lateinit var browser: MediaBrowserCompat
+    instr.runOnMainSync {
+      browser = MediaBrowserCompat(ctx, ComponentName(ctx, PlaybackService::class.java), object : MediaBrowserCompat.ConnectionCallback() {
+        override fun onConnected() { connected.countDown() }
+      }, null)
+      browser.connect()
+    }
+    fun browse(id: String): List<MediaBrowserCompat.MediaItem> {
+      val done = CountDownLatch(1)
+      val rows = AtomicReference<List<MediaBrowserCompat.MediaItem>>()
+      instr.runOnMainSync {
+        browser.subscribe(id, android.os.Bundle(), object : MediaBrowserCompat.SubscriptionCallback() {
+          override fun onChildrenLoaded(parentId: String?, children: MutableList<MediaBrowserCompat.MediaItem>?) {
+            rows.set(children.orEmpty().toList()); done.countDown()
+          }
+          override fun onChildrenLoaded(parentId: String?, children: MutableList<MediaBrowserCompat.MediaItem>?, options: android.os.Bundle?) =
+            onChildrenLoaded(parentId, children)
+          override fun onError(parentId: String?) { done.countDown() }
+          override fun onError(parentId: String?, options: android.os.Bundle?) { done.countDown() }
+        })
+      }
+      try { assertTrue("car opened $id", done.await(30, TimeUnit.SECONDS)) }
+      finally { instr.runOnMainSync { browser.unsubscribe(id) } }
+      return requireNotNull(rows.get()) { "failed to open $id" }
+    }
+    fun settings() = request("GET", "/api/settings")
+    try {
+      assertTrue(connected.await(20, TimeUnit.SECONDS))
+      val drive = JSONObject("""{"id":"night-drive","name":"Night drive","params":{
+        "seedWeights":{"audio":0.35,"genre":0.15,"artist":0.15,"provider":0.1,"feedback":0.1,"tempo":0.05},
+        "bestSeedShare":0.7,"globalWeights":{"feedback":0.1,"freshness":0.05,"novelty":0.05},
+        "tasteWeight":0.15,"coverageFloor":0.55,"exposurePerShow":0.04,"exposureMax":0.16},
+        "finalFormula":"affinity * (coverage_floor + (1 - coverage_floor) * coverage)"}""")
+      request("PUT", "/api/settings", JSONObject().put("algorithms", JSONArray().put(drive)).put("active_algorithm","airwave-default"))
+      request("POST", "/api/mood/manual", JSONObject().put("locked", true))
+      val controls = browse(CarPanel.ROOT)
+      assertEquals(CarPanel.ROOT_COUNT, controls.size)
+      val folder = controls.single { it.description.title.toString() == "Current algorithm" }.mediaId!!
+      val choice = browse(folder).single { it.description.title.toString() == "Night drive" }
+      browse(choice.mediaId!!)
+      assertEquals("night-drive", settings().getString("active_algorithm"))
+      assertEquals("Night drive", browse(CarPanel.ROOT).single { it.mediaId == folder }.description.subtitle.toString())
+      for ((i, key) in listOf("adventurous","popularity","newness").withIndex()) {
+        val level = browse("${CarPanel.ROOT}/$key")[i+1]
+        browse(level.mediaId!!)
+        assertEquals((i+1)/10.0, settings().getDouble(key), 1e-6)
+      }
+      browse(controls.single { it.description.title.toString() == "Clear mood" }.mediaId!!)
+      assertFalse(request("GET", "/api/mood/manual").getBoolean("locked"))
+      val confirm = browse(controls.single { it.description.title.toString() == "Clear queue" }.mediaId!!)
+      assertEquals("Cancel", confirm.first().description.title.toString())
+      assertTrue(confirm.last().description.title.toString().startsWith("Clear queue"))
+      assertEquals("night-drive", settings().getString("active_algorithm"))
+      val fixture = track("control-queue-test").put("provider", "local")
+      request("POST", "/api/queue/add", JSONObject().put("item", JSONObject().put("track", fixture)))
+      browse(confirm.first().mediaId!!)
+      assertTrue("Cancel keeps the queue", request("GET", "/api/last").toString().contains("control-queue-test"))
+      val again = browse(CarPanel.CONFIRM)
+      val cleared = browse(again.last().mediaId!!)
+      assertEquals("Queue cleared", cleared.single().description.title.toString())
+      request("GET", "/api/last", expected = 404)
+      assertEquals("night-drive", settings().getString("active_algorithm"))
+      assertFalse(MediaHub.hasPage())
+    } finally { instr.runOnMainSync { browser.disconnect() } }
   }
 
   @Test fun phoneAndCarShareExactListsAndEditsWithoutOpeningAnActivity() {

@@ -66,7 +66,8 @@ internal class HubTransfers {
     else JSONArray().put(streams).put(failures).put(copies).put(avoided)
 }
 
-/** Guarded by sourceLock. Only disconnected first blocks live here, at most 160 KiB.
+/** Guarded by sourceLock. Only disconnected startup ranges live here, at most
+ * 288 KiB per song for the paused selection and ten distinct upcoming songs.
  * Taking a block transfers ownership to exactly one decoder. */
 internal class HubPrefixes {
   private class Warm(val link:HubLink.Session,val created:Long,val blocks:AudioBlocks)
@@ -78,11 +79,13 @@ internal class HubPrefixes {
   }
   fun put(source:String, link:HubLink.Session, now:Long, blocks:AudioBlocks) {
     entries.remove(source)?.blocks?.close()
-    if (entries.size >= NEXT_TRACKS) entries.remove(entries.keys.first())?.blocks?.close()
+    if (entries.size >= NEXT_TRACKS + 1) entries.remove(entries.keys.first())?.blocks?.close()
     entries[source] = Warm(link,now,blocks)
   }
   fun take(source:String, link:HubLink.Session, now:Long):AudioBlocks? =
     if (contains(source,link,now)) entries.remove(source)?.blocks else null
+  fun prepared(link: HubLink.Session, now: Long): Set<String> =
+    entries.keys.filterTo(mutableSetOf()) { contains(it, link, now) && entries[it]?.blocks?.startPrepared == true }
   fun retain(held:(String)->Boolean) {
     for (source in entries.keys.filterNot(held)) entries.remove(source)?.blocks?.close()
   }
@@ -118,6 +121,10 @@ internal object HubLink {
   private val sourceLock = Any()
   private val prefixes = HubPrefixes()
   fun discardWarm() = synchronized(sourceLock) { prefixes.clear() }
+  internal fun preparedSources(context: Context): Set<String> {
+    val link = session(context) ?: return emptySet()
+    return synchronized(sourceLock) { prefixes.prepared(link, android.os.SystemClock.elapsedRealtime()) }
+  }
   private const val savedSources = "held_sources"
   private const val confirmedAt = "held_sources_time"
   @Volatile private var unavailableUntil = 0L
@@ -511,17 +518,20 @@ internal object HubLink {
 
   private fun query(url: String) = "?u=" + URLEncoder.encode(url,"UTF-8")
 
-  /** One speculative, bounded range. The matching play takes ownership of
-   * those bytes; seeks and subsequent ranges re-check the current account. */
-  internal fun warm(context:Context,source:String) {
+  /** Playback takes ownership of the retained bytes. Every further range rechecks the pairing. */
+  internal fun warm(context:Context,source:String, idle:Boolean = false) {
     val link=session(context) ?: return
     if (!link.preload || !held(source) || android.os.SystemClock.elapsedRealtime()<unavailableUntil) return
+    val metered = runCatching {
+      context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+    }.getOrDefault(true)
+    if (idle && metered) return
     synchronized(sourceLock) {
       if (prefixes.contains(source,link,android.os.SystemClock.elapsedRealtime())) return
     }
     val p=prefs(context)
-    val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true) ?: return
-    blocks.keepPrefix()
+    val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true,prepareStart=!metered) ?: return
+    if (metered) blocks.keepPrefix() else blocks.prepareStart()
     synchronized(sourceLock) {
       if (link!=session(context) || !held(source)) { blocks.close(); return }
       prefixes.put(source,link,android.os.SystemClock.elapsedRealtime(),blocks)
@@ -566,6 +576,7 @@ internal object HubLink {
     prefixOnly:Boolean = false,
     confirmed:Boolean = false,
     backingOff:Boolean = false,
+    prepareStart:Boolean = false,
     openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
   ): AudioBlocks? {
     // During a network outage suppress probes, but still give an advertised
@@ -591,7 +602,8 @@ internal object HubLink {
         connectTimeout = 650
         readTimeout = 1200
         setRequestProperty("Accept-Encoding", "identity")
-        setRequestProperty("Range", if (prefixOnly && start == 0L) "bytes=0-${AudioBlocks.BLOCK-1}" else "bytes=$start-")
+        val firstBytes = if (prepareStart) AudioBlocks.START_BYTES else AudioBlocks.BLOCK
+        setRequestProperty("Range", if (prefixOnly && start == 0L) "bytes=0-${firstBytes-1}" else "bytes=$start-")
       }
     }
   }

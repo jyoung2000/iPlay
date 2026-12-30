@@ -58,7 +58,7 @@ export function listPlayState(keys: readonly string[], cacheOf: ((key: string) =
   for (const k of unique) {
     const local = isLocal(k);
     const c = local ? null : cacheOf?.(k) ?? null;
-    if (local || c?.state === 'ready') { done++; sum += 100; }
+    if (local || (c?.state === 'ready' && c.prepared !== false)) { done++; sum += 100; }
     else if (c?.state === 'downloading') {
       if (!c.indeterminate && Number.isFinite(c.progress)) sum += Math.max(0, Math.min(100, c.progress));
       moving = true;

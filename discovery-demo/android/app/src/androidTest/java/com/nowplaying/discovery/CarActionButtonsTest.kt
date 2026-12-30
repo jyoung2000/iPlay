@@ -49,13 +49,13 @@ class CarActionButtonsTest {
   private var controller: PlatformController? = null
 
   private fun link(i: Int) = "https://music.youtube.com/watch?v=caractions0$i"
-  private fun songs() = JSONArray().apply {
-    for (i in 1..4) put(JSONObject().put("id", "act-tone-$i").put("title", "Action test tone $i")
+  private fun songs(count: Int = 4) = JSONArray().apply {
+    for (i in 1..count) put(JSONObject().put("id", "act-tone-$i").put("title", "Action test tone $i")
       .put("artist", "Airwave diagnostic fixture").put("album", "Car action test (not catalogue music)")
       .put("durationMs", 60000).put("ready", true).put("source", link(i)))
   }
-  private fun seed() {
-    val s = songs()
+  private fun seed(count: Int = 4) {
+    val s = songs(count)
     MediaHub.apply(JSONObject().put("state", JSONObject().put("queue", s)).put("library", JSONObject().put("songs", s)))
   }
 
@@ -135,19 +135,29 @@ class CarActionButtonsTest {
     assertEquals("no timed rewind", 0L, transport and PlaybackState.ACTION_REWIND)
   }
 
-  @Test fun starTeachesTheAppAndFlipsToRemoveStar() {
+  private fun choosePlaylist(c: PlatformController) {
+    until("the playlist picker") { "Cancel" in names(c) }
+    pressNamed(c, names(c).first { it.startsWith("Add to ") || it.startsWith("New playlist ") })
+  }
+
+  @Test fun starTeachesTheAppOnlyAfterChoosingAPlaylist() {
     MediaHub.setCommandSink(sink)
     main { seed() }
     val c = connect()
     playTone(c, 2)
     until("star button") { "Star" in names(c) }
     press(c, ".STAR")
+    until("the choices are up") { "Cancel" in names(c) }
+    assertTrue(sent.isEmpty())
+    pressNamed(c, "Cancel")
+    until("cancel leaves the song unstarred") { "Star" in names(c) }
+    assertTrue(sent.isEmpty())
+    press(c, ".STAR")
+    choosePlaylist(c)
     until("the page heard the star") { sent.isNotEmpty() }
     assertEquals("act-tone-2", sent[0].getString("id"))
     assertEquals("like", sent[0].getString("kind"))
     // CAR-HEART-ALWAYS-001: the heart brings the playlist choices; it no longer takes the star off by itself.
-    until("the choices are up") { "Cancel" in names(c) }
-    pressNamed(c, "Cancel")
     until("button shows the song is starred") { CarPickList.STARRED_LABEL in names(c) }
     press(c, ".STAR")
     until("the choices again, with Remove star") { "Remove star" in names(c) }
@@ -187,7 +197,10 @@ class CarActionButtonsTest {
 
   @Test fun dislikeUnderShuffleMovesOnWhereverTheSongSits() {
     MediaHub.setCommandSink(sink)
-    main { seed() }
+    // The opening song, both manual picks and the first automatic advance can
+    // consume four different songs. Leave a fresh fifth one for the second X.
+    storeTone(5)
+    main { seed(5) }
     val c = connect()
     playTone(c, 1)
     until("shuffle button") { "Shuffle" in names(c) }
@@ -199,6 +212,7 @@ class CarActionButtonsTest {
       until("dislike button") { "Dislike" in names(c) }
       press(c, ".DISLIKE")
       until("tone $gone is left") { title(c) != "Action test tone $gone" && title(c) != null }
+      assertTrue(sent.any { it.optString("id") == "act-tone-$gone" && it.optString("kind") == "dislike" })
     }
   }
 
@@ -297,9 +311,10 @@ class CarActionButtonsTest {
     playTone(c, 3)
     until("star button") { "Star" in names(c) }
     press(c, ".STAR")
-    until("kept on the phone") { CarFeedback.pendingCount() == 1 }
     until("button answers at once") { "Cancel" in names(c) }
-    pressNamed(c, "Cancel")
+    assertEquals(0, CarFeedback.pendingCount())
+    choosePlaylist(c)
+    until("like and playlist addition kept on the phone") { CarFeedback.pendingCount() == 2 }
     until("the heart is filled") { CarPickList.STARRED_LABEL in names(c) }
     assertTrue(sent.isEmpty())
     MediaHub.setCommandSink(sink) // the app opens

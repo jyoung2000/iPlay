@@ -1,6 +1,6 @@
-import { NextPage } from './NextPage';
 import { usePageBack } from './navigation';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { useLayoutEffect, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SIMILAR_PATHS } from './icons';
 import { collectSettings, navSections, revealSetting, searchSettings, type NavSection, type SettingEntry, type SettingsIcon } from './settings-index';
 import { CategoryStrip } from './CategoryStrip';
@@ -40,18 +40,13 @@ function Icon({ name, size = 20 }: { name: keyof typeof ICONS; size?: number }) 
   );
 }
 
-export function SettingsTopic({title, icon, hint, initial, children}: {
-  title: string; icon: SettingsIcon; hint: string; initial?: boolean; children: React.ReactNode;
+export function SettingsTopic({title, icon, hint, children}: {
+  title: string; icon: SettingsIcon; hint: string; children: React.ReactNode;
 }) {
-  const [startOpen] = useState(initial);
-  return <details className="settings-topic" open={startOpen}>
-    <summary data-topic={title} data-icon={icon}>
-      <Icon name={icon} size={21} />
-      <span><strong>{title}</strong><small>{hint}</small></span>
-      <span className="topic-indicator" aria-hidden="true" />
-    </summary>
+  return <div role="group" className="settings-topic" data-topic={title} data-icon={icon}
+    aria-label={title} aria-description={hint}>
     <div className="topic-body">{children}</div>
-  </details>;
+  </div>;
 }
 
 export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitle?: boolean}) {
@@ -63,28 +58,44 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
   const [sections, setSections] = useState<NavSection[]>([]);
   const [tick, setTick] = useState(0);
   const [active, setActive] = useState('Playback');
+  const root = () => host.current?.closest<HTMLElement>('.settings') ?? null;
+  useLayoutEffect(() => {
+    const page = root(), bar = host.current;
+    if (!page || !bar) return;
+    const resize = () => page.style.setProperty('--settings-bar', bar.offsetHeight + 'px');
+    resize();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+    observer?.observe(bar);
+    window.addEventListener('resize', resize);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
+  }, []);
   useEffect(() => {
-    const r = root();
-    if (!r) return;
-    // The next section mounts before it is visible. Follow the heading
-    // at the sticky bar, even when scrolling back up through loaded sections.
+    const topics = sections.filter(s => s.el.dataset.topic);
+    if (!topics.length) return;
     const track = () => {
-      const edge = (host.current?.getBoundingClientRect().bottom ?? 0) + 1;
-      const topics = [...r.querySelectorAll<HTMLElement>('.settings-topic[open]')];
-      const current = topics.find(topic => topic.getBoundingClientRect().bottom > edge) ?? topics[0];
-      if (current) setActive(current.querySelector<HTMLElement>('summary')?.dataset.topic ?? '');
+      const edge = (host.current?.getBoundingClientRect().bottom ?? 0) + 2;
+      const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+      const current = (!bottom && topics.find(s => s.el.getBoundingClientRect().bottom > edge)) || topics.at(-1);
+      if (current) setActive(current.label);
     };
     track();
-    r.addEventListener('toggle', track, true);
-    window.addEventListener('scroll', track, true);
+    window.addEventListener('scroll', track, {capture:true, passive:true});
     window.addEventListener('resize', track);
     return () => {
-      r.removeEventListener('toggle', track, true);
       window.removeEventListener('scroll', track, true);
       window.removeEventListener('resize', track);
     };
-  }, []);
-  const root = () => host.current?.closest<HTMLElement>('.settings') ?? null;
+  }, [sections]);
+
+  // Follow vertical scrolling without scrolling the page back to the menu.
+  useLayoutEffect(() => {
+    const item = host.current?.querySelector<HTMLElement>('.snav__tile[aria-current=true]');
+    const row = item?.closest('ul');
+    if (!item || !row) return;
+    const box = item.getBoundingClientRect(), bounds = row.getBoundingClientRect();
+    if (box.left < bounds.left) row.scrollLeft += box.left - bounds.left;
+    else if (box.right > bounds.right) row.scrollLeft += box.right - bounds.right;
+  }, [active, sections, q]);
 
   // The page fills in after it opens (storage, sources, the car card), so the menu is read again when it changes.
   useEffect(() => {
@@ -99,9 +110,9 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
     if (typeof MutationObserver !== 'function') return;
     let timer = 0;
     const mo = new MutationObserver((records) => {
-      if (records.every((m) => (m.target as Element).closest?.('.snav') || (m.target.parentElement?.closest('.snav') ?? null))) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(scan, 200);
+      // Log lines and search results change frequently and have no settings to index.
+      if (records.every(m => (m.target instanceof Element ? m.target : m.target.parentElement)?.closest('.snav, .diagnostics pre'))) return;
+      if (!timer) timer = window.setTimeout(() => { timer = 0; scan(); }, 200);
     });
     mo.observe(r, { childList: true, subtree: true });
     return () => { mo.disconnect(); window.clearTimeout(timer); };
@@ -109,7 +120,7 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
 
   const asked = q.trim();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const directory=useMemo(()=>collectSettings(root()),[tick]);
+  const directory=useMemo(()=>asked ? collectSettings(root()) : [],[tick, !!asked]);
   const results = useMemo<SettingEntry[]>(() => (asked ? searchSettings(directory, asked, Infinity) : []), [asked, directory]);
   const returnTo = useRef<number | null>(null);
   usePageBack(() => {
@@ -120,19 +131,11 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
     else return false;
     return true;
   });
-  const choose = (el:HTMLElement) => {
-    const topic=el.closest('.settings-topic');
-    if(!topic)return;
-    for(const item of root()?.querySelectorAll<HTMLDetailsElement>('.settings-topic')??[]){
-      item.open=item===topic;
-      item.removeAttribute('data-continued');
-    }
-    setActive(topic.querySelector<HTMLElement>('summary')?.dataset.topic??'');
-  };
   const go = (e: SettingEntry) => {
-    setQ('');
-    choose(e.el);
     returnTo.current = window.scrollY;
+    // Restore the toolbar before measuring. Keep focus in the original keyboard gesture.
+    flushSync(() => setQ(''));
+    if (host.current) root()?.style.setProperty('--settings-bar', host.current.offsetHeight + 'px');
     revealSetting(e.el, e.focus, e.kind === 'section' ? 'start' : 'center');
   };
   const buttons = () => [...(list.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
@@ -148,10 +151,6 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
             setActive('Playback');
             const page = root();
             page?.scrollIntoView?.({block: 'start'});
-            for (const detail of page?.querySelectorAll<HTMLDetailsElement>('.settings-topic') ?? []) {
-              detail.removeAttribute('data-continued');
-              detail.open = detail.querySelector('summary')?.dataset.topic === 'Playback';
-            }
             requestAnimationFrame(() => {
               const strip = host.current?.querySelector('.snav__menu ul');
               if (strip) strip.scrollLeft = 0;
@@ -225,9 +224,8 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
               {sections.map((s) => (
                 <li key={s.key}>
                   <button type="button" className="snav__tile" aria-current={s.el.dataset.topic === active ? 'true' : undefined} aria-label={`Go to ${s.label}`} title={s.label} onClick={event => {
-                    if (s.el.dataset.topic && s.el.parentElement instanceof HTMLDetailsElement) {
-                      choose(s.el);
-                      root()?.scrollIntoView?.({block: 'start'});
+                    if (s.el.dataset.topic) {
+                      s.el.scrollIntoView?.({block:'start'});
                       setActive(s.label);
                       event.currentTarget.scrollIntoView?.({block:'nearest', inline:'nearest'});
                       return;
@@ -247,27 +245,4 @@ export function SettingsNav({home, showTitle}: {home?: React.ReactNode; showTitl
       )}
     </div>
   );
-}
-
-export function MoreSettings(){
-  const host=useRef<HTMLDivElement>(null);
-  const [next,setNext]=useState<HTMLDetailsElement>();
-  useEffect(()=>{
-    const content=host.current?.parentElement;
-    if(!content)return;
-    const scan=()=>{
-      const topics=[...content.querySelectorAll<HTMLDetailsElement>('.settings-topic')];
-      const last=topics.filter(t=>t.open).at(-1);
-      setNext(last?topics[topics.indexOf(last)+1]:undefined);
-    };
-    scan();
-    const observer=new MutationObserver(scan);
-    observer.observe(content,{childList:true,attributes:true,attributeFilter:['open'],subtree:true});
-    return ()=>observer.disconnect();
-  },[]);
-  const label=next?.querySelector<HTMLElement>('summary')?.dataset.topic;
-  return <div ref={host}>{next&&label&&<NextPage cursor={label} scrollOnly load={()=>{
-    next.dataset.continued='true';
-    next.open=true;
-  }}>Continue to {label}</NextPage>}</div>;
 }

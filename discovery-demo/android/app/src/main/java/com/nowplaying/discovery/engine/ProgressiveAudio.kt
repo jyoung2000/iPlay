@@ -30,15 +30,43 @@ internal class AudioBlocks(
   private var cursor = 0L
   var size = -1L
     private set
+  var startPrepared = false
+    private set
 
   init {
     try { prefix = block(0) } catch (e: Exception) { close(); throw e }
   }
   private val ogg = prefix.size >= 4 && prefix.decodeToString(0, 4) == "OggS"
+  fun deferIndex() = ogg && startPrepared && tailStart() > START_BYTES
+  fun hasBlock(position: Long) = blocks.containsKey(position - position % BLOCK)
 
   /** A speculative request retains just block zero. Do not keep a connection
    * or the decoder open between songs. Later reads resume at the next block. */
   fun keepPrefix() = disconnect()
+  /** Prime the reads MediaExtractor makes before it can return PCM. A lone
+   * 16 KiB prefix leaves an Ogg duration probe and the decoder's next read
+   * waiting for separate HTTP round trips on the listener's tap. */
+  fun prepareStart() {
+    try {
+      var offset = BLOCK.toLong()
+      while (offset < minOf(size, START_BYTES.toLong())) {
+        block(offset)
+        offset += BLOCK
+      }
+      // Ogg probes the final granule and MP4 may have a trailing moov atom.
+      val mp4 = prefix.size >= 8 && prefix.decodeToString(4,8) == "ftyp"
+      if ((ogg || mp4) && size > offset) {
+        disconnect()
+        offset = maxOf(offset, tailStart())
+        while (offset < size) {
+          block(offset)
+          offset += BLOCK
+        }
+      }
+      startPrepared = true
+    } finally { disconnect() }
+  }
+  private fun tailStart() = ((size - 1) / BLOCK - (OGG_TAIL_BLOCKS - 1)) * BLOCK
   fun onLocalFile(resolve: () -> File?) { local=resolve }
 
   private fun open(start: Long) {
@@ -136,7 +164,7 @@ internal class AudioBlocks(
     // the final granule. Read that small window in one forward range.
     if (ogg && size > MAX_BLOCKS * BLOCK && cursor < size - OGG_TAIL_BLOCKS * BLOCK &&
         start >= size - 2L * BLOCK && start !in blocks) {
-      var offset = ((size - 1) / BLOCK - (OGG_TAIL_BLOCKS - 1)) * BLOCK
+      var offset = tailStart()
       while (offset < start) {
         block(offset)
         offset += BLOCK
@@ -161,6 +189,7 @@ internal class AudioBlocks(
     // Return the first decoder probe after 16 KiB, keeping the same
     // 384 KiB seek window and the same connection for sequential reads.
     const val BLOCK = 16 * 1024
+    const val START_BYTES = 8 * BLOCK
     private const val MAX_BLOCKS = 384 * 1024 / BLOCK
     private const val OGG_TAIL_BLOCKS = 10
     private val RANGE = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
@@ -171,6 +200,25 @@ internal class ProgressiveAudio(private val blocks: AudioBlocks) : MediaDataSour
   internal fun retainPrefix() = blocks.keepPrefix()
   internal fun attachLocal(resolve: () -> File?) = blocks.onLocalFile(resolve)
   override fun getSize() = blocks.size
+  // Android's Ogg extractor can scan every page for a seek table inside
+  // setDataSource. Keep its duration probe but defer the uncached index to
+  // an actual seek. Subsequent sample reads see the entire recording.
+  fun startView(): StartView? = if (blocks.deferIndex()) StartView() else null
+  inner class StartView : MediaDataSource() {
+    @Volatile var probing = true
+    @Volatile var deferred = false
+      private set
+    override fun getSize() = blocks.size
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+      if (probing && position in 0 until blocks.size && !blocks.hasBlock(position)) {
+        deferred = true
+        return -1
+      }
+      return this@ProgressiveAudio.readAt(position, buffer, offset, size)
+    }
+    // DecodedSource owns the shared ranges, including across a later seek.
+    override fun close() = Unit
+  }
   // MediaExtractor translates a thrown read exception to apparent end-of-song.
   // Let the playback engine distinguish that from a genuine EOF and resume on disk.
   @Volatile var failure: IOException? = null

@@ -1,14 +1,16 @@
 import { useState } from 'react';
+import { Glyph } from '@now-playing/aqua-ui/icons';
 import type { Settings } from './api';
 import { allAlgorithms, findAlgorithm } from './engine/algorithms';
 import { clearAlgorithmDrafts } from './useAlgorithmDraft';
-import { saveAlgorithmSettings } from './useAlgorithms';
+import { saveAlgorithmSettings, useAlgorithmLabel } from './useAlgorithms';
 
 export function SoundPreset({settings,onSaved,manage}:{
   settings:Settings|null;onSaved:(next:Settings)=>void;manage:()=>void;
 }){
   const [pending,setPending]=useState('');
   const [error,setError]=useState(false);
+  const label=useAlgorithmLabel();
   const presets=settings?.algorithms??[];
   const active=findAlgorithm(presets,settings?.active_algorithm);
   async function change(id:string){
@@ -24,13 +26,17 @@ export function SoundPreset({settings,onSaved,manage}:{
     finally{setPending('')}
   }
   return <>
-    <label className="sound__preset">Listening preset
-      <select className="field" value={pending||active.id} disabled={!settings||!!pending}
-        aria-label="Listening algorithm preset" onChange={e=>void change(e.target.value)}>
-        {allAlgorithms(presets).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
-        <option value="">Manage presets…</option>
-      </select>
+    <label className="sound__preset">
+      <span>Current algorithm</span>
+      <span className="sound__choice">
+        <select value={pending||active.id} disabled={!settings||!!pending}
+          onChange={e=>void change(e.target.value)}>
+          {allAlgorithms(presets).map(a=><option key={a.id} value={a.id}>{label(a)}</option>)}
+          <option value="">Manage algorithms…</option>
+        </select>
+        <span aria-hidden="true"><Glyph name="chevron-down" size={14}/></span>
+      </span>
     </label>
-    {error&&<span role="alert">Could not switch listening presets. Try again.</span>}
+    {error&&<span role="alert">Could not switch algorithms. Try again.</span>}
   </>;
 }

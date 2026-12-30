@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Settings } from './api';
 import { allAlgorithms } from './engine/algorithms';
+import { useAlgorithmLabel } from './useAlgorithms';
 import { importPauses, listeningTargets, type ListeningSource } from './engine/listening-targets';
 import { dl, hubRequest } from './engine/downloads';
 import { phoneHistory, watchChange } from './engine/youtube-watch';
@@ -10,6 +11,7 @@ import './music-sync.css';
 
 export function ListeningChoices({settings,save,onChanged,activeOnly=false}:{settings:Settings|null;save:(patch:Partial<Settings>)=>void;onChanged?:()=>void;activeOnly?:boolean}){
   const choices=allAlgorithms(settings?.algorithms??[]);
+  const label=useAlgorithmLabel();
   const active=choices.find(a=>a.id===settings?.active_algorithm)??choices[0]!;
   const targets=listeningTargets(settings?.listening_targets);
   const pauses=importPauses(settings?.import_pauses);
@@ -47,7 +49,7 @@ export function ListeningChoices({settings,save,onChanged,activeOnly=false}:{set
     }finally{setBusy(false)}
   };
   return <section className="music-sync">
-    <h3>{activeOnly?'Listening sources for '+active.name:'Listening sources by algorithm'}</h3>
+    <h3>{activeOnly?'Listening sources for '+label(active):'Listening sources by algorithm'}</h3>
     <p>{activeOnly?'Uncheck a service to stop using it for this preset. Removing its data affects every preset.':'Turn off a source to keep its data without using it for recommendations. Changes apply to all linked accounts on that platform in this jPlay library.'}</p>
     {(['spotify','youtube'] as const).map(source=>{
       const selected=targets[source];
@@ -61,13 +63,13 @@ export function ListeningChoices({settings,save,onChanged,activeOnly=false}:{set
       return <fieldset key={source} disabled={!settings||busy}>
         <legend>{name}</legend>
         {activeOnly?<label><input type="checkbox" checked={applied.includes(active)}
-          onChange={e=>toggle(active.id,e.target.checked)}/>Use {name} for {active.name}</label>:<>
+          onChange={e=>toggle(active.id,e.target.checked)}/>Use {name} for {label(active)}</label>:<>
         <label><input type="checkbox" checked={selected?.length!==0}
           onChange={e=>update(e.target.checked?undefined:[])}/>Use {name} for recommendations</label>
         <label><input type="checkbox" checked={!selected}
           onChange={e=>update(e.target.checked?undefined:[settings?.active_algorithm??choices[0]!.id])}/>All algorithms</label>
         {(selected||choices.length>1)&&choices.map(a=><label key={a.id}><input type="checkbox" checked={applied.includes(a)}
-          onChange={e=>toggle(a.id,e.target.checked)}/>{a.name}</label>)}
+          onChange={e=>toggle(a.id,e.target.checked)}/>{label(a)}</label>)}
         </>}
         <p className="note">{applied.length?'Used by '+applied.map(a=>a.name).join(', '):'No presets use this source.'}</p>
         {pauses[source]&&<div className="source-removal">

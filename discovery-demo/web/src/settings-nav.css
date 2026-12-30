@@ -37,7 +37,8 @@
 
 /* One shared toolbar and category strip. The app navigation owns the only rail. */
 .app .settings { --settings-pad: clamp(14px, 2vw, 28px); min-width: 0; }
-.app .settings > .card:first-of-type { padding: 0; min-width: 0; gap: 0; }
+.app .settings > .card:first-of-type { display: block; overflow: visible; padding: 0; min-width: 0; }
+.app .settings .settings-layout { display: block; min-width: 0; }
 .settings .snav {
   position: sticky; top: 0; z-index: 5; align-self: start;
   display: block; min-width: 0; padding: 0; margin: 0; border-bottom: 1px solid var(--hair);
@@ -91,8 +92,15 @@
   display: block; width: 100%; max-width: 100%; margin-inline: auto; min-width: 0;
   padding: clamp(16px, 1.8vw, 24px) var(--settings-pad);
 }
-.settings-content .settings-topic { border: 0; }
-.settings-content .settings-topic:not([open]), .settings-content .settings-topic > summary { display: none; }
+.settings-content .settings-topic { border: 0; min-width: 0; }
+.settings-content .settings-topic + .settings-topic {
+  margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--hair);
+}
+.settings-content :is(.settings-topic, h2, h3, h4, label, button, input, select, textarea, .k) {
+  scroll-margin-top: var(--settings-bar, 150px);
+}
+.settings-content .diagnostics { min-width: 0; grid-template-columns: minmax(0,1fr); }
+.settings-content .diagnostics pre { min-width: 0; max-width: 100%; }
 .settings-content .settings-topic .topic-body { padding-block: 0; }
 .settings-content .topic-body > :first-child { padding-block-start: 0; }
 .settings-content .topic-body > :last-child { margin-bottom: 0; }
@@ -234,7 +242,3 @@
 .profile .setting-directory, .docker-admin .setting-directory {
   display:block; min-width:0; width:100%; max-width:100%; min-height:44px; font-size:16px; text-overflow:ellipsis; margin-block:10px;
 }
-.settings-content .settings-topic[data-continued][open] > summary {
-  display:flex; gap:10px; align-items:center; margin-block:24px 16px; border-top:1px solid var(--line); padding-top:16px;
-}
-.settings-content .settings-topic[data-continued] > summary small { display:block; color:var(--ink-2); }

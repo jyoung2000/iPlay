@@ -1303,6 +1303,12 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const idleKey = idleHead?.key;
   const idleFile = !native && idleSource ? localLibrary.src(idleSource) : null;
   useEffect(() => {
+    if (native || !allowPreload || directAudio()) return;
+    const resume = () => mixer.current?.retryPreload();
+    window.addEventListener('online', resume);
+    return () => window.removeEventListener('online', resume);
+  }, [native, allowPreload]);
+  useEffect(() => {
     if (!native || !idleWatch || localLibrary.status(idleWatch) === 'ready') return;
     engineSend({op:'warmHead', source:idleWatch});
   }, [native, idleWatch]);

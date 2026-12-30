@@ -266,6 +266,13 @@ object MediaHub {
   private var servicePlaylistSnapshot = PlaylistSnapshot()
   @Volatile private var serviceOwnsPlaylists = false
 
+  /** Isolate a page-owned test library from a service left running by a previous browser. */
+  internal fun applyTestLibrary(frame: JSONObject) {
+    val owned = serviceOwnsPlaylists
+    serviceOwnsPlaylists = false
+    try { apply(frame) } finally { serviceOwnsPlaylists = owned }
+  }
+
   /** Only CatalogEngine's claimed database owner may call this. Never marks the phone page alive. */
   fun applyServicePlaylists(part: JSONObject) {
     val complete = servicePlaylistSnapshot.accept(part) ?: return

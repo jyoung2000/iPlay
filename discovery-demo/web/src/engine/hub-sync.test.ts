@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryBackend, Store } from './store';
 import { exchange } from './hub-sync';
+import { BUILT_IN_ALGORITHM, BUILT_IN_ID, createFrom } from './algorithms';
 import { LocalApi } from './local-api';
 import { parseEq } from './eq';
 import type { HttpPort } from './net';
@@ -107,7 +108,8 @@ describe('jPlay music server',()=>{
   });
   it('syncs settings and transfer preferences in both directions while volume, mute and secrets stay local', async () => {
     const phone = await mk(), browser = await mk();
-    const shared = { queue_auto_clear:false, audio:false, local_mix:true, mix:37, play_through:100,
+    const shared = { algorithms:[createFrom(BUILT_IN_ALGORITHM,'Drive','drive')], active_algorithm:'drive',
+      queue_auto_clear:false, audio:false, local_mix:true, mix:37, play_through:100,
       daily_mb:88, request_mb:7, preload_count:8, cache_gb:2, dl_parallel:2, sample_mode:false,
       preload_target:'count', windows_preload:true, eq:parseEq({on:true,gains:[6,-2],limiter:false}) };
     const privateFields = { auto_sync:true, token:'secret', syncCode:'secret', email:'secret', volume:0.1, muted:true };
@@ -120,7 +122,7 @@ describe('jPlay music server',()=>{
       return {...reply,records:delta.changes};
     });
     expect(browser.get('settings')).toEqual({...shared,volume:0.8,muted:false});
-    const edited = {...shared,queue_auto_clear:true,mix:0,dj_intensity:37,local_mix:false,audio:true,daily_mb:40};
+    const edited = {...shared,active_algorithm:BUILT_IN_ID,queue_auto_clear:true,mix:0,dj_intensity:37,local_mix:false,audio:true,daily_mb:40};
     await browser.put('settings',{...edited,volume:0.5});
     await exchange(browser,'server',async delta=>{
       expect(delta.changes.preferences).toEqual(edited);

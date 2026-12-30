@@ -19,19 +19,17 @@ import './car-keep.css';
 
 /** One line per verdict: how jPlay got onto the phone and what that means in the car. */
 export const INSTALL_LINE: Record<CarVerdict, string> = {
-  PLAY: 'Google Play installed jPlay on this phone. Android Auto keeps apps that Google Play installed.',
+  PLAY: 'Google Play installed jPlay on this phone.',
   PLAY_NAME_ONLY:
-    "jPlay was installed from a computer in Google Play's name. Android Auto may hide it again once it checks with Google Play.",
-  SIDELOADED: 'jPlay was installed directly, not by Google Play. Android Auto hides apps like this unless its "Unknown sources" switch is on.',
+    "jPlay was installed from a computer in Google Play's name. Android Auto may hide it.",
+  SIDELOADED: 'jPlay was installed directly from an APK. Android Auto may hide it.',
 };
 
 export const STEPS: readonly string[] = [
-  'Open Android Auto settings and scroll to the bottom.',
-  'Tap "Version" ten times, then accept developer mode.',
-  'Open the three-dot menu and choose "Developer settings".',
-  'Turn on "Unknown sources".',
-  'Open "Customize launcher" and make sure jPlay is ticked.',
-  'Reconnect the car.',
+  'At the bottom of Android Auto settings, tap "Version" to expand it.',
+  'Tap "Version and permission info" 10 times and accept developer mode.',
+  'Open the three-dot menu, choose "Developer settings" and turn on "Unknown sources".',
+  'Go back to "Customize launcher", check jPlay and reconnect the car.',
 ];
 
 export const OPEN_FAILED = "Could not open Android Auto settings. Search for Android Auto in your phone's Settings app.";
@@ -56,13 +54,8 @@ export function CarKeep() {
       )}
 
       <p className="carkeep__lead">
-        {info.verdict === 'PLAY' ? 'If jPlay ever goes missing from the car, do this once on the phone:' : 'To keep jPlay in the car without a computer, do this once on the phone:'}
+        While parked, open “Customize launcher” in Android Auto settings. If jPlay is listed, check it and reconnect the car.
       </p>
-      <ol className="carkeep__steps">
-        {STEPS.map((s) => (
-          <li key={s}>{s}</li>
-        ))}
-      </ol>
 
       <div className="carkeep__actions">
         <button className="push push--default carkeep__open" type="button" onClick={() => setFailed(!openCarSettings())}>
@@ -75,8 +68,20 @@ export function CarKeep() {
         </p>
       )}
 
-      <p className="note">jPlay cannot read or change that switch itself, so it cannot tell you whether it is on.</p>
-      <p className="note">The other lasting way is to install jPlay through a Google Play internal testing track, so Google Play installs and updates it.</p>
+      {info.verdict !== 'PLAY' && (
+        <>
+          <p className="carkeep__lead">
+            If jPlay is missing from the list, Android Auto can allow apps installed directly.
+            This also allows other eligible apps from outside Google Play.
+          </p>
+          <ol className="carkeep__steps">
+            {STEPS.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+          <p className="note">jPlay cannot read or change that switch itself. Installing through a Google Play internal testing track also works without changing it.</p>
+        </>
+      )}
     </section>
   );
 }

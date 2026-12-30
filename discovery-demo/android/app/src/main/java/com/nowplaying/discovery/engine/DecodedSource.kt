@@ -40,7 +40,9 @@ class DecodedSource(
   /** SC-STREAM-001: the length when the container cannot say it (fragmented HLS reports one piece). */
   knownDurationFrames: Long = PcmSource.UNKNOWN,
 ) : PcmSource {
-  private val extractor = MediaExtractor()
+  private var extractor = MediaExtractor()
+  private var needsSeekIndex = false
+  private val track: Int
   private val codec: MediaCodec
   private val trackFormat: MediaFormat
 
@@ -75,8 +77,11 @@ class DecodedSource(
 
   init {
     try {
-      if (data != null) extractor.setDataSource(data) else extractor.setDataSource(context, uri, headers)
-      val track = (0 until extractor.trackCount).firstOrNull {
+      val view = (data as? ProgressiveAudio)?.startView()
+      if (data != null) extractor.setDataSource(view ?: data) else extractor.setDataSource(context, uri, headers)
+      view?.probing = false
+      needsSeekIndex = view?.deferred == true
+      track = (0 until extractor.trackCount).firstOrNull {
         extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
       } ?: throw IllegalArgumentException("No audio track in $uri")
       extractor.selectTrack(track)
@@ -191,6 +196,14 @@ class DecodedSource(
           seek = if (myGeneration != generation) { myGeneration = generation; pendingSeek } else null
         }
         if (seek != null) {
+          if (seek > 0 && needsSeekIndex) {
+            // Rebuild the full Ogg index on the decode thread only on demand.
+            extractor.release()
+            extractor = MediaExtractor()
+            extractor.setDataSource(requireNotNull(data))
+            extractor.selectTrack(track)
+            needsSeekIndex = false
+          }
           val us = (seek * 1_000_000.0 / PcmSource.SAMPLE_RATE).roundToLong()
           extractor.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
           codec.flush()

@@ -51,7 +51,9 @@ class AutoBrowseTest {
   }
 
   private fun seed(includeQueue: Boolean = false) {
-    MediaHub.apply(
+    instr.runOnMainSync {
+      EngineHub.forgetQueueForTests()
+      MediaHub.applyTestLibrary(
       JSONObject(
         """
         {"library":{
@@ -69,9 +71,10 @@ class AutoBrowseTest {
         }}
         """.trimIndent(),
       ).apply {
-        if (includeQueue) put("state", JSONObject().put("queue", getJSONObject("library").getJSONArray("songs")))
+        put("state", JSONObject().put("queue", if (includeQueue) getJSONObject("library").getJSONArray("songs") else org.json.JSONArray()))
       },
-    )
+      )
+    }
   }
 
   private fun ids(result: LibraryResult<ImmutableList<MediaItem>>) = result.value!!.map { it.mediaId }

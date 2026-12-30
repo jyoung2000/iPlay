@@ -118,11 +118,15 @@ function background({state,accounts,youtube,privateDownloads,dl,held,allowed,net
         configureCache(limits,clientOrder,wanted);
     }});
   async function tick(){
-    if(work||closed)return;
+    if(closed)return;
+    if(work){rerun=true;return}
     work=true;
-    try{await engine.tick()}finally{work=false}
+    try{await engine.tick()}finally{
+      work=false;
+      if(rerun){rerun=false;schedule()}
+    }
   }
-  let queued,closed=false;
+  let queued,closed=false,rerun=false;
   function wake(){if(!closed)void tick().catch(()=>{})}
   function schedule(){
     if(!closed&&!queued)queued=setTimeout(()=>{queued=null;wake()},75).unref();
