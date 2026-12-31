@@ -730,7 +730,7 @@ export function App() {
    * target in background batches; the ordinary progress chip follows it, and anything the listener starts wins.
    */
   const checkingDiscovery = useRef(false);
-  const openFill = () => {
+  const openFill = (reserveOnly = false) => {
     // A sparse shared queue is complete for a guest. Find new music and
     // listening-based recommendations remain available on request.
     if (guestQueueReady(heardNow(), playingKey)) return;
@@ -780,7 +780,7 @@ export function App() {
         }
         if (discoveryStarting.current || customActive.current || similarRef.current || jobRef.current) return;
         if (stopped(generation)) return;
-        const { job: id, active_job, reason } = await api.openFill();
+        const { job: id, active_job, reason } = await api.openFill(reserveOnly);
         if (id) {
           if (!stopped(generation) && isNative()) void api.handoffDiscovery(id).catch(() => undefined);
           await follow(id, generation);
@@ -810,6 +810,20 @@ export function App() {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [tab, queueRestoring, checkingLink, queueList?.id, Boolean(result?.sample)]);
+
+  // A sync can consume the reserve without a local track change. Recheck
+  // after a short batch or a busy worker, even on a long uninterrupted song.
+  const checkReserve = useRef(() => {});
+  checkReserve.current = () => {
+    if (queueRestoring || checkingLink || queueList || playingContext !== null || radioStation ||
+        !result?.items.length || settings?.discover_while_listening === false ||
+        (!songPlaying && (tab !== 'discover' || document.hidden)) || (isNative() && document.hidden)) return;
+    openFill(true);
+  };
+  useEffect(() => {
+    const id = setInterval(() => checkReserve.current(), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   const run = async (force = false) => {
     // NEXT-FAV-COLD-001 (owner, 2026-11-23): with no starting song the engine starts from the listener's stars,

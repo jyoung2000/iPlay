@@ -5,38 +5,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '../api';
 import { BackgroundFill } from './background-fill';
-import { LISTENING_LOW_WATER, needsListeningDiscovery } from './discovery';
-import { preloadOrder, RUNWAY, runwayLowWater, unheardCount } from './runway';
+import { preloadOrder } from './runway';
+import { countUnheard, REFILL_AT, UNHEARD_MINIMUM } from '../../../../docker-container/discovery-reserve.js';
 
 const t = (key: string) => ({ key, title: key }) as Track;
 
-describe('the runway in songs', () => {
-  it('is the skip-proof lead: (find + first download) / a skip, 20 songs at the measured figures', () => {
-    expect(runwayLowWater(100)).toBe(Math.ceil((RUNWAY.findSeconds + RUNWAY.downloadSeconds) / RUNWAY.skipSeconds));
-    expect(runwayLowWater(100)).toBe(20);
+describe('the Discover reserve', () => {
+  it('leaves time to find more before reaching fifty', () => {
+    expect(UNHEARD_MINIMUM).toBe(50);
+    expect(REFILL_AT).toBe(70);
   });
-  it('never drops below the old five, and never asks past half of a small preload count', () => {
-    expect(runwayLowWater(12)).toBe(6);
-    expect(runwayLowWater(8)).toBe(LISTENING_LOW_WATER);
-    expect(runwayLowWater(0)).toBe(20);
-    expect(runwayLowWater(Number.NaN)).toBe(20);
-  });
-  it("never asks before the owner's 60% rule would for the queue's size", () => {
-    // 20 rows: 55% played (9 left) is refused, 60% (8 left) admitted — the runway sits exactly at 8.
-    expect(runwayLowWater(100, 20)).toBe(8);
-    expect(runwayLowWater(100, 50)).toBe(20);
-    expect(runwayLowWater(100, 49)).toBe(19);
-    expect(runwayLowWater(100, 100)).toBe(20);
-    expect(runwayLowWater(100, 150)).toBe(20);
-    // Small queues keep the old five.
-    expect(runwayLowWater(100, 12)).toBe(LISTENING_LOW_WATER);
-    expect(runwayLowWater(100, 10)).toBe(LISTENING_LOW_WATER);
-  });
-  it('is what the listening guard reads as its low water', () => {
-    expect(needsListeningDiscovery(true, 'skip', true, 20, runwayLowWater(100))).toBe(true);
-    expect(needsListeningDiscovery(true, 'skip', true, 21, runwayLowWater(100))).toBe(false);
-    // Without a runway the old five still holds for callers that pass none.
-    expect(needsListeningDiscovery(true, 'skip', true, 6)).toBe(false);
+  it('ignores duplicates, earlier copies of a rapid skip, unavailable songs and radio', () => {
+    const rows = [
+      {key:'alt', title:'Title', artist:'Bjork'}, {key:'played',title:'Title',artists:['Björk']},
+      {key:'blocked'}, {key:'radio', radio_station:true}, {key:'a'}, {key:'a'},
+      {key:'b', title:'Song',artist:'A'}, {key:'c',title:'Song',artist:'A'}
+    ];
+    expect(countUnheard(rows, r => r.key === 'played', r => r.key !== 'blocked')).toBe(2);
   });
 });
 
@@ -73,7 +58,7 @@ describe('the preload order follows the listener', () => {
     expect(schedule('removed')).toEqual(schedule(null));
   });
   it('counts the unheard rows ahead, the song playing excluded', () => {
-    expect(unheardCount(rows, (x) => x.key, new Set(['a']), 'b')).toBe(3);
+    expect(countUnheard(rows, x => x.key === 'a' || x.key === 'b', () => true)).toBe(3);
   });
 });
 

@@ -9,6 +9,7 @@ const {catalogWaitMs}=require('./youtube-library.cjs');
 const {officialCandidate}=require('./discovery.cjs');
 const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,resumable,PLAYBACK_WINDOW}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
+const {recording,countUnheard,REFILL_AT}=require('./discovery-reserve.js');
 
 const array=value=>Array.isArray(value)?value:[];
 const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.value;
@@ -20,18 +21,20 @@ const source=track=>directSources(track)[0]??null;
 // The handoff window and the worker's taste sample are both bounded. Neither
 // is a complete play history. Cache only song identities for this library
 // and invalidate on sync (including deleted events), not every preload tick.
-function recording(t){
-  const fold=s=>typeof s==='string'?s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
-    .replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim():'';
-  const artist=fold(array(t?.artists)[0])||fold(t?.artist),title=fold(t?.title);
-  return artist&&title?artist+'\0'+title:'';
-}
 function listeningHistory(db,scope){
   const revision=read(db,'revision'),library=read(db,'library');
   if(scope.history&&scope.history.revision===revision&&scope.history.library===library)return scope.history;
-  const keys=new Map(),names=new Set(),skipped=new Set();
+  const keys=new Map(),names=new Set(),skipped=new Set(),flags=new Map(),hidden=new Set();
   for(const row of db.prepare("SELECT rev,body FROM events WHERE body!='null'").iterate()){
     const event=JSON.parse(row.body);
+    if(['hide','dislike','like','save','unhide','undislike'].includes(event.kind)){
+      const last=flags.get(event.key);
+      if(!last||event.ts>last.ts||event.ts===last.ts&&row.rev>last.rev){
+        flags.set(event.key,{ts:event.ts,rev:row.rev});
+        if(event.kind==='hide'||event.kind==='dislike')hidden.add(event.key);
+        else hidden.delete(event.key);
+      }
+    }
     if(!['skip','complete','partial','replay'].includes(event.kind))continue;
     if(row.rev>=(keys.get(event.key)||0)){
       keys.set(event.key,row.rev);
@@ -40,7 +43,14 @@ function listeningHistory(db,scope){
     const name=recording(event.track);
     if(name)names.add(name);
   }
-  return scope.history={revision,library,keys,names,skipped};
+  return scope.history={revision,library,keys,names,skipped,hidden};
+}
+// Sequential playback may revisit old listens. Inspect all Discover rows,
+// including played keys needed to identify aliases. Don't count seed-only rows.
+function queueUnheard(db,plan,scope={}){
+  const history=listeningHistory(db,scope);
+  return countUnheard(plan.items,t=>t.key===plan.current||plan.heard.has(t.key)||
+    history.keys.has(t.key)||history.names.has(recording(t)),t=>!history.hidden.has(t.key),row=>row.track);
 }
 function queuePlan(db,now,scope={}){
   const row=db.prepare("SELECT rev,body FROM records WHERE id='queue'").get();
@@ -298,10 +308,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     task.on('error',finish);
   }
   function find(r,s,plan){
-    const {queue,items,ahead,current,settings,rev}=plan;
-    // A resumed song can stay cached but never counts toward the supply of
-    // new music. Otherwise even a one-song cache can stall at exhaustion.
-    const remaining=ahead.reduce((n,t)=>n+Number(t.key!==current&&!plan.heard.has(t.key)),0);
+    const {queue,items,current,settings,rev}=plan;
     const enabled=r.discover&&items.length&&items.length<10000&&!queue.playlist&&settings.discover_while_listening!==false&&
       !occupied(r.id);
     if(search){
@@ -321,7 +328,8 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       for(const row of array(result.result?.items)){
         if(!clean(row?.track)||seen.has(row.track.key))continue;
         const name=recording(row.track);
-        if(plan.heard.has(row.track.key)||history.keys.has(row.track.key)||history.names.has(name)||names.has(name))continue;
+        if(plan.heard.has(row.track.key)||history.keys.has(row.track.key)||history.hidden.has(row.track.key)||
+            history.names.has(name)||names.has(name))continue;
         if(fresh.length>=100||original.length+fresh.length>=10000)break;
         if(name)names.add(name);
         seen.add(row.track.key);fresh.push(row);
@@ -340,11 +348,11 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       if(Number.isSafeInteger(flow?.cursor)&&flow.cursor>=0&&Number.isSafeInteger(flow.dry)&&flow.dry>=0){
         save(s.db,'queue_flow',JSON.stringify({cursor:flow.cursor,dry:fresh.length?0:Math.max(1,flow.dry)}));
       }
-      save(s.db,'nextSearch',now()+(fresh.length||!remaining?60000:300000));
+      save(s.db,'nextSearch',now()+(fresh.length||!queueUnheard(s.db,plan,r)?60000:300000));
       return;
     }
-    if(!enabled||!searches||remaining>=Math.min(limits().songs,100)||
-        now()<Number(read(s.db,'nextSearch')||0))return;
+    if(!enabled||!searches||now()<Number(read(s.db,'nextSearch')||0)||
+        queueUnheard(s.db,plan,r)>=Math.max(REFILL_AT+1,Math.min(limits().songs,100)))return;
     const feedback=s.db.prepare("SELECT body FROM events WHERE body!='null' ORDER BY rev DESC LIMIT 2500")
       .all().reverse().map(x=>JSON.parse(x.body)).filter(e=>!e.track||clean(e.track));
     const owner=hash('server-owned-search:'+s.library);
@@ -649,4 +657,4 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
   return {tick,control,client,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
-module.exports={linkedQueue,source,queuePlan};
+module.exports={linkedQueue,source,queuePlan,queueUnheard};

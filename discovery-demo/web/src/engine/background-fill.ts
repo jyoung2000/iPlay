@@ -20,6 +20,7 @@ export class BackgroundFill {
   private cancel?: () => void;
   private lastSignal = '';
   private readonly unsubscribe: () => void;
+  private reserveCheckAt = 0;
 
   constructor(private readonly queue: Loader, private readonly minimum: number,
     private readonly refill: () => Promise<unknown>,
@@ -29,7 +30,8 @@ export class BackgroundFill {
      * and they go to the back of the hidden loader's list so the download window follows the listener. Measured before
      * this: with the phone closed the fill judged a queue of 100 rows "full" with 90 of them heard, and never asked.
      */
-    private readonly heard: () => ReadonlySet<string> = () => new Set()) {
+    private readonly heard: () => ReadonlySet<string> = () => new Set(),
+    private readonly reserveDue?: () => boolean) {
     this.unsubscribe = queue.subscribe(() => this.check());
   }
 
@@ -46,6 +48,7 @@ export class BackgroundFill {
   }
 
   commit(tracks: readonly Track[]): void {
+    this.reserveCheckAt = 0;
     // A new candidate is progress, not another failed round. Restart the short retry cadence even after four outages;
     // unchanged scoring phases do not count as progress.
     const before = new Set(this.tracks.map(t => t.key));
@@ -80,6 +83,13 @@ export class BackgroundFill {
 
   private needsRefill(): boolean {
     if (!this.hidden || this.finding || this.stopped) return false;
+    // A small cache can already be full while Discover is short of songs.
+    // Leave the decoder and download window alone and request candidates.
+    if (this.tracks.length && this.queue.mayFill?.(1) && this.reserveDue && Date.now() >= this.reserveCheckAt) {
+      if (this.reserveDue()) return true;
+      // Position and download progress events can arrive several times a second.
+      this.reserveCheckAt = Date.now() + 15_000;
+    }
     // QUEUE-RUNWAY-001: heard songs are not candidates.
     const heard = this.heard();
     const unheard = heard.size ? this.tracks.filter((t) => !heard.has(t.key)) : this.tracks;

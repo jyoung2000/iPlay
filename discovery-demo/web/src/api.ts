@@ -884,7 +884,7 @@ export const api = {
   recommend: (listening?: { event_id: string; exclude: string[]; list_id?: string }) =>
     call<{ job: string | null; active_job?: string; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json(listening ? { trigger: 'listening', ...listening } : {}) }),
   /** START-QUEUE-100-001: fills the Discover queue to its opening target; requests a rate-limited refresh when already full. */
-  openFill: () => call<{ job: string | null; active_job?: string; reason?: string }>('/api/recommend', { method: 'POST', body: json({ trigger: 'open', refresh: true }) }),
+  openFill: (reserveOnly = false) => call<{ job: string | null; active_job?: string; reason?: string }>('/api/recommend', { method: 'POST', body: json(reserveOnly ? { trigger: 'open', reserve: true } : { trigger: 'open', refresh: true }) }),
   /** QUEUE-CLEAR-REFILL-001: after Clear, fill the queue to 100 again from the sliders, the listening and the mood. */
   refill: () => call<{ job: string | null; reason?: string; mood?: string[] }>('/api/recommend', { method: 'POST', body: json({ trigger: 'refill' }) }),
   /** AA-TOPUP-60-002: tops the Discover queue up once 60% of it has been in the player, however briefly. */

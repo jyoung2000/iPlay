@@ -9,7 +9,7 @@ import { LocalApi } from './local-api';
 import { MemoryBackend, Store } from './store';
 import type { HttpPort } from './net';
 
-const row = (i: number) => ({ track: { key: `k${i}`, title: `t${i}`, artists: ['A'], artist: 'A', provider: 'local', platform_id: `k${i}`, tags: [] }, rank: i + 1, reasons: [], playback: {} });
+const row = (i: number) => ({ track: { key: `k${i}`, title: `t${i}`, artists: ['A'], artist: 'A', provider: 'local', platform_id: `k${i}`, tags: [] }, rank: i + 1, reasons: [], playback: { preview: 'fixture' } });
 const seed = { key: 'seed', provider: 'deezer', platform_id: '1', title: 'Seed', artists: ['A'], artist: 'A' };
 
 async function open(n = 8) {
@@ -44,7 +44,7 @@ describe('the listening top-up counts every song already heard', () => {
     expect((await topUp(api, 'complete:k7:now')).job).toBeTruthy();
   });
   it('a queue with plenty still unheard is left alone', async () => {
-    const { api } = await open(12);
+    const { api } = await open(80);
     for (let i = 0; i < 3; i++) await listen(api, 'complete', i, `complete:k${i}:earlier`);
     await listen(api, 'complete', 3, 'complete:k3:now');
     const r = await topUp(api, 'complete:k3:now');
@@ -73,19 +73,11 @@ const settleJobs = async (api: LocalApi) => {
   }
 };
 describe('AA-TOPUP-60-001: the queue tops up at 60% of its songs played for the first time', () => {
-  it('11 first plays of a 20-song queue is 55%: refused', async () => {
-    const { api } = await open(20);
-    for (let i = 0; i < 11; i++) await listen(api, 'complete', i, `complete:k${i}:a`);
-    const r = await topUp(api, 'complete:k10:a');
-    expect(r.job).toBeNull();
-    expect(r.reason).toMatch(/does not need more/);
-  });
-  it('12 first plays of a 20-song queue is 60%: admitted', async () => {
-    const { api } = await open(20);
-    for (let i = 0; i < 12; i++) await listen(api, 'complete', i, `complete:k${i}:a`);
-    const r = await topUp(api, 'complete:k11:a');
-    expect(r.reason).toBeUndefined();
-    expect(r.job).toBeTruthy();
+  it('still admits the 60% share before a large queue reaches the reserve', async () => {
+    const { api } = await open(200);
+    await listen(api, 'complete', 0, 'complete:k0:a');
+    expect((await topUp(api, 'complete:k0:a', keys(1,110))).job).toBeNull();
+    expect((await topUp(api, 'complete:k0:a', keys(1,120))).job).toBeTruthy();
   });
   // AA-TOPUP-60-002 (owner, 2026-12-04): "even if a song was played for a second or 0 seconds if 60% of the current
   // songs in the queue have been in the player ... the discovery engine should find more songs". A skip counts.
@@ -105,7 +97,7 @@ describe('AA-TOPUP-60-001: the queue tops up at 60% of its songs played for the 
     expect(r.job).toBeTruthy();
   });
   it('replays of one song are one first play, refused', async () => {
-    const { api } = await open(20);
+    const { api } = await open(80);
     for (let i = 0; i < 6; i++) await listen(api, 'complete', 0, `complete:k0:replay-${i}`);
     const r = await topUp(api, 'complete:k0:replay-5');
     expect(r.job).toBeNull();
@@ -119,15 +111,12 @@ describe('AA-TOPUP-60-001: the queue tops up at 60% of its songs played for the 
     await listen(api, 'complete', 0, 'complete:k0:replay');
     const again = await topUp(api, 'complete:k0:replay');
     expect(again.job).toBeNull();
-    // Queue grows to 40 songs by the top-up; 12 heard is 30%, so the denominator is the whole queue.
-    await store.put('last_result', { phase: 'final', items: Array.from({ length: 40 }, (_, i) => row(i)), count: 40 });
+    // Once growth restores the reserve the denominator is the whole queue.
+    await store.put('last_result', { phase: 'final', items: Array.from({ length: 200 }, (_, i) => row(i)), count: 200 });
     await listen(api, 'complete', 12, 'complete:k12:grown');
     expect((await topUp(api, 'complete:k12:grown')).job).toBeNull();
-    for (let i = 13; i < 23; i++) await listen(api, 'complete', i, `complete:k${i}:grown`);
-    expect((await topUp(api, 'complete:k22:grown')).job).toBeNull(); // 23 of 40 = 57.5%
-    await listen(api, 'complete', 23, 'complete:k23:grown');
-    const r = await topUp(api, 'complete:k23:grown'); // 24 of 40 = 60%, a new first play since the last top-up
-    expect(r.job).toBeTruthy();
+    expect((await topUp(api, 'complete:k12:grown', keys(13,115))).job).toBeNull();
+    expect((await topUp(api, 'complete:k12:grown', keys(13,120))).job).toBeTruthy();
   });
 });
 
@@ -138,14 +127,16 @@ const queueTopUp = async (api: LocalApi, played: string[], current = played[play
 const keys = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `k${from + i}`);
 
 describe('AA-TOPUP-60-002: songs that have been in the player count, however briefly', () => {
-  it('11 of 20 songs in the player (55%) is refused; 12 (60%) is admitted with no listen on record at all', async () => {
-    const { api } = await open(20);
-    const low = await queueTopUp(api, keys(0, 11));
-    expect(low.job).toBeNull();
-    expect(low.reason).toMatch(/does not need more/);
-    const r = await queueTopUp(api, keys(0, 12));
-    expect(r.reason).toBeUndefined();
-    expect(r.job).toBeTruthy();
+  it('keeps the 60% rule even when more than 70 remain', async () => {
+    const { api } = await open(200);
+    expect((await queueTopUp(api, keys(0,110))).job).toBeNull();
+    expect((await queueTopUp(api, keys(0,120))).job).toBeTruthy();
+  });
+  it('refills at 70 regardless of the preload setting, including the current song only once', async () => {
+    const { api } = await open(80);
+    await api.handle('PUT','/api/settings',{preload_count: 1});
+    expect((await queueTopUp(api, keys(0,9))).job).toBeNull();
+    expect((await queueTopUp(api, keys(0,9), 'k9')).job).toBeTruthy();
   });
   it('songs heard before (any kind of listen on record) join the songs in the player', async () => {
     const { api } = await open(20);
@@ -153,7 +144,7 @@ describe('AA-TOPUP-60-002: songs that have been in the player count, however bri
     expect((await queueTopUp(api, keys(6, 12))).job).toBeTruthy();
   });
   it('keys that are not in the queue do not count', async () => {
-    const { api } = await open(20);
+    const { api } = await open(82);
     expect((await queueTopUp(api, [...keys(0, 11), 'elsewhere-1', 'elsewhere-2'])).job).toBeNull();
   });
   it('one top-up per new song in the player: the same count is not asked twice', async () => {

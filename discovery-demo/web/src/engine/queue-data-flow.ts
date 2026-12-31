@@ -15,7 +15,7 @@
  * nothing), never offers a song already heard, asks the small sources before the large ones on mobile data, stays
  * under a small ceiling there, and says why when nothing new is left.
  */
-import { fold } from './identity';
+import { recording as nameOf } from '../../../../docker-container/discovery-reserve.js';
 
 /** Where the walk through the listener's artists is kept between runs. */
 export const FLOW_KEY = 'queue_flow';
@@ -50,17 +50,6 @@ export function flowPick<T>(pool: readonly T[], state: FlowState): { picked: T[]
 type Row = { kind: string; key: string; track?: Record<string, unknown> | null };
 type Song = { key?: unknown; title?: unknown; artists?: unknown; artist?: unknown };
 
-const firstArtist = (t: Song | null | undefined): string => {
-  const list = Array.isArray(t?.artists) ? (t!.artists as unknown[]) : [];
-  const a = list.find((x): x is string => typeof x === 'string' && x.trim().length > 0) ?? (typeof t?.artist === 'string' ? t.artist : '');
-  return fold(a);
-};
-const nameOf = (t: Song | null | undefined): string => {
-  const title = typeof t?.title === 'string' ? fold(t.title) : '';
-  const artist = firstArtist(t);
-  return title && artist ? `${artist}\u0000${title}` : '';
-};
-
 /**
  * Whether a song has been heard: finished or skipped, under its own key or as the same title by the same artist
  * from another service. A song that was only liked, or never played, has not been heard.
@@ -69,7 +58,7 @@ export function heardTest(rows: readonly Row[]): (t: Song) => boolean {
   const keys = new Set<string>();
   const names = new Set<string>();
   for (const r of rows) {
-    if (r.kind !== 'complete' && r.kind !== 'skip' && r.kind !== 'partial') continue;
+    if (r.kind !== 'complete' && r.kind !== 'skip' && r.kind !== 'partial' && r.kind !== 'replay') continue;
     keys.add(r.key);
     const n = nameOf(r.track as Song | null);
     if (n) names.add(n);

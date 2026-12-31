@@ -199,10 +199,10 @@ describe('discovery on a saved list', () => {
 
   it('leaves the ordinary queue rule alone when no list is named', async () => {
     const { api, store } = await open();
-    await store.put('last_result', { items: Array.from({ length: 10 }, (_, i) => ({ track: { key: `k${i}` }, rank: i + 1 })) });
+    await store.put('last_result', { items: Array.from({ length: 72 }, (_, i) => ({ track: { key: `k${i}` }, playback:{preview:'fixture'}, rank: i + 1 })) });
     await complete(api, 'k0', 'e-q');
     const r = await api.handle('POST', '/api/recommend', { trigger: 'listening', event_id: 'e-q', exclude: ['k0'] });
-    // Nine unplayed songs left, so the queue is not low: the refusal is the queue's, not a list's.
+    // Seventy-one unheard songs remain, so the ordinary queue is above its refill threshold.
     expect(String((r.body as { reason: string }).reason)).toMatch(/does not need more songs yet/i);
   });
 });

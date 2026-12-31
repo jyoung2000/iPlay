@@ -42,11 +42,11 @@ const complete = async (api: LocalApi, key: string, id: string, origin = 'queue'
 };
 
 describe('listening discovery', () => {
-  it('is skipped while the list still has unplayed songs, and runs when it is nearly done', async () => {
+  it('waits above the reserve and runs when the unplayed count reaches the refill threshold', async () => {
     const { api, store } = await open();
-    await store.put('last_result', { items: listed(10) });
+    await store.put('last_result', { items: listed(72).map(row => ({...row, playback:{preview:'fixture'}})) });
     const id = await complete(api, 'k0', 'e-plenty');
-    // 9 unplayed left: nothing is asked of any provider (this test has no network at all).
+    // At 71 unplayed songs nothing is asked of a provider.
     const plenty = await api.handle('POST', '/api/recommend', {
       trigger: 'listening',
       event_id: id,
@@ -55,7 +55,7 @@ describe('listening discovery', () => {
     expect(plenty.body).toMatchObject({ job: null });
 
     const id2 = await complete(api, 'k1', 'e-low');
-    const played = ['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6'];
+    const played = ['k0', 'k1'];
     const low = await api.handle('POST', '/api/recommend', {
       trigger: 'listening',
       event_id: id2,

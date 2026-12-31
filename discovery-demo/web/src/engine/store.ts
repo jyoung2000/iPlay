@@ -385,6 +385,8 @@ export class Store {
   feedback(): FeedbackRow[] {
     return structuredClone(this.fb.map(({ id: _id, ...r }) => r));
   }
+  /** Synchronous read-only scans, like peek(). Never retain or mutate the rows. */
+  feedbackView(): readonly Readonly<FeedbackRow>[] { return this.fb; }
   /** Startup only needs flags, not thousands of full track and genre objects. */
   feedbackFlags() {
     const state:Record<string,Record<string,boolean>>=Object.create(null);

@@ -62,6 +62,61 @@ describe('the Older↔Newer slider replaces the checkbox in settings (AGE-SLIDER
 });
 
 describe('the app opens onto a filling queue (START-QUEUE-100-001)', () => {
+  it('rechecks synced listening while idle without starting a new queue or touching a playlist', async () => {
+    const { api, store } = await apiOf();
+    const check = async () => (await api.handle('POST','/api/recommend',{trigger:'open',reserve:true})).body as {job:string|null};
+    expect((await check()).job).toBeNull();
+    await store.setSeeds([song(1000)]);
+    await store.put('last_result',{items:Array.from({length:71},(_,i)=>item(i))});
+    expect((await check()).job).toBeNull();
+    await store.addFeedback('phone','yt:0','skip','Artist 0',{...song(0),key:'yt:0'},0);
+    await store.put('queue_playlist',{id:'saved'});
+    expect((await check()).job).toBeNull();
+    store.drop('queue_playlist');
+    await store.put('settings',{discover_while_listening:false});
+    expect((await check()).job).toBeNull();
+    await store.put('settings',{discover_while_listening:true});
+    const {job} = await check();
+    expect(job).toBeTruthy();
+    await api.handle('DELETE','/api/jobs/'+job);
+  });
+
+  it('keeps fifty distinct unheard songs with a small batch, a synced listen and an unavailable row', async () => {
+    const { api, store } = await apiOf(async s => {
+      await s.put('settings', { queue_size: 5, preload_count: 1 });
+      await s.setSeeds([song(1000)]);
+      const rows = Array.from({ length: 43 }, (_, i) => item(i));
+      await s.put('last_result', {items:[...rows, {...item(10),track:{...song(10),key:'alias'}}]});
+      await s.addSyncedEvents([{event_id:'other-device', key:'youtube:1', kind:'partial', ts:1,
+        artist:'Artist 1', track:{...song(1),key:'youtube:1'}, listened:15}]);
+    });
+    api.unavailableForPreload = key => key === 'dz:2';
+    let batches = 0;
+    const played = new Set(['dz:0']);
+    expect(api.unheardQueueCount(played)).toBe(40);
+    Object.assign(api, { runJob: async () => {
+      batches++;
+      const before = store.get<{items:ReturnType<typeof item>[]}>('last_result')!.items;
+      await store.put('last_result',{items:[...before,...Array.from({length:5},(_,i)=>item(before.length+i))]});
+    }});
+    const response = (await api.handle('POST','/api/recommend',{trigger:'queue', current_key:'dz:0'})).body as {job:string};
+    expect((await done(api,response.job)).error).toBeFalsy();
+    expect(batches).toBe(2);
+    expect(api.unheardQueueCount(played)).toBe(50);
+  });
+
+  it('stops a short listening fill on a dry batch instead of spinning on the same providers', async () => {
+    const { api } = await apiOf(async s => {
+      await s.setSeeds([song(1000)]);
+      await s.put('last_result',{items:[item(0), item(1)]});
+    });
+    let batches = 0;
+    Object.assign(api, { runJob: async () => { batches++; } });
+    const r = (await api.handle('POST','/api/recommend',{trigger:'queue',current_key:'dz:0'})).body as {job:string};
+    await done(api,r.job);
+    expect(batches).toBe(1);
+  });
+
   it('does not invent an embed URL from a track without a provider ID', () => {
     expect(playbackFor({ provider: 'ytmusic', url: 'https://music.youtube.com/watch?v=abc' }).embed).toBeNull();
     expect(playbackFor({ provider: 'soundcloud', url: '' }).embed).toBeNull();

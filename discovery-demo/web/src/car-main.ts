@@ -1,5 +1,6 @@
 import './engine/account-storage';
 import { BackgroundFill } from './engine/background-fill';
+import { REFILL_AT } from '../../../docker-container/discovery-reserve.js';
 import { START_QUEUE_TARGET } from './engine/local-api';
 /**
  * CAR-CATALOG-SERVICE-001: the entry of car.html, the page the Android service's own catalogue
@@ -139,10 +140,13 @@ async function startService(n: FullBridge): Promise<void> {
         queue.protect(limits.cache_gb ?? 2),
       ]);
     }
-    const fill = new BackgroundFill(queue, START_QUEUE_TARGET, () => api.openFill(),
+    let discoverContext = true;
+    const canRefill = () => discoverContext && !local.store.peek('queue_playlist') &&
+      local.settings().discover_while_listening !== false;
+    const fill = new BackgroundFill(queue, START_QUEUE_TARGET, async () => canRefill() && api.openFill(),
       (finding, preparing) => n.musicWork?.(finding, preparing),
       // QUEUE-RUNWAY-001: heard songs are not candidates and go to the back of the hidden download window.
-      () => local.heardQueueKeys());
+      () => local.heardQueueKeys(), () => canRefill() && local.unheardQueueCount() <= REFILL_AT);
     local.unavailableForPreload = key => queue.unavailable(key);
     let carRefill: Set<string> | null = null;
     local.onDiscoveryChange = (running, cancelled) => {
@@ -239,6 +243,8 @@ async function startService(n: FullBridge): Promise<void> {
         const state = JSON.parse(json);
         if (Array.isArray(state.preloadKeys)) queue.playbackWindow(state.preloadKeys);
         if(linked.observe(state)&&canLink)void linked.tick(true);
+        const id = String(state.mediaId ?? '');
+        discoverContext = !id.includes('/') && !id.startsWith('radio:');
         fill.visibility(state.pageLive === false);
       } catch { return; }
       cars.onState(json);

@@ -112,7 +112,8 @@ describe('the mood finds new songs when the queue has none that fit (MOOD-DISCOV
   it('a queue that already holds songs for the mood is left alone (no provider spend)', async () => {
     const { api, store } = await open();
     const fitting = [song('rap-a', 'rap'), song('rap-b', 'rap'), song('rap-c', 'rap'), song('rap-d', 'rap')].map((track, i) => ({ track, rank: 20 + i }));
-    await store.put('last_result', { items: [{ track: rap1, rank: 0 }, ...queue, ...fitting] });
+    const reserve = Array.from({ length: 75 }, (_, i) => ({track: jazz(i+20), playback:{preview:'fixture'}}));
+    await store.put('last_result', { items: [{ track: rap1, rank: 0 }, ...queue, ...fitting, ...reserve] });
     await listen(api, rap2, 'like');
     const id = await listen(api, rap1);
     const res = await api.handle('POST', '/api/recommend', { trigger: 'listening', event_id: id, exclude: ['rap-one'] });

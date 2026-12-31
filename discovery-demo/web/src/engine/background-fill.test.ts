@@ -21,6 +21,22 @@ function scenario() {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it('replenishes Discover on Android Auto with a ten-song preload limit and stops when supplied', async () => {
+  let short = true;
+  const refill = vi.fn(async () => { short = false; });
+  const loader = { backgroundQueue: vi.fn(), hasWork: () => false, subscribe: () => () => {},
+    mayFill: (minimum: number) => minimum <= 10, needsMoreCandidates: () => false };
+  const fill = new BackgroundFill(loader, 100, refill, vi.fn(), () => new Set(), () => short);
+  fill.commit(list);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(refill).not.toHaveBeenCalled();
+  fill.visibility(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(refill).toHaveBeenCalledOnce();
+  expect(loader.backgroundQueue).toHaveBeenLastCalledWith(list);
+  fill.dispose();
+});
+
 it('keeps a partial batch after dismissal, then stops when the target is met', async () => {
   const { fill, queue, report, refill, emit } = scenario();
   fill.discovery(true);

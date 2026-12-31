@@ -52,7 +52,10 @@ for(const row of [{},...users]){
  const probe={firstReadyRow:flags.indexOf(true)+1,knownSources:0,firstSources:0,events:[]};
  // Count only verified cache files in actual playback order. The operator
  // does not need track names, account identifiers or streaming links.
- const plan=require('./linked-queue.cjs').queuePlan(s,now);
+ const {queuePlan,queueUnheard}=require('./linked-queue.cjs');
+ const scopeHistory={};
+ const plan=queuePlan(s,now,scopeHistory);
+ probe.unheard=plan.queue.playlist?null:queueUnheard(s,plan,scopeHistory);
  const next=plan.ahead.filter(t=>t.key!==plan.current).slice(0,10).map(t=>keys.has(t.key));
  probe.window={current:plan.current?keys.has(plan.current):null,upcoming:next.length,
    ready:next.filter(Boolean).length,firstGap:next.indexOf(false)+1};

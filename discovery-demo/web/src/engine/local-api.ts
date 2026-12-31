@@ -22,8 +22,9 @@ import type { Track as NativeTrack } from './track';
 import { DEFAULT_ENGINE, TRANSFER, engineWithWeights } from './config';
 import { EQ_DEFAULTS, parseEq } from './eq';
 import { PLAY_THROUGH_DEFAULT, clampPlayThrough, clampSlider } from './crossfade';
-import { runwayLowWater } from './runway';
-import { appendDiscovery, appendFillPhase, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
+import { countUnheard, REFILL_AT, UNHEARD_MINIMUM } from '../../../../docker-container/discovery-reserve.js';
+import { TOPUP_SHARE } from './runway';
+import { appendDiscovery, appendFillPhase, LISTENING_LOW_WATER, needsListeningDiscovery, newDiscoveryTracks, PRESS_BATCHES, PRESS_DATA_BYTES, PRESS_DATA_MIN_BYTES, PRESS_MIN_SONGS, PRESS_SOURCE_CAP, pressEta } from './discovery';
 import { carryPool, unionRelated, unionSeeds } from './pool-carry';
 import {
   PLAYLIST_TRACKS_MAX,
@@ -2366,7 +2367,13 @@ export class LocalApi {
     // background batches. Opening the app is the listener's own act, never timer work; each batch is held to
     // the listening top-up's small ceiling, so a metered allowance is respected batch by batch.
     if (body['trigger'] === 'open') {
+      const reserve = body.reserve === true;
+      if (reserve && (settings.discover_while_listening === false || this.store.peek(QUEUE_PLAYLIST_KEY) ||
+          !this.store.peek<Dict>('last_result')?.items?.length || this.store.peek<Dict>('last_result')?.sample)) {
+        return ok({ job: null, skip: 'inactive' });
+      }
       const need = this.openFillNeed();
+      if (reserve && START_QUEUE_TARGET - need > REFILL_AT) return ok({ job: null, skip: 'queue-full' });
       const now = unixNow();
       if (need <= 0) {
         if (body['refresh'] !== true) return ok({ job: null, skip: 'queue-full', reason: `The queue already holds ${START_QUEUE_TARGET} songs ready to pick from.` });
@@ -2434,6 +2441,7 @@ export class LocalApi {
     // AA-TOPUP-60-002: 'queue' is the share-of-the-queue top-up; it runs as a listening top-up.
     const queueShare = body['trigger'] === 'queue';
     const listening = body['trigger'] === 'listening' || queueShare;
+    let playlist = false;
     let moodLead: string[] | undefined;
     let moodStarts = false;
     let lane: Lane = 'interactive';
@@ -2443,6 +2451,7 @@ export class LocalApi {
       seeds = guard.seeds;
       moodLead = guard.mood;
       lane = guard.lane;
+      playlist = 'playlist' in guard && guard.playlist === true;
     } else {
       // MOOD-DEFAULT-001: an ordinary Discover run leads with songs that fit the current mood; the listener's own
       // starting songs follow. No clear mood (or an explicit mood_queue opt-out) leaves the run as it was.
@@ -2476,7 +2485,9 @@ export class LocalApi {
     this.beginDiscovery(job, !listening && handoff);
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
     if (listening) {
-      void this.dispatchDiscovery(job,body,()=>this.runJob(job, seeds, settings, 'listening', lane, moodStarts));
+      void this.dispatchDiscovery(job,body,()=>playlist
+        ? this.runJob(job, seeds, settings, 'listening', lane, moodStarts)
+        : this.runListeningFill(job, seeds, settings, lane));
     } else {
       // PRESS-MIN-50-001: a press owes at least PRESS_MIN_SONGS, or the slider's larger size.
       const want = Math.min(QUEUE_SIZE_MAX, Math.max(PRESS_MIN_SONGS, Number(settings['queue_size'] ?? DEFAULT_ENGINE.queueSize)));
@@ -2863,7 +2874,7 @@ export class LocalApi {
    * came from the list counts, and only while the unplayed remainder is nearly gone; a skip, a
    * replay, a pause or a preview from search never starts a search. One listen starts one batch.
    */
-  private listeningGuard(body: Dict, settings: Dict): { skip: true; reason: string; resumes_at?: number } | { skip: false; seeds: Dict[]; mood?: string[]; lane: Lane } {
+  private listeningGuard(body: Dict, settings: Dict): { skip: true; reason: string; resumes_at?: number } | { skip: false; seeds: Dict[]; mood?: string[]; lane: Lane; playlist?: boolean } {
     const seeds = this.store.seeds() as Dict[];
     const eventId = String(body['event_id'] ?? '');
     const event = this.store.feedback().find((f) => (f as unknown as Dict)['event_id'] === eventId) as unknown as Dict | undefined;
@@ -2903,7 +2914,7 @@ export class LocalApi {
     // AA-TOPUP-60-002 (owner, 2026-12-04): any song that has been in the player counts, a 0-second skip included.
     // A replay is not a song new to the player; the queue path (queueShareGuard) asks on every change of song instead.
     const listened = ['complete', 'skip', 'partial'].includes(String(event['kind'] ?? ''));
-    const share = !listId && listened ? this.topUpShare(items, played, inList, enabled, settings) : null;
+    const share = !listId && listened && inList && enabled ? this.topUpShare(items, played) : null;
     const low = lowWater || share !== null;
     const want = !lowWater && !listId && enabled && inList && event['kind'] === 'complete' ? this.moodWantsMore(items, played, settings) : null;
     if (!low && !want) return { skip: true, reason: 'The list does not need more songs yet.' };
@@ -2929,26 +2940,28 @@ export class LocalApi {
       const firstKeys = new Set(first.map((t) => String(t['key'])));
       return { skip: false, seeds: [...first.filter((t, i) => first.findIndex((u) => u['key'] === t['key']) === i), ...seeds.filter((s) => !firstKeys.has(String(s['key'])))], mood: want.leading, lane: 'background' };
     }
-    return { skip: false, seeds: heard ? [heard, ...seeds.filter((s) => s['key'] !== event['key'])] : seeds, lane: 'playback' };
+    return { skip: false, seeds: heard ? [heard, ...seeds.filter((s) => s['key'] !== event['key'])] : seeds, lane: 'playback', playlist: !!listId };
   }
 
   /**
    * AA-TOPUP-60-001 / AA-TOPUP-60-002: the number of distinct queue songs that have been in the player ([played]: every
    * listen on record — complete, partial or skip — plus the songs the caller saw played, a 0-second skip included) when
-   * that reaches 60% of the queue (only 40% still unplayed) and has moved past the last top-up's count. Null otherwise.
+   * that reaches 60% of the queue or the distinct unheard reserve is running low.
    * A top-up that adds nothing waits for the next song new to the player, so it cannot repeat on replays.
    */
-  private topUpShare(items: { track: Dict }[], played: ReadonlySet<string>, inList: boolean, enabled: boolean, settings: Dict = {}): number | null {
-    if (!enabled || !inList) return null;
+  private topUpShare(items: { track: Dict }[], played: ReadonlySet<string>, dry = false): number | null {
     const queue = new Set(items.map((x) => String(x?.track?.['key'] ?? '')).filter(Boolean));
     if (!queue.size) return null;
     let heard = 0;
     for (const k of queue) if (played.has(k)) heard++;
-    const askedAt = this.toppedUpAt(queue.size);
-    // QUEUE-RUNWAY-001: 60% in the player, OR fewer unheard songs left than the runway (the skip-proof lead); either
-    // way once per new first play, so a replay does not ask again.
-    const due = heard * 100 >= queue.size * 60 || queue.size - heard <= runwayLowWater(Number(settings['preload_count'] ?? START_QUEUE_TARGET), queue.size);
-    return heard > askedAt && due ? heard : null;
+    if (heard <= this.toppedUpAt(items.length)) {
+      return dry && !this.unheardQueueCount(played) ? heard : null;
+    }
+    if (heard >= queue.size * TOPUP_SHARE || queue.size - heard <= LISTENING_LOW_WATER) return heard;
+    // Proactive headroom waits for the data reserve. A dry player retains
+    // its existing bounded playback allowance.
+    if (!dry && this.budget.state().paused) return null;
+    return this.unheardQueueCount(played) <= REFILL_AT ? heard : null;
   }
 
   /** AA-TOPUP-60-002: the in-player count at the last top-up of this queue; 0 for a queue started since. */
@@ -2975,23 +2988,16 @@ export class LocalApi {
    */
   private queueShareGuard(body: Dict, settings: Dict): { skip: true; reason: string; resumes_at?: number } | { skip: false; seeds: Dict[]; mood?: string[]; lane: Lane } {
     if (settings['discover_while_listening'] === false) return { skip: true, reason: 'Finding songs while listening is switched off.' };
-    const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
-    const queue = new Set(items.map((x) => String(x?.track?.['key'] ?? '')).filter(Boolean));
-    if (!queue.size) return { skip: true, reason: 'The queue is empty.' };
+    const items = (this.store.peek<Dict>('last_result')?.['items'] ?? []) as { track: Dict }[];
+    if (!items.length) return { skip: true, reason: 'The queue is empty.' };
     const current = String(body['current_key'] ?? '');
     const played = new Set<string>([...(Array.isArray(body['played']) ? body['played'] : []).map(String), ...this.heardKeys()]);
     if (current) played.add(current);
-    let inPlayer = 0;
-    for (const k of queue) if (played.has(k)) inPlayer++;
-    const remaining = queue.size - inPlayer;
-    const dry = body['dry'] === true && remaining === 0;
-    const askedAt = this.toppedUpAt(queue.size);
-    // QUEUE-RUNWAY-001: the runway (skip-proof lead) replaces the fixed five; the 60% share rule stays.
-    const due = inPlayer * 100 >= queue.size * 60 || remaining <= runwayLowWater(Number(settings['preload_count'] ?? START_QUEUE_TARGET), queue.size);
-    if (!dry && !(due && inPlayer > askedAt)) return { skip: true, reason: 'The list does not need more songs yet.' };
+    const inPlayer = this.topUpShare(items, played, body.dry === true);
+    if (inPlayer === null) return { skip: true, reason: 'The list does not need more songs yet.' };
     const active = this.currentJob ? this.jobs.get(this.currentJob) : null;
     if (active && !active.done) return { skip: true, reason: 'Discovery is already running.' };
-    this.markToppedUp(inPlayer, queue.size);
+    this.markToppedUp(inPlayer, items.length);
     const seeds = this.store.seeds() as Dict[];
     const now = items.find((x) => String(x.track['key']) === current)?.track ?? null;
     const mood = this.moodStartSeeds(settings);
@@ -3204,7 +3210,7 @@ export class LocalApi {
     const job = new Job(newId());
     this.beginDiscovery(job);
     for (const [k, j] of this.jobs) if (j.done && unixNow() - j.started > 900) this.jobs.delete(k);
-    void this.dispatchDiscovery(job,{current_key:currentKey},()=>this.runJob(job, seeds, settings, 'listening', 'background'));
+    void this.dispatchDiscovery(job,{current_key:currentKey},()=>this.runListeningFill(job, seeds, settings, 'background'));
     await this.store.put(ACTIVE_DISCOVERY_AT, now);
     return ok({ job: job.id });
   }
@@ -3559,22 +3565,53 @@ export class LocalApi {
     }
   }
 
-  /** START-QUEUE-100-001: count distinct, unheard/unhidden songs with an in-app stream or preview path. */
+  // The first batch is the normal listening request. Continue only while
+  // making progress below the floor. Keep the user's per-batch limit and
+  // recheck live history and the data allowance between provider calls.
+  private async runListeningFill(job: Job, seeds: Dict[], settings: Dict, lane: Lane): Promise<void> {
+    const avoid = this.refillAvoid.get(job.id);
+    const size = Math.max(QUEUE_SIZE_MIN, Number(settings.queue_size ?? DEFAULT_ENGINE.queueSize));
+    const passes = Math.max(3, Math.ceil(UNHEARD_MINIMUM / size));
+    let added = 0;
+    try {
+      let before = this.unheardQueueCount(avoid);
+      const target = Math.max(size, UNHEARD_MINIMUM - before);
+      for (let pass = 0; pass < passes; pass++) {
+        if (job.token.cancelled || this.currentJob !== job.id) return;
+        // Reuse the first pass's meter. Splitting the search must not reset
+        // its mobile data cap or hide earlier transfer totals.
+        job.found = { added, target, pass: pass + 1, passes, eta_s: null };
+        await this.runJob(job, seeds, settings, 'listening', lane, false, false, undefined, false, job.meter ?? undefined);
+        added = job.found.added;
+        if (job.error || job.token.cancelled || this.currentJob !== job.id || this.budget.state().paused ||
+            job.meter?.remaining() === 0 || this.settings().discover_while_listening === false || this.store.peek(QUEUE_PLAYLIST_KEY)) return;
+        const after = this.unheardQueueCount(avoid);
+        if (after >= UNHEARD_MINIMUM || after <= before) return;
+        before = after;
+      }
+    } finally {
+      const result = job.result as Dict | null;
+      if (result?.discovery) result.discovery.added = added;
+      if (!job.done) this.endDiscovery(job);
+    }
+  }
+
   private openFillNeed(): number {
-    const items = (this.store.get<Dict>('last_result')?.['items'] ?? []) as { track: Dict; playback?: ReturnType<typeof playbackFor> }[];
-    const rows = this.store.feedback();
+    return Math.max(0, START_QUEUE_TARGET - this.unheardQueueCount());
+  }
+
+  /** Exclude hidden, unplayable and heard recordings, including provider aliases. */
+  unheardQueueCount(played: ReadonlySet<string> = new Set()): number {
+    const items = (this.store.peek<Dict>('last_result')?.['items'] ?? []) as { track: Dict; playback?: ReturnType<typeof playbackFor> }[];
+    const rows = this.store.feedbackView();
     const heard = discoveryHeardTest('listening', rows as never, unixNow());
     const started = this.queueStarts();
     const feedback = E.buildFeedback2(rows as never, unixNow());
-    const seen = new Set<string>();
-    for (const x of items) {
-      const key = String(x?.track?.['key'] ?? '');
-      if (!key || seen.has(key) || started.has(key) || this.unavailableForPreload?.(key) || feedback.hidden.has(key) || feedback.excluded.has(key) || heard(x.track)) continue;
-      const playback = x.playback ?? playbackFor(x.track);
-      if (!playback.preview && !playback.embed?.url) continue;
-      seen.add(key);
-    }
-    return Math.max(0, START_QUEUE_TARGET - seen.size);
+    return countUnheard(items, (t: Dict) => played.has(t.key) || started.has(t.key) || heard(t), (t, row) => {
+      if (this.unavailableForPreload?.(t.key) || feedback.hidden.has(t.key) || feedback.excluded.has(t.key)) return false;
+      const playback = row.playback ?? playbackFor(t);
+      return Boolean(playback.preview || playback.embed?.url);
+    }, row => row?.track);
   }
 
   private async runJob(job: Job, seeds: Dict[], settings: Dict, trigger: 'search' | 'listening' | 'open' = 'search', lane: Lane = trigger === 'search' ? 'interactive' : 'background', moodStarts = false, finish = true, pressSize?: number, widen = false, pressMeter?: Meter, followOn: Dict[] = []): Promise<void> {
@@ -3609,8 +3646,9 @@ export class LocalApi {
     const limit = trigger === 'search'
       ? Math.min(QUEUE_SIZE_MAX, Math.min(pressSize ?? Number.POSITIVE_INFINITY, Math.max(PRESS_MIN_SONGS, configured)))
       : configured;
-    // Single-pass top-ups report only their own matches, never the restored queue.
-    if (trigger === 'listening') job.found = { added: 0, target: limit, pass: 1, passes: 1, eta_s: null };
+    // Only count this job's matches, never the restored queue.
+    if (trigger === 'listening') job.found ??= { added: 0, target: limit, pass: 1, passes: 1, eta_s: null };
+    const alreadyAdded = job.found?.added ?? 0;
     const merge = (batch: Dict, refresh?: Dict): Dict => {
       // QUEUE-ADD-001: append to the queue as it stands now, so a song the listener added while this
       // batch was being found is kept rather than overwritten by the queue as it was at the start.
@@ -3623,7 +3661,7 @@ export class LocalApi {
       const items = appendFillPhase(now, shown, incoming, limit, { before: previous, drop: (x) => !unheard(x.track) || refused(x.track), refresh: (refresh?.['items'] ?? []) as { track: Dict }[] });
       // NEXT-FAV-COLD-001: a run with no starting song says which of the three it read.
       if (job.pressTiming) job.pressTiming.visibleThisPass = Math.max(0, items.length - now.length);
-      if (trigger === 'listening' && job.found) job.found.added = Math.max(0, items.length - now.length);
+      if (trigger === 'listening' && job.found) job.found.added = alreadyAdded + Math.max(0, items.length - now.length);
       const from = coldReason(coldUsed);
       return { ...batch, items, count: items.length, ...(from ? { started_from: from } : {}), discovery: { added: items.length - now.length, limit, trigger } };
     };
@@ -3648,8 +3686,7 @@ export class LocalApi {
       // QUEUE-DATA-FLOW-001: a top-up while listening is never refused for the allowance when the queue is running
       // dry, so on mobile data each one is held to a small ceiling instead (Budget.topUpCap).
       const topUp = trigger !== 'search';
-      // PRESS-DATA-001: a press hands one meter to every pass, so its whole data cost is bounded once and reported
-      // once. Every other run pays for itself the way it always did.
+      // A manual search or listening refill shares one meter across its passes.
       job.meter = pressMeter ?? (topUp
         ? this.budget.meter(lane, this.budget.topUpCap(Math.trunc(Number(settings['request_mb'] ?? TRANSFER.perRequest / 1e6) * 1e6)))
         : this.jobMeter(settings, lane));
@@ -4924,8 +4961,8 @@ export class LocalApi {
   private heardKeys(): Set<string> {
     // WP3: a partial listen (Next pressed mid-song) is heard too.
     const heard = this.queueStarts();
-    for (const r of this.store.feedback()) {
-      if (r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial') heard.add(r.key);
+    for (const r of this.store.feedbackView()) {
+      if (r.kind === 'complete' || r.kind === 'skip' || r.kind === 'partial' || r.kind === 'replay') heard.add(r.key);
     }
     return heard;
   }

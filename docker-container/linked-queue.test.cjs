@@ -8,7 +8,7 @@ const path=require('node:path');
 const {tmpdir}=require('node:os');
 const {State,hash}=require('./state.cjs');
 const {accounts}=require('./accounts.cjs');
-const {linkedQueue,queuePlan}=require('./linked-queue.cjs');
+const {linkedQueue,queuePlan,queueUnheard}=require('./linked-queue.cjs');
 const {fixture}=require('./linked-audio.test.cjs');
 const {queueSources}=require('./queue-sources.cjs');
 const {playhead}=require('./playhead.cjs');
@@ -780,6 +780,35 @@ test('playhead order, skips, taste, artists and mood drive append-only discovery
   engine.control(null,hash(link.secret),{...enabled,automatic:false});
   await engine.tick();
   assert.equal(jobs.length,2);
+});
+
+test('a ten-song cache keeps a separate reserve of distinct unheard songs after linked history sync',async t=>{
+  const {state,open,jobs,opts,dl}=setup(t);
+  const link=state.pair(state.code(),'android','test',token());
+  opts.songs=10;
+  const rows=Array.from({length:71},(_,i)=>({track:{...song(i).track,title:'Song '+i,artist:'Björk'}}));
+  const duplicate={track:{...rows[0].track,key:'alternate',artist:'Bjork'}};
+  const queue=from([...rows,duplicate,song(75)],[song(90).track]);
+  write(state,{queue},[{event_id:'removed',kind:'hide',key:'test-75',track:song(75).track,ts:opts.now/1000}]);
+  assert.equal(queueUnheard(state.db,queuePlan(state.db,opts.now)),71);
+  const engine=open();
+  engine.control(null,hash(link.secret),enabled);
+  await engine.tick();
+  assert.equal(jobs.length,0);
+  // A different device heard this recording before a fresh sequential queue edit.
+  const track={...rows[1].track,key:'other:1',artist:'Bjork'};
+  write(state,{},[{event_id:'elsewhere',kind:'partial',key:track.key,track,ts:opts.now/1000}]);
+  write(state,{queue});
+  await engine.tick();
+  assert.equal(jobs.length,1);
+  assert.equal(queueUnheard(state.db,queuePlan(state.db,opts.now)),70);
+  jobs[0].items=[song(71),{track},song(72)];
+  await engine.tick();
+  assert.deepEqual(readQueue(state).result.items,[...queue.result.items,song(71),song(72)]);
+  opts.now+=70000;
+  await engine.tick();
+  assert.equal(jobs.length,1);
+  assert.ok(dl.starts.length<=10);
 });
 
 test('dry shuffle keeps looking past a short car handoff, old plays and a scheduler restart',async t=>{

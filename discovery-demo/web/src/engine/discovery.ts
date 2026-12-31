@@ -149,7 +149,7 @@ export function needsListeningDiscovery(
   kind: string,
   inList: boolean,
   remaining: number,
-  // QUEUE-RUNWAY-001: the caller's runway (runwayLowWater); the old five when not given.
+  // Emergency threshold. Proactive Discover refills are separately deduplicated.
   lowWater: number = LISTENING_LOW_WATER,
 ): boolean {
   // QUEUE-KEEP-DISCOVER-001: a skip is listening too; skipping through a queue must not leave it to run dry.
