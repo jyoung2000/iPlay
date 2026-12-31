@@ -26,7 +26,7 @@
 import type { Track } from '../api';
 import { CancelToken } from './net';
 import { sourceIdentity } from './source-failure';
-import { artistKey, matchRecordings } from './identity';
+import { artistKey, fold, isrcKey, matchRecordings } from './identity';
 import { recordingCandidate, soundCloudCredit, verifiedSourceFor } from './verified-sources';
 
 export interface SearchSource {
@@ -35,6 +35,8 @@ export interface SearchSource {
 
 export interface ChainSources {
   ytm: SearchSource;
+  /** Optional authorized catalog for a background music request cancelled by our own deadline. */
+  timeoutCatalog?: SearchSource;
   /** Null when the shell cannot reach SoundCloud; the chain then simply has one fewer leg. */
   sc: SearchSource | null;
   /** YouTube's videos, outside the songs catalogue (SOURCE-VIDEO-001). Optional: an older shell has none. */
@@ -183,13 +185,31 @@ async function boundedSearch(src: SearchSource, q: string, limit: number, ctx: u
   }
 }
 
+// Runtime metadata can differ across catalogs. Allow at most four seconds
+// and 1.5% for official album tracks with full credits. The normal identity
+// check still rules out version conflicts before this fallback is considered.
+function sameAlbumCut(t: Track, r: Track & {video_type?: string}): boolean {
+  if (t.provider !== 'deezer' || r.provider !== 'ytmusic' || r.kind !== 'song' ||
+      r.video_type !== 'MUSIC_VIDEO_TYPE_ATV' || !r.album?.trim()) return false;
+  if (!t.duration || !r.duration) return false;
+  const gap = Math.abs(t.duration - r.duration);
+  if (gap > 4 || gap > 0.015 * Math.min(t.duration, r.duration)) return false;
+  if (!fold(t.title) || fold(t.title) !== fold(r.title) ||
+      typeof t.explicit !== 'boolean' || t.explicit !== r.explicit) return false;
+  if (t.isrc && r.isrc && isrcKey(t.isrc) !== isrcKey(r.isrc)) return false;
+  const target = (t.artists ?? []).map(artistKey);
+  const actual = (r.artists ?? []).map(artistKey);
+  return target.length >= 2 && target.length === actual.length && target[0] === actual[0] &&
+    new Set(target).size === target.length && target.every(name => !!name && actual.includes(name));
+}
+
 /**
  * Ask one provider every phrasing until something confident turns up. A provider that throws
  * ends its own leg only — the next source still gets its turn.
  */
 async function askSource(
   src: SearchSource, t: Track, variants: string[], limit: number, ctx: unknown,
-  dead: (c: Track) => boolean, preferExplicit = false, onTimeout?: () => void, budget = 4500,
+  dead: (c: Track) => boolean, preferExplicit = false, onTimeout?: (deadline: boolean) => void, budget = 4500,
 ): Promise<Track | null> {
   const deadline = Date.now() + budget;
   for (const q of variants) {
@@ -197,20 +217,38 @@ async function askSource(
     try {
       results = await boundedSearch(src, q, limit, ctx, deadline - Date.now());
     } catch (error) {
-      if (error instanceof SourceTimeout || (error instanceof Error && /\b(?:429|50[234])\b|timed? ?out|catalog is busy/i.test(error.message))) onTimeout?.();
+      if (error instanceof SourceTimeout) onTimeout?.(true);
+      else if (error instanceof Error && /\b(?:429|50[234])\b|timed? ?out|catalog is busy/i.test(error.message)) onTimeout?.(false);
       return null; // this provider is not answering; the chain moves on
     }
     const same: Track[] = [];
+    let albumCut: Track | undefined;
     for (const r of results) {
       if (dead(r) || !downloadable(r)) continue; // already failed, or no link the downloader can fetch
       const v = matchRecordings(t as never, recordingCandidate(t, r) as never);
+      if (v.verdict === 'uncertain' && sameAlbumCut(t, r)) {
+        albumCut ??= r;
+        continue;
+      }
       if (v.verdict !== 'same') {
         // Some uploads repeat the credited lead in the title. Strip only a
         // redundant prefix, then require the same strict recording match.
         const parts = /^(.+?)\s+[-–—]\s+(.+)$/.exec(r.title);
         const lead = artistKey(t.artists?.[0] || t.artist || '');
-        if (!parts || !lead || !t.duration || !r.duration ||
-            artistKey(parts[1]!) !== lead || artistKey(r.artists?.[0] || r.artist || '') !== lead ||
+        if (!parts || !lead || !t.duration || !r.duration) continue;
+        // Catalogs can put the entire ordered credit before the title, while
+        // the channel is credited to the lead alone. Never accept a guest
+        // match or change a version just to recover a missing queue source.
+        const prefix = artistKey(parts[1]!);
+        const channel = artistKey(r.artists?.[0] || r.artist || '');
+        const artists = t.artists ?? [];
+        const group = artists.length > 1 && prefix === artistKey(artists.join(', '));
+        if (group) {
+          const edition = explicitness(r);
+          if (t.explicit != null && edition != null && t.explicit !== edition) continue;
+          if (t.isrc && r.isrc && t.isrc.toUpperCase() !== r.isrc.toUpperCase()) continue;
+        }
+        if ((prefix !== lead && !group) || (channel !== lead && !(group && channel === prefix)) ||
             matchRecordings(t as never, { ...r, title: parts[2]! } as never).verdict !== 'same') continue;
       }
       if (!preferExplicit) return r;
@@ -218,6 +256,7 @@ async function askSource(
     }
     // EXPLICIT-PREFER-001: the same recording in its explicit version beats one listed above it.
     if (same.length) return [...same].sort((a, b) => explicitRank(a) - explicitRank(b))[0]!;
+    if (albumCut) return albumCut;
   }
   return null;
 }
@@ -260,13 +299,17 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   const deadline = (o.startedAt ?? Date.now()) + 16_000;
   let remaining = [!o.avoidYouTube && s.ytm, !o.avoidYouTube && s.videos, s.sc,
     s.bandcamp, s.audius, s.hearthis, s.archive].filter(Boolean).length;
+  let musicExpired = false;
   const ask = (src: SearchSource, preferExplicit = false, queries = variants, count = limit) => {
     const left = deadline - Date.now();
     // Give the most likely catalogues up to 4.5 seconds. Unspent time
     // rolls forward. Never issue another search after exhausting the budget.
     const budget = Math.min(4500, Math.ceil(left * 2 / (remaining + 1)));
     remaining = Math.max(0, remaining - 1);
-    return askSource(src, t, queries, count, o.ctx, dead, preferExplicit, onTimeout, budget);
+    return askSource(src, t, queries, count, o.ctx, dead, preferExplicit, expired => {
+      if (expired && src === s.ytm) musicExpired = true;
+      onTimeout();
+    }, budget);
   };
 
   // SOURCE-VERIFIED-001: an exact recording the owner has confirmed by hand overrides search and
@@ -332,6 +375,14 @@ export async function findFullSong(t: Track, s: ChainSources, o: ChainOptions = 
   }
   const exact = await music;
   if (exact) return settle(exact, 'match');
+  // A slow refusal can arrive after our own cancellation. In that case
+  // YouTubeMusic never sees the HTTP response that normally starts recovery.
+  // Use a fresh token and one query within the original overall deadline.
+  if (musicExpired && s.timeoutCatalog && !o.foreground && !avoidYouTube) {
+    const budget = Math.min(2200, deadline - Date.now());
+    const recovered = await askSource(s.timeoutCatalog, t, variants.slice(0, 1), limit, o.ctx, dead, prefer, onTimeout, budget);
+    if (recovered) return settle(recovered, 'match');
+  }
 
   // A user upload is held to the strict bar: confident matches only, never a near miss. The
   // matcher's own version tokens (slowed, reverb, remix, cover) reject the re-uploads that make up

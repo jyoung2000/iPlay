@@ -13,6 +13,7 @@ import { customOutcome, normaliseCriteria, runCustomDiscovery, songIdOf, type Ca
 import { listenerTags, listenerPreferences, discoveryColours, discoveryFilter, familyOf, matchFamily, moodFocus } from './listener-preferences';
 import { genreIdentity } from './genre-identity';
 import { MOOD, buildMood, moodFit, moodMatch, moodOrder, moodTags, type Mood, type MoodCandidate, type MoodKind, type MoodPlanVersion, type MoodSignal } from './mood-queue';
+import { MOOD_ROW_LIMIT } from './mood-request';
 import { MOOD_MANUAL_KEY, applyMoodPatch, lockedMood, manualColours, moodState, readMoodManual, signalsWithManual, standingManual, type MoodManual } from './mood-manual';
 /** CAR-MOOD-001: the presses the car may send with a mood question. */
 const CAR_MOOD_KINDS = new Set(['like', 'dislike', 'similar', 'complete', 'skip']);
@@ -51,6 +52,7 @@ import { buildTasteBlend, liveSession, tasteFit2, type TasteBlend } from './tast
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, lookupArtistSubs, withArtistSubs, type ArtistSubsMap } from './artist-subs';
 import { bootNow, bootRequest } from './boot-marks';
 import { fold, matchRecordings } from './identity';
+import { recommendationGuard } from './recommendation-guard';
 import { soundCloudCredit } from './verified-sources';
 import { sourceIdentity } from './source-failure';
 import { explicitness, findFullSong, type FullSongResult } from './full-song-chain';
@@ -513,6 +515,7 @@ export class LocalApi {
   /** The last finished run's candidates and context, kept so the player can re-rank them live. */
   private pool: { cands: Dict[]; ctx: E.Context; job: Job } | null = null;
   private readonly catalog: CatalogRecovery;
+  private readonly workerCatalog: boolean;
   private health: Dict = {};
   private healthAt = 0;
   private healthRun: Promise<Dict> | null = null;
@@ -534,6 +537,7 @@ export class LocalApi {
     this.dz = new Deezer(this.http, this.store);
     const docker = typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
     this.catalog = new CatalogRecovery(deps.publicYouTube);
+    this.workerCatalog = !!deps.publicYouTube;
     this.ytm = new YouTubeMusic(this.http, this.store, deps.catalogVariantsOnly || docker, this.catalog);
     this.sc = new SoundCloud(this.http, this.store);
     this.bandcamp = new Bandcamp(this.http, this.store);
@@ -2175,6 +2179,19 @@ export class LocalApi {
     return map[alg.id] ?? [];
   }
 
+  // Only the active algorithm's positive feedback can supply reference names.
+  // Do not learn them from the recommendation pool or rejected uploads.
+  private recommendationFilter(extra: Dict[] = []) {
+    const rows = algorithmHistory([...this.store.feedbackView()], this.store.peek<Dict>('settings') ?? {});
+    const blocked = new Set(rows.filter(r => r.kind === 'hide' || r.kind === 'dislike').map(r => r.key));
+    const known = new Map<string, Dict>();
+    for (const row of rows) {
+      if ((row.kind === 'like' || row.kind === 'save') && row.track && !blocked.has(row.key)) known.set(row.key, row.track);
+    }
+    for (const t of [...this.store.seeds(), ...extra]) known.set(t['key'], t);
+    return recommendationGuard([...known.values()], this.favArtists());
+  }
+
   private favArtistsView(): Dict {
     const alg = activeAlgorithm(this.settings());
     return { artists: this.favArtists(), algorithm: { id: alg.id, name: alg.name } };
@@ -2624,6 +2641,7 @@ export class LocalApi {
       const customSize = this.cachedSizeFit(customRef);
       job.timings['size_ref'] = customRef ?? 0;
       const res = await runCustomDiscovery(crit, ports, {
+        allowCandidate: this.recommendationFilter(),
         exclude, excludeSongs, known, taste, year: new Date().getFullYear(), tasteGenres, turn, includeUnofficial: settings['include_unofficial'] === true,
         ...(customSize ? { sizeFit: (t: CandidateTrack) => customSize(t as unknown as E.Track) } : {}),
       });
@@ -2768,7 +2786,8 @@ export class LocalApi {
       // with the seed's real genre if known, else its artist. They only supply candidates: the audio
       // vector still decides what passes, not the search term or the service's own "related" label.
       const cfg = { ...engineFromSettings(settings), perSourceCap: 20, mergedCap: 180, queueSize: SIMILAR_LIMIT };
-      const { cands: related } = await p.gather(job, [sv], { [String(sv['key'])]: seedProf }, cfg, false, undefined, undefined, undefined, { includeUnofficial: settings['include_unofficial'] === true });
+      const allowCandidate = this.recommendationFilter([sv]);
+      const { cands: related } = await p.gather(job, [sv], { [String(sv['key'])]: seedProf }, cfg, false, undefined, undefined, undefined, { allowCandidate, includeUnofficial: settings['include_unofficial'] === true });
       job.token.check();
       const tag = ((sv['tags'] as Tag[] | undefined) ?? []).find((t) => t && !t.inferred)?.name;
       const query = String(tag ?? (sv['artists'] as string[])[0] ?? sv['artist'] ?? '').trim();
@@ -2787,7 +2806,7 @@ export class LocalApi {
       const evidence = new Map<Dict, number>();
       const score = (t: Dict) => evidence.get(t) ?? 0;
       const bySource = [...searched, related].map(group => group
-        .filter(t => t?.['key'] && t['kind'] !== 'video' && !t['unavailable'] && !refused(t))
+        .filter(t => t?.['key'] && t['kind'] !== 'video' && !t['unavailable'] && !refused(t) && allowCandidate(t))
         .map(t => {
           evidence.set(t, relatedEvidence(sv as SoundTrack, t as SoundTrack));
           return t;
@@ -3813,7 +3832,10 @@ export class LocalApi {
       job.timings['taste_colours'] = colours.length;
       // MOBILE-SPEED-001: the manual Find button gets the same cheap-first provisional wave on cellular as a
       // listening top-up. Every source still runs; the final merge preserves original order and ranking.
-      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { skipCharts: smallScene(sizeRef), cheapFirst: !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true, lean: { popularity: E.popularityOf(es), newness: E.newnessOf(es) } });
+      // Starred artists rotate through source requests. Protect every star on
+      // this algorithm, including those not sampled by this pass.
+      const allowCandidate = this.recommendationFilter([...seedViews, ...followOn]);
+      const gathered = await p.gather(job, gatherViews, profiles, cfg, E.newnessOf(es) > 0.5, onPartial, deepAlbums, { colours, cursor: colourCursor }, { allowCandidate, skipCharts: smallScene(sizeRef), cheapFirst: !this.budget.unmetered, preferExplicit: settings['prefer_explicit'] === true, includeUnofficial: settings['include_unofficial'] === true, lean: { popularity: E.popularityOf(es), newness: E.newnessOf(es) } });
       const related = gathered.related;
       // Only songs the list does not already hold can take a slot in this batch — and, for a top-up, only songs
       // the listener has not already heard (QUEUE-DATA-FLOW-001: a heard song must never come back as new).
@@ -4105,7 +4127,8 @@ export class LocalApi {
     queued.delete('');
     // No stored queue at all (an old install, or a pool restored on its own): rank the pool; the page still ignores rows
     // it never queued. A stored queue that is empty ranks nothing.
-    const cands = pool.cands.filter((c) => (!stored || queued.has(String(c['key']))) && !exclude.has(String(c['key'])));
+    const allowCandidate = this.recommendationFilter();
+    const cands = pool.cands.filter((c) => (!stored || queued.has(String(c['key']))) && !exclude.has(String(c['key'])) && allowCandidate(c));
     const chosen = E.orderAll(E.scoreAll(cands as never, ctx), ctx);
     const out = this.serialise(chosen, ctx, 'live', pool.job) as Dict;
     out['taste'] = tasteSummary(ctx.taste);
@@ -4286,12 +4309,12 @@ export class LocalApi {
    */
   private mood(body: Dict): LocalResponse {
     const settings = this.settings();
-    const list = (Array.isArray(body['upcoming']) ? (body['upcoming'] as Dict[]) : []).slice(0, 500)
+    const list = (Array.isArray(body['upcoming']) ? (body['upcoming'] as Dict[]) : []).slice(0, MOOD_ROW_LIMIT)
       .filter((u) => u && typeof u === 'object' && typeof (u['track'] as Dict | undefined)?.['key'] === 'string');
     const keys = list.map((u) => String((u['track'] as Dict)['key']));
     const scoring = body['scoreOnly'] === true;
     if (!scoring) this.liveMood = null;
-    const scoreRows = (Array.isArray(body['score']) ? (body['score'] as Dict[]) : []).slice(0, 500)
+    const scoreRows = (Array.isArray(body['score']) ? (body['score'] as Dict[]) : []).slice(0, MOOD_ROW_LIMIT)
       .filter(u => u && typeof (u['track'] as Dict | undefined)?.['key'] === 'string');
     const tagsFor = this.tagReader();
     const tasteScores: Record<string, number> = Object.create(null);
@@ -4339,7 +4362,7 @@ export class LocalApi {
       const artist = Array.isArray(artists) && artists.length ? String(artists[0]) : typeof t['artist'] === 'string' ? (t['artist'] as string) : '';
       return { key: String(t['key']), tags: tagsOf(t, u['characteristics'] as Dict | undefined), vector: this.moodVector(t), artist, score: u['score'] != null && Number.isFinite(score) ? score : null };
     });
-    const shown = Array.isArray(body['shown']) ? (body['shown'] as unknown[]).map(String).slice(0, 500) : undefined;
+    const shown = Array.isArray(body['shown']) ? (body['shown'] as unknown[]).slice(0, MOOD_ROW_LIMIT).map(String) : undefined;
     const adventurous = Number(settings['adventurous'] ?? 1.0);
     // 0.20.19: mood lead first, then the run cap from row 13 on (see mood-queue.ts moodOrderV2).
     const lead = settings['mood_lead'] !== false;
@@ -5492,6 +5515,13 @@ export class LocalApi {
       }
       const work = findFullSong(t as never, {
         ytm: this.ytm as never,
+        ...(this.workerCatalog ? {timeoutCatalog: {
+          search: async (q: string, limit: number, c?: unknown) => {
+            const token = (c as {token?: CancelToken})?.token;
+            const rows = await this.catalog.tracks(q, true, true, ctx.meter, token);
+            return rows.slice(0, limit) as unknown as QueueTrack[];
+          },
+        }} : {}),
         sc: this.sc as never,
         videos: { search: (q: string, limit: number, c: unknown) => this.ytm.searchVideos(q, limit, c as never) } as never,
         bandcamp: this.bandcamp as never,

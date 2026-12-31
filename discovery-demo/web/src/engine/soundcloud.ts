@@ -6,7 +6,7 @@
  */
 import type { CancelToken, Http, Meter } from './net';
 import { BudgetExceeded, Cancelled } from './net';
-import { fold, splitArtists, matchRecordings } from './identity';
+import { artistKey, fold, splitArtists, matchRecordings } from './identity';
 import * as G from './genres';
 import { makeTrack, release, type Track } from './track';
 import { cached, ProviderError } from './deezer';
@@ -37,7 +37,7 @@ const CLIENT_ID = /"?\bclient_id"?\s*:\s*["']([0-9a-zA-Z]{32})["']/;
 const BUNDLE_CAP = 6_000_000;
 const DAY = 86400;
 // Mapping changes must not replay a week of old display-name identities.
-const MAPPING = 'v4';
+const MAPPING = 'v5';
 
 /** yt-dlp's tag_list grammar: quoted phrases or bare words. */
 export function parseTags(list: string | null | undefined): string[] {
@@ -148,12 +148,16 @@ export class SoundCloud {
     const userName: string = stripHandle(e.user?.username ?? '');
     const publisher: string = stripHandle(e.publisher_metadata?.artist ?? '');
     let artist = publisher || userName;
+    let titleOnly = false;
     let title: string = e.title ?? '';
     // Uploader-only titles are often "Artist - Title"; keep the uploader as artist unless that pattern is explicit.
     const m = /^(.{1,60}?)\s+[-–—]\s+(.+)$/.exec(e.title ?? '');
     if (m && !publisher && fold(m[1]!) !== fold(title)) {
       artist = stripHandle(m[1]!);
       title = m[2]!;
+      // Preserve the display credit in manual search. A title prefix alone
+      // cannot establish the uploader's identity for discovery.
+      titleOnly = artistKey(artist) !== artistKey(userName);
     }
     const tags: (G.Tag | null)[] = [];
     if (e.genre) tags.push(G.makeTag(e.genre, 'SoundCloud uploader genre', 'track', 0.6));
@@ -176,7 +180,7 @@ export class SoundCloud {
     return makeTrack({
       provider: 'soundcloud', platformId: String(e.id ?? url), title, artists: splitArtists(artist).length ? [artist] : ['Unknown artist'],
       // POP-SLIDER-001: the play count rides along for the Underground↔Mainstream slider; no extra request.
-      duration, artwork: art, url: clipOnly ? '' : url, rel, tags, extra: { license: e.license ?? null, plays: Number(e.playback_count) > 0 ? Number(e.playback_count) : null },
+      duration, artwork: art, url: clipOnly ? '' : url, rel, tags, extra: { ...(titleOnly && {artist_from_title:true}), license: e.license ?? null, plays: Number(e.playback_count) > 0 ? Number(e.playback_count) : null },
     });
   }
 
@@ -225,7 +229,7 @@ export class SoundCloud {
     const seed = { ...t, artists: (t.artists ?? []).map(stripHandle) };
     if (!seed.title || !seed.artists[0] || !(seed.duration && seed.duration > 0)) return null;
     const hits = await this.search(`${seed.artists[0]} ${seed.title}`, 5, c);
-    return hits.find((x) => /^\d{1,15}$/.test(x.platform_id) && matchRecordings(seed, x).verdict === 'same') ?? null;
+    return hits.find((x) => !x.artist_from_title && /^\d{1,15}$/.test(x.platform_id) && matchRecordings(seed, x).verdict === 'same') ?? null;
   }
 
   playbackLink(t: Track): { kind: 'embed'; embed: string; open: string; label: string } {

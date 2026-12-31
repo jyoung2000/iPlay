@@ -38,16 +38,18 @@ internal class LinkedPlayback(
     val (song,next)=player.linkedSources()
     val plan=priority
     val idle = !player.playWhenReady
-    val (urls,held)=plan.window(now,song,next,HubLink::cachedSource,idle,
+    val (urls,held,keys)=plan.window(now,song,next,HubLink::cachedSource,idle,
       canWarm = !preparing, canSubmit = !submitting) ?: return
     // A slow server admission must not stall range preparation, or vice versa.
     // One batch per kind, then resample instead of queuing stale playheads.
-    if (urls.isNotEmpty()) {
+    if (urls.isNotEmpty() || keys.isNotEmpty()) {
       submitting=true
       preparation.execute {
         val count=runCatching {
           if (closed || MusicPause.shared.updating || link!=HubLink.session(context)) return@runCatching 0
-          HubLink.exchange(context,link,"preload",JSONObject().put("urls",JSONArray(urls))).optInt("count",0)
+          val payload=JSONObject().put("urls",JSONArray(urls))
+          if (keys.isNotEmpty()) payload.put("keys",JSONArray(keys))
+          HubLink.exchange(context,link,"preload",payload).optInt("count",0)
         }.getOrDefault(0)
         main.post {
           submitting=false

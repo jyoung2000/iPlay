@@ -12,8 +12,9 @@ const {queueSources,heldWatchAlias,carplayQueue,queueProbe}=require('./queue-sou
 const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
+const {serverMusicSearch}=require('./catalog-health.cjs');
 const catalogRequest=require('./catalog-pool.cjs').catalogPool(
-  (input,signal)=>bridge.request(JSON.stringify(input),signal,publicLookup));
+  (input,signal)=>serverMusicSearch.request(input,()=>bridge.request(JSON.stringify(input),signal,publicLookup)));
 const root='/data', web=path.resolve(__dirname,'web');
 const state=new State(root),db=state.db;
 const accounts=require('./accounts.cjs').accounts(state,root);
@@ -560,7 +561,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.174',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.175',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -1379,6 +1380,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(device==='phone'){
       if(route==='/hub/preload'){
+        background.focus(user,hash(secret),p.keys);
         const worker=libraryWorker();
         const limit=background.plan().parallel;
         // An Android window can begin with held or deferred rows. Only new
@@ -1537,7 +1539,8 @@ const server=http.createServer(async(req,res)=>{
       return json(res,publicDownloads(await downloads(p,libraryWorker(),user,starter)));
     }
     if(route==='/hub/preload'){
-      const count=background.remember(p.urls);
+      background.focus(null,hash(secret),p.keys);
+      const count=Array.isArray(p.urls)&&p.urls.length?background.remember(p.urls):0;
       void background.tick().catch(()=>{});
       return json(res,{count});
     }

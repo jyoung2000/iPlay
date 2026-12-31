@@ -14,7 +14,7 @@ function officialCandidate(row){
 
 // No cookies, pairing codes or database handles cross the worker boundary.
 function mobileSearches({gate,youtube,workerFactory=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
-  workerData:{...input,gate,catalogWaitMs},resourceLimits:{maxOldGenerationSizeMb:192}
+  workerData:{...input,gate,catalogWaitMs,musicHold:require('./catalog-health.cjs').serverMusicSearch.shared},resourceLimits:{maxOldGenerationSizeMb:192}
 }),now=Date.now}={}){
   const jobs=new Map();
   function end(job,error){

@@ -3,6 +3,7 @@
  * server returns today; optional fields are the ones the server omits when a provider does not know them.
  */
 import { ListCache, type Held, type WireReply } from './engine/playlist-delta';
+import { moodRequest, type MoodRequest } from './engine/mood-request';
 
 // SOURCE-LABEL-001: 'youtube' names a song found on youtube.com; its own `provider` stays 'ytmusic' (engine/source-labels.ts).
 export type ProviderId = 'deezer' | 'ytmusic' | 'youtube' | 'soundcloud' | 'spotify' | 'apple' | 'bandcamp' | 'audius' | 'hearthis' | 'archive' | 'radio';
@@ -31,6 +32,8 @@ export interface Track {
   platform_id: string;
   key: string;
   title: string;
+  artist_ids?: Record<string, string>;
+  artist_from_title?: boolean;
   artists?: string[];
   artist?: string;
   album?: string;
@@ -766,7 +769,8 @@ async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
           r = await client.request(init.method ?? 'GET', path, body, init.signal);
         } catch (e) {
           if (e instanceof ServiceError && e.reason === 'aborted') throw new DOMException('The request was cancelled.', 'AbortError');
-          throw new ApiError(e instanceof Error ? e.message : String(e), 503, null);
+          const status = e instanceof ServiceError && e.reason === 'too-large' ? 413 : 503;
+          throw new ApiError(e instanceof Error ? e.message : String(e), status, null);
         }
         // The service engine never opened the original database: this page may, once it has claimed it.
         if (r.local === true && switchToLocal()) r = null;
@@ -974,8 +978,8 @@ export const api = {
   rerank: (exclude: string[]) => call<RerankResult>('/api/rerank', { method: 'POST', body: json({ exclude }) }),
   /** MOOD-QUEUE-001: the order the movable songs still to come should play in for the listening mood. */
   // WP6: `upcoming[].score` is the engine's score (v2's base term); `current.heard` the seconds of it heard (D2 ramp).
-  mood: (body: { scoreOnly?: boolean; upcoming: { track: Track; characteristics?: Characteristics | null; score?: number | null }[]; score?: { track: Track; characteristics?: Characteristics | null }[]; shown?: string[]; current?: { track: Track; characteristics?: Characteristics | null; heard?: number }; signal?: { track: Track; kind: 'like' | 'dislike' | 'similar' | 'complete' | 'skip' } }) =>
-    call<MoodAnswer>('/api/mood', { method: 'POST', body: json(body) }),
+  mood: (body: MoodRequest) =>
+    call<MoodAnswer>('/api/mood', { method: 'POST', body: json(moodRequest(body)) }),
   /** MOOD-SET-001: the mood the listener set (or not), and the mood in force. */
   moodManual: () => call<MoodManualState>('/api/mood/manual'),
   /** MOOD-SET-001: set genres, lock or unlock, blank, or hand the mood back to listening (auto). */

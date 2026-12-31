@@ -68,6 +68,7 @@ import { orderedHistory, preloadOrder } from './engine/runway';
 import { runCarSimilar } from './engine/car-similar';
 import { runCarMoodDiscover } from './engine/car-mood-discover';
 import { moodMovable } from './engine/mood-apply';
+import { MOOD_ROW_LIMIT } from './engine/mood-request';
 import { arrangeShuffle, forgetOrder, heardIn, keepOrder, keptOrder, newShuffleSeed, rememberStarted, rememberQueueStarts, restoreOrder, seededRand, startedOnRecord, unionHeard } from './engine/shuffle-order';
 import { MAX_ARTIST_RUN, rowArtist, runArtist } from './engine/artist-variety';
 import { isNative, phoneWait } from './engine/native-http';
@@ -439,6 +440,7 @@ export function App() {
   // MOOD-QUEUE-001: keep the last mood recommendation for the next scoring request.
   const rerankSeq = useRef(0);
   const moodSeq = useRef(0);
+  const loggedLargeMood = useRef(false);
   const moodOrderRef = useRef<string[]>([]);
   /** QUEUE-NEXT-001: the song the player will play next, for the mood's re-arrangement to keep in place. */
   // SHUFFLE-ORDER-001: the shuffled order of the songs to come, the round it belongs to, and the list's own order.
@@ -1542,18 +1544,22 @@ export function App() {
     const movable = moodMovable(rows, { currentKey: playingKey, played: playedRef.current, hidden });
     if (!planQueue) { moodPreferRef.current = null; moodOrderRef.current = []; setMoodFitState(null); }
     if (!playingKey && !movable.length && !moodTrigger) return;
-    const keys = movable.map((x) => x.track.key);
-    const shownNow = moodOrderRef.current.filter((k) => keys.includes(k));
+    // Membership still covers the full queue, including songs beyond this plan.
+    const keys = new Set(movable.map((x) => x.track.key));
+    const shownNow = moodOrderRef.current.filter((k) => keys.has(k));
     const timer = window.setTimeout(() => {
       const heard = Math.floor(moodHeard.current.seconds);
       const cur = playing && heard > 0 ? { track: playing.track, characteristics: playingChars, heard } : undefined;
       // Every song the shuffle may pick from is scored too (hand-added ones, a list's songs), never moved.
-      const score = !planQueue ? [] : activeItems.filter((x) => !keys.includes(x.track.key) && x.track.key !== playingKey && !hidden.has(x.track.key)).slice(0, 400)
-        .map((x) => ({ track: x.track, characteristics: x.characteristics ?? null }));
-      // WP6 (M1): each row's engine score, so the mood's base term is the engine's view, not the list place.
-      api.mood({ upcoming: movable.map((x) => ({ track: x.track, characteristics: x.characteristics ?? null, score: typeof x.score === 'number' ? x.score : null })), score, shown: shownNow.length ? shownNow : keys, current: cur })
+      const score = !planQueue ? [] : activeItems.filter((x) => !keys.has(x.track.key) && x.track.key !== playingKey && !hidden.has(x.track.key)).slice(0, 400);
+      const shown = shownNow.length ? shownNow : movable.slice(0, MOOD_ROW_LIMIT).map(x => x.track.key);
+      api.mood({ upcoming: movable, score, shown, current: cur })
         .then((plan) => {
           if (seq !== moodSeq.current || plan.off) return;
+          if (!loggedLargeMood.current && movable.length > MOOD_ROW_LIMIT) {
+            loggedLargeMood.current = true;
+            logEvent('mood', 'ready', plan.order.length, movable.length);
+          }
           setMoodLead({ leading: plan.leading ?? [], confidence: plan.confidence ?? 0 });
           setMoodSet(prev => {
             const state = plan.manual ?? prev;

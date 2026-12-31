@@ -12,6 +12,7 @@ import { AFFINITY_FACTORS, CHOSEN_BOOST, CHOSEN_ORIGINS, DEFAULT_ENGINE, FEEDBAC
   unknownLeanFit,
   AGE_OLDEST, MODE_MULTIPLIERS, type EngineConfig, type Weights, type Factor } from './config';
 import { splitArtists } from './identity';
+import { recommendationGuard, searchCredit } from './recommendation-guard';
 import { releaseYear, trackEraFit, type EraBand } from './era';
 import { TASTE_WEIGHT, tasteFit, type TasteProfile } from './taste';
 import type { ListenerFit, Preference } from './listener-preferences';
@@ -865,10 +866,12 @@ export function scoreOne(c: Track, ctx: Context): Scored {
 
 export function scoreAll(candidates: Track[], ctx: Context): Scored[] {
   const seedKeys = new Set(ctx.seeds.map((s) => s.key));
+  const eligible = recommendationGuard(ctx.seeds);
+  const credited = searchCredit(ctx.seeds);
   const out: Scored[] = [];
   for (const c of candidates) {
     if (seedKeys.has(c.key) || ctx.feedback.excluded.has(c.key) || ctx.feedback.hidden.has(c.key)) continue;
-    if (c.unavailable) continue;
+    if (c.unavailable || !eligible(c) || !credited(c)) continue;
     const s = scoreOne(c, ctx);
     // REMOVE-FOREVER-001 (v2): songs like one the listener removed sink; the parity path is unchanged.
     const removed = ctx.rankV2 ? ctx.feedback.removed ?? [] : [];

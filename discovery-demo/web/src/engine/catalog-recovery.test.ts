@@ -14,6 +14,25 @@ async function setup(){
   return {api,query,publicYouTube};
 }
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals()});
+it('recovers a queued song through the worker catalog when the primary connection stalls past the source deadline',async()=>{
+ vi.useFakeTimers();
+ try {
+   const publicYouTube=vi.fn(async()=>[{...row,id:'unofficial1',channelTitle:'River'},row]);
+   const requests:AbortSignal[]=[];
+   const api=new LocalApi({store:await Store.open(new MemoryBackend()),encoder:null,publicYouTube,
+     port:{request:async(_,signal)=>new Promise((_,reject)=>{
+       requests.push(signal!);
+       signal!.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
+     }),delay:async()=>{}}});
+   const track={key:'local',provider:'deezer',title:row.title,artists:['River'],duration:149};
+   const response=api.handle('POST','/api/full-song',{track});
+   await vi.advanceTimersByTimeAsync(5000);
+   expect((await response).body).toMatchObject({source:'match',id:row.id});
+   expect(publicYouTube).toHaveBeenCalledExactlyOnceWith('River Downstream',10,true);
+   expect(requests).toHaveLength(1);
+   expect(requests[0]!.aborted).toBe(true);
+ }finally{vi.useRealTimers()}
+});
 it('hands a timed-out foreground music search to the configured catalog without repeated direct reads',async()=>{
  const request=vi.fn(async(_req: {timeoutMs?:number})=>{throw new Error('Socket timed out')});
  const publicYouTube=vi.fn(async()=>[row]);

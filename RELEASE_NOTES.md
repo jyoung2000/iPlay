@@ -1,3 +1,13 @@
+# jPlay 0.20.175 for Android, Windows and Docker
+
+- Discover checks artist credits before recommending songs. Misleading titles, false feature claims and conflicting artist pages are filtered from new picks, including Android Auto.
+- Quick picks and New from favorite artists recheck existing tiles when favorites arrive. Manually chosen songs and saved playlists stay available.
+- Linked playback prioritizes prepared audio. This release also reduces repeated catalog retries and the size of mood requests for large libraries.
+
+Android version code 233. Choose ARM64 for the Galaxy or universal for ARM64 and x86-64. Install over the existing app to keep your data.
+
+Windows includes an x64 installer and a portable build. The Docker update preserves the linked library and supports upgrades from 0.20.174. See the [Docker setup guide](docker-container/README.md).
+
 # jPlay 0.20.174 for Android, Windows and Docker
 
 - Discover aims to keep 50 distinct unheard songs in the queue. It starts refilling at 70 to leave time for skips while new songs load.

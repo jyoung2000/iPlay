@@ -27,6 +27,7 @@ export interface Track {
   release: Release | null;
   tags: Tag[];
   artist_ids: Record<string, string>;
+  artist_from_title?: boolean;
   preview: string | null;
   explicit: boolean | null;
   bpm: number | null;

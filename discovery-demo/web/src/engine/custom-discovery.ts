@@ -18,6 +18,7 @@ import { colourArtists, genreEcho } from './taste-gather';
 import { collaboratorsOf } from './artist-circle';
 import type { SimilarArtist } from './artist-circle';
 import { fold, parseTitle } from './identity';
+import { creditsArtist, recommendationGuard } from './recommendation-guard';
 import { tasteFit, type TasteProfile } from './taste';
 
 export const CUSTOM_MAX_SONGS = 100;
@@ -235,6 +236,7 @@ export type CandidateTrack = Tagged & {
 export interface Picked extends CustomCandidate { score: number; reason: string }
 
 export interface PickOpts {
+  allowCandidate?: (t: CandidateTrack) => boolean;
   /** Accept provider-validated unofficial uploads only when explicitly enabled. */
   includeUnofficial?: boolean;
   /** Keys already in the queue (or hidden): never added again. */
@@ -279,13 +281,19 @@ function reasonFor(c: CustomCandidate, genreHit: string | null): string {
   }
 }
 
+function customGuard(crit: CustomCriteria, o: PickOpts) {
+  const selected = recommendationGuard([], crit.artists.map(a => ({ name: a.name, pageId: a.id })));
+  return (t: CandidateTrack) => selected(t) && (o.allowCandidate?.(t) ?? true);
+}
+
 /** Rank and choose. Every pick meets the genres; taste and era rank; one artist cannot fill the list. */
 export function pickCustom(pool: readonly CustomCandidate[], crit: CustomCriteria, o: PickOpts): Picked[] {
+  const eligible = customGuard(crit, o);
   const scored: (Picked & { id: string; lead: string })[] = [];
   const ids = new Set<string>();
   for (const c of pool) {
     const t = c.track;
-    if (!t?.key || o.exclude.has(t.key) || !allowedRecording(t, o)) continue;
+    if (!t?.key || o.exclude.has(t.key) || !allowedRecording(t, o) || !eligible(t)) continue;
     const id = songId(t);
     if (ids.has(id) || o.excludeSongs?.has(id)) continue;
     // A fan upload mentioning a reference artist does not inherit that artist's genre.
@@ -411,7 +419,8 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
     ports.progress?.(s, pickCustom(pool, crit, o).length);
   };
   // A song the run may still add: not queued, not hidden, a real recording.
-  const open = (t: CandidateTrack) => Boolean(t?.key) && !o.exclude.has(t.key) && allowedRecording(t, o) && !o.excludeSongs?.has(songId(t));
+  const eligible = customGuard(crit, o);
+  const open = (t: CandidateTrack) => Boolean(t?.key) && eligible(t) && !o.exclude.has(t.key) && allowedRecording(t, o) && !o.excludeSongs?.has(songId(t));
   const uploads = new Map<string, CandidateTrack[]>();
   const unofficial = async (name: string): Promise<CandidateTrack[]> => {
     if (o.includeUnofficial !== true || !ports.unofficial) return [];
@@ -449,21 +458,25 @@ export async function runCustomDiscovery(crit: CustomCriteria, ports: CustomPort
       view = { name: a.name, songs: top, features: [] };
     }
     const name = view.name || a.name;
-    let songs = view.songs;
+    const credited = (t: CandidateTrack) => eligible(t) &&
+      (creditsArtist(t, a.name) || (!!a.id && creditsArtist(t, name)));
+    const pageSongs = view.songs.filter(credited);
+    let songs = pageSongs;
+    const features = view.features.filter(credited);
     // CUSTOM-ARTIST-001: the artist page lists their best songs; once those are queued, the rest of their albums are read.
     if (a.own && ports.everySong && songs.filter(open).length < crit.count) {
       say(`Reading every album by ${name}`);
       try {
         const seen = new Set(songs.map((t) => t.key));
-        songs = [...songs, ...(await ports.everySong(target)).filter((t) => t?.key && !seen.has(t.key))];
+        songs = [...songs, ...(await ports.everySong(target)).filter((t) => t?.key && !seen.has(t.key) && credited(t))];
       } catch { /* the page's songs still count */ }
     }
     if (a.own) for (const t of songs) pool.push({ track: t, source: 'own', from: name });
-    if (a.features) for (const t of view.features) pool.push({ track: t, source: 'feature', from: name });
-    const theirs = [...(a.own ? songs : []), ...(a.features ? view.features : []), ...(uploads.get(fold(a.name)) ?? [])];
+    if (a.features) for (const t of features) pool.push({ track: t, source: 'feature', from: name });
+    const theirs = [...(a.own ? songs : []), ...(a.features ? features : []), ...(uploads.get(fold(a.name)) ?? [])];
     if (theirs.length && !theirs.some(open)) queued.push(name);
     if (a.collaborators) {
-      const circle = collaboratorsOf(name, [...view.songs, ...view.features], { min: 1, max: CIRCLE_ARTISTS });
+      const circle = collaboratorsOf(name, [...pageSongs, ...features], { min: 1, max: CIRCLE_ARTISTS });
       for (const c of circle) {
         ports.check?.();
         say(`Songs by ${c.name}, who works with ${name}`);

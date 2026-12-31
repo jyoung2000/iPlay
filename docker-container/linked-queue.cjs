@@ -92,7 +92,7 @@ function queuePlan(db,now,scope={}){
 // grant vanishes with the device on unlink, suspension or re-pairing.
 function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,network,searches,now=Date.now,
   automatic,linked,limits,prioritize,schedule,resolveWorker=input=>new Worker(path.join(__dirname,'engine.dist.cjs'),{
-    workerData:input,resourceLimits:{maxOldGenerationSizeMb:192}
+    workerData:{...input,musicHold:require('./catalog-health.cjs').serverMusicSearch.shared},resourceLimits:{maxOldGenerationSizeMb:192}
   })}){
   const db=state.db;
   db.exec(`CREATE TABLE IF NOT EXISTS queue_work(device TEXT PRIMARY KEY,automatic INTEGER,preload INTEGER);
@@ -133,6 +133,19 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     return automatic()&&(!row||!!(row.automatic&&row.preload));
   }
   const scopes=new Map(),clients=new Map(),lastServed=new Map();
+  // Transient scheduling only. Never trust a client to supply a track,
+  // change the queue or grant access to a file through a preload request.
+  const priorities=new Map();
+  function focus(user,device,input){
+    if(!Array.isArray(input)||!permitted(device))return;
+    const id=user?.id||'';
+    const keys=new Set(input.slice(0,PLAYBACK_WINDOW).filter(k=>typeof k==='string'&&k.trim()&&k.length<=512&&
+      !/[\x00-\x1f]|^(?:imported:|file:|https?:|content:|[/\\]|[a-z]:[/\\])/i.test(k)));
+    if(!keys.size)return;
+    for(const [key,row] of priorities)if(row.until<=now())priorities.delete(key);
+    priorities.set(id,{device,keys,until:now()+30_000});
+    schedule();
+  }
   const resolvers=new Map();
   let search=null,turn=0,lookupTurn=0,rotation=0;
   function stopSearch(){
@@ -140,6 +153,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     search=null;
   }
   function stop(scope){
+    if(scope)priorities.delete(scope.id);else priorities.clear();
     if(!scope||search?.scope===scope)stopSearch();
     for(const [slot,worker] of resolvers)if(!scope||worker.scope===scope){
       resolvers.delete(slot);clearTimeout(worker.timer);void worker.task.terminate();
@@ -152,6 +166,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
   }
   function reset(user){
     const id=user?.id||'',scope=scopes.get(id);
+    priorities.delete(id);
     // Never call stop(undefined) here. That would cancel other libraries.
     if(scope)stop(scope);
     if(id)finishFill.run(id);
@@ -166,6 +181,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     set.run(device,Number(input.automatic),Number(input.preload));
     if(!input.automatic||!input.preload){
       forget.run(device);
+      if(priorities.get(user?.id||'')?.device===device)priorities.delete(user?.id||'');
       const scope=scopes.get(user?.id||'');
       if(scope&&(!user||!activeUsers().some(u=>u.id===user.id)))stop(scope);
     }
@@ -255,7 +271,8 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     const pending=new Set(batch.map(t=>t.key));
     function retry(key){
       const attempt=Math.min(2,(r.lookup.get(key)?.attempt??-1)+1);
-      r.lookup.set(key,{attempt,after:now()+[60000,240000,900000][attempt]});
+      const at=now();
+      r.lookup.set(key,{attempt,at,after:at+[60000,240000,900000][attempt]});
     }
     const resolveTracks=batch.map(track=>{
       // Older clients supplied only a singular credit. Full-song searches
@@ -385,7 +402,10 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     function needLookup(track){
       unresolved=true;
       for(const worker of resolvers.values())if(worker.scope===r&&worker.pending.has(track.key))return;
-      if(!(r.lookup.get(track.key)?.after>now()))missing.push(track);
+      const prior=r.lookup.get(track.key);
+      // A phone selection needn't wait for the 15-minute archive sweep.
+      // Keep a one-minute lookup floor and every failed URL's own backoff.
+      if(!prior||prior.after<=now()||track.key===r.focusedHead&&now()-prior.at>=60_000)missing.push(track);
     }
     const localOnly=new Set();
     let barrier;
@@ -403,12 +423,26 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       }
       const plan=r.musicOnly?{tracks:new Map(),ahead:[],earlier:[],settings:record(s.db,'preferences')||{}}:queuePlan(s.db,now(),r);
       const music=r.mirror?musicTracks(s.db,r):null;
-      const moved=plan.current&&r.current!==plan.current;
-      r.current=plan.current;
+      const hint=priorities.get(r.id);
+      const focused=new Map();
+      if(hint && hint.until>now() && policy.get(hint.device)?.preload && permitted(hint.device)){
+        for(const key of hint.keys){
+          const t=plan.tracks.get(key);
+          if(t&&t.provider!=='imported'&&!t.radio_station&&t.kind!=='radio-programme')focused.set(key,t);
+          if(focused.size>=songs)break;
+        }
+      }
+      // The player may still be waiting for its first byte and have no
+      // published playhead. Prioritize its rows without changing that state.
+      const ahead=focused.size?[...focused.values(),...plan.ahead.filter(t=>!focused.has(t.key))]:plan.ahead;
+      r.focusedHead=focused.keys().next().value;
+      const current=r.focusedHead??plan.current;
+      const moved=current&&r.current!==current;
+      r.current=current;
       // The active playback window always precedes archive work. The queue
       // plan already deduplicates keys and follows the committed play order.
-      const near=new Set(plan.ahead.slice(0,PLAYBACK_WINDOW).map(track=>track.key));
-      r.window=plan.current?near:new Set();
+      const near=new Set(ahead.slice(0,PLAYBACK_WINDOW).map(track=>track.key));
+      r.window=plan.current?near:new Set(focused.keys());
       const wantedKey=key=>plan.tracks.has(key)||music?.tracks.has(key);
       for(const key of r.resolved.keys())if(!wantedKey(key))r.resolved.delete(key);
       for(const [slot,worker] of resolvers)if(worker.scope===r){
@@ -472,11 +506,12 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       // played copies, or resurrect a released file after eviction.
       const complete=songs===10000||!!r.id&&songs>=plan.tracks.size;
       for(const track of plan.earlier){
+        if(focused.has(track.key))continue;
         const url=choose(track);
         if(url)played.add(url);
         if(complete&&(!url||!localOnly.has(url)&&!r.released.has(url)&&!r.held(url)))behind.push([track,url]);
       }
-      for(const track of plan.ahead){
+      for(const track of ahead){
         if(candidates.size>=songs)break;
         const url=choose(track);
         if(url){if(!candidates.has(url))candidates.set(url,track.key)}
@@ -654,7 +689,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     if(r?.mirror)stop(r);
     schedule();
   }
-  return {tick,control,client,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
+  return {tick,control,client,focus,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
 module.exports={linkedQueue,source,queuePlan,queueUnheard};

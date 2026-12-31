@@ -188,13 +188,12 @@ class PreparedSkipTest {
 
   /** Opt-in with -e warmOpus 1. Supply a long, synthetic Opus fixture to the
    * isolated test app at files/warm.opus. No provider or listener library. */
-  @Test fun preparedRangesStartTheRealDecoderWhileFurtherReadsAreBlocked() {
+  private fun preparedOpus(release: CountDownLatch): AudioBlocks {
     org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("warmOpus") == "1")
     val context = instr.targetContext
     val file = java.io.File(context.filesDir, "warm.opus")
     val bytes = file.readBytes()
     assertTrue(bytes.size > 512 * 1024)
-    val release = CountDownLatch(1)
     var primed = false
     val uri = "https://example.test/fixture.opus"
     val blocks = AudioBlocks { offset ->
@@ -210,6 +209,60 @@ class PreparedSkipTest {
     }
     blocks.prepareStart()
     primed = true
+    return blocks
+  }
+
+  @Test fun keyOnlyPlayRendersPreparedDockerRangesBeforeAnotherRead() {
+    val release = CountDownLatch(1)
+    val blocks = preparedOpus(release)
+    val song = MediaHub.Song("deezer:qa218", "Test recording", "QA", null, null, 308000, false, null)
+    val link = "https://music.youtube.com/watch?v=fixture0218"
+    val opens = CopyOnWriteArrayList<String>()
+    val firstAudio = java.util.concurrent.atomic.AtomicLong()
+    val output = object : Output() {
+      override fun write(interleaved: FloatArray, frames: Int): Int {
+        if ((0 until frames*2).any { kotlin.math.abs(interleaved[it]) > 0.0001f })
+          firstAudio.compareAndSet(0L, SystemClock.elapsedRealtime())
+        return super.write(interleaved, frames)
+      }
+    }
+    val context = instr.targetContext
+    lateinit var player: EnginePlayer
+    var start = 0L
+    try {
+      instr.runOnMainSync {
+        player = EnginePlayer(context, Looper.getMainLooper(), manageFocus = false, output = output,
+          resolve = { null }, measure = null, hubSource = { key -> link.takeIf { key == song.id } },
+          hubWarm = { it == link }, stream = { opens.add("provider"); null },
+          hubStream = { url, _ ->
+            opens.add(url)
+            DecodedSource(context, android.net.Uri.parse(url), data = ProgressiveAudio(blocks))
+          })
+        start = SystemClock.elapsedRealtime()
+        player.pageLoad(song, null, 0, true, 0)
+      }
+      until("no non-silent output from prepared ranges") { firstAudio.get() > 0 }
+      val elapsed = firstAudio.get() - start
+      Log.i("BlueStart", "key-only Play to first non-silent output: $elapsed ms")
+      assertTrue("waited for the blocked range", elapsed < 3000)
+      assertEquals(listOf(link), opens.toList())
+      instr.runOnMainSync {
+        val snapshot = player.snapshotForPage()
+        assertEquals(song.id, snapshot.getString("id"))
+        assertTrue(snapshot.getBoolean("fromHub"))
+      }
+    } finally {
+      release.countDown()
+      instr.runOnMainSync { player.release() }
+      blocks.close()
+    }
+  }
+
+  @Test fun preparedRangesStartTheRealDecoderWhileFurtherReadsAreBlocked() {
+    val context = instr.targetContext
+    val uri = "https://example.test/fixture.opus"
+    val release = CountDownLatch(1)
+    val blocks = preparedOpus(release)
     val start=SystemClock.elapsedRealtime()
     var source: DecodedSource? = null
     try {

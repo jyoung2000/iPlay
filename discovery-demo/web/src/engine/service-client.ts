@@ -33,7 +33,7 @@ export const timerScheduler: Scheduler = {
 };
 
 export class ServiceError extends Error {
-  constructor(message: string, readonly reason: 'timeout' | 'aborted' | 'bridge' | 'busy' | 'malformed') {
+  constructor(message: string, readonly reason: 'timeout' | 'aborted' | 'bridge' | 'busy' | 'malformed' | 'too-large') {
     super(message);
   }
 }
@@ -81,7 +81,7 @@ export class ServiceClient {
     } catch {
       return Promise.reject(new ServiceError('The request could not be encoded.', 'malformed'));
     }
-    if (json.length > MAX_REQUEST_CHARS) return Promise.reject(new ServiceError('The request is too large.', 'malformed'));
+    if (json.length > MAX_REQUEST_CHARS) return Promise.reject(new ServiceError('The request is too large.', 'too-large'));
     return new Promise<ServiceResponse>((resolve, reject) => {
       // SERVICE-CANCEL-001: telling the shell only matters when this request is abandoned, never on a
       // normal reply. A shell without `cancel` (an older build) simply keeps working as it did.

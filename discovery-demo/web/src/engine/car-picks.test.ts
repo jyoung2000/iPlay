@@ -21,6 +21,17 @@ function setup() {
 
 afterEach(()=>vi.restoreAllMocks());
 
+it('rechecks both Android Auto grids after starring a name previously seen only in a title',async()=>{
+  setup();
+  const quick = await carPicks('quick',false);
+  const starred = await carPicks('starred',false);
+  const titles = [quick.songs[0]!.track.title, starred.songs[0]!.track.title];
+  vi.mocked(api.favArtists).mockResolvedValue({artists:titles.map(name=>({name}))} as never);
+  const repaired = [...(await carPicks('quick',false)).songs, ...(await carPicks('starred',false)).songs];
+  expect(repaired).toHaveLength(18);
+  expect(repaired.some(row=>titles.includes(row.track.title))).toBe(false);
+});
+
 it.each([6,14])('uses a single batch of untimed artist tracks for both Android Auto grids with %i queue rows',async count=>{
   const {artist,queue}=setup();
   vi.mocked(api.favArtists).mockResolvedValue({artists:[]});

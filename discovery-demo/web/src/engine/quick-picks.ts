@@ -1,6 +1,8 @@
 import { api, type FavArtist, type PlaylistSummary, type RecItem, type SavedItem, type Track } from '../api';
 import { artistKey, recordingKey, splitArtists } from './identity';
 import { releaseYear } from './era';
+import { recommendationGuard } from './recommendation-guard';
+import { MOOD_ROW_LIMIT } from './mood-request';
 
 /** Catalog alternatives may only carry an album year or the queue's
  * release_year. Never show an inferred genre era as a release date. */
@@ -139,7 +141,7 @@ export async function moodPicks(pool: Track[], previous: Track[], follow: boolea
     (_, i) => eligibleQueue[(round * 50 + i) % eligibleQueue.length]!);
   if (!pool.length && !fresh.length) return [];
   // Reserve scoring space for discoveries and rotate the saved-library window.
-  const limit = 500 - fresh.length;
+  const limit = MOOD_ROW_LIMIT - fresh.length;
   const start = pool.length ? (round * (pool.length > limit ? 250 : 1)) % pool.length : 0;
   const sample = Array.from({ length: Math.min(limit, pool.length) }, (_, i) => pool[(start + i) % pool.length]!);
   const answer = follow ? await api.mood({
@@ -215,8 +217,9 @@ export function releaseArtists(stars: readonly FavArtist[], choices: Track[], qu
 
 /** Local release metadata can be shown before slow catalog requests finish. */
 export function knownReleases(stars: readonly FavArtist[], queue: RecItem[]) {
+  const eligible = recommendationGuard([], stars);
   const credits = new Set(stars.map(a => artistKey(a.name)));
-  return queue.map(row => row.track).filter(track => playable(track) && recent(track.release?.date)
+  return queue.map(row => row.track).filter(track => eligible(track) && playable(track) && recent(track.release?.date)
     && artists(track).some(a => credits.has(artistKey(a)) || splitArtists(a).some(n => credits.has(artistKey(n)))));
 }
 
@@ -224,6 +227,7 @@ export function knownReleases(stars: readonly FavArtist[], queue: RecItem[]) {
  * Never expand entire discographies or turn a missing date into today's date. */
 export async function artistReleases(stars: readonly FavArtist[], round: number, signal: AbortSignal,
   progress: (songs: Track[], alternatives: Track[]) => void, manual:Track[] = []) {
+  const eligible = recommendationGuard(manual, stars);
   const width = Math.min(SIZE, stars.length);
   const seed=listeningId();
   const preferred=new Set(manual.flatMap(t=>splitArtists(artists(t))).map(artistKey));
@@ -250,7 +254,7 @@ export async function artistReleases(stars: readonly FavArtist[], round: number,
     let retained = 0;
     const add = (rows: Track[], year?: string | null, cover?: string | null) => {
       for (const t of rows) {
-        if (!playable(t) || !artists(t).some(a => names.has(artistKey(a)) || splitArtists(a).some(n => names.has(artistKey(n))))) continue;
+        if (!eligible(t) || !playable(t) || !artists(t).some(a => names.has(artistKey(a)) || splitArtists(a).some(n => names.has(artistKey(n))))) continue;
         const date = t.release?.date || year;
         // Artist pages already contain playable catalog tracks. Keep a small
         // pool of these for short queues without calling undated songs new.
@@ -330,7 +334,8 @@ export function gridAlternatives(input: ArtistInputs, alternatives: Track[]) {
   if (!alternatives.length) return [];
   const rejected = [...input.discoveries.map(row => row.track), ...input.library, ...alternatives]
     .filter(t => input.heard.has(t.key) || input.blocked.has(t.key));
-  return alternatives.filter(outsideGrid(rejected));
+  const allowed = recommendationGuard(input.manual, input.artists);
+  return alternatives.filter(allowed).filter(outsideGrid(rejected));
 }
 
 /** Wait for the entire pair, even when the release grid would fill on its own. */
@@ -359,7 +364,8 @@ export function artistGrid(input: ArtistInputs, quick: Track[], round: number, c
   held?: ArtistGrid, previous: Track[] = [], alternatives: Track[] = []): ArtistGrid {
   const {artists, discoveries, library, manual, heard, blocked} = input;
   const other = outsideGrid(quick);
-  const keep = held?.rows.filter(t => other(t) && !blocked.has(t.key)) ?? [];
+  const allowed = recommendationGuard(manual, artists);
+  const keep = held?.rows.filter(t => allowed(t) && other(t) && !blocked.has(t.key)) ?? [];
   if (held && keep.length === SIZE) return held;
   const queue = discoveries.map(row => row.track);
   const rejected = [...queue, ...catalog, ...library].filter(t => heard.has(t.key) || blocked.has(t.key));
@@ -367,7 +373,7 @@ export function artistGrid(input: ArtistInputs, quick: Track[], round: number, c
   // Keep the first nine library choices for Quick picks, even when scoring is slow.
   const reserved = selectPicks(library.filter(other), [], () => 0).slice(0, SIZE - quick.length);
   const free = outsideGrid(reserved);
-  const eligible = (t:Track) => playable(t) && available(t) && free(t);
+  const eligible = (t:Track) => allowed(t) && playable(t) && available(t) && free(t);
   const omit = new Set([...heard, ...blocked]);
   const seed = listeningId()+round;
   const preferred = affinity(manual);

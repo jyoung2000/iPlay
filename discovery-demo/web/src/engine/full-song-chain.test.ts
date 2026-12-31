@@ -26,6 +26,53 @@ const cand = (o: Partial<Track> = {}): Track => ({
   duration: 180, ...o,
 } as Track);
 
+describe('cross-catalog album timing', () => {
+  const artists = ['Migos', 'Nicki Minaj', 'Cardi B'];
+  const song = track({title:'MotorSport', artists, duration:308, explicit:true});
+  const release = {...cand({title:song.title, artists, duration:304, explicit:true,
+    album:'Culture II', kind:'song'}), video_type:'MUSIC_VIDEO_TYPE_ATV'};
+  const resolve = (rows: Track[], target = song) =>
+    findFullSong(target, {ytm:{search:async()=>rows}, sc:null});
+
+  it('recognizes the official album cut with a four-second catalog discrepancy', async () => {
+    expect(await resolve([release])).toMatchObject({id:release.platform_id,source:'match'});
+    expect((await resolve([{...release,artists:[artists[0]!,artists[2]!,artists[1]!]}])).id).toBe(release.platform_id);
+  });
+
+  it('still prefers a strict duration match and excludes a failed upload', async () => {
+    const exact = {...release, duration:308, platform_id:'exact000001'};
+    expect((await resolve([release,exact])).id).toBe(exact.platform_id);
+    const skip = await findFullSong(song, {ytm:{search:async()=>[release]},sc:null},
+      {exclude:['https://www.youtube.com/watch?v='+release.platform_id]});
+    expect(skip.id).toBeNull();
+  });
+
+  it('does not extend the duration tolerance to a video, edit, guest, incomplete credit or conflicting identifiers', async () => {
+    const invalid = [
+      {...release,video_type:'MUSIC_VIDEO_TYPE_OMV'}, {...release,video_type:''},
+      {...release,kind:'video'}, {...release,album:''}, {...release,duration:303},
+      {...release,title:'MotorSport (remix)'}, {...release,version:'live'},
+      {...release,artists:['Migos']}, {...release,artists:['Migos','Cardi B','Other']},
+      {...release,artists:['Cardi B','Nicki Minaj','Migos']}, {...release,explicit:false},
+      {...release,explicit:undefined},
+    ];
+    expect((await resolve(invalid)).id).toBeNull();
+    expect((await resolve([{...release,isrc:'USAAA1234567'}],{...song,isrc:'USBBB1234567'})).id).toBeNull();
+    expect((await resolve([{...release,duration:80}],{...song,duration:84})).id).toBeNull();
+  });
+});
+
+it('recognizes an exact multi-artist catalog credit without accepting a guest, edit or different recording', async () => {
+  const artists = ['Migos', 'Nicki Minaj', 'Cardi B'];
+  const song = track({provider:'deezer', title:'MotorSport', artists, duration:308, explicit:true});
+  const hit = cand({title:'Migos, Nicki Minaj, Cardi B - MotorSport (Official Audio)', artists:['Migos'], duration:308});
+  const resolve = (rows:Track[]) => findFullSong(song,{ytm:{search:async()=>rows},sc:null});
+  const bad = [{...hit, duration:329}, {...hit, artists:['Other']}, {...hit, explicit:false},
+    {...hit, title:hit.title.replace('Cardi B','Other')}, {...hit, title:hit.title+' (remix)'}];
+  expect((await resolve(bad)).id).toBeNull();
+  expect((await resolve([hit])).id).toBe(hit.platform_id);
+});
+
 it('matches an Apple feature credit against a redundant upload prefix, retaining recording checks', async () => {
   const song = track({provider:'apple', title:'TTS Castles (feat. Zukenee)', artists:['wavyrevenge'], duration:126});
   const hit = cand({title:'wavyrevenge - TTS Castles', artists:['wavyrevenge'], duration:126});
@@ -53,6 +100,31 @@ it('matches the Apple PunkStar credit to its specific SoundCloud upload without 
   }
   expect((await lookup({...song, platform_id:'123'}, hit)).source).toBe('none');
   expect((await lookup(song, hit, [hit.url!])).source).toBe('none');
+});
+
+it('gives an authorized background catalog one fresh attempt when the music deadline cancels search', async () => {
+  vi.useFakeTimers();
+  try {
+    const stalled = { search: () => new Promise<Track[]>(() => {}) };
+    const search = vi.fn(async (_q: string, _n: number, ctx?: unknown) => {
+      expect((ctx as {token: {cancelled:boolean}}).token.cancelled).toBe(false);
+      return [cand()];
+    });
+    const sources = {ytm:stalled, timeoutCatalog:{search}, sc:null};
+    const hit = findFullSong(track(), sources, {ctx:{}});
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(await hit).toMatchObject({source:'match',id:'abcdefghijk'});
+    const skip = findFullSong(track(), sources, {ctx:{},exclude:['https://www.youtube.com/watch?v=abcdefghijk']});
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(await skip).toMatchObject({source:'none',timedOut:true});
+    expect(search).toHaveBeenCalledTimes(2);
+    await findFullSong(track(), {...sources,ytm:{search:async()=>[]}});
+    await findFullSong(track(), sources, {avoidYouTube:true});
+    const press = findFullSong(track(), sources, {foreground:true});
+    await vi.advanceTimersByTimeAsync(4500);
+    await press;
+    expect(search).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
 });
 
 it('a selected track can start on a verified video while the music query stalls', async () => {

@@ -16,7 +16,7 @@ const PAGE_SIZE = 24;
 export async function artistCandidates(sc: SoundCloud, name: string, known: readonly Track[], c: Ctx, store?: Store): Promise<Track[]> {
   c.token?.check();
   const evidence = known.map(t => `${t.key}:${t.duration ?? ''}`).sort().join(';');
-  return cached(c.refresh ? undefined : store, `sc:artist-candidates:v1:${fold(stripHandle(name))}:${evidence}`, 'metadata', 6 * 3600,
+  return cached(c.refresh ? undefined : store, `sc:artist-candidates:v2:${fold(stripHandle(name))}:${evidence}`, 'metadata', 6 * 3600,
     () => readArtistCandidates(sc, name, known, c));
 }
 
@@ -35,7 +35,7 @@ async function readArtistCandidates(sc: SoundCloud, name: string, known: readonl
     const data = await sc.api(`/users/${id}/tracks?limit=${PAGE_SIZE}&linked_partitioning=1`, c);
     const tracks = ((data['collection'] ?? []) as Record<string, any>[]).slice(0, PAGE_SIZE)
       .filter((x) => x?.['kind'] === 'track' && x['title'] && /^\d{1,15}$/.test(String(x['id'])))
-      .map((x) => sc.toTrack(x));
+      .map((x) => sc.toTrack(x)).filter(t => !t.artist_from_title);
     if (!pick.verified) {
       const matched = new Set(tracks.filter((t) => known.some((k) => matchRecordings({ ...k, artists: k.artists.map(stripHandle) }, t).verdict === 'same')).map((t) => parseTitle(t.title).core));
       if (matched.size < 2) continue;

@@ -5,6 +5,7 @@ import { Art } from './Art';
 import { ARTIST_TITLE, PickGridFrame, QUICK_TITLE } from './QuickPicksSkeleton';
 import { artistOf } from './util';
 import { favArtistsStore } from './fav-artists-store';
+import { recommendationGuard } from './engine/recommendation-guard';
 import { guest, guestPicks, readyGrids, rememberGuestPicks } from './engine/guest-start';
 import { warmer } from './engine/warm-shell';
 import { queueAudio } from './engine/queue-audio';
@@ -64,8 +65,7 @@ function useGridPreload(rows: Track[], publish?: (rows:Track[])=>void) {
   useEffect(()=>()=>{if (!window.AirwaveNative?.linked) publish?.([])},[publish]);
 }
 
-function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], pending, ...player }: Props & {other:Track[];current:{current:Track[]};reveal:boolean;extras:Track[]}) {
-  const pool = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
+function SavedPicks({ library:pool, allowed, other, current, reveal, extras, onQuickRows, lists, saved, mood, follow, blocked, heard, discoveries, manual=[], pending, ...player }: Props & {library:Track[];allowed: (t:Track)=>boolean;other:Track[];current:{current:Track[]};reveal:boolean;extras:Track[]}) {
   const fresh = useMemo(() => discoveryPool(discoveries ?? [], saved, heard, blocked),
     [discoveries, saved, heard, blocked]);
   const reserve=useMemo(()=>(discoveries??[]).map(row=>row.track).filter(t=>!blocked.has(t.key)),[discoveries,blocked]);
@@ -103,7 +103,8 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
   const displayed=useRef(-1);
   const visible=useMemo(()=>{
     if(!reveal)return [];
-    const available=outsideGrid(other);
+    const free=outsideGrid(other);
+    const available=(t:Track)=>free(t)&&allowed(t);
     if(displayed.current===round && current.current.length===9 &&
         current.current.every(t=>available(t)&&!blocked.has(t.key)))return current.current;
     const kept = displayed.current === round ? current.current.filter(t=>!blocked.has(t.key)&&available(t)) : [];
@@ -111,7 +112,7 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
     if(picks.length===9)return picks;
     return fillPicks(picks,pool.filter(available),[...reserve,...extras].filter(available),
       current.current,round,manual);
-  },[rows,other,blocked,pool,reserve,current,round,manual,reveal,extras]);
+  },[rows,other,blocked,pool,reserve,current,round,manual,reveal,extras,allowed]);
   useEffect(()=>{current.current=visible;displayed.current=last.current.round},[current,visible,round]);
   useGridPreload(visible,onQuickRows);
   const moodLabel = follow && !failed && (mood?.genres?.map(g => g.label).join(' · ') || mood?.leading?.join(' · '));
@@ -122,14 +123,14 @@ function SavedPicks({ other, current, reveal, extras, onQuickRows, lists, saved,
     empty="Save a playlist or listen to music to get quick picks." />;
 }
 
-function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved, discoveries=[], playingKey, onPick, enqueue, pending }: Props, quick:{current:Track[]}) {
-  const stars = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
+function useArtistPicks({ onArtistRows, heard, blocked, manual=[], discoveries=[], playingKey, onPick, enqueue, pending,
+  library, stars, allowed }: Props & {library:Track[]; stars:ReturnType<typeof favArtistsStore.get>; allowed:(t:Track)=>boolean},
+  quick:{current:Track[]}) {
   const status = useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.status);
   const retried = useRef(false);
   const [round, refresh] = useState(0);
   const published = useRef<{round:number; grid:ArtistGrid}>({round:0,grid:{rows:[],suggestions:new Set()}});
   const [catalog,setCatalog] = useState<{request:string; songs:Track[]; alternatives:Track[]; failed:boolean}>();
-  const library = useMemo(() => pickLibrary(lists,saved,manual,blocked), [lists,saved,manual,blocked]);
   const {artists, source} = useMemo(() =>
     releaseArtists(stars, stars.length ? [] : library, discoveries, heard, blocked),
     [stars, library, discoveries, heard, blocked]);
@@ -165,9 +166,9 @@ function useArtistPicks({ onArtistRows, heard, blocked, manual=[], lists, saved,
     // manual refresh is in progress, then commit one combined batch.
     const done = !!result || (!artists.length && status!=='loading');
     const show = done || (!refreshing && (graceElapsed || immediate));
-    const grid = show ? candidate : last.grid;
+    const grid = show ? candidate : {...last.grid, rows:last.grid.rows.filter(allowed)};
     return {grid, show, extras, needsCatalog: !done && artists.length>0 && status!=='loading' && (!show || !complete)};
-  },[round, result, quick, graceElapsed, artists, source, status, heard, blocked, discoveries, library, manual]);
+  },[round, result, quick, graceElapsed, artists, source, status, heard, blocked, discoveries, library, manual, allowed]);
   useEffect(()=>{
     if(selection.show) published.current = {round,grid:selection.grid};
   },[selection,round]);
@@ -306,10 +307,15 @@ export function QuickPicks(props:Props) {
 function PersonalPicks({ heard, ...props }: Props) {
   const choices=useSyncExternalStore(searchChoices.subscribe,searchChoices.get);
   const manual=useMemo(()=>[...choices,...(props.manual??[])].filter(t=>!props.blocked.has(t.key)),[choices,props.manual,props.blocked]);
+  const stars=useSyncExternalStore(favArtistsStore.subscribe, favArtistsStore.get);
+  const allowed=useMemo(()=>recommendationGuard(manual,stars),[manual,stars]);
+  const library=useMemo(()=>pickLibrary(props.lists,props.saved,manual,props.blocked).filter(allowed),
+    [props.lists,props.saved,manual,props.blocked,allowed]);
+  const discoveries=useMemo(()=>props.discoveries?.filter(row=>allowed(row.track)),[props.discoveries,allowed]);
   const quick=useRef<Track[]>([]);
-  const {visible,extras,grid,reveal}=useArtistPicks({...props,manual,heard},quick);
+  const {visible,extras,grid,reveal}=useArtistPicks({...props,discoveries,manual,heard,library,stars,allowed},quick);
   return <div className="discover-picks">
-    <SavedPicks {...props} other={visible} extras={extras} current={quick} reveal={reveal} manual={manual} heard={heard} />
+    <SavedPicks {...props} library={library} allowed={allowed} discoveries={discoveries} other={visible} extras={extras} current={quick} reveal={reveal} manual={manual} heard={heard} />
     {grid}
   </div>;
 }

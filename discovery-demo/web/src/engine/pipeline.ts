@@ -12,6 +12,7 @@ import { decodeToMono48k } from './decode';
 import { type Ctx, type Deezer, ProviderError, cached } from './deezer';
 import { albumKeyOf } from './album-key';
 import { fold, matchRecordings } from './identity';
+import { recommendationGuard } from './recommendation-guard';
 import { preferExplicitRow } from './explicit-pref';
 import { artistTagsFit, needsSub, tagsFromMusicBrainz } from './infer';
 import { ARTIST_SUBS_KEY, MUSICBRAINZ_UA, artistName, artistsToAsk, lookupArtistSubs, mergeTags, type ArtistSubsMap } from './artist-subs';
@@ -280,9 +281,10 @@ export class Pipeline {
     /** ARTIST-SIZE-001: an underground listener's run skips the genre charts, which list the biggest acts. */
     /** QUEUE-DATA-FLOW-001: `cheapFirst` asks the small sources before YouTube Music (a top-up on mobile data). */
     /** DISCOVER-LEAN-001: the Underground↔Mainstream and Older↔Newer dials (0..1), which add lanes of their own. */
-    opts: { skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean; includeUnofficial?: boolean; lean?: { popularity: number; newness: number } } = {},
+    opts: { allowCandidate?: (track: Dict) => boolean; skipCharts?: boolean; cheapFirst?: boolean; preferExplicit?: boolean; includeUnofficial?: boolean; lean?: { popularity: number; newness: number } } = {},
   ): Promise<{ cands: Dict[]; related: Map<string, Set<string>> }> {
     const n = Math.max(1, seeds.length);
+    const allowCandidate = opts.allowCandidate ?? recommendationGuard(seeds);
     const perSeed = Math.max(6, Math.ceil(cfg.perSourceCap / n));
     const c = this.ctx(job);
     const tasks: { source: string; seedKey: string; fn: () => Promise<Rel[]> }[] = [];
@@ -529,7 +531,7 @@ export class Pipeline {
             // WP8 / A7: a row matchRecordings calls the same recording as a starting song is that song
             // again (a remaster title, another catalogue's copy), not a find: it is dropped here, before
             // it can take a per-source, per-seed search or mergedCap slot. An uncertain verdict is kept.
-            if (isSeedRecording(t)) return;
+            if (!allowCandidate(t) || isSeedRecording(t)) return;
             if (relation === 'search_match') {
               if ((searchTaken[si] as number) >= SEARCH_MATCH_PER_SEED) return;
               searchTaken[si] = (searchTaken[si] as number) + 1;

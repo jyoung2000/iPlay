@@ -42,6 +42,7 @@ async function run(){
   }
   await store.addSyncedEvents(feedback);
   const health=require('./catalog-health.cjs').catalogHealth();
+  const music=require('./catalog-health.cjs').musicSearch({shared:workerData.musicHold});
   const api=new LocalApi({store,encoder:null,catalogVariantsOnly:true,publicYouTube:workerData.publicCatalog?publicYouTube:undefined,
     spotifySearch:(http,s)=>{const search=new SpotifySearch(http,s);return (q,n)=>search.searchTracks(q,n)},
     port:{
@@ -50,8 +51,8 @@ async function run(){
         idle();
         const url=new URL(req.url);
         if(url.protocol!=='https:'||url.port||url.username||url.password)throw Error('Invalid source address');
-        const response=await health.request(url.hostname,()=>bridge.request(
-          JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:workerData.resolveTracks?20000:12000}),signal,publicLookup));
+        const response=await music.request(req,()=>health.request(url.hostname,()=>bridge.request(
+          JSON.stringify({...req,maxBytes:4_000_000,timeoutMs:workerData.resolveTracks?20000:12000}),signal,publicLookup)));
         if(response.error)throw Error(response.error);
         return {status:response.status,headers:response.headers,body:Buffer.from(response.body,'base64'),wireBytes:response.wire};
       }

@@ -9,6 +9,26 @@ class LinkedPreloadPlanTest {
     MediaHub.Song(id, id, "Artist $id", null, null, 90000, ready, url)
   private fun page(id: String) = "https://soundcloud.com/fixtures/$id"
 
+  @Test fun missingCatalogRowsUseKeysEvenBeforeThePhoneHasAProviderUrl() {
+    val plan = LinkedPreloadPlan()
+    val now = song("deezer:218", url = null)
+    val rows = listOf(now, song("imported:private",url=null), song("held",url=null),
+      song("local",ready=true), song("direct"), song("next",url=null), song("next",url=null))
+    val cached: (String) -> String? = { if (it=="held") page(it) else null }
+    val idle = plan.window(0, now, rows, cached, idle=true)!!
+    assertEquals(listOf(page("held")), idle.prefixes)
+    assertTrue(idle.keys.isEmpty())
+    assertNull(plan.window(1, now, rows, cached, idle=false, canSubmit=false))
+    val work = plan.window(2, now, rows, cached)!!
+    assertEquals(listOf("deezer:218","next"), work.keys)
+    assertEquals(listOf(page("direct")), work.urls)
+    assertNull(plan.window(3, now, rows, cached))
+    val jump = plan.window(4, song("next",url=null), (1..20).map { song("k$it",url=null) }, cached)!!
+    assertEquals(listOf("next") + (1..10).map { "k$it" }, jump.keys)
+    assertTrue(jump.urls.isEmpty())
+    assertNull(plan.window(5, song("next",url=null), emptyList(), { page(it) }))
+  }
+
   @Test fun idleWindowWarmsHeldCurrentAndNextWithoutSubmittingProviderJobs() {
     val now = song("current")
     val ahead = (1..13).map { song(it.toString(),ready=it==2) }

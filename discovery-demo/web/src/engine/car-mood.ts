@@ -11,6 +11,7 @@
  */
 import type { Track } from '../api';
 import { similarSeedKey } from './car-similar';
+import { MOOD_ROW_LIMIT } from './mood-request';
 
 export type CarMoodKind = 'like' | 'dislike' | 'similar' | 'complete' | 'skip';
 const KINDS: readonly CarMoodKind[] = ['like', 'dislike', 'similar', 'complete', 'skip'];
@@ -29,7 +30,7 @@ export function carMoodKind(kind: string | undefined | null): CarMoodKind | null
 
 /** The mood order for the car's movable songs, as media ids. Songs the engine cannot name keep their place. */
 export async function runCarMood(req: CarMoodRequest, d: CarMoodDeps): Promise<CarMoodAnswer> {
-  const ids = req.upcoming.filter((id) => typeof id === 'string' && id).slice(0, 500);
+  const ids = req.upcoming.filter((id) => typeof id === 'string' && id).slice(0, MOOD_ROW_LIMIT);
   const byKey = new Map<string, string>();
   const upcoming: { track: Track }[] = [];
   for (const id of ids) {

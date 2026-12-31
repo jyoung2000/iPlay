@@ -1,6 +1,7 @@
 import type { RecItem, RecResult, Track } from '../api';
 import { hubRequest } from './downloads';
 import { buildFeedback2 } from './engine';
+import { recommendationGuard } from './recommendation-guard';
 import { receiveSources, requestSources, shareable } from './hub-sources';
 import { outsideGrid, pickYear } from './quick-picks';
 import { playbackRows } from './queue-context';
@@ -29,8 +30,9 @@ export async function temporaryGuestStore(error:unknown) {
 // own files again, including songs that finished while the tab was hidden.
 export function guestOffer(selection:GuestSelection, hint:(track:Track)=>string|null) {
   const sources = new Map<string,string>();
+  const allowed = recommendationGuard([]);
   const songs = (tracks:Track[],limit:number) => tracks
-    .filter(t => String(t.provider)!=='imported' && !t.radio_station).slice(0,limit).map(t=>{
+    .filter(t => String(t.provider)!=='imported' && !t.radio_station && allowed(t)).slice(0,limit).map(t=>{
       const source = hint(t);
       if (shareable(source)) sources.set(t.key,source);
       const {key,title,provider,id,platform_id,artist,artists,album,duration,explicit} = t;
@@ -143,7 +145,8 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   if (eligible && (fresh || automatic) && offer && sources.size) {
     const events=store.feedback();
     const feedback=buildFeedback2(events,Date.now()/1000);
-    const confirmed = (t:Track)=>sources.has(t.key) && !feedback.hidden.has(t.key) && !feedback.excluded.has(t.key);
+    const allowed = recommendationGuard(store.seeds());
+    const confirmed = (t:Track)=>allowed(t) && sources.has(t.key) && !feedback.hidden.has(t.key) && !feedback.excluded.has(t.key);
     const queue = offer.queue.filter(confirmed);
     const quick = offer.quick.filter(confirmed);
     const artists = offer.artists.filter(confirmed);

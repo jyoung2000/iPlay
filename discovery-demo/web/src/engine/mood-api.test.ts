@@ -1,5 +1,7 @@
 /** MOOD-QUEUE-001 through the real engine route, persistent Store and feedback rows; no provider calls. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api as client, type Track } from '../api';
+import { resetServiceClientForTest, serviceClient } from './service-client';
 import { LocalApi } from './local-api';
 import { MemoryBackend, Store } from './store';
 import type { HttpPort } from './net';
@@ -26,6 +28,67 @@ async function listen(api: LocalApi, t: ReturnType<typeof song>, kind = 'complet
 }
 const ask = (api: LocalApi, shown?: string[]) => api.handle('POST', '/api/mood', { upcoming: upcoming.map((track) => ({ track })), shown, current: { track: rap2 } });
 type Plan = { order: string[]; changed: boolean; leading: string[]; off?: boolean };
+
+describe('mood requests over the Android service bridge', () => {
+  const send = vi.fn((id: number, _json: string) => {
+    serviceClient()!.receive(id, '{"status":200,"body":{}}');
+  });
+  beforeEach(() => {
+    send.mockClear();
+    resetServiceClientForTest();
+    vi.stubGlobal('window', { AirwaveNative: { api: send } });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetServiceClientForTest();
+  });
+
+  it('sends only the scoring windows of a large synced queue and preserves the engine plan', async () => {
+    const rows = Array.from({ length: 1738 }, (_, i) => ({
+      track: { ...song('q' + i, i % 3 ? 'rap' : 'jazz'), artwork: 'x'.repeat(1200) } as unknown as Track,
+      score: i / 1738,
+    }));
+    const body = {
+      upcoming: rows.slice(0, 1200), shown: rows.slice(0, 1200).map(r => r.track.key).reverse(),
+      score: rows.slice(1200), current: { track: rap2 as unknown as Track, heard: 22 },
+    };
+    expect(JSON.stringify(body).length).toBeGreaterThan(2_000_000);
+    await client.mood(body);
+    expect(send).toHaveBeenCalledOnce();
+    const wire = send.mock.calls[0]![1];
+    const req = JSON.parse(wire);
+    expect(wire.length).toBeLessThan(2_000_000);
+    expect(req.body.upcoming).toHaveLength(500);
+    expect(req.body.shown).toEqual(body.shown.slice(0, 500));
+    expect(req.body.score).toHaveLength(500);
+    expect(req.body.score[0].track.key).toBe('q1200');
+    expect(req.body.current.heard).toBe(22);
+    expect(req.body.upcoming[1].score).toBe(rows[1]!.score);
+    expect(body.upcoming).toHaveLength(1200);
+    const original = await (await open()).api.handle('POST', '/api/mood', body);
+    const bounded = await (await open()).api.handle(req.method, req.path, req.body);
+    expect(bounded.status).toBe(200);
+    expect(bounded.body).toEqual(original.body);
+  });
+
+  it('keeps all 500 Quick Picks scores even with large artwork', async () => {
+    const score = Array.from({ length: 500 }, (_, i) => ({
+      track: { ...song('pick' + i, 'rap'), artwork: 'x'.repeat(5000) } as unknown as Track,
+    }));
+    await client.mood({ upcoming: [], scoreOnly: true, score });
+    const { body } = JSON.parse(send.mock.calls[0]![1]);
+    expect(body.scoreOnly).toBe(true);
+    expect(body.score).toHaveLength(500);
+    expect(body.score[499].track.key).toBe('pick499');
+    expect(body.score[0].track.artwork).toBeUndefined();
+    expect(score[0]!.track.artwork).toHaveLength(5000);
+  });
+
+  it('reports oversized bridge calls as 413 without invoking native or reporting an outage', async () => {
+    await expect(client.setMoodManual({ genres: ['x'.repeat(2_000_000)] })).rejects.toMatchObject({ status: 413 });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
 
 describe('POST /api/mood', () => {
   it('after rap and electronic, rap and electronic come before smooth jazz', async () => {

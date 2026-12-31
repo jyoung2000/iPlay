@@ -12,7 +12,7 @@ export type Dict = Record<string, any>;
 
 export const TRACK_FIELDS = [
   'id', 'provider', 'platform_id', 'key', 'title', 'artists', 'artist', 'album', 'version', 'versions', 'duration', 'artwork', 'url',
-  'radio_station', 'isrc', 'release', 'tags', 'preview', 'explicit', 'bpm', 'kind', 'warning', 'incomplete', 'embed_url', 'artist_ids', 'album_id', 'unofficial',
+  'radio_station', 'isrc', 'release', 'tags', 'preview', 'explicit', 'bpm', 'kind', 'warning', 'incomplete', 'embed_url', 'artist_ids', 'album_id', 'unofficial', 'artist_from_title',
 ] as const;
 
 export const PREVIEW_ROUTE = '/api/preview/deezer/';

@@ -1,4 +1,5 @@
 import { api, type Track } from '../api';
+import { recommendationGuard } from './recommendation-guard';
 import { releaseArtists, outsideGrid, artistReleases, discoveryPool, artistGrid, type ArtistGrid, moodPicks, pickLibrary, searchChoices, fillPicks, gridAlternatives, pairReady } from './quick-picks';
 import { listeningId } from './session';
 import { heardIn, startedOnRecord } from './shuffle-order';
@@ -48,16 +49,17 @@ async function readPicks(kind:Grid, refresh:boolean, current:string):Promise<{gr
   const grid = grids[kind];
   const round = refresh ? ++grid.round : grid.round;
   const previous = refresh ? grid.rows : [];
-  const { state } = await api.feedbackState();
+  const [{ state }, {artists:stars}] = await Promise.all([api.feedbackState(), api.favArtists().catch(()=>({artists:[]}))]);
   const blocked = new Set(Object.keys(state).filter(key => state[key]?.hide || state[key]?.dislike));
   const heard = new Set([...heardIn(state), ...startedOnRecord()]);
   const manual = searchChoices.get().filter(t=>!blocked.has(t.key));
+  const allowed = recommendationGuard(manual,stars);
   const other = grids[kind === 'quick' ? 'starred' : 'quick'];
-  let rows = refresh ? [] : grid.rows.filter(t=>!blocked.has(t.key)).filter(outsideGrid(other.rows));
+  let rows = refresh ? [] : grid.rows.filter(t=>allowed(t)&&!blocked.has(t.key)).filter(outsideGrid(other.rows));
   if (rows.length < 9) {
     const [[lists,saved], queue] = await Promise.all([pairedLibrary(kind), api.last().catch(()=>null)]);
-    const library = pickLibrary(lists.lists,saved.items,manual,blocked);
-    const discoveries = queue?.items ?? [];
+    const library = pickLibrary(lists.lists,saved.items,manual,blocked).filter(allowed);
+    const discoveries = (queue?.items ?? []).filter(row=>allowed(row.track));
     if (kind === 'quick') {
       const settings = await api.settings();
       const fresh = discoveryPool(discoveries, saved.items, heard, blocked);
@@ -68,14 +70,13 @@ async function readPicks(kind:Grid, refresh:boolean, current:string):Promise<{gr
           fillPicks([],library,discoveries.map(x=>x.track).filter(t=>!blocked.has(t.key)),[],0).length<9) {
         await carPicks('starred',false).catch(()=>undefined);
       }
-      const extras=gridAlternatives({artists:[],discoveries,library,manual,heard,blocked},alternatives);
+      const extras=gridAlternatives({artists:stars,discoveries,library,manual,heard,blocked},alternatives);
       // The other grid may have finished while the mood request was pending.
       const free = outsideGrid(other.rows);
       const picks = [...rows.filter(free),...ranked.filter(free).filter(outsideGrid(rows))];
       const reserve = discoveries.map(x=>x.track).filter(t=>!blocked.has(t.key)&&free(t));
       rows = fillPicks(picks,library.filter(free),[...reserve,...extras.filter(free)],previous,round,manual);
     } else {
-      const {artists:stars} = await api.favArtists().catch(()=>({artists:[]}));
       const {artists,source} = releaseArtists(stars,library,discoveries,heard,blocked);
       const input = {artists,discoveries,library,manual,heard,blocked};
       let extras=refresh?[]:gridAlternatives(input,alternatives);

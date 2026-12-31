@@ -71,6 +71,71 @@ function setup(t){
   return {state,dl,opts,gate,phone,open,jobs,resolvers,users,owned};
 }
 
+test('a phone can prioritize an unresolved deep queue row by key without rewriting the queue or borrowing another library',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),b=phone(),service=open();
+  const track={key:'deezer:218',title:'Test recording',artists:['One','Two','Three'],duration:308,provider:'deezer'};
+  const rows=Array.from({length:217},(_,i)=>({track:{...track,key:'row:'+i,title:'Other '+i}}));
+  rows.push({track});
+  opts.songs=1;
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  await service.tick();
+  assert.equal(resolvers[0].input.resolveTracks[0].track.key,'row:0');
+  service.focus(a.user,a.id,['not-in-queue',track.key,track.key]);
+  await service.tick();
+  assert.deepEqual(resolvers[1].input.resolveTracks.map(r=>r.track.key),[track.key]);
+  resolvers[1].task.emit('message',{key:track.key,url:media(7)});
+  resolvers[1].task.emit('message',{done:true});
+  await service.tick();
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(7)]);
+  assert.deepEqual(b.dl.starts,[]);
+  a.library(s=>{
+    assert.deepEqual(readQueue(s).result.items,rows);
+    const reply=queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal);
+    assert.deepEqual(reply.cachedSources,[[track.key,media(7)]]);
+  });
+});
+
+test('an explicit key can recover a delayed metadata lookup but never loops on a refusal',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
+  const track={key:'deezer:late',provider:'deezer',title:'Cold',artist:'Test',duration:123};
+  a.library(s=>write(s,{queue:from([{track}]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  for(let i=0;i<2;i++){
+    await service.tick();
+    resolvers[i].task.emit('message',{key:track.key,url:null});
+    resolvers[i].task.emit('message',{done:true});
+    opts.now+=60_000;
+  }
+  await service.tick();
+  assert.equal(resolvers.length,2);
+  service.focus(a.user,a.id,[track.key]);
+  await service.tick();
+  assert.equal(resolvers.length,3);
+  resolvers[2].task.emit('message',{done:true});
+  service.focus(a.user,a.id,[track.key]);
+  await service.tick();
+  assert.equal(resolvers.length,3);
+});
+
+test('phone priorities expire and cannot bypass preload opt-out or introduce private rows',async t=>{
+  const {phone,open,opts}=setup(t),a=phone(),service=open();
+  opts.songs=1;
+  a.library(s=>write(s,{queue:from([song(1),song(2),song(3)]),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  service.focus(a.user,a.id,['test-2']);
+  opts.now+=60_000;
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1)]);
+  service.control(a.user,a.id,{automatic:true,preload:false});
+  service.focus(a.user,a.id,['test-3']);
+  service.control(a.user,a.id,enabled);
+  service.focus(a.user,a.id,['imported:private','file:///private','https://example.invalid',null]);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(1)]);
+});
+
 test('an exact cached watch page satisfies the linked queue without becoming a download candidate for any user',async t=>{
   const {phone,open,resolvers}=setup(t),owner=phone(),other=phone(),service=open();
   const url='https://www.youtube.com/watch?v=dH7sgGK9gdM';
@@ -1067,6 +1132,7 @@ test('real private sync activates Docker preloading without a browser and native
   const input={library:a.library,since:0,changes:{queue:from([song(3)]),preferences:{discover_while_listening:false}},events:[],queueWork:enabled};
   const reply=await post(a.secret,'sync',input);
   const point={key:'test-3',positionMs:3000,durationMs:200000,playing:true,session:'abc',order:['test-3'],heard:[]};
+  assert.deepEqual(await post(a.secret,'preload',{keys:['test-3'],urls:[]}),{count:0});
   const client='test-client-01';
   const claim=await post(a.secret,'playhead',{action:'claim',library:a.library,client,point});
   assert.equal(claim.accepted,true);

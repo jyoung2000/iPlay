@@ -42,6 +42,24 @@ it('reserves both grids through lazy loading, favorites lookup and pending disco
   expect(container.querySelectorAll('.pick-grid[aria-busy=false]')).toHaveLength(2);
 });
 
+it('removes misleading titles from already displayed shelves when the stars arrive', async()=>{
+  const favorites=vi.spyOn(api,'favArtists').mockResolvedValue({artists:[]});
+  vi.spyOn(api,'artist').mockRejectedValue(new Error('offline'));
+  const discoveries=Array.from({length:28},(_,i)=>({track:song('Cut '+i,'Act '+i)}));
+  render(<QuickPicks lists={[]} saved={null} follow={false} mood={null} discoveries={discoveries as never}
+    heard={new Set()} blocked={new Set()} onPick={vi.fn()} playingKey={null}/>);
+  const displayed=()=>screen.queryAllByRole('button',{name:/^Play /}).map(b=>b.title.split(' · ')[0]!);
+  await waitFor(()=>expect(displayed()).toHaveLength(18));
+  const names=[displayed()[0]!,displayed()[9]!];
+  favorites.mockResolvedValue({artists:names.map(name=>({...star,name,pageId:null}))});
+  await act(async()=>favArtistsStore.reload());
+  await waitFor(()=>{
+    const titles=displayed();
+    expect(new Set(titles).size).toBe(18);
+    expect(titles.some(t=>names.includes(t))).toBe(false);
+  });
+});
+
 it('keeps playable picks during a refresh and gives an instant result a complete turn', () => {
   const refresh=vi.fn();
   const view=(busy:boolean)=><PickGridFrame title="Quick picks" count={1} busy={busy} refresh={refresh}>
