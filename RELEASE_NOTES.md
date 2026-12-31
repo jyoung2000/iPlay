@@ -1,4 +1,4 @@
-# jPlay 0.20.174 for Android
+# jPlay 0.20.174 for Android, Windows and Docker
 
 - Discover aims to keep 50 distinct unheard songs in the queue. It starts refilling at 70 to leave time for skips while new songs load.
 - Synced listening history and duplicate recordings no longer inflate the count. Refill respects your discovery and data settings and depends on available sources.
@@ -6,6 +6,8 @@
 - Includes the Radio tab in Android Auto and fixes for playback after reconnecting.
 
 Android version code 232. Choose ARM64 for most phones or universal for ARM64 and x86-64. Install over the existing app to keep your data.
+
+Windows includes an x64 installer and a portable build. The Docker update preserves the linked library and supports upgrades from the 0.20.173 builds. See the [Docker setup guide](docker-container/README.md).
 
 # jPlay 0.20.173 for Android, Windows and Docker
 

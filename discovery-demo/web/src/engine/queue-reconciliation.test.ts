@@ -23,6 +23,45 @@ const order=(s:Store)=>s.get<ReturnType<typeof result>>('last_result')?.items.ma
 const open=()=>Store.open(new MemoryBackend());
 afterEach(()=>{vi.restoreAllMocks();localStorage.clear()});
 
+it('keeps the same 50 unheard recordings across phone, Windows and web after offline listening and refill',async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-unheard-'));
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const {queuePlan,queueUnheard}=createRequire(import.meta.url)('../../../../docker-container/linked-queue.cjs');
+  const backend=new MemoryBackend();
+  const phone=await Store.open(backend), windows=await open(), web=await open();
+  const sync=(s:Store)=>exchange(s,server.library,async d=>server.sync(d));
+  const songs=Array.from({length:53},(_,i)=>({
+    track:{key:'dz:'+i,title:'Song '+i,artists:['Artist'],provider:'deezer',platform_id:String(i)},
+    playback:{preview:'https://cdn.example/'+i+'.mp3',embed:null,open:[]},
+  }));
+  await phone.put('last_result',{items:songs.slice(0,52)});
+  for(const s of [phone,windows,web])await sync(s);
+  // All three started on the same queue. Two listeners wrote independently
+  // while the phone was offline. A reconnect must retain all three events.
+  const listen=(s:Store,i:number,kind:string)=>s.addFeedback('event-'+i,'dz:'+i,kind,'Artist',songs[i]!.track,20);
+  await listen(phone,0,'partial');
+  await listen(windows,1,'complete');
+  await listen(web,2,'skip');
+  await sync(windows);
+  await sync(web);
+  const reopened=await Store.open(backend);
+  await sync(reopened);
+  expect(queueUnheard(server.db,queuePlan(server.db,Date.now()))).toBe(49);
+  await sync(windows);
+  await windows.put('last_result',{items:songs});
+  const revision=(await sync(windows)).queueRev;
+  const expected=songs.slice(3).map(r=>r.track.key);
+  for(const store of [reopened,windows,web]){
+    expect(await sync(store)).toMatchObject({queueRev:revision,conflicts:[]});
+    const api=new LocalApi({store,port:{} as HttpPort,encoder:null});
+    const heard=api.heardQueueKeys();
+    expect(api.unheardQueueCount()).toBe(50);
+    expect(order(store)?.filter(k=>!heard.has(k))).toEqual(expected);
+  }
+  expect(queueUnheard(server.db,queuePlan(server.db,Date.now()))).toBe(50);
+});
+
 it('reconciles a 326-song Docker shuffle after a lost reply, then restores it for Android Auto',async({onTestFinished})=>{
   const dir=mkdtempSync(join(tmpdir(),'jplay-car-'));
   const server=new State(dir);
