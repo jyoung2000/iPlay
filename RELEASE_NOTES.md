@@ -1,3 +1,12 @@
+# jPlay 0.20.174 for Android
+
+- Discover aims to keep 50 distinct unheard songs in the queue. It starts refilling at 70 to leave time for skips while new songs load.
+- Synced listening history and duplicate recordings no longer inflate the count. Refill respects your discovery and data settings and depends on available sources.
+- The next 10 songs still get priority for playback, including in Android Auto. Keeping 50 suggestions in the queue doesn't require 50 downloads.
+- Includes the Radio tab in Android Auto and fixes for playback after reconnecting.
+
+Android version code 232. Choose ARM64 for most phones or universal for ARM64 and x86-64. Install over the existing app to keep your data.
+
 # jPlay 0.20.173 for Android, Windows and Docker
 
 - In Android Auto, open Controls to adjust the three discovery sliders, select a saved algorithm, clear the listening mood or review a queue clear. Clearing the queue keeps saved music and history.
