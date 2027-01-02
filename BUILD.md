@@ -1,4 +1,4 @@
-# Building jPlay 0.20.178 for Android, Windows and Docker
+# Building jPlay 0.20.179 for Android, Windows and Docker
 
 The app lives in `discovery-demo/`. Both shells package the same web build. Start from the workspace root. Keep model weights, native tools, local SDK configuration and all signing material outside Git.
 
@@ -39,7 +39,7 @@ unzip -p jplay-0.20.175-vc233-universal.apk assets/web/models/whisper-tiny.en/ge
 | `model_epoch_36.onnx` | `17860403f8fc90aff8ac0632a0741eb5e58d8c0b0ad2fce5ced967274b0ea971` |
 | `model_epoch_36.onnx.data` | `2a735b23c2aad7b12d9ffc85334cebcc659c07696d2ff60e2e378da28b6df657` |
 | `whisper-tiny.en/encoder_model_quantized.onnx` | `8cc3c6f8563d1b3fbd2c5af9f64c2bed8b020bc593c402d1ef53b9f08fbf1b90` |
-| `whisper-tiny.en/decoder_model_quantized.onnx` | `62b1761a6c23961cdabbf7caa25495525d78528a64baacf7e4283c83cb2941f1` |
+| `whisper-tiny.en/decoder_model_quantized.onnx` | `62b1761a6c24061cdabbf7caa25495525d78528a64baacf7e4283c83cb2941f1` |
 | `whisper-tiny.en/vocab.json` | `f6bd25a65e4e63ca31360e9fb11c7e4f9a391a78385d640acd814092dd6eee4f` |
 | `whisper-tiny.en/generation_config.json` | `132c95ba9db45f4498f2eab3fea7c1d6a174005010f8f6b7d20cfd5e9795996b` |
 
@@ -80,13 +80,13 @@ Configure the Android SDK through untracked `local.properties` or `ANDROID_HOME`
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 if ($LASTEXITCODE) { throw 'Universal build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.178-vc239-universal.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.179-vc240-universal.apk
 .\gradlew.bat -PjplayArm64Only=true :app:assembleRelease
 if ($LASTEXITCODE) { throw 'ARM64 build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.178-vc239-arm64.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.179-vc240-arm64.apk
 ```
 
-The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 239. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
+The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 240. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
 
 ## Docker and release checks
 

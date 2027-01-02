@@ -17,29 +17,37 @@ export function downbeatUrl(input: string): string | null {
   } catch { return null; }
 }
 
-/** Preserve the original stream in the queue cache. The explicit save uses the
- * same local-only MP3 exporters as the rest of jPlay, including the OS picker. */
-export async function prepareDownbeat(input: string, title?: string, signal?: AbortSignal) {
-  const url = downbeatUrl(input);
-  if (!url) throw Error('Paste a link to one YouTube or YouTube Music recording.');
+/** Capture once for the entire export, including any wait for the ZIP ticket. */
+export function exportGuard(signal?: AbortSignal) {
   const bridge = window.AirwaveNative;
   const library = () => bridge?.localMusicScope ?? bridge?.libraryScope?.();
   const scope = library(), mode = bridge?.hubMode;
-  function check() {
+  return () => {
     signal?.throwIfAborted();
     if (!bridge || window.AirwaveNative !== bridge || bridge.changingSession || mode !== bridge.hubMode ||
         scope !== library()) throw Error('Library changed. Start the download again.');
-  }
+  };
+}
+
+export class DownloadPaused extends Error {}
+
+/** Preserve the original stream in the queue cache. The explicit save uses the
+ * same local-only MP3 exporters as the rest of jPlay, including the OS picker. */
+export async function prepareDownbeat(input: string, title?: string, signal?: AbortSignal, paused?: DownloadPaused) {
+  const url = downbeatUrl(input);
+  if (!url) throw Error('Paste a link to one YouTube or YouTube Music recording.');
+  const check = exportGuard(signal);
   check();
   const id = url.slice(-11);
   const aliases = [...new Set([url, 'https://music.youtube.com/watch?v='+id, 'https://www.youtube.com/watch?v='+id,
     'https://youtube.com/watch?v='+id, 'https://m.youtube.com/watch?v='+id, 'https://youtu.be/'+id])];
-  const {items} = await dl.localBatch(aliases);
-  check();
-  const existing = aliases.find(u => items[u]?.kept || items[u]?.cached);
-  const key = existing ?? url;
   const fallback = 'YouTube ' + id;
   try {
+    const {items} = await dl.localBatch(aliases);
+    check();
+    const existing = aliases.find(u => items[u]?.kept || items[u]?.cached);
+    if (!existing && paused) throw paused;
+    const key = existing ?? url;
     if (!existing) await dl.downbeat(url, title || fallback);
     // Only poll local file status. Never retry a provider request on a timer.
     const deadline = Date.now() + 30 * 60_000;
@@ -58,12 +66,13 @@ export async function prepareDownbeat(input: string, title?: string, signal?: Ab
     }
   } catch (error) {
     check();
+    if (error instanceof DownloadPaused) throw error;
     const message = error instanceof Error ? error.message : '';
-    if ((error as {retryAt?:number})?.retryAt || /429|rate limit|temporarily paused/i.test(message))
-      throw Error('YouTube requests are paused. Try again later.');
+    if ((error as {retryAt?:number})?.retryAt || /429|rate limit|temporarily paused|too many requests|cooldown/i.test(message))
+      throw new DownloadPaused('YouTube requests are paused. Try again later.');
     if (/sign in|age.restricted|confirm your age|private video|403/i.test(message))
       throw Error('YouTube requires access to this recording. Downbeat only downloads public audio.');
-    if (/cache limit|storage|disk full/i.test(message)) throw Error('Make room in jPlay storage and try again.');
+    if (/cache limit|storage|disk full/i.test(message)) throw new DownloadPaused('Make room in jPlay storage and try again.');
     if (/^Still downloading/.test(message)) throw error;
     throw Error('Could not download this recording. Check its availability and your connection.');
   }

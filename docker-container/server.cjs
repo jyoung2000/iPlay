@@ -573,7 +573,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.178',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.179',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -818,7 +818,7 @@ const server=http.createServer(async(req,res)=>{
       const ticket=route.match(/^\/hub\/queue-zip\/([\w-]{43})$/)?.[1];
       if(ticket){
         if(native||req.method!=='GET'||req.headers['sec-fetch-site']==='cross-site')fail(403);
-        return await exportsQueue.serve(ticket,hash(secret),res,locate,()=>state.device(secret)===device);
+        return await exportsQueue.serve(ticket,hash(secret),res,sessionFile,()=>state.device(secret)===device);
       }
       const photo=route.match(/^\/hub\/avatar\/(photo-[\w-]{43})$/)?.[1];
       if(photo){
@@ -1437,8 +1437,12 @@ const server=http.createServer(async(req,res)=>{
       if(!downbeat)throttle((zip?'zip:':'mp3:')+address,zip?4:30);
       let matches;
       function resolveTrack(t){
+        if(zip&&t.source==='downbeat'){
+          if(t.url!=null&&!downbeatLink(t.url))fail();
+          return t.url&&sessionFile(t.url)?t.url:null;
+        }
         if(t.url!=null && (typeof t.url!=='string'||t.url.length>1024||!allowed(t.url)))fail();
-        if(t.url&&locate(t.url))return t.url;
+        if(t.url&&sessionFile(t.url))return t.url;
         if(!t.key||typeof t.key!=='string'||t.key.length>512||device==='guest')return null;
         if(!matches){
           const hints=s=>queueSources(s,{wantSources:true},{conflicts:[]},locate,libraryWorker().savedSources?.()||[]);

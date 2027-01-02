@@ -27,6 +27,9 @@ it('exports every ready queue row in displayed order, with one ticket and no ZIP
   const tracks=[song('c'),song('b'),song('a')];
   vi.spyOn(queueAudio,'snapshotFor').mockReturnValue({total:3,ready:3} as never);
   vi.spyOn(queueAudio,'sourceHint').mockReturnValue(url);
+  vi.spyOn(dl,'localBatch').mockResolvedValue({items:{[url]:{kept:false,cached:true}}});
+  vi.spyOn(dl,'local').mockResolvedValue({file:{name:'fixture.opus',bytes:1024},running:false});
+  const provider=vi.spyOn(dl,'downbeat');
   const start=vi.spyOn(queueAudio,'downloadAll').mockImplementation(()=>{});
   const reply=Response.json({download,total:3,available:3});
   const blob=vi.spyOn(reply,'blob');
@@ -40,6 +43,7 @@ it('exports every ready queue row in displayed order, with one ticket and no ZIP
   expect(path).toBe('/hub/queue-zip');
   expect(init).toMatchObject({method:'POST',credentials:'same-origin',redirect:'error',headers:{'X-jPlay':'guest'}});
   expect(JSON.parse(String(init.body)).tracks.map((t:Track)=>t.key)).toEqual(['c','b','a']);
+  expect(provider).not.toHaveBeenCalled();
   expect(blob).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled();
 });

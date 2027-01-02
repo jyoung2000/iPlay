@@ -27,6 +27,21 @@ Only download audio you have permission to save.
   access or throttle requests. The source respects pauses and never changes
   the selected recording to work around an unavailable video.
 
+## Discover queue
+
+Choose **Download now playing queue as ZIP** in Discover. jPlay checks the
+whole visible queue, including rows beyond the preload window. Downbeat
+reuses held YouTube and YouTube Music audio and prepares missing recordings
+one at a time. A repeated video is fetched once and included at each of its
+original positions. Other available recordings keep their positions too.
+The single-song MP3 button can also fetch a missing YouTube recording.
+
+Keep the app open until the ZIP is ready. **Stop** ends preparation without
+interrupting a shared download already in progress. Expand the unavailable
+songs report to see which rows need another try. During a provider pause or
+storage shortage jPlay still checks for local copies. A changed account
+stops the pending export. The usual cache and destination limits apply.
+
 ## Checks
 
 The shared web tests are in `src/downbeat.test.tsx` under `discovery-demo/web`.

@@ -25,6 +25,19 @@ async function fixture(t, ext) {
   return {cfg,dir,src,dest};
 }
 
+test('Discover exports 65 mixed YouTube and YouTube Music rows in order', async t => {
+  const {cfg,src,dest}=await fixture(t,'zip');
+  const songs=Array.from({length:65},(_,i)=>({...song,n:i+1,title:'Entry '+(i+1),
+    url:'https://'+(i%2?'music':'www')+'.youtube.com/watch?v=ziptest'+String(i).padStart(4,'0')}));
+  const seen=[];
+  const result=await saveAudio({zip:true,songs,total:songs.length},{...cfg,resolve:url=>{seen.push(url);return src;}});
+  assert.equal(result.saved,65);
+  assert.deepEqual(seen,songs.map(s=>s.url));
+  const bytes=await fs.readFile(dest);
+  assert.equal(bytes.readUInt16LE(bytes.length-12),65);
+  assert.match(bytes.toString('latin1'),/65 - Artist - Entry 65\.mp3/);
+});
+
 test('MP3 export copies only the cached file to the chosen path and never overwrites its source', async t => {
   const {cfg,dir,src,dest}=await fixture(t,'mp3');
   const request = {zip:false,songs:[{...song,title:'../other'}],total:1};

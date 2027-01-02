@@ -82,7 +82,7 @@ function SnapshotNote({ tracks }: { tracks: Track[] }) {
  * are asked for the same way. The caption moved into the accessible name and the tooltip; no state
  * is conveyed by the icon shape alone.
  */
-export function ListDownloadButton({ tracks, label, showEmpty, onZip }: { tracks: Track[]; label?: string; showEmpty?: boolean; onZip?: () => Promise<void> }) {
+export function ListDownloadButton({ tracks, label, showEmpty, onZip, zipCount = tracks.length }: { tracks: Track[]; label?: string; showEmpty?: boolean; onZip?: () => Promise<void>; zipCount?: number }) {
   const status = useListStatus(tracks);
   const [preparing, setPreparing] = useState(false);
   if ((!onZip && !downloadsAvailable()) || (!showEmpty && !tracks.length)) return null;
@@ -95,8 +95,8 @@ export function ListDownloadButton({ tracks, label, showEmpty, onZip }: { tracks
   const name = busy ? `Downloading ${where}` : onZip ? 'Keep missing queue songs offline' : status.ready > 0 ? `Download the ${status.total - status.ready} missing songs in ${where}` : `Download all songs in ${where}`;
   const zipLabel = preparing ? 'Preparing queue ZIP' : 'Download now playing queue as ZIP';
   return <>
-    {onZip && <button type="button" className="iconbtn" disabled={preparing || !tracks.length}
-      aria-label={zipLabel} aria-busy={preparing || undefined} title={zipLabel + ' · Includes all available songs in queue order'}
+    {onZip && <button type="button" className="iconbtn" disabled={preparing || !zipCount}
+      aria-label={zipLabel} aria-busy={preparing || undefined} title={zipLabel + ' · Downbeat downloads missing YouTube and YouTube Music audio in queue order'}
       onClick={async () => {
         setPreparing(true);
         try { await onZip(); } finally { setPreparing(false); }

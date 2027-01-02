@@ -1,3 +1,11 @@
+# jPlay 0.20.179 for Android, Windows and Docker
+
+- In Discover, use **Download now playing queue as ZIP** to include YouTube and YouTube Music tracks beyond the preload window. Downbeat checks the full visible queue in order and reuses a recording when the video ID repeats.
+- The single MP3 button can also fetch missing YouTube audio on Android and Windows. Guest access works for public recordings.
+- Stop queue preparation at any time. If a recording is unavailable, expand the report to see the affected songs. During a provider pause, cached audio remains available. Only download audio you have permission to save.
+
+Android version code 240. Use the ARM64 APK for most phones or universal for ARM64 and x86-64. Windows includes an x64 installer and a portable build. The [Docker package](https://github.com/jyoung2000/iPlay/blob/v0.20.179/docker-container/README.md) upgrades the web client and server together.
+
 # jPlay 0.20.178 for Android, Windows and Docker
 
 - Open **Settings → Music sources → Downbeat** to save a single YouTube or YouTube Music recording as an MP3. Guests can use public links without signing in. Only save audio you have permission to download. Provider access rules and rate limits still apply.

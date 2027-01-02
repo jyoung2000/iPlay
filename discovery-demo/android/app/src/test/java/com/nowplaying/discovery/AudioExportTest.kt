@@ -48,6 +48,24 @@ class AudioExportTest {
     assertEquals(listOf("fixture-1", "fixture-3", "fixture-10000"), entries.values.toList())
   }
 
+  @Test fun discoverExportsBothWatchHostsBeyondThePreloadWindow() {
+    val rows = (1..65).map { n ->
+      val host = if (n % 2 == 0) "www" else "music"
+      row(n).put("url", "https://$host.youtube.com/watch?v=ziptest" + n.toString().padStart(4, '0'))
+    }
+    val export = plan(true, rows.size, *rows.toTypedArray())
+    val staged = temp.newFile()
+    val output = ByteArrayOutputStream()
+    assertEquals(65, export.write(output) { song -> staged.apply { writeText(song.key) } })
+    ZipInputStream(output.toByteArray().inputStream()).use { archive ->
+      for ((i, source) in rows.withIndex()) {
+        assertTrue(archive.nextEntry.name.startsWith((i+1).toString().padStart(3,'0')+" - "))
+        assertEquals(source.getString("url"), String(archive.readBytes()))
+      }
+      assertEquals(null, archive.nextEntry)
+    }
+  }
+
   @Test fun singleSongUsesAFlatSafeFilenameAndReturnsOnlyPreparedBytes() {
     val export = plan(false, 1, row(1).put("artist", "../../A").put("title", "B\\C\u0000\u202e"))
     assertEquals("audio/mpeg", export.type)

@@ -3047,11 +3047,38 @@ export function App() {
   // Export the visible queue order. Preloading may move the current song,
   // prioritize upcoming tracks or include grid suggestions outside this list.
   const nativeExport = useMemo(() => window.AirwaveNative?.exportAudioAvailable?.() === true, []);
+  const exporting = useRef<AbortController | null>(null);
+  const [zipProgress,setZipProgress] = useState<{done:number;total:number} | null>(null);
+  const [zipMissing,setZipMissing] = useState<string[]>([]);
+  useEffect(() => {
+    setZipMissing([]);
+    setZipProgress(null);
+    return () => { exporting.current?.abort(); exporting.current = null; };
+  },[linkedLibrary]);
+  const exportTracks = useMemo(() => visibleQueue.map(row => row.track), [visibleQueue]);
   const exportAudio = async (track?:Track) => {
-    const rows = visibleQueue;
+    if (!track && exporting.current) return;
+    const work = new AbortController();
+    if (!track) {
+      exporting.current = work;
+      setZipMissing([]);
+    }
     flash(track ? 'Preparing MP3…' : 'Preparing queue ZIP…');
-    try { flash(await exportQueueAudio(track ? [track] : rows.map(row => row.track), !track)); }
-    catch (error) { flash((error as Error).message); }
+    try {
+      const result = await exportQueueAudio(track ? [track] : exportTracks, !track, {
+        signal: work.signal,
+        progress: (done,total) => setZipProgress({done,total}),
+        unavailable: setZipMissing,
+      });
+      if (!work.signal.aborted) flash(result);
+    } catch (error) {
+      if (!work.signal.aborted) flash((error as Error).message);
+    } finally {
+      if (exporting.current === work) {
+        exporting.current = null;
+        setZipProgress(null);
+      }
+    }
   };
   const queueZip = nativeExport || window.AirwaveNative?.docker ? () => exportAudio() : undefined;
   const historyLabel = showHistory ? 'Back to queue' : 'History · 7 days';
@@ -3391,6 +3418,21 @@ export function App() {
                   </button>
                 </div>
               )}
+              {zipProgress && <div className="queue__loaded" role="status">
+                {zipProgress.done < zipProgress.total ? <>
+                  Downbeat · Preparing YouTube audio {zipProgress.done + 1} of {zipProgress.total}{' '}
+                  <button type="button" className="push" onClick={() => {
+                    exporting.current?.abort();
+                    setZipProgress(null);
+                    flash('Queue export stopped. Any active download can finish in jPlay.');
+                  }}>Stop</button>
+                </> : 'Preparing queue ZIP…'}
+              </div>}
+              {zipMissing.length > 0 && <details className="note">
+                <summary>Downbeat could not download {zipMissing.length} {zipMissing.length === 1 ? 'song' : 'songs'}</summary>
+                {zipMissing.map(line => <p key={line}>{line}</p>)}
+                <button type="button" className="push" onClick={() => setZipMissing([])}>Dismiss</button>
+              </details>}
               {!result && <>
                   <ListLoadedNote tracks={queueTracks} />
                   <div className="queue__head">
@@ -3401,7 +3443,7 @@ export function App() {
                       <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" list={null} label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                         <Glyph name="play" size={14} />
                       </ListPlayButton>
-                      <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
+                      <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} zipCount={exportTracks.length} />
                       <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                       {queueTools}
                       <button className="iconbtn" type="button" aria-label="Clear now playing queue" disabled={!visibleSeeds.length} title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>
@@ -3431,7 +3473,7 @@ export function App() {
                         <ListPlayButton tracks={queueTracks} className="iconbtn queue__play" list={null} label="Play now playing queue" disabled={!queuePlayRows.length} onClick={playQueue}>
                           <Glyph name="play" size={14} />
                         </ListPlayButton>
-                        <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} />
+                        <ListDownloadButton tracks={queueTracks} label="now playing queue" showEmpty onZip={queueZip} zipCount={exportTracks.length} />
                         <ListFolderButton tracks={queueTracks} name={queueList?.name ?? 'Now playing queue'} label="the now playing queue" showEmpty />
                         {queueTools}
                         <button className="iconbtn" type="button" aria-label="Clear now playing queue" title="Clear now playing queue. Your listening history and settings are kept." onClick={() => void clearList()}>

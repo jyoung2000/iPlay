@@ -10,7 +10,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 // external connection. A second worker in the same directory can read the file.
 function createDownloads({cacheDir,onCacheEvent}){
   fs.mkdirSync(cacheDir,{recursive:true});
-  const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+(url.endsWith('ziptest0001')?'.mp3':'.bin'));
+  const file=url=>path.join(cacheDir,createHash('sha256').update(url).digest('hex')+(/ziptest\d{4}$/.test(url)?'.mp3':'.bin'));
   const localFile=url=>fs.existsSync(file(url))?file(url):null;
   let limitBytes=0;
   const health=()=>({tools:[],cache_limit_bytes:limitBytes});

@@ -29,6 +29,54 @@ test('an immediate replay shares an unfinished cache write only within the autho
   assert.ok(calls.includes('HEAD'));
 });
 
+test('Discover ZIP prepares the full mixed YouTube queue through Downbeat, including the cold tail', {
+  skip:process.env.JPLAY_UI_CHECK!=='1',timeout:70000
+},async t=>{
+  const base=await fixture(t,path.resolve(__dirname,'../discovery-demo/web/dist'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1400,height:920},acceptDownloads:true});
+  page.setDefaultTimeout(20000);
+  const items=Array.from({length:65},(_,i)=>{
+    const platform_id='ziptest'+String(i).padStart(4,'0'),provider=i%2?'youtube':'ytmusic';
+    const url='https://'+(i%2?'www':'music')+'.youtube.com/watch?v='+platform_id;
+    const track={key:provider+':'+platform_id,provider,platform_id,title:'Queue test '+i,artist:'Fixture',artists:['Fixture'],url,duration:40};
+    return {track,rank:i+1,playback:{open:[{url,label:'Open'}],preview:null,embed:null}};
+  });
+  async function post(route,data,headers){
+    const res=await page.request.post(base+'/hub/'+route,{headers,data});
+    assert.equal(res.status(),200,route);
+    return res.json();
+  }
+  const syncKey=require('crypto').randomBytes(32).toString('base64url');
+  const {library,secret}=await post('pair',{code:'new-private-library',syncKey},{'X-jPlay':'1'});
+  await post('pair',{code:syncKey},{'X-jPlay':'guest',Origin:base});
+  await post('sync',{library,since:0,events:[],changes:{queue:{seeds:[],result:{items}},
+    preferences:{discover_while_listening:false}}},{'X-jPlay':'1',authorization:'Bearer '+secret});
+  const starts=[];
+  // Keep the queue cold until the listener asks for the ZIP.
+  await page.route('**/hub/downloads',route=>{
+    const body=route.request().postDataJSON();
+    if(body.op==='start'){
+      if(body.source!=='downbeat')return route.fulfill({json:{job:null}});
+      starts.push(body.url);
+    }
+    return route.continue();
+  });
+  await page.goto(base);
+  await page.getByText('Queue test 0',{exact:true}).first().waitFor();
+  const ticket=page.waitForRequest(r=>r.url()===base+'/hub/queue-zip');
+  const received=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download now playing queue as ZIP'}).click();
+  const [request,download]=await Promise.all([ticket,received]);
+  assert.deepEqual(request.postDataJSON().tracks.map(r=>r.url),items.map(r=>r.track.url));
+  assert.ok(starts.includes(items.at(-1).track.url));
+  assert.equal(new Set(starts).size,starts.length);
+  const archive=require('fs').readFileSync(await download.path());
+  assert.equal(archive.readUInt16LE(archive.length-12),65);
+  assert.match(archive.toString('latin1'),/65 - Queue test 64/);
+});
+
 function noise(seconds){
   const wave=Buffer.alloc(44+16000*seconds);
   wave.write('RIFF');wave.writeUInt32LE(wave.length-8,4);wave.write('WAVEfmt ',8);wave.writeUInt32LE(16,16);
