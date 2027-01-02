@@ -17,6 +17,7 @@ type CatalogAccount = {
 type CatalogSnapshot = {
   rev: number;
   quotaUntil?: number;
+  searchBudget?: { used: number; limit: number };
   accounts: CatalogAccount[];
   activeId: string | null;
   autoSwitch: boolean;
@@ -277,8 +278,13 @@ export function YouTubeCatalogAccounts({ onConnection }: {
           <h4 id={id}>YouTube accounts for everyone</h4>
           <span className="yta__state" data-on={connected}>{stateText}</span>
         </div>
-        <p>Connect as many Google accounts as you want for public YouTube searches. jPlay keeps read-only access, keeps each sign-in separate, and shows listeners only public results. Checks test catalog access, not playback.</p>
+        <p>Connected accounts provide read-only access to public YouTube results. Connection checks verify catalog access only.</p>
         {accounts.length > 0 && <p className="yta__summary">{connectedCount} of {accounts.length} signed in{snap?.spread && connectedCount > 1 ? ` · searches split across ${connectedCount} accounts` : ''}</p>}
+        {snap?.searchBudget && <p className="yta__summary">
+          <strong>{snap.searchBudget.used} of {snap.searchBudget.limit} server searches used today</strong>
+          {' · '}All accounts share this limit. Switching accounts won’t reset it.
+        </p>}
+        {accounts.length > 0 && <p>Each account’s request count includes connection checks and song details. Reconnecting resets that counter.</p>}
       </div>
     </header>
 
@@ -297,7 +303,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
           checked={snap.autoSwitch} disabled={busy || !!pending} onChange={() => void mutate('auto-switch', { enabled: !snap.autoSwitch })}/>
         <span>
           <strong>Automatic account switching</strong>
-          <small>If the selected account is rate-limited or unavailable, retry that search once with the next signed-in account. No parallel probing.</small>
+          <small>Prefer an available account with zero requests before searching. If one account fails, try one other account. Shared limits pause all searches.</small>
         </span>
       </label>
       <label className="yta__toggle">
@@ -305,7 +311,7 @@ export function YouTubeCatalogAccounts({ onConnection }: {
           checked={!!snap.spread} disabled={busy || !!pending} onChange={() => void mutate('spread', { enabled: !snap.spread })}/>
         <span>
           <strong>Split searches across accounts</strong>
-          <small>Start each new public search on the next signed-in account in turn. Each search uses one account and honors its own rate limit.{connectedCount < 2 ? ' Connect at least two accounts to split searches.' : ''}</small>
+          <small>Rotate searches across available accounts, preferring idle connections.{connectedCount < 2 ? ' Connect at least two accounts to split searches.' : ''}</small>
         </span>
       </label>
     </div>}

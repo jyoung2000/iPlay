@@ -198,10 +198,10 @@ export async function installGuestStart(store:Store, offer?:Starter) {
   }
   for (const t of [...(grids?.quick??[]),...(grids?.artists??[])]) keys.add(t.key);
   const pairs=[...sources].filter(([key])=>keys.has(key));
+  requestSources('@guest');
   localLibrary.acceptGuestFiles(pairs.map(([,url])=>url));
   // The hub map covers the first 1,000 rows. The source hints also cover
   // grid songs returned outside the queue. Neither grants server access.
-  requestSources('@guest');
   receiveSources('@guest',{cachedSources:pairs});
   readySources.rememberMany(pairs.map(([key,url])=>({key,url})));
 }

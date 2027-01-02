@@ -19,6 +19,31 @@ import kotlin.math.sqrt
  * every frame rendered reaches the output. Synthetic sources and a stand-in planner keep it exact.
  */
 class AudioEngineTest {
+  @Test fun pausedDoesNotImplyReadyAndResumeChecksTheSelectedDecoder() {
+    val (eng, _, _) = engine()
+    var primed = false
+    var failed = false
+    val source = object : PcmSource by Tone(440.0, 5.0) {
+      override val ready get() = primed
+      override val error get() = if (failed) IllegalStateException() else null
+    }
+    eng.load("paused",source,play=false)
+    eng.renderQuanta(2)
+    assertFalse(eng.snapshot.buffering)
+    assertFalse(eng.canResume("paused"))
+    primed = true
+    assertTrue(eng.canResume("paused"))
+    assertFalse(eng.canResume("other"))
+    failed = true
+    assertFalse(eng.canResume("paused"))
+    eng.load("new",Tone(330.0, 5.0),play=false)
+    eng.renderQuanta(2)
+    assertTrue(eng.canResume("new"))
+    assertFalse(eng.canResume("paused"))
+    eng.close()
+    assertFalse(eng.canResume("new"))
+  }
+
   @Test fun previousReusesOnlyTheLastLocalRecordingAndOnlyOnce() {
     val (eng, _, _) = engine()
     val a = Tone(440.0, 5.0)

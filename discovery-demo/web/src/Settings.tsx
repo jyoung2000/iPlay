@@ -21,6 +21,7 @@ import { MicSettings } from './MicSettings';
 import { QueueDownloadSettings } from './QueueDownloadSettings';
 import { Diagnostics } from './Diagnostics';
 import { DownloadsSettings } from './DownloadsSettings';
+import { Downbeat } from './Downbeat';
 import { YouTubeSignIn } from './YouTubeSignIn';
 import { YouTubeAccounts } from './YouTubeAccounts';
 import { CatalogStatus } from './CatalogStatus';
@@ -524,6 +525,7 @@ export function SettingsView({ home, settings, onSettings, onReset, onResetTaste
         <CarKeep />
         </SettingsTopic>
         <SettingsTopic title="Music sources" icon="sources" hint="YouTube accounts and source status">
+        {downloads?.on && <Downbeat />}
         <YouTubeAccounts />
         <YouTubeSignIn preferExplicit={settings?.prefer_explicit ?? false} onPreferExplicit={(on) => onSettings({ prefer_explicit: on })} />
 

@@ -384,6 +384,20 @@ it('lets an admin split public searches across signed-in accounts', async () => 
   expect(screen.queryByText(/searches split across/)).toBeNull();
 });
 
+it('distinguishes a zero-request sign-in from the exhausted server search budget',async () => {
+  hubRequest.mockImplementation(async (_,p) => {
+    if (p.action === 'youtube') return {oauth:true,publicCatalog:true};
+    return catalogView({activeId:'first', publicCatalog:true, searchBudget:{used:90,limit:90},
+      lastAutoSwitch:{from:'second',to:'first',reason:'unused'},
+      accounts:pair.map((a,i)=>({...a,diagnostics:{requestsToday:i?11:0,inFlight:0}}))});
+  });
+  await openManualSetup();
+  expect(await screen.findByText('90 of 90 server searches used today')).toBeTruthy();
+  expect(screen.getByText(/All accounts share this limit/)).toBeTruthy();
+  expect(screen.getByText(/Secondary → Primary \(Zero requests today\)/)).toBeTruthy();
+  expect(screen.getByText(/Reconnecting resets that counter/)).toBeTruthy();
+});
+
 it('shows public search activity, counts down the shared limit, and checks only the requested account without resetting a draft', async () => {
   vi.useFakeTimers({ toFake:['Date','setInterval','clearInterval'] });
   const now = Date.now();

@@ -232,7 +232,7 @@
   window.AirwaveNative={
     localMusicScope:linked?musicLibrary:'guest',
     docker:true,linked,account,get changingSession(){return switching||changed;},
-    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.175',
+    preloadPlan:{parallel:Number(document.currentScript.dataset.parallel),songs:Number(document.currentScript.dataset.songs)},get hubMode(){return mode},localRanges:true,version:()=> '0.20.178',
     // Metadata only. The foreground stream handler owns delivery and range checks.
     warmStream(url){
       if(switching||changed||!/^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url))return;

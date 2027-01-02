@@ -34,6 +34,29 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = () => vi.advanceTimersByTimeAsync(10);
 
+it('keeps a shared target exact through a gap and never gives a later hit the missing slot',async()=>{
+  const r=rig();
+  const rows=tracks(8);
+  await r.loader.limits({parallel:2,preload:{target:'count',count:3,shared:true}});
+  r.loader.update(rows);
+  r.loader.playbackWindow(['t1','t4','t2','t6']);
+  r.finish('url:t6');
+  await tick();
+  r.fail('url:t1','No connection');
+  await tick();
+  r.fail('url:t1','No connection');
+  await tick();
+  expect(rows.filter(t=>r.loader.cardFacts(t.key).inTarget).map(t=>t.key)).toEqual(['t1','t2','t4']);
+  expect(r.started.every(u=>['url:t1','url:t2','url:t4'].includes(u))).toBe(true);
+  expect(r.configure.mock.calls.at(-1)?.[2]).not.toContain('url:t6');
+  await r.loader.limits({preload:{target:'count',count:0,shared:true}});
+  expect(r.loader.mayFill(50)).toBe(true);
+  expect(rows.some(t => r.loader.cardFacts(t.key).inTarget)).toBe(false);
+  await r.loader.limits({preload:{target:'count',count:2}});
+  expect(r.loader.mayFill(50)).toBe(false);
+  r.loader.dispose();
+});
+
 it.each(['queue','playlist'])('retries the only timed-out link after a temporary exclusion in a %s',async kind=>{
   const r=rig();
   r.resolve.mockImplementation(async (t,_retry,exclude)=>exclude?.includes('url:'+t.key)?null:'url:'+t.key);
@@ -126,10 +149,10 @@ it('gets both grids ready before a tap and keeps cached tracks through a refresh
   const r=rig();
   const pool=tracks(170);
   const queue=pool.slice(0,150), quick=pool.slice(150,159), releases=pool.slice(159,168);
-  await r.loader.limits({parallel:1,preload:{target:'count',count:28}});
+  await r.loader.limits({parallel:1,preload:{target:'count',count:68}});
   r.loader.update(withGridPreloads(queue,quick,releases));
   await tick();
-  for(let i=0;i<28;i++){
+  for(let i=0;i<68;i++){
     expect(r.started).toHaveLength(i+1);
     r.finish(r.started[i]!);
     await tick();
@@ -138,7 +161,7 @@ it('gets both grids ready before a tap and keeps cached tracks through a refresh
   r.loader.update(withGridPreloads(queue,[pool[168]!,...quick.slice(1)],releases));
   await tick();
   expect(r.started.at(-1)).toBe('url:t168');
-  expect(r.started).toHaveLength(29);
+  expect(r.started).toHaveLength(69);
   expect(releases.every(t=>r.loader.isReady(t))).toBe(true);
   r.loader.dispose();
 });
@@ -1201,20 +1224,39 @@ it('Stop suspends automatic admissions through list changes and hidden fills unt
   loader.dispose();
 });
 
-it('refills the new ten after 16 skips even while old transfers remain in the library',async()=>{
-  const r=rig(), rows=tracks(32);
-  await r.loader.limits({parallel:2,preload:{target:'count',count:11}});
+it('keeps a failed first lookup eligible for retry without spending one of the 50 successor slots', async () => {
+  const r = rig(), rows = tracks(60);
+  await r.loader.limits({parallel:2,preload:{target:'count',count:51}});
+  r.resolve.mockImplementation(async t => t.key === 't1' ? null : 'url:' + t.key);
+  r.loader.update(rows);
+  await tick();
+  expect(r.loader.cardFacts('t1').inTarget).toBe(true);
+  expect(r.loader.cardFacts('t51').inTarget).toBe(true);
+  expect(r.loader.cardFacts('t52').inTarget).toBe(false);
+  for (const i of [0,...Array.from({length:50}, (_, n) => n + 2)]) {
+    expect(r.started).toContain('url:t' + i);
+    r.finish('url:t' + i);
+    await tick();
+  }
+  expect(rows.filter(row => r.loader.isReady(row))).toHaveLength(51);
+  expect(r.loader.isReady(rows[1]!)).toBe(false);
+  r.loader.dispose();
+});
+
+it('refills the next 50 after 60 skips even while old transfers remain in the library',async()=>{
+  const r=rig(), rows=tracks(125);
+  await r.loader.limits({parallel:2,preload:{target:'count',count:51}});
   r.loader.update(rows);
   await tick();
   expect(r.started).toEqual(['url:t0','url:t1']);
-  for(let i=1;i<=16;i++)r.loader.playbackWindow(rows.slice(i,i+11).map(row=>row.key));
+  for(let i=1;i<=60;i++)r.loader.playbackWindow(rows.slice(i,i+51).map(row=>row.key));
   await tick();
-  expect(r.started.slice(2)).toEqual(['url:t16','url:t17']);
-  for(let i=16;i<=26;i++){
+  expect(r.started.slice(2)).toEqual(['url:t60','url:t61']);
+  for(let i=60;i<=110;i++){
     r.finish('url:t'+i);
     await tick();
   }
-  expect(r.started.slice(2)).toEqual(rows.slice(16,27).map(row=>'url:'+row.key));
+  expect(r.started.slice(2)).toEqual(rows.slice(60,111).map(row=>'url:'+row.key));
   expect(r.states.get('url:t0')).toBe('running');
   r.loader.dispose();
 });

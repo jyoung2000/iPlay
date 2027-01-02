@@ -94,6 +94,31 @@ test('desktop keeps a local hit, avoids unrelated requests and cools down a busy
   assert.equal(calls,1);
 });
 
+test('a matching local file immediately takes over a stalled linked open without a provider or cooldown', async () => {
+  const source = 'https://music.youtube.com/watch?v=abcdefghijk';
+  const session = JSON.stringify({library:id(),secret:id(),origin:'https://server.test'});
+  let ready = false, signal;
+  const started = Promise.withResolvers();
+  const hub = createDesktopHub({
+    file:'session', fs:{existsSync:()=>true,readFileSync:()=>session}, safeStorage:{decryptString:s=>s},
+    request: (_, options) => new Promise((resolve, reject) => {
+      signal = options.signal;
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+      started.resolve();
+    }),
+  });
+  const opening = hub.serveAudio(new Request('https://app.test'), source, () => assert.fail('unexpected fallback'),
+    () => ready ? new Response('local bytes') : new Response(null,{status:404}));
+  await started.promise;
+  hub.fileReady(source.replace('abcdefghijk','aaaaaaaaaaa'));
+  assert.equal(signal.aborted, false);
+  ready = true;
+  hub.fileReady(source.replace('music.', 'www.'));
+  assert.equal(signal.aborted, true);
+  assert.equal(await (await opening).text(), 'local bytes');
+  assert.equal(hub.serverFirst(source), true);
+});
+
 test('preload hints only use the protected server and coalesce while a request is in flight',async()=>{
   const session={library:id(),origin:'https://server.test',mode:'account-'+id(),secret:id()};
   let calls=0, options, endpoint;

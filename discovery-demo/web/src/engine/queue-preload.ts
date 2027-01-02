@@ -497,7 +497,8 @@ export class QueuePreloader {
   /** Parallelism and preload target. A raise starts more work at once; a cut only stops new starts. */
   limits(o: Partial<PreloadLimits>): Promise<unknown> {
     const parallel = o.parallel === undefined ? this.parallel : Math.max(1, Math.floor(o.parallel));
-    const changed = parallel !== this.parallel;
+    const changed = parallel !== this.parallel || !!o.preload &&
+      (o.preload.count !== this.preload.count || o.preload.target !== this.preload.target || o.preload.shared !== this.preload.shared);
     this.parallel = parallel;
     if (o.preload) this.preload = o.preload;
     this.recomputeTarget();
@@ -537,14 +538,27 @@ export class QueuePreloader {
 
   private recomputeTarget(): void {
     const order = [...this.automaticKeys];
+    // A linked window names exact positions. A failed transfer is a hole
+    // in this window, never an invitation to prepare a different song.
+    if (this.preload.shared) {
+      this.wantedKeys = new Set([...order.slice(0, this.preload.count), ...this.manualKeys.keys()]);
+      return;
+    }
     const wanted = preloadPlan(order, this.playbackKeys.length && this.preload.target === 'count'
       ? {target:'count', count:Math.max(NEXT_TRACKS + 1, this.preload.count)} : this.preload);
+    // Keep retrying a missing source, but fill its slot immediately in
+    // the playback reserve. Quota stops and smaller opt-in limits still win.
+    const gap = (key: string) => {
+      const e = this.entries.get(key);
+      return this.unavailable(key) || (wanted.length >= NEXT_TRACKS && e?.phase === 'failed' &&
+        !e.url && Number.isFinite(e.after));
+    };
     let holes = 0;
-    for (const key of wanted) if (this.unavailable(key)) holes++;
+    for (const key of wanted) if (gap(key)) holes++;
     for (let i = wanted.length; holes && i < order.length; i++) {
       const key = order[i]!;
       wanted.push(key);
-      if (!this.unavailable(key)) holes--;
+      if (!gap(key)) holes--;
     }
     this.wantedKeys = new Set([...wanted, ...this.manualKeys.keys()]);
   }
@@ -569,7 +583,10 @@ export class QueuePreloader {
   }
   /** QUEUE-RUNWAY-001: whether a fill may be asked for at all (not stopped, cache not full, count not set below the minimum). */
   mayFill(minimum: number): boolean {
-    return !this.manualOnly && !this.stopped && !this.blocked && !(this.preload.target === 'count' && this.preload.count < minimum);
+    // The server clips a shared count to the remaining distinct recordings.
+    // A short queue still needs discovery, including after the last song.
+    return !this.manualOnly && !this.stopped && !this.blocked &&
+      (this.preload.shared || this.preload.target !== 'count' || this.preload.count >= minimum);
   }
   /**
    * Failed songs try again. YT-COOKIES-001: with `signIn` (a YouTube sign-in was saved or removed), songs that YouTube
@@ -606,7 +623,11 @@ export class QueuePreloader {
     if (this.queuedConfig) return this.queuedConfig;
     const work = this.config.catch(() => undefined).then(() => {
       this.queuedConfig = undefined;
-      const urls = [...new Set([...this.entries.values()].flatMap(e => e.url ? [e.url] : []))];
+      const urls = [...new Set([...this.entries.values()].flatMap(e => {
+        if (this.preload.shared && !this.wantedKeys.has(e.track.key) && e.phase !== 'downloading') return [];
+        const held = this.backend.heldCopy?.(e.track);
+        return held ? [held] : e.url ? [e.url] : [];
+      }))];
       return this.manualOnly
         ? this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel, true)
         : this.backend.configure(this.gb, this.protectedUrls, urls, this.parallel);

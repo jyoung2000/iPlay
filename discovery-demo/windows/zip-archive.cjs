@@ -11,7 +11,7 @@ let active=0;
 
 // Only trusted callers supply paths. Never treat a playlist label as a path.
 // Convert at most one track per archive at a time and discard it after writing.
-async function exportMp3(source,work,send,{ffmpeg='/usr/bin/ffmpeg',signal}={}){
+async function exportMp3(source,work,send,{ffmpeg='/usr/bin/ffmpeg',signal,downbeat=false}={}){
   signal?.throwIfAborted();
   const ext=path.extname(source).slice(1).toLowerCase();
   if(ext==='mp3')return send(source);
@@ -22,7 +22,7 @@ async function exportMp3(source,work,send,{ffmpeg='/usr/bin/ffmpeg',signal}={}){
   try{
     await execFile(ffmpeg,['-nostdin','-v','error','-protocol_whitelist','file',
       '-f',formats.get(ext),'-i',source,'-map','0:a:0','-vn','-map_metadata','-1',
-      '-ac','2','-c:a','libmp3lame','-b:a','192k','-threads','1','-f','mp3',temp],
+      '-ac','2','-c:a','libmp3lame',...(downbeat ? ['-q:a','0'] : ['-b:a','192k']),'-threads','1','-f','mp3',temp],
       {timeout:90000,killSignal:'SIGKILL',windowsHide:true,signal});
     signal?.throwIfAborted();
     return await send(temp);

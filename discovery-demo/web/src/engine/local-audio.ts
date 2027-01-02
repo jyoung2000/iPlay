@@ -1,6 +1,7 @@
 import { phoneTimer } from './native-http';
 import { browserSong, isBrowserSong } from './browser-music';
 import { appleBrowser, guestAudioPass } from './apple-touch';
+import { loadAudioFile, PreparedAudio } from './prepared-audio';
 /**
  * Full songs the decks can play.
  *
@@ -27,6 +28,17 @@ export const sourceUrlFor = (videoId: string | null | undefined): string | null 
 
 /** Where the shell serves a finished download, at the page's own origin. */
 export const localAudioUrl = (sourceUrl: string): string => `${LOCAL_AUDIO_PATH}?u=${encodeURIComponent(sourceUrl)}`;
+
+function rangeUrl(url: string) {
+  const apple = window.AirwaveNative?.docker && appleBrowser();
+  const pass = apple && guestAudioPass();
+  return localAudioUrl(url) + (pass ? '&jp_guest=' + pass : '') + (apple ? '&apple=1' : '');
+}
+
+export const browserAudio = new PreparedAudio((url, signal) => loadAudioFile(rangeUrl(url), signal), () => {
+  const bridge = typeof window !== 'undefined' && window.AirwaveNative;
+  return bridge && bridge.docker && !bridge.changingSession ? bridge.hubMode || 'web' : '';
+});
 
 export type LocalStatus = 'unknown' | 'ready' | 'running' | 'missing';
 
@@ -77,7 +89,7 @@ export class LocalLibrary {
   private protectedUrls = new Set<string>();
   /** Source link to Blob URL, oldest first (a Map keeps insertion order), capped at BLOB_CACHE. */
   private readonly blobs = new Map<string, string>();
-  private readonly blobbing = new Set<string>();
+  private readonly blobbing = new Map<string,symbol>();
   private timer: (() => void) | null = null;
 
   constructor(private readonly api: LocalApi = shellApi, private readonly memo: ReadyMemo = readyMemo,
@@ -86,16 +98,9 @@ export class LocalLibrary {
     private readonly dockerWatch = api === shellApi && typeof window !== 'undefined' &&
       !!(window as unknown as { AirwaveNative?: { docker?: boolean } }).AirwaveNative?.docker) {}
 
-  // READY-FIRST-001: links the shell held last time, shown ready before it answers again this time.
+  private generation = 0;
+  // Previous sessions give us a list of links to check, never file ownership.
   private seeded = false;
-  /** Links blue from that memory which the shell has not answered for yet in this session. */
-  private readonly unverified = new Set<string>();
-
-  /**
-   * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first". Seed the
-   * entries from the memory once, before the first read of them; each seeded link is also queued for the
-   * shell's own answer, so a file that has since gone takes the colour away again rather than lying.
-   */
   private seed(): void {
     // Docker's old download list can contain thousands of URLs belonging to
     // other sessions. Only hydrate links the current queue / active lists ask for.
@@ -107,8 +112,7 @@ export class LocalLibrary {
     for (const url of this.memo.keys()) {
       // Anything this session already has an answer for keeps it: the shell's word beats the memory.
       if (this.entries.has(url)) continue;
-      this.entries.set(url, { status: 'ready', error: null });
-      this.unverified.add(url);
+      this.entries.set(url, { status: 'unknown', error: null });
       if (this.api.localBatch && !this.batchDisabled) this.unhydrated.add(url);
     }
   }
@@ -143,7 +147,7 @@ export class LocalLibrary {
   private async hydrate(): Promise<void> {
     const urls = [...this.unhydrated].slice(0, 100);
     for (const url of urls) this.unhydrated.delete(url);
-    const batch = urls.filter(url => !this.inFlight.has(url) && (this.status(url) === 'unknown' || this.unverified.has(url)));
+    const batch = urls.filter(url => !this.inFlight.has(url) && this.status(url) === 'unknown');
     if (!batch.length) return;
     await this.checkBatch(batch);
   }
@@ -164,7 +168,6 @@ export class LocalLibrary {
         const answer = items[url];
         if (!answer || typeof answer.cached !== 'boolean' || typeof answer.kept !== 'boolean') continue;
         const here = answer.cached || answer.kept;
-        if (this.unverified.delete(url) && here) changed = true;
         const previous = this.entries.get(url);
         // Batch presence has no running-job field. Only the job lookup can end a running attempt.
         if (!here && previous?.status === 'running') continue;
@@ -172,6 +175,7 @@ export class LocalLibrary {
         const kept = this.dockerWatch && answer.kept;
         if (previous?.status === status && !!previous.kept === kept) continue;
         this.entries.set(url, { status, error: null, kept });
+        if (!here && this.dockerWatch) browserAudio.invalidate(url);
         if (here) this.deferred.delete(url);
         if (!this.dockerWatch) {
           if (here) this.memo.remember(url); else this.memo.forget(url);
@@ -223,7 +227,7 @@ export class LocalLibrary {
       if (isBrowserSong(url)) continue;
       if (entry.status === 'running' || (!this.dockerWatch && entry.status === 'missing')) continue;
       if (this.unhydrated.has(url) || this.checking.has(url) || this.inFlight.has(url)) continue;
-      if (this.dockerWatch && this.protectedUrls.has(url) && batch.length < 2) batch.push(url);
+      if (this.protectedUrls.has(url) && batch.length < 2) batch.push(url);
       else candidates.push(url);
     }
     const take = Math.min((this.dockerWatch ? 40 : 12) - batch.length, candidates.length);
@@ -265,14 +269,29 @@ export class LocalLibrary {
 
   /** An old browser memo alone is never proof of access to an alternate file. */
   verified(url: string): boolean {
-    return this.status(url) === 'ready' && !this.unverified.has(url);
+    return this.status(url) === 'ready' && !(this.dockerWatch && typeof window !== 'undefined' && window.AirwaveNative?.changingSession);
+  }
+
+  /** Cancel ownership across a sign-out or same-mode library switch. */
+  resetServerFiles(): void {
+    if (!this.dockerWatch) return;
+    this.generation++;
+    this.checking.clear();
+    this.unhydrated.clear();
+    this.inFlight.clear();
+    this.starting.clear();
+    this.backgroundJobs.clear();
+    this.deferred.clear();
+    for (const url of this.entries.keys()) if (!isBrowserSong(url)) this.entries.delete(url);
+    browserAudio.plan([], 0);
+    this.publishChange();
   }
 
   /** A media-element error alone does not prove eviction. Recheck the
    * current session, leaving the player to validate its selection before
    * committing the result. Never turn a network error into a missing file. */
   async confirmMissing(url: string): Promise<boolean> {
-    if (!this.dockerWatch || !url) return false;
+    if (!url) return false;
     const before = this.entries.get(url);
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     try {
@@ -286,12 +305,16 @@ export class LocalLibrary {
 
   /** A confirmed 404 supersedes cached badges and status probes already in flight. */
   invalidate(url: string): void {
-    if (!url || (!this.dockerWatch && !isBrowserSong(url))) return;
+    if (!url) return;
     this.unhydrated.delete(url);
     this.checking.delete(url);
     this.inFlight.delete(url);
+    this.starting.delete(url);
+    this.blobbing.delete(url);
     const previous = this.entries.get(url);
     this.entries.set(url, { status: 'missing', error: null });
+    if (this.dockerWatch) browserAudio.invalidate(url);
+    else { this.memo.forget(url); this.memo.save(); }
     const blob = this.blobs.get(url);
     if (blob) {
       this.blobs.delete(url);
@@ -318,7 +341,7 @@ export class LocalLibrary {
       this.unhydrated.delete(url);
       // Reserve the entry before awaiting the bridge. Rendering the same
       // row during this request must not supersede it with an unknown badge.
-      if (this.dockerWatch && !this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
+      if (!this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
     }
     await this.checkBatch(batch);
     if (this.dockerWatch) this.schedule();
@@ -345,7 +368,6 @@ export class LocalLibrary {
     for (const url of urls) if (url && !isBrowserSong(url)) held.push(url);
     if (held.length) {
       this.seed();
-      for (const url of held) this.unverified.delete(url);
       if (!this.dockerWatch) {
         this.memo.rememberMany(held);
         this.memo.save();
@@ -353,7 +375,11 @@ export class LocalLibrary {
     }
     let changed = false;
     for (const url of urls) {
-      if (url && this.replaceEntry(url, 'ready', null, isBrowserSong(url) || undefined)) changed = true;
+      if (!url) continue;
+      this.checking.delete(url);
+      // A repeated positive report also supersedes an older negative probe.
+      if (this.replaceEntry(url, 'ready', null, isBrowserSong(url) || undefined)) changed = true;
+      else if (this.inFlight.has(url) || this.starting.has(url)) this.entries.set(url, {...this.entries.get(url)!});
     }
     if (changed) this.publishChange();
   }
@@ -366,7 +392,7 @@ export class LocalLibrary {
       if (!url || (this.dockerWatch && url.startsWith('imported:'))) continue;
       this.deferred.delete(url);
       this.unhydrated.delete(url);
-      if (this.unverified.delete(url) || this.entries.get(url)?.status !== 'ready') changed = true;
+      if (this.entries.get(url)?.status !== 'ready') changed = true;
       // Even a repeated confirmation supersedes an older lookup in flight.
       // Both refresh and checkBatch compare this entry's identity.
       this.entries.set(url, { status: 'ready', error: null, kept: !!this.entries.get(url)?.kept });
@@ -403,12 +429,10 @@ export class LocalLibrary {
    * Returns null on the first call for a song and notifies subscribers when the blob is ready.
    */
   src(url: string): string | null {
-    if (this.status(url) !== 'ready') return null;
+    if (!this.verified(url)) return null;
     // WIN-LOCAL-DIRECT-001: Chromium can seek the packaged Windows range endpoint.
     if (!isBrowserSong(url) && this.api === shellApi && typeof window !== 'undefined' && window.AirwaveNative?.localRanges) {
-      const apple=window.AirwaveNative?.docker && appleBrowser();
-      const pass=apple && guestAudioPass();
-      return localAudioUrl(url)+(pass?'&jp_guest='+pass:'')+(apple?'&apple=1':'');
+      return browserAudio.get(url) ?? rangeUrl(url);
     }
     const have = this.blobs.get(url);
     if (have) {
@@ -417,14 +441,13 @@ export class LocalLibrary {
       this.blobs.set(url, have);
       return have;
     }
-    if (!this.blobbing.has(url)) {
-      this.blobbing.add(url);
-      void this.fetchBlob(url);
-    }
+    if (!this.blobbing.has(url)) void this.fetchBlob(url);
     return null;
   }
 
   private async fetchBlob(url: string): Promise<void> {
+    const token = Symbol();
+    this.blobbing.set(url, token);
     try {
       let blob: Blob;
       if (isBrowserSong(url)) {
@@ -434,6 +457,8 @@ export class LocalLibrary {
         if (!r.ok) throw new Error(`the song could not be read (${r.status})`);
         blob = await r.blob();
       }
+      if (this.blobbing.get(url) !== token) return;
+      if (!blob.size) throw Error('Empty audio file');
       const blobUrl = URL.createObjectURL(blob);
       this.blobs.set(url, blobUrl);
       while (this.blobs.size > BLOB_CACHE) {
@@ -446,9 +471,9 @@ export class LocalLibrary {
       if (isBrowserSong(url) && this.status(url) !== 'ready') this.set(url, 'ready', null, true);
       else for (const l of [...this.listeners]) l();
     } catch (e) {
-      this.set(url, 'missing', e instanceof Error ? e.message : String(e));
+      if (this.blobbing.get(url) === token) this.set(url, 'missing', e instanceof Error ? e.message : String(e));
     } finally {
-      this.blobbing.delete(url);
+      if (this.blobbing.get(url) === token) this.blobbing.delete(url);
     }
   }
 
@@ -497,8 +522,7 @@ export class LocalLibrary {
     if (pending) return pending;
     if (isBrowserSong(url)) {
       if (this.blobs.has(url) || this.blobbing.has(url)) return Promise.resolve();
-      this.blobbing.add(url);
-      const load = this.fetchBlob(url).finally(() => this.inFlight.delete(url));
+      const load = this.fetchBlob(url).finally(() => { if (this.inFlight.get(url) === load) this.inFlight.delete(url); });
       this.inFlight.set(url, load);
       return load;
     }
@@ -506,11 +530,11 @@ export class LocalLibrary {
       this.set(url, 'missing', 'Import this file on this device to play it.');
       return Promise.resolve();
     }
-    if (this.dockerWatch && !this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
+    if (!this.entries.has(url)) this.entries.set(url, { status: 'unknown', error: null });
     const before = this.entries.get(url);
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     this.checking.delete(url);
-    const stale = () => this.dockerWatch && (before !== this.entries.get(url) || this.sessionChanged(mode));
+    const stale = () => before !== this.entries.get(url) || this.sessionChanged(mode);
     const p = this.api
       .local(url)
       .then((r) => {
@@ -520,9 +544,8 @@ export class LocalLibrary {
         if (this.dockerWatch && (r.file === null ? typeof r.running !== 'boolean' : !Number.isFinite(r.file?.bytes))) {
           throw new Error('Invalid local file response');
         }
-        const here = r.file && (!this.dockerWatch || r.file.bytes > 0);
+        const here = r.file && r.file.bytes > 0;
         const status: LocalStatus = here ? 'ready' : r.running ? 'running' : 'missing';
-        this.unverified.delete(url);
         // The shell's own answer about a link is what the memory is for; an error is not one (see catch).
         if (!this.dockerWatch) {
           if (status === 'ready') this.memo.remember(url); else if (status === 'missing') this.memo.forget(url);
@@ -534,7 +557,7 @@ export class LocalLibrary {
         // A lost status reply isn't a confirmed eviction. Keep the verified
         // range URL available until Docker says the file is gone. Access is
         // checked by the server on every request, including after wake.
-        if (stale() || (this.dockerWatch && this.verified(url))) return;
+        if (stale() || this.verified(url)) return;
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       })
       .finally(() => { if (this.inFlight.get(url) === p) this.inFlight.delete(url); });
@@ -544,17 +567,19 @@ export class LocalLibrary {
 
   /** Make sure a link is held or on its way: ask, and start a download only if the shell has nothing. */
   async ensure(url: string, label: string, retry = false, background = false, offline = false): Promise<void> {
+    const generation = this.generation;
     if (url.startsWith('imported:')) return this.refresh(url);
     const current = this.starting.get(url);
     if (current) {
       await current;
+      if (generation !== this.generation) return;
       if (!background && this.backgroundJobs.has(url)) return this.ensure(url, label, retry, false);
       return;
     }
     const mode = typeof window !== 'undefined' ? window.AirwaveNative?.hubMode : undefined;
     const work = (async () => {
       await this.refresh(url);
-      if (this.dockerWatch && this.sessionChanged(mode)) return;
+      if (generation !== this.generation || this.sessionChanged(mode)) return;
       if (!background && this.backgroundJobs.delete(url) && this.status(url) === 'running') {
         // A selected song can promote an already-queued background request. Native dedupes by URL.
         await this.api.start(url, label, false).catch(() => undefined);
@@ -567,21 +592,19 @@ export class LocalLibrary {
       }
       this.deferred.delete(url);
       const before = this.entries.get(url);
-      const superseded = () => this.dockerWatch && (this.sessionChanged(mode) || this.entries.get(url) !== before);
+      const superseded = () => this.sessionChanged(mode) || this.entries.get(url) !== before;
       try {
         if (background) this.backgroundJobs.add(url);
         const reply = offline ? await this.api.start(url,label,background,true)
           : await this.api.start(url,label,background);
-        if (this.dockerWatch) {
-          if (superseded()) return;
-          // Docker can find an existing guest or saved file between local
-          // and start. In that case there is no job to poll for completion.
-          const result = reply as {job?: unknown; cached?: boolean; kept?: boolean; file?: DlFile} | null;
-          if (result?.job === null && (result.cached === true || result.kept === true) &&
-              result.file && result.file.bytes > 0) {
-            this.acceptServerFiles([url]);
-            return;
-          }
+        if (superseded()) return;
+        // A file may arrive between local and start, leaving no job to poll.
+        const result = reply as {job?: unknown; cached?: boolean; kept?: boolean; file?: DlFile} | null;
+        if (result?.job === null && (result.cached === true || result.kept === true) &&
+            result.file && result.file.bytes > 0) {
+          if (this.dockerWatch) this.acceptServerFiles([url]);
+          else this.markReady(url);
+          return;
         }
         this.set(url, 'running');
       } catch (e) {
@@ -593,7 +616,7 @@ export class LocalLibrary {
         }
         this.set(url, 'missing', e instanceof Error ? e.message : String(e));
       }
-    })().finally(() => this.starting.delete(url));
+    })().finally(() => { if (this.starting.get(url) === work) this.starting.delete(url); });
     this.starting.set(url, work);
     return work;
   }
@@ -616,6 +639,7 @@ export class LocalLibrary {
     const kept = this.dockerWatch && status === 'ready' && (saved ?? !!before?.kept);
     if (before?.status === status && before.error === error && !!before.kept === kept) return false;
     this.entries.set(url, { status, error, kept });
+    if (this.dockerWatch && status !== 'ready') browserAudio.invalidate(url);
     return true;
   }
 
@@ -632,6 +656,9 @@ export const localLibrary = new LocalLibrary();
 if (typeof window !== 'undefined') window.__awDlEvent = json => {
   try {
     const { url, state } = JSON.parse(json);
-    if (typeof url === 'string' && (state === 'ready' || state === 'failed')) void localLibrary.jobEnded(url);
+    if (typeof url === 'string' && (state === 'ready' || state === 'failed' || state === 'changed')) {
+      if (state === 'changed') localLibrary.invalidate(url);
+      void localLibrary.jobEnded(url);
+    }
   } catch { /* malformed events leave the fallback poll in charge */ }
 };

@@ -27,7 +27,7 @@ export function withJob(card: CardCache | null, job: SongJob | null | undefined)
   if (job.state === 'done') {
     if (typeof window !== 'undefined' && window.AirwaveNative?.docker) return card;
     if (card?.state === 'ready') return { ...card, keptText: 'Kept in Music folder', kept: true, saving: null };
-    return { state: 'ready', glyph: '✓', text: 'Downloaded', keptText: 'Kept in Music folder', kept: true, progress: 100, indeterminate: false };
+    return { state: 'ready', prepared: false, glyph: '✓', text: 'Downloaded', keptText: 'Kept in Music folder', kept: true, progress: 100, indeterminate: false };
   }
   if (job.state === 'queued' || job.state === 'running') {
     const p = typeof job.percent === 'number' && Number.isFinite(job.percent) ? clamp(job.percent) : null;

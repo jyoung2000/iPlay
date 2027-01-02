@@ -137,6 +137,26 @@ class ShuffleContinuityTest {
     assertEquals("next", back.items[back.advance(false)!!].id)
   }
 
+  @Test fun onlyMatchingIdlePreviewSupersedesStalePeerFlagsWithoutReopeningLocalPlays() {
+    data class Row(val id: String, val heard: Boolean = false)
+    fun linked() = PlayQueue<Row>({ it.id }, { true }, heardBefore = { it.heard },
+      keepDiscoverOrder = { true }).apply { playsOnce = true; shuffle = true }
+    val q = linked()
+    q.set(listOf(Row("local"), Row("peer", true), Row("outside", true)), 0)
+    val restored = linked()
+    restored.restore(q.items, q.control())
+    val rows = listOf(Row("peer"), Row("local"), Row("fresh"), Row("outside"))
+    restored.stageLinked(rows, listOf("peer", "wrong"))
+    assertEquals("fresh", restored.current?.id)
+    restored.stageLinked(rows, listOf("peer", "local", "fresh"))
+    assertEquals("peer", restored.current?.id)
+    assertEquals(listOf("fresh"), restored.preloadAhead(4).map { it.id })
+    assertTrue(restored.alreadyPlayed("local"))
+    assertTrue(restored.alreadyPlayed("outside"))
+    restored.stageLinked(listOf(Row("peer", true)) + rows.drop(1), listOf("peer", "local"))
+    assertEquals("fresh", restored.current?.id)
+  }
+
   @Test fun repeatedRefillsAcrossAFullDriveNeverReopenOldRows() {
     val seen = linkedSetOf<String>()
     var q = queue()

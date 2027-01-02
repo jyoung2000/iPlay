@@ -109,7 +109,7 @@ const storageOf = (): Storage | undefined => {
 
 /**
  * READY-FIRST-001 (owner, 2026-12-07): one shared link memory. The queue loader writes what it matched and the
- * rows read it, so a relaunch can colour a preloaded song's Play button before any lookup has come back.
+ * rows read it to check current storage without first resolving a provider.
  */
 export const readySources = new ReadySourceMap(storageOf());
 

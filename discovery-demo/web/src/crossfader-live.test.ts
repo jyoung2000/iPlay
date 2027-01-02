@@ -406,6 +406,9 @@ describe('full songs through the decks (LOCAL-AUDIO-001)', () => {
   });
 
   it('waits for a missing full song to load locally without an iframe or preview', async () => {
+    // The previous example played this exact file. Simulate its eviction
+    // in the library as well as in the downloader before pressing Play.
+    localLibrary.invalidate(SRC);
     setMixSlider(70);
     const { container } = render(createElement(Player, { ...props, playing: withVideo('one'), upNext: [] }));
     await settle();

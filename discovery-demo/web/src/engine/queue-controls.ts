@@ -1,3 +1,4 @@
+import { UNHEARD_MINIMUM } from '../../../../docker-container/discovery-reserve.js';
 import type { LocalStatus } from './local-audio';
 
 /**
@@ -34,7 +35,7 @@ export interface CardCache {
 
 export function streamingCard(card:CardCache, available:boolean):CardCache {
   if (!available || card.state==='ready') return card;
-  return { ...card, state:'ready', fromServer:true, glyph:'✓', text:'Ready to stream from jPlay', progress:100, indeterminate:false };
+  return { ...card, state:'ready', fromServer:true, prepared:false, glyph:'✓', text:'Ready to stream from jPlay', progress:100, indeterminate:false };
 }
 
 export function cacheStateOf(o: {
@@ -73,8 +74,8 @@ export function cacheStateOf(o: {
   return { ...base, state: 'queued', glyph: '◷', text: o.inTarget ? 'Queued' : 'Queued · Outside preload target', progress: 0 };
 }
 
-export interface PreloadSetting { target: 'all' | 'count'; count: number }
-export const NEXT_TRACKS = 10;
+export interface PreloadSetting { target: 'all' | 'count'; count: number; shared?: boolean }
+export const NEXT_TRACKS = UNHEARD_MINIMUM;
 /** The GB cap always outranks this; the preloader itself stops when the cache cannot fit more. */
 export function preloadPlan<T>(keys: readonly T[], o: PreloadSetting): T[] {
   return o.target === 'all' ? [...keys] : keys.slice(0, Math.max(1, Math.floor(o.count)));

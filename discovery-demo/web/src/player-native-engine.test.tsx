@@ -272,7 +272,7 @@ it('follows the engine when it moves on by itself, records the listen, and does 
   // A whole song, heard: the page's meter ticks from the engine's reports.
   for (let t = 0; t <= 180; t += 1) await report({ positionMs: t * 1000 });
   await report({ rev: 1, id: 'two', mediaId: 'two', positionMs: 4000, event: { seq: 1, cause: 'blend', advanced: true, from: { id: 'one', heardMs: 180000, durationMs: 180000 } } });
-  expect(props.onPickUpNext).toHaveBeenCalledWith('two');
+  expect(props.onPickUpNext).toHaveBeenCalledWith('two', true);
   expect(props.onListen).toHaveBeenCalledWith('complete', expect.objectContaining({ key: 'one' }), expect.any(Number), expect.objectContaining({ medium: 'full' }));
   expect(ops('ack')).toEqual([{ op: 'ack', seq: 1 }]);
   const loadsBefore = ops('load').length;
@@ -438,6 +438,79 @@ it('links the known watch page when the selected recording is unavailable', asyn
   const link = screen.getByRole('link', { name: 'Open prettifun #FreePretti on YouTube' });
   expect(link.getAttribute('href')).toBe('https://www.youtube.com/watch?v=dH7sgGK9gdM');
   expect(link.getAttribute('target')).toBe('_blank');
+});
+
+it('takes a newly held file while the catalogue is stalled without skipping to the successor', async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.fullSong).mockReturnValueOnce(new Promise(() => {}));
+  const playing = { ...song('late-file'), advance: true };
+  const onReadyAdvance = vi.fn();
+  const view = render(createElement(Player, { ...props, playing, onReadyAdvance }));
+  await report({ id: 'late-file', playing: false, waiting: true, buffering: true });
+  const source = 'https://music.youtube.com/watch?v=prepared001';
+  readyUrls.set('late-file', source);
+  held.add(source);
+  view.rerender(createElement(Player, { ...props, playing, onReadyAdvance }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'late-file', source } });
+  expect(onReadyAdvance).not.toHaveBeenCalled();
+  expect(props.onNext).not.toHaveBeenCalled();
+});
+
+it('advances past a stalled catalogue row with a preview and ignores the old lookup after handoff', async () => {
+  vi.useFakeTimers();
+  let resolve!: (result: Awaited<ReturnType<typeof api.fullSong>>) => void;
+  vi.mocked(api.fullSong).mockReturnValueOnce(new Promise(r => { resolve = r; }));
+  const slow = { ...song('radio-edit'), advance: true };
+  slow.playback = { ...slow.playback, preview: 'clip-only' };
+  const next = song('prepared');
+  readyUrls.set('prepared', 'https://music.youtube.com/watch?v=prepared001');
+  const onReadyAdvance = vi.fn(() => view.rerender(createElement(Player, { ...props, playing: next })));
+  const view = render(createElement(Player, { ...props, playing: slow, onReadyAdvance }));
+  await report({ id: 'radio-edit', playing: false, waiting: true, buffering: true });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1400); });
+  expect(onReadyAdvance).not.toHaveBeenCalled();
+  view.rerender(createElement(Player, { ...props, playing: slow, onReadyAdvance: () => onReadyAdvance() }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  await settle();
+  expect(onReadyAdvance).toHaveBeenCalledOnce();
+  expect(ops('load').at(-1)).toMatchObject({ play: true, song: { id: 'prepared', source: readyUrls.get('prepared') } });
+  resolve({ id: null, timedOut: true, source: 'none' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(api.fullSong).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Song lookup timed out/)).toBeNull();
+  expect(props.onNext).not.toHaveBeenCalled();
+});
+
+it.each(['tap','pause','repeat','playing','lost successor','ordered gap'])('does not auto-skip a pending lookup after %s', async kind => {
+  vi.useFakeTimers();
+  vi.mocked(api.fullSong).mockReturnValueOnce(new Promise(() => {}));
+  const playing = { ...song('slow'), advance: kind !== 'tap' };
+  const onReadyAdvance = vi.fn();
+  const view = render(createElement(Player, { ...props, playing, onReadyAdvance, keepOrder: kind === 'ordered gap', repeat: kind === 'repeat' ? 'all' : 'off' }));
+  await report({ id: 'slow', playing: kind === 'playing', waiting: kind !== 'playing', playWhenReady: kind !== 'pause' });
+  if (kind === 'lost successor') view.rerender(createElement(Player, { ...props, playing }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(onReadyAdvance).not.toHaveBeenCalled();
+  expect(props.onNext).not.toHaveBeenCalled();
+});
+
+it('keeps the ordered selection after both lookup attempts time out with a ready successor', async () => {
+  vi.useFakeTimers();
+  const miss = { id: null, source: 'none' as const, timedOut: true };
+  vi.mocked(api.fullSong).mockResolvedValueOnce(miss).mockResolvedValueOnce(miss);
+  const onReadyAdvance = vi.fn();
+  const playing = { ...song('ordered-missing'), advance: true };
+  render(createElement(Player, { ...props, playing, keepOrder: true, canAdvance: true, docked: true, onReadyAdvance }));
+  await report({ id: playing.track.key, playing: false, waiting: true, playWhenReady: true });
+  await settle();
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  await settle();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(api.fullSong).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/Song lookup timed out/)).toBeTruthy();
+  expect(onReadyAdvance).not.toHaveBeenCalled();
+  expect(props.onNext).not.toHaveBeenCalled();
 });
 
 it('distinguishes source timeouts, failed requests and successful native playback', async () => {

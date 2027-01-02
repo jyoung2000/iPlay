@@ -1,12 +1,8 @@
 /**
  * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first".
  *
- * Whether the shell holds a link is only ever the shell's answer, and that answer takes a moment — a
- * batch round trip in the Windows app, the service's first index of the queue on the phone. Until it
- * arrives every row is an outline, so at every launch the queue looked as if nothing was on the device
- * even though those files were already there. This is the page's own memory of the links the shell last
- * held, keyed exactly as the shells index them (by link). Rows start blue from it and the shell's next
- * answer for that link either keeps them blue or takes the colour away.
+ * This list seeds read-only batch checks on startup. A completed check or
+ * a prepared decoder is required before the UI reports local readiness.
  *
  * A hint, never a claim: an unanswered or failed lookup changes nothing, and the memory is written only
  * for links a shell has itself called present.

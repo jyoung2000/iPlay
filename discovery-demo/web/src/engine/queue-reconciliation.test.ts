@@ -7,6 +7,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBackend, Store } from './store';
 import { exchange, syncHub } from './hub-sync';
 import { readOrder } from './linked-order';
+import { plannedTracks, playbackHistory, committedRows, publishWindow, sharedWindow, validWindow, windowKeys } from './shared-preload';
+import { requestSources } from './hub-sources';
 import { LocalApi } from './local-api';
 import { carQueueSnapshot } from './service-sync';
 import { songFromTrack } from './media-native';
@@ -21,7 +23,107 @@ const result=(...keys:string[])=>({items:keys.map((key,i)=>({rank:i+1,track:{key
 const queue=(...keys:string[])=>({seeds:[],result:result(...keys),playlist:null});
 const order=(s:Store)=>s.get<ReturnType<typeof result>>('last_result')?.items.map(row=>row.track.key);
 const open=()=>Store.open(new MemoryBackend());
-afterEach(()=>{vi.restoreAllMocks();localStorage.clear()});
+afterEach(()=>{requestSources('');vi.restoreAllMocks();localStorage.clear()});
+
+it('discards a sync response that lands after a library switch',async()=>{
+  const store=await open();
+  vi.spyOn(downloads,'hubRequest').mockImplementation(async action=>{
+    if(action==='info')return {connected:true,web:true,library:'old'};
+    requestSources('new');
+    return {...blank,rev:2,queueRev:2,records:{queue:queue('from-old-library')},
+      preloadWindow:{keys:['from-old-library'],current:null,target:1,ready:1,orderVersion:0,queueRev:2}};
+  });
+  await expect(syncHub(store)).rejects.toThrow('Music server link changed');
+  expect(order(store)).toBeUndefined();
+  expect(sharedWindow('old')).toBeNull();
+});
+
+it('commits the same ordered window to three clients with different cache contents and a changed playhead',async({onTestFinished})=>{
+  const dir=mkdtempSync(join(tmpdir(),'jplay-window-'));
+  const server=new State(dir);
+  onTestFinished(()=>{server.db.close();rmSync(dir,{recursive:true,force:true})});
+  const {queueSources}=createRequire(import.meta.url)('../../../../docker-container/queue-sources.cjs');
+  const keys=Array.from({length:85},(_,i)=>'song-'+i);
+  const tracks=keys.map((key,i)=>({key,title:'Recording '+i,artist:'Fixture',provider:'deezer',platform_id:String(i)}));
+  const [phone,desktop,browser]=await Promise.all([open(),open(),open()]);
+  await phone.put('last_result',{items:tracks.map((track,i)=>({track,rank:i+1}))});
+  await phone.put('settings',{preload_target:'count',preload_count:55});
+  const serverFiles=new Map(keys.slice(1,15).map((key,i)=>[key,'https://soundcloud.com/fixture/song-'+i]));
+  vi.spyOn(downloads,'hubRequest').mockImplementation(async (action,data)=>{
+    if(action==='info')return {connected:true,web:true,library:server.library,preload:true};
+    if(action!=='sync')throw Error('Unexpected request');
+    const reply=server.sync(data);
+    return queueSources(server,data,reply,()=>true,[...serverFiles],{windowLimit:80});
+  });
+  const sync=async(s:Store)=>{
+    requestSources('');
+    const status=await syncHub(s);
+    const plan=sharedWindow(server.library);
+    expect(plan).toBeTruthy();
+    expect(validWindow(plan!,status.queueRev,readOrder(server.library).version)).toBe(true);
+    expect(plannedTracks(plan,[...tracks].reverse())?.map(t=>t.key)).toEqual(windowKeys(plan!));
+    expect(plannedTracks(plan,[],null)).toBeNull();
+    expect(plannedTracks(plan,tracks,'new-selection')).toBeNull();
+    return plan!;
+  };
+  for(const device of [phone,desktop,browser]){
+    const plan=await sync(device);
+    expect(order(device)).toEqual(keys);
+    expect(windowKeys(plan)).toEqual(keys.slice(0,55));
+    expect(plan).toMatchObject({target:55,ready:14});
+  }
+  server.db.prepare("INSERT OR REPLACE INTO meta(id,value) VALUES('listening_handoff_v1',?)")
+    .run(JSON.stringify({key:keys[17],positionMs:700,updatedAt:Date.now(),playing:false,heard:keys.slice(0,17)}));
+  for(const device of [browser,phone,desktop]){
+    const plan=await sync(device);
+    expect(windowKeys(plan)).toEqual(keys.slice(17,72));
+    expect(plan.ready).toBe(0);
+    expect(sharedWindow('other-library')).toBeNull();
+  }
+});
+
+it('projects the shared window before slicing a 2020-row Android Auto queue, without changing the stored order',()=>{
+  requestSources('bridge');
+  const tracks=Array.from({length:2020},(_,n)=>({key:'row'+n,title:'Fixture',artist:'Test'}));
+  const keys=tracks.slice(250).reverse().map(t=>t.key);
+  publishWindow('bridge',{current:null,keys,target:1770,ready:1713,queueRev:3,orderVersion:0});
+  const snapshot=(discover:boolean)=>carQueueSnapshot('bridge',tracks as never,t=>songFromTrack(t,false),new Set(),false,discover);
+  expect(snapshot(true).linkedQueue.map(s=>s.id)).toEqual(keys.slice(0,500));
+  expect(snapshot(false).linkedQueue.map(s=>s.id)).toEqual(tracks.slice(0,500).map(t=>t.key));
+  expect(tracks[0]!.key).toBe('row0');
+  publishWindow('bridge',{current:'row900',keys:['row901','row902'],target:3,ready:0,queueRev:3,orderVersion:0});
+  expect(snapshot(true).linkedQueue.slice(0,3).map(s=>s.id)).toEqual(['row900','row901','row902']);
+});
+
+it('keeps queue Play, cue order and background delivery together despite stale device starts',()=>{
+  const rows=result('old','second','first','third','fourth').items;
+  const heard=new Set(['old','first','second','third']);
+  const keys=['first','second','third'];
+  const history=playbackHistory(heard,keys);
+  const delivery=committedRows(rows,keys);
+  expect(delivery.filter(r=>!history.has(r.track.key)).map(r=>r.track.key)).toEqual([...keys,'fourth']);
+  expect([...playbackHistory(heard,keys,new Set(['second']))]).toEqual(['old','second']);
+  expect([...heard]).toEqual(['old','first','second','third']);
+  expect(rows[0]?.track.key).toBe('old');
+  expect(committedRows(rows,['first','absent'])).toBe(rows);
+  expect(committedRows(rows,[])).toBe(rows);
+});
+
+it('does not let old phone starts reorder an acknowledged Discover window on Android Auto',()=>{
+  requestSources('bridge');
+  const tracks=result('first','second','third','past').items.map(row=>row.track);
+  const feedback=new Set(['first','second','past']);
+  rememberStarted('third');
+  const bridge=()=>carQueueSnapshot('bridge',tracks as never,t=>songFromTrack(t,false),feedback,false,true);
+  const plan={current:null,keys:['first','second','third'],target:3,ready:1,queueRev:4,orderVersion:0};
+  publishWindow('bridge',plan);
+  expect(bridge().linkedQueue.filter(s=>!s.heard).map(s=>s.id)).toEqual(plan.keys);
+  expect(bridge().linkedQueue.find(s=>s.id==='past')?.heard).toBe(true);
+  expect([...feedback]).toEqual(['first','second','past']);
+  // With an incomplete projection the phone still enforces its own history.
+  publishWindow('bridge',{...plan,keys:['first','second','absent']});
+  expect(bridge().linkedQueue.every(s=>s.heard)).toBe(true);
+});
 
 it('keeps the same 50 unheard recordings across phone, Windows and web after offline listening and refill',async({onTestFinished})=>{
   const dir=mkdtempSync(join(tmpdir(),'jplay-unheard-'));

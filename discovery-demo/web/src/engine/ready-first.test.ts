@@ -3,8 +3,7 @@
  * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first and play buttons
  * should be able to live ajax update from white to blue when download is fully done".
  *
- * The page keeps a memory of the links the shell last held and starts those rows blue, then still asks the shell
- * about every one of them: a file that has since gone loses its colour, a lookup that failed changes nothing.
+ * The page keeps a memory of links to verify. Only a fresh confirmation turns a row blue.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { LocalLibrary, POLL_MS, type LocalApi } from './local-audio';
@@ -41,13 +40,14 @@ function shell(here: (url: string, n: number) => boolean) {
   return { api, batch };
 }
 
-describe('READY-FIRST-001: the links the shell held are blue before it answers', () => {
-  it('shows a remembered link as ready without asking anything, so the first paint is blue', () => {
+describe('READY-FIRST-001: revalidate links the shell held before reporting readiness', () => {
+  it('keeps a remembered link unverified without blocking first paint', () => {
     const store = memoryStore(['https://music.youtube.com/watch?v=remembered']);
     const memo = new ReadyMemo(store);
     const { api } = shell(() => true);
     const library = new LocalLibrary(api, memo);
-    expect(library.status('https://music.youtube.com/watch?v=remembered')).toBe('ready');
+    expect(library.status('https://music.youtube.com/watch?v=remembered')).toBe('unknown');
+    expect(library.src('https://music.youtube.com/watch?v=remembered')).toBeNull();
     expect(api.localBatch).not.toHaveBeenCalled();
     expect(api.local).not.toHaveBeenCalled();
   });
@@ -157,7 +157,7 @@ describe('READY-FIRST-001: the links the shell held are blue before it answers',
     const memo = new ReadyMemo(store);
     const api: LocalApi = { local: vi.fn(async () => ({ file: null, running: false, error: null })), start: vi.fn(async () => ({})) };
     const library = new LocalLibrary(api, memo);
-    expect(library.status(url)).toBe('ready');
+    expect(library.status(url)).toBe('unknown');
     vi.useFakeTimers();
     try {
       library.subscribe(() => undefined);

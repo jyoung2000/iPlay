@@ -1,4 +1,5 @@
 import type { PlaylistSummary, RecItem, SavedItem, Track } from '../api';
+import { NEXT_TRACKS } from './queue-controls';
 import { playbackOfTrack } from '../util';
 
 /** Only the cache order changes. Protect the next transitions and give
@@ -12,7 +13,7 @@ export function withGridPreloads(queue: Track[], quick: Track[], artists: Track[
     if (b) picks.push(b);
   }
   const queued=preserveOrder ? new Set(queue.map(t=>t.key)) : null;
-  return preparationTracks(null, [], queue.slice(0,10), queued?picks.filter(t=>!queued.has(t.key)):picks, queue);
+  return preparationTracks(null, [], queue.slice(0,NEXT_TRACKS), queued?picks.filter(t=>!queued.has(t.key)):picks, queue);
 }
 
 export function savedTracks(saved: SavedItem[] | null, lists: PlaylistSummary[], id: string): Track[] {

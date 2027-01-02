@@ -135,6 +135,34 @@ test('linked desktop starts the queued file once, even on a slow connection, and
   await page.addInitScript(observeAudio);
   await page.addInitScript(()=>{
     window.timings=[];
+    // A prepared deck now holds a session-local blob URL. Trace its origin
+    // through the real Response and Blob, independently of React labels.
+    const bodies=new WeakMap(), urls=new Map(), decoded=new Set();
+    const read=Response.prototype.blob, create=URL.createObjectURL;
+    Response.prototype.blob=async function(...args){
+      const body=await read.apply(this,args);
+      if(this.url.includes('/local-audio?'))bodies.set(body,this.url);
+      return body;
+    };
+    URL.createObjectURL=function(body){
+      const url=create.call(URL,body);
+      if(bodies.has(body))urls.set(url,bodies.get(body));
+      return url;
+    };
+    const revoke=URL.revokeObjectURL;
+    URL.revokeObjectURL=function(url){
+      decoded.delete(url);
+      return revoke.call(URL,url);
+    };
+    const load=HTMLMediaElement.prototype.load;
+    HTMLMediaElement.prototype.load=function(){
+      if(this.src.startsWith('blob:'))this.addEventListener('loadeddata',()=>{
+        if(this.readyState>=2 && urls.has(this.currentSrc))decoded.add(this.currentSrc);
+      },{once:true,capture:true});
+      return load.call(this);
+    };
+    window.mediaFile=src=>urls.get(src)??src;
+    window.prepared=k=>[...decoded].some(src=>window.mediaFile(src).endsWith(k));
     const media=navigator.mediaSession;
     const install=media.setActionHandler.bind(media);
     media.setActionHandler=(action,handler)=>{
@@ -142,7 +170,7 @@ test('linked desktop starts the queued file once, even on a slow connection, and
       install(action,handler);
     };
     document.addEventListener('playing',e=>{
-      if(e.target.tagName==='AUDIO')window.timings.push([Number(e.target.currentSrc.slice(-4)),Math.round(performance.now()-window.clickAt)]);
+      if(e.target.tagName==='AUDIO')window.timings.push([Number(window.mediaFile(e.target.currentSrc).slice(-4)),Math.round(performance.now()-window.clickAt)]);
     },true);
   });
   await page.goto(base);
@@ -152,7 +180,8 @@ test('linked desktop starts the queued file once, even on a slow connection, and
     await page.waitForFunction(()=>navigator.serviceWorker?.controller);
     await page.reload();
     await row(0).waitFor();
-    const ready=n=>page.waitForFunction(k=>[...document.querySelectorAll('audio')].some(a=>a.paused&&a.readyState>=3&&a.currentSrc.endsWith(k)),id(n));
+    const ready=n=>page.waitForFunction(k=>window.prepared(k) ||
+      [...document.querySelectorAll('audio')].some(a=>a.paused&&a.readyState>=3&&window.mediaFile(a.currentSrc).endsWith(k)),id(n));
     const pick=async(n,button)=>{
       const before=await page.evaluate(()=>window.timings.length);
       await button.click();
@@ -168,6 +197,8 @@ test('linked desktop starts the queued file once, even on a slow connection, and
     // A prepared tap must be playable while new requests are stalled. Leave
     // the queue and session intact for the following skips and replay checks.
     const before=requests.filter(id=>id===0||id==='replay 0').length;
+    const firstReads=requests.filter(id=>id===0).length;
+    const activeSource=()=>page.evaluate(()=>[...document.querySelectorAll('audio')].find(a=>!a.paused)?.currentSrc);
     await page.context().setOffline(true);
     let start;
     try {
@@ -189,18 +220,22 @@ test('linked desktop starts the queued file once, even on a slow connection, and
     assert.equal(remote.point?.key,tracks[0].key);
     assert.equal(remote.point.playing,true);
     await page.waitForFunction(()=>window.signal()&&[...document.querySelectorAll('audio')].some(a=>
-      !a.paused&&a.currentTime>1&&a.currentSrc.endsWith('fixture0000')));
+      !a.paused&&a.currentTime>1&&window.mediaFile(a.currentSrc).endsWith('fixture0000')));
     const next=page.getByRole('button',{name:'Next song',exact:true}).first();
     await ready(1);
+    const original=await activeSource();
     const skip=await pick(1,next);
     await ready(2);
     const jump=await pick(2,next);
     const back=await pick(0,row(0).locator('.playbtn').first());
+    const reusedBlob=original?.startsWith('blob:') && (await activeSource())===original;
+    assert.ok(reusedBlob || requests.includes('replay 0'),'Back must reuse the same blob or a verified replay hit');
     await ready(1);
     const replay=await pick(1,next);
     console.log('click to playing (ms)',{start,skip,jump,back,replay},'file requests',requests);
     assert.ok(Math.max(start,skip,jump,back,replay)<850);
-    assert.ok(requests.includes('replay 0'));
+    assert.equal(requests.filter(id=>id===0).length, firstReads,
+      'Back must not download the recording again');
     // Send a full burst in one browser turn, without waiting for any render,
     // decoder or network response between media keys. The queue is at row 1.
     await page.evaluate(()=>{
@@ -208,13 +243,13 @@ test('linked desktop starts the queued file once, even on a slow connection, and
       for(let i=0;i<15;i++)window.pressNext();
     });
     await page.waitForFunction(k=>[...document.querySelectorAll('audio')].some(a=>
-      !a.paused&&a.currentSrc.endsWith(k)&&a.currentTime>0.3),id(16));
+      !a.paused&&window.mediaFile(a.currentSrc).endsWith(k)&&a.currentTime>0.3),id(16));
     const last=await page.evaluate(()=>window.timings.at(-1));
     console.log('15 media keys through playing (ms)',last[1]);
     assert.equal(last[0],16);
     await ready(17);
     await pick(17,next);
-    const file=await page.evaluate(()=>[...document.querySelectorAll('audio')].find(a=>!a.paused).currentSrc);
+    const file=await page.evaluate(()=>window.mediaFile([...document.querySelectorAll('audio')].find(a=>!a.paused).currentSrc));
     const range=()=>page.evaluate(async url=>{
       const response=await fetch(url,{headers:{Range:'bytes=1-5'}});
       return [response.status,response.headers.get('x-jplay-replay'),(await response.arrayBuffer()).byteLength];

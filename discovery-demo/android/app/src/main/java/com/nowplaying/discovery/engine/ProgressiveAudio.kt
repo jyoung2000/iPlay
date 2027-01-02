@@ -15,12 +15,19 @@ import java.net.URL
  * Keep reading the same response for sequential playback. Container probes and seeks
  * can revisit recent blocks without reconnecting.
  */
-internal class AudioBlocks(
-  private var local: () -> File? = { null },
-  private val validate: ((HttpURLConnection, Long) -> Unit)? = null,
-  private val retryOpeningTimeout: Boolean = false,
+internal class AudioBlocks private constructor(
+  seed: AudioBlocks?,
+  private var local: () -> File?,
+  private val validate: ((HttpURLConnection, Long) -> Unit)?,
+  private val retryOpeningTimeout: Boolean,
   private val connect: (Long) -> HttpURLConnection,
 ) : AutoCloseable {
+  constructor(
+    local: () -> File? = { null },
+    validate: ((HttpURLConnection, Long) -> Unit)? = null,
+    retryOpeningTimeout: Boolean = false,
+    connect: (Long) -> HttpURLConnection,
+  ) : this(null, local, validate, retryOpeningTimeout, connect)
   private var disk: RandomAccessFile? = null
   private var checkedFile = false
   private val prefix: ByteArray
@@ -34,13 +41,32 @@ internal class AudioBlocks(
     private set
 
   init {
-    try { prefix = block(0) } catch (e: Exception) { close(); throw e }
+    if (seed == null) {
+      try { prefix = block(0) } catch (e: Exception) { close(); throw e }
+    } else {
+      check(seed.startPrepared && seed.connection == null && seed.blocks.isNotEmpty())
+      prefix = seed.prefix
+      size = seed.size
+      blocks.putAll(seed.blocks)
+      startPrepared = true
+    }
   }
+
+  /** Retain one disconnected start per URL. Byte arrays are immutable once
+   * published. Every decoder gets its own cursor, eviction order and socket.
+   * A cancelled spare deck, a seek or Back cannot consume another start. */
+  fun reader(offline: Boolean = false): AudioBlocks =
+    AudioBlocks(this, { null }, validate, retryOpeningTimeout,
+      if (offline) { _ -> throw IOException("Outside retained audio") } else connect)
   private val ogg = prefix.size >= 4 && prefix.decodeToString(0, 4) == "OggS"
+  private val mp4 = prefix.size >= 8 && prefix.decodeToString(4, 8) == "ftyp"
   // The car often has just one block on mobile data. Indexing a whole Ogg
   // here would download it before playback and again as the decoder advances.
   // Permit the same header and final granule windows as a fully warmed start.
-  fun deferIndex() = ogg && tailStart() > START_BYTES
+  // Android also scans past the buffered header of MP4s in setDataSource.
+  // Only limit this scan once both MP4 windows are present. Ordinary reads
+  // resume on the full source, and a later seek can rebuild the index.
+  fun deferIndex() = (ogg || (mp4 && startPrepared)) && tailStart() > START_BYTES
   fun startProbeAllowed(position: Long) = position < START_BYTES || position >= tailStart()
 
   /** A speculative request retains just block zero. Do not keep a connection
@@ -57,7 +83,6 @@ internal class AudioBlocks(
         offset += BLOCK
       }
       // Ogg probes the final granule and MP4 may have a trailing moov atom.
-      val mp4 = prefix.size >= 8 && prefix.decodeToString(4,8) == "ftyp"
       if ((ogg || mp4) && size > offset) {
         disconnect()
         offset = maxOf(offset, tailStart())
@@ -199,11 +224,12 @@ internal class AudioBlocks(
   }
 }
 
-internal class ProgressiveAudio(private val blocks: AudioBlocks) : MediaDataSource() {
+internal class ProgressiveAudio(private val blocks: AudioBlocks, val probe: Boolean = false) : MediaDataSource() {
+  val preparedStart get() = blocks.startPrepared
   internal fun retainPrefix() = blocks.keepPrefix()
   internal fun attachLocal(resolve: () -> File?) = blocks.onLocalFile(resolve)
   override fun getSize() = blocks.size
-  // Android's Ogg extractor can scan every page for a seek table inside
+  // Android's extractor can scan past the buffered range for a seek table inside
   // setDataSource. Keep its duration probe but defer the uncached index to
   // an actual seek. Subsequent sample reads see the entire recording.
   fun startView(): StartView? = if (blocks.deferIndex()) StartView() else null

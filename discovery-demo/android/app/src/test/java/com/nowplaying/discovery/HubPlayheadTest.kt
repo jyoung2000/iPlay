@@ -7,6 +7,30 @@ import org.junit.Test
 
 class HubPlayheadTest {
   private val local=HubPoint("b",12000,210000,true,"abc123",true,PlayQueue.Repeat.ONCE,listOf("b","a"),listOf("b"))
+  @Test fun passiveDiscoverRespectsTheServerExpiryBoundaryAndActiveHandoffs() {
+    val paused = local.copy(playing=false, updatedAt=1000, repeat=PlayQueue.Repeat.OFF)
+    val boundary = paused.updatedAt + 3_600_000
+    assertFalse(paused.staleForDiscover(boundary - 1))
+    assertTrue(paused.staleForDiscover(boundary))
+    assertFalse(paused.copy(playing=true).staleForDiscover(boundary))
+    assertFalse(paused.copy(durationMs=0).staleForDiscover(2000))
+    val ended = paused.copy(positionMs=paused.durationMs)
+    assertTrue(ended.staleForDiscover(2000))
+    assertFalse(ended.copy(repeat=PlayQueue.Repeat.ALL).staleForDiscover(2000))
+    assertFalse(ended.copy(playing=true).staleForDiscover(2000))
+  }
+  @Test fun oldProgressRemainsAvailableButCannotReplaceALocalChoice() {
+    val lease = HubLease()
+    val response = response(false, 1, local.copy(playing=false)).put("serverTime", 9L*86_400_000)
+    val pause = lease.receive(lease.next(null, 1000)!!, response).restore!!
+    assertTrue(pause.staleForDiscover(response.getLong("serverTime")))
+    assertEquals(12000L, pause.positionMs)
+    assertTrue(pause.matchesPausedRestore("b", 12000, 999))
+    assertFalse(pause.matchesPausedRestore("a", 12000, 999))
+    assertFalse(pause.matchesPausedRestore("b", 12001, 999))
+    assertFalse(pause.matchesPausedRestore("b", 12000, 1001))
+    assertFalse(pause.matchesPausedRestore("b", 12000, 0))
+  }
   private fun response(own:Boolean, revision:Long,point:HubPoint=local) = JSONObject()
     .put("ok",true).put("own",own).put("accepted",own).put("revision",revision)
     .put("point",point.json().put("updatedAt",1000)).put("serverTime",2000)

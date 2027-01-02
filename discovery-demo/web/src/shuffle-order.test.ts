@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { arrangeShuffle, restoreOrder } from './engine/shuffle-order';
+import { committedRows } from './engine/shared-preload';
 import { stepQueue } from './util';
 import type { RecItem } from './api';
 
@@ -127,7 +128,13 @@ describe('the Discover queue uses it', () => {
     expect(app).toContain('const keys = r.items.map(x => x.track.key)');
     expect(app).toContain('setPlayOrder(prev =>');
     expect(app).toContain('const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase');
-    expect(app).toContain('const queuePlayRows = queueOrder;');
+    expect(app).toContain('const queuePlayRows = useMemo(() => committedRows(queueOrder,');
+    const deal = [row('b'),row('a'),row('c')];
+    // A local shuffle keeps its exact deal. A linked account may move its
+    // cursor ahead of prior plays without writing over that visible deal.
+    expect(committedRows(deal, [])).toBe(deal);
+    expect(committedRows(deal, ['a','c']).map(r=>r.track.key)).toEqual(['a','c','b']);
+    expect(deal.map(r=>r.track.key)).toEqual(['b','a','c']);
     expect(app).toContain('const visibleQueue = visibleOrder;');
     expect(app).toContain('items={visibleQueue === queueBase ? items : visibleQueue}');
   });

@@ -349,7 +349,7 @@ export function DownloadsView({ d }: { d: Downloads }) {
       )}
 
       {d.jobs.length === 0 ? (
-        <p className="empty">Nothing downloaded yet. Use the download button next to a song, or paste a link above.</p>
+        <p className="empty">Nothing downloaded yet. Use the download button next to a song or paste a link in Music sources → Downbeat.</p>
       ) : (
         <ul className="well tracks" aria-label="Download list">
           {[...d.jobs].reverse().map((j) => (
@@ -357,7 +357,7 @@ export function DownloadsView({ d }: { d: Downloads }) {
               <div className="track__text">
                 <span className="track__title">{j.label || j.url}</span>
                 <span className="track__artist">
-                  {j.tool} · {j.format}
+                  {j.source === 'downbeat' ? 'Downbeat' : j.tool} · {j.format}
                   {' · '}
                   {j.state === 'failed' ? 'Failed' : j.state === 'cancelled' ? 'Cancelled' : (STAGE[j.stage] ?? j.stage)}
                   {j.state === 'running' && j.percent != null ? ` ${Math.round(j.percent)}%` : ''}

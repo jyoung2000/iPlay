@@ -166,6 +166,9 @@ test('admin YouTube accounts can connect several Google logins and automatically
   assert.ok(snap.accounts[0].diagnostics.lastSuccess);
   assert.equal(snap.accounts[0].diagnostics.requestsToday,1);
   assert.equal(snap.accounts[1].diagnostics.requestsToday,0);
+  // Exercise rate-limit failover with both accounts used. Otherwise the unused
+  // account would get the first request and never trigger the simulated 403.
+  await adminPost({action:'youtube-accounts',operation:'test',accountId:second,rev:snap.rev});
   const found=await search('first query');
   assert.equal(found.status,'ok');
   assert.deepEqual(found.items.map((x) => x.id), ['fixture0001']);
@@ -173,6 +176,7 @@ test('admin YouTube accounts can connect several Google logins and automatically
   assert.equal(snap.activeId, second, 'active account moves to the next signed-in account');
   assert.equal(snap.lastAutoSwitch.from, first);
   assert.equal(snap.lastAutoSwitch.to, second);
+  assert.equal(snap.lastAutoSwitch.reason,'rate-limited');
   assert.equal(snap.accounts.find((a) => a.id === first).health.docker.state, 'temporarily_unavailable');
 
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'select', rev: snap.rev, accountId: first })).reply;
@@ -182,7 +186,7 @@ test('admin YouTube accounts can connect several Google logins and automatically
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'list' })).reply;
   assert.equal(snap.activeId, first, 'automatic switching off keeps the active account');
   assert.equal(snap.accounts[0].diagnostics.requestsToday,2);
-  assert.equal(snap.accounts[1].diagnostics.requestsToday,2);
+  assert.equal(snap.accounts[1].diagnostics.requestsToday,3,'one probe, one search and one details request');
   snap=(await probe('retry')).reply;
   assert.equal(snap.accounts[0].diagnostics.cooldownUntil,undefined);
   assert.equal(snap.accounts[0].diagnostics.requestsToday,3);
@@ -253,7 +257,7 @@ test('split searches rotate the starting Google account across signed-in account
     return response.json();
   };
   await search('plain one');
-  assert.deepEqual(used(), ['1'], 'with splitting off, every search starts on the active account');
+  assert.deepEqual(used(), ['1'], 'a tie starts on the active account');
   fs.writeFileSync(log, '');
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'spread', rev: snap.rev, enabled: true })).reply;
   assert.equal(snap.spread, true);
@@ -261,7 +265,7 @@ test('split searches rotate the starting Google account across signed-in account
     const result = await search(query);
     assert.equal(result.items.length, 1);
   }
-  assert.deepEqual(used(), ['1', '2', '1', '2'], 'splitting starts each search on the next signed-in account');
+  assert.deepEqual(used(), ['2', '1', '2', '1'], 'start on the unused account, then rotate from the actual selection');
   snap = (await adminPost({ action: 'youtube-accounts', operation: 'spread', rev: snap.rev, enabled: false })).reply;
   assert.equal(snap.spread, false);
   fs.writeFileSync(log, '');
@@ -358,6 +362,46 @@ test('a profile Google connection stores the signed-in email and keeps the accou
   assert.deepEqual(await (await native('youtube-public',{query:'Example',limit:2,background:true})).json(),{items:[],status:'empty'});
   assert.deepEqual(await (await native('youtube-public',{query:'EXAMPLE',limit:2})).json(),{items:[],status:'empty',cached:true});
   assert.equal((await native('youtube-public',{query:'Example',limit:2,background:'no'})).status,400);
+});
+
+test('Android, Windows and browser reuse one verified public Music lookup through the real hub after restart',async t=>{
+  const lifecycle={admin:randomBytes(18).toString('base64url'),youtube:async address=>{
+    if(new URL(address).pathname.endsWith('/search'))return Response.json({items:[{id:{videoId:'fixture0001'}}]});
+    return Response.json({items:[{id:'fixture0001',status:{privacyStatus:'public',uploadStatus:'processed'},
+      snippet:{title:'Fixture',channelTitle:'Studio - Topic',channelId:'UC'+'1'.repeat(22)},contentDetails:{duration:'PT2M'}}]});
+  }};
+  const account=await profile(t,lifecycle);
+  let base=account.base;
+  const guest=cookieOf(await fetch(base));
+  async function admin(body){
+    const resp=await fetch(base+'/hub/admin',{method:'POST',headers:{'X-JPlay':'guest',Origin:base,
+      'Content-Type':'application/json',Cookie:guest},body:JSON.stringify(body)});
+    assert.equal(resp.status,200);
+  }
+  await admin({action:'unlock',password:lifecycle.admin});
+  await admin({action:'youtube',apiKey:randomBytes(24).toString('base64url'),publicCatalog:true});
+  const ask=async (platform,query)=>{
+    const client=await (await fetch(base+'/hub/native-login',{method:'POST',headers:{'X-jPlay':'1','X-Forwarded-Proto':'https'},
+      body:JSON.stringify({name:'Accounts tester',password:account.password,platform,syncKey:randomBytes(32).toString('base64url')})})).json();
+    const headers=client.mode?{'X-jPlay':client.mode,Origin:base,Cookie:'jp='+client.secret}
+      :{'X-jPlay':'1',Authorization:'Bearer '+client.secret};
+    const resp=await fetch(base+'/hub/youtube-public',{method:'POST',headers:{...headers,'X-Forwarded-Proto':'https'},
+      body:JSON.stringify({query,limit:5,background:true})});
+    assert.equal(resp.status,200);
+    return resp.json();
+  };
+  const android=await ask('android','Studio Fixture');
+  assert.equal(android.status,'ok');
+  assert.equal(android.items[0].id,'fixture0001');
+  const browser=await (await account.post('/hub/youtube-public',{query:' studio  fixture ',limit:10})).json();
+  assert.deepEqual(browser,{...android,cached:true});
+  const verify=db=>{
+    assert.equal(db.prepare('select count(*) n from youtube_public_requests').get().n,1);
+    assert.equal(db.prepare('select count(*) n from youtube_lookup_cache').get().n,1);
+  };
+  base=await lifecycle.restart(verify);
+  assert.deepEqual(await ask('windows','STUDIO FIXTURE'),browser);
+  await lifecycle.restart(verify);
 });
 
 test('Android, Windows and browser password sessions share one library and no speaker state', async t=>{

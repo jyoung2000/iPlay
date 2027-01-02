@@ -9,7 +9,7 @@ const queueWatch=require('./queue-watch.cjs');
 const {librarySaving,setLibrarySaving}=require('./library-saving.cjs');
 const {savedPair,publicSource}=require('./saved-audio.cjs');
 const {queueSources,heldWatchAlias,carplayQueue,queueProbe}=require('./queue-sources.cjs');
-const {createDownloads,urlAllowedFor}=require('./downloads.cjs');
+const {createDownloads,urlAllowedFor,downbeatLink}=require('./downloads.cjs');
 const bridge=require('./bridge.cjs');
 const {securityHeaders,allowedHost,publicLookup,publicDownloads,toolEnv}=require('./access.cjs');
 const {serverMusicSearch}=require('./catalog-health.cjs');
@@ -152,7 +152,7 @@ function downloader(dir,scope='Shared',onEvent){
 // STREAM-DL-001: Docker can play a chosen song from its source while yt-dlp downloads it, so
 // playback starts in seconds instead of waiting for the full file.
 const {createStreams,createYoutubeBackoff}=require('./streams.cjs');
-const youtubeBackoff=createYoutubeBackoff();
+const youtubeBackoff=createYoutubeBackoff(Date.now,path.join(root,'youtube-pause.json'));
 const {createHls}=require('./hls.cjs');
 let streams=null,hls=null;
 function spawnTool(exe,args,options){
@@ -290,24 +290,36 @@ async function body(req,limit){
   return value;
 }
 function send(req,res,file){
-  if(!file||!fs.existsSync(file))return json(res,{error:'Not found'},404);
-  const stat=fs.statSync(file);if(!stat.isFile())fail(404);
-  const size=stat.size;
-  let start=0,end=size-1;
-  const range=req.headers.range;
-  if(range){
-    const m=/^bytes=(\d*)-(\d*)$/.exec(range);
-    if(!m||(!m[1]&&!m[2]))fail(416);
-    start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
-    if(m[1]&&m[2])end=Math.min(end,Number(m[2]));
-    if(start>end||start>=size){res.setHeader('Content-Range','bytes */'+size);fail(416)}
-    res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
+  if(!file)return json(res,{error:'Not found'},404);
+  // Pin the same file for status, range, representation ID and body. An
+  // eviction or atomic replacement after this open cannot redirect playback.
+  let fd;
+  try{fd=fs.openSync(file,'r')}catch(e){
+    if(['ENOENT','ENOTDIR','EACCES','EISDIR'].includes(e.code))return json(res,{error:'Not found'},404);
+    throw e;
   }
-  res.setHeader('Content-Length',end-start+1);
-  if (mime[ext(file)]?.startsWith('audio/')) res.setHeader('X-Accel-Buffering','no');
-  res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
-  if(req.method==='HEAD')return res.end();
-  return pipeline(fs.createReadStream(file,{start,end}),res);
+  try{
+    const stat=fs.fstatSync(fd),size=stat.size;
+    if(!stat.isFile()||!size)fail(404);
+    if(res.jplayFileScope)res.setHeader('X-jPlay-File',hash(JSON.stringify([res.jplayFileScope,file,stat.ino,size,stat.mtimeMs])));
+    let start=0,end=size-1;
+    const range=req.headers.range;
+    if(range){
+      const m=/^bytes=(\d*)-(\d*)$/.exec(range);
+      if(!m||(!m[1]&&!m[2]))fail(416);
+      start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
+      if(m[1]&&m[2])end=Math.min(end,Number(m[2]));
+      if(start>end||start>=size){res.setHeader('Content-Range','bytes */'+size);fail(416)}
+      res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
+    }
+    res.setHeader('Content-Length',end-start+1);
+    if (mime[ext(file)]?.startsWith('audio/')) res.setHeader('X-Accel-Buffering','no');
+    res.writeHead(range?206:200,{'Content-Type':mime[ext(file)]||'application/octet-stream','Accept-Ranges':'bytes','X-Jplay-Format':ext(file)});
+    if(req.method==='HEAD')return res.end();
+    const stream=fs.createReadStream(file,{fd,start,end});
+    fd=undefined; // The stream now owns it, including on client disconnect.
+    return pipeline(stream,res);
+  }finally{if(fd!==undefined)fs.closeSync(fd)}
 }
 const phoneUploads=new Map();
 function audioHeader(format,bytes){
@@ -561,7 +573,7 @@ const server=http.createServer(async(req,res)=>{
       }
       return await appleSessions.serve('test',id,file,silent,req,res);
     }
-    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.175',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
+    if(read&&route==='/healthz')return json(res,{app:'jPlay',version:'0.20.178',ready:db.prepare('SELECT 1 ok').get().ok===1,monitor:network.status().monitored?Number.isFinite(network.status().otherBytes):null,
       ...(process.env.JPLAY_VERIFY_TUNNEL==='1'?{tunnelVerified:tunnel.ready(),cityLookup:!!lookup}:{})});
     if(route==='/mcp/diagnostics'){
       res.setHeader('Cache-Control','no-store');
@@ -833,10 +845,7 @@ const server=http.createServer(async(req,res)=>{
           if(bytes>0&&[200,206].includes(res.statusCode))preloadLog.event(res.statusCode===206?'android-range':'android-file',
             user?accountScope(user.id):'Shared',{url:u,bytes});
         });
-        if(!native && device!=='guest' && media && fs.existsSync(media)){
-          const stat=fs.statSync(media);
-          res.setHeader('X-jPlay-File',hash(JSON.stringify([hash(secret),media,stat.ino,stat.size,stat.mtimeMs])));
-        }
+        if(!native&&device!=='guest')res.jplayFileScope=hash(secret);
         return await send(req,res,media);
       }
       if(route==='/stream-audio'){
@@ -1380,7 +1389,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(device==='phone'){
       if(route==='/hub/preload'){
-        background.focus(user,hash(secret),p.keys);
+        background.focus(user,hash(secret),p.keys,p.idle===true);
         const worker=libraryWorker();
         const limit=background.plan().parallel;
         // An Android window can begin with held or deferred rows. Only new
@@ -1420,7 +1429,12 @@ const server=http.createServer(async(req,res)=>{
     }
     if(!native && (route==='/hub/mp3'||route==='/hub/queue-zip')){
       const zip=route==='/hub/queue-zip';
-      throttle((zip?'zip:':'mp3:')+address,zip?4:30);
+      // A Downbeat save reads one exact recording from this session. Keep
+      // normal request and encoder concurrency limits, without a per-IP
+      // download count shared by everyone on the same connection.
+      const downbeat=!zip&&p.source==='downbeat';
+      if(downbeat&&!downbeatLink(p.url))fail();
+      if(!downbeat)throttle((zip?'zip:':'mp3:')+address,zip?4:30);
       let matches;
       function resolveTrack(t){
         if(t.url!=null && (typeof t.url!=='string'||t.url.length>1024||!allowed(t.url)))fail();
@@ -1436,13 +1450,15 @@ const server=http.createServer(async(req,res)=>{
         const ticket=exportsQueue.prepare(hash(secret),p.tracks,resolveTrack);
         return ticket?json(res,ticket):json(res,{error:'No songs in this queue are available on this server yet.'},404);
       }
-      const u=resolveTrack(p),source=u&&locate(u);
+      // A Downbeat save must export only the requested recording. No queue-key
+      // fallback, including for a guest reusing its own starter audio.
+      const u=downbeat?p.url:resolveTrack(p),source=u&&(downbeat?sessionFile(u):locate(u));
       if(!source)return json(res,{error:'This song is not available on this server yet.'},404);
       return await require('./zip-archive.cjs').exportMp3(source,join('Work'),async file=>{
         if(state.device(secret)!==device)fail(401);
         res.setHeader('Content-Disposition',"attachment; filename=\"jPlay.mp3\"; filename*=UTF-8''"+encodeURIComponent(clean(p.label))+'.mp3');
         await send(req,res,file);
-      });
+      },{downbeat});
     }
     const controlsQueue=native || (user && p.queueWork && ('automatic' in Object(p.queueWork) || 'preload' in Object(p.queueWork)));
     if(route==='/hub/sync'&&controlsQueue&&p.queueWork&&
@@ -1491,7 +1507,8 @@ const server=http.createServer(async(req,res)=>{
         ...youtube.matches(user.id,s,libraryWorker,native)
       ]:[];
       return queueSources(s,p,snapshot,url=>libraryWorker().queueProbe.fresh(url),matched,
-        {tail:url=>libraryWorker().queueProbe.recent(url)});
+        {tail:url=>libraryWorker().queueProbe.recent(url),focus:background.focused(user,hash(secret)),
+          windowLimit:background.plan().songs});
     }));
     if(route==='/hub/info')return json(res,device==='guest'?{web:true,connected:false,youtubePublic:youtube.publicEnabled(),plan:background.plan()}:{youtubePublic:youtube.publicEnabled(),library:state.library,connected:true,web:device==='web',plan:background.plan(),work:{enabled:background.status().enabled}});
     if(route==='/hub/unlink'){
@@ -1509,11 +1526,13 @@ const server=http.createServer(async(req,res)=>{
         ...(dl.savedSources?.()||[]),
         ...youtube.matches('shared',state,()=>dl,native)
       ]:[];
-      return json(res,queueSources(state,p,snapshot,dl.queueProbe.fresh,matched,{tail:dl.queueProbe.recent}));
+      return json(res,queueSources(state,p,snapshot,dl.queueProbe.fresh,matched,
+        {tail:dl.queueProbe.recent,focus:background.focused(null,hash(secret)),windowLimit:background.plan().songs}));
     }
     if(route==='/hub/downloads'&&!personal&&['cache-clear','evict','forget','cancel'].includes(p.op)&&
       !(p.op==='evict'&&p.ifNeeded===true)&&!admin.has(secret))fail(403);
     if(route==='/hub/downloads'){
+      if(p.source==='downbeat'&&!downbeatLink(p.url))fail();
       res.jplayOperation=ops.has(p.op)?p.op:'unsupported';
       // Older linked clients ask about device-only identifiers and catalogue
       // pages. Match local-batch: these cannot exist in this Docker library.
@@ -1539,7 +1558,7 @@ const server=http.createServer(async(req,res)=>{
       return json(res,publicDownloads(await downloads(p,libraryWorker(),user,starter)));
     }
     if(route==='/hub/preload'){
-      background.focus(null,hash(secret),p.keys);
+      background.focus(null,hash(secret),p.keys,p.idle===true);
       const count=Array.isArray(p.urls)&&p.urls.length?background.remember(p.urls):0;
       void background.tick().catch(()=>{});
       return json(res,{count});
@@ -1588,6 +1607,7 @@ server.once('close',tunnel.close);
 server.once('close',exportsQueue.close);
 musicWatcher.start();
 spotify.start();
+require('./youtube-lookup-retry.cjs').scheduleLookups({root,db,youtube,workerFor:owner=>owner?personalWorker(null,owner).dl:dl});
 server.listen(4546,'0.0.0.0');
 publicResolver?.start();
 process.once('SIGTERM',()=>{musicWatcher.close();spotify.close();publicResolver?.close();server.close();appleSessions.shutdown();radio.shutdown();network.close();background.close();searches.close();dl.shutdown();discoveryStorage.active()?.shutdown();server.closeAllConnections();db.close();process.exit(0)});

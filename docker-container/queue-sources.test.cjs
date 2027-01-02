@@ -23,7 +23,7 @@ test('a second sync rechecks the playback window but shares verified tail hits o
   assert.equal(sync().length,100);
   checked.length=0;
   assert.equal(sync().length,100);
-  assert.deepEqual(checked,urls.slice(0,11));
+  assert.deepEqual(checked,urls.slice(0,51));
   assert.equal(queueProbe(()=>false).recent(urls[60]),false);
   local.delete(urls[60]);
   probe.invalidate('evicted',urls[60]);
@@ -40,6 +40,26 @@ test('a second sync rechecks the playback window but shares verified tail hits o
   probe.invalidate('cleared');
   assert.equal(sync().length,0);
 });
+test('a restored phone rechecks a distant repair before the playhead catches up, preserving actual order',t=>{
+  const state=fixture(t);
+  const rows=Array.from({length:150},(_,i)=>({track:{key:'r'+i,url:'https://soundcloud.com/fixture/song-'+i}}));
+  state.db.prepare("INSERT INTO records VALUES('queue',?)").run(JSON.stringify({result:{items:rows}}));
+  const files=new Set(rows.map(r=>r.track.url)),checked=[];
+  const probe=queueProbe(url=>{checked.push(url);return files.has(url)},()=>10);
+  const get=(focus,wantSources=true)=>queueSources(state,{wantSources},{conflicts:[]},probe.fresh,[],
+    {tail:probe.recent,focus});
+  const before=get();
+  const lost=rows[100].track;
+  files.delete(lost.url);
+  checked.length=0;
+  const answer=get(new Set([lost.key,'r101','not-listed']),before.sourceVersion);
+  assert.ok(checked.includes(lost.url));
+  assert.deepEqual(checked.slice(0,51),rows.slice(0,51).map(row=>row.track.url));
+  assert.equal(checked.length,53);
+  assert.deepEqual(answer.cachedSources,before.cachedSources.filter(([key])=>key!==lost.key));
+  assert.equal(state.db.prepare("SELECT value FROM meta WHERE id='listening_handoff_v1'").get(),undefined);
+});
+
 test('exact recording hints are local to a library, prefer a held watch alias and disappear on eviction',t=>{
   const state=fixture(t);
   const known={key:'dz:1',title:'#FreePretti',artist:'prettifun',provider:'deezer'};

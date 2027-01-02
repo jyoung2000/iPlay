@@ -6,7 +6,8 @@
  * music.youtube.com (see fixtures/ytm-*.json), trimmed to the first few items.
  */
 import { BudgetExceeded, Cancelled, type CancelToken, type Http, type Meter } from './net';
-import { fold, matchRecordings } from './identity';
+import { matchRecordings } from './identity';
+import { SearchPages } from './search-pages';
 import { makeTrack, release, type Track } from './track';
 import { cached, NeedsChoice, ProviderError } from './deezer';
 import type { Store } from './store';
@@ -615,11 +616,35 @@ export class YouTubeMusic {
     return rows.slice(0, limit).map(t => kind === 'site' ? {...t, url: 'https://www.youtube.com/watch?v=' + t.platform_id} : t);
   }
 
+  private readonly pages = new SearchPages<Track[]>();
+
+  private async searchPage(kind: 'songs'|'videos'|'site', q: string, limit: number, c: Ctx, load: (ctx: Ctx) => Promise<Track[]>) {
+    // The provider sends one page regardless of limit. Keep punctuation and
+    // accents, and never read a truncated entry written by an older client.
+    const query = q.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+    const key = 'yt:' + (kind === 'songs' ? 'search' : kind) + ':page2:' + query;
+    const timeout = this.recovery && (c.foreground || c.meter?.foreground) ? 4500 : 0;
+    try {
+      const rows = await this.pages.get(c.refresh ? 'refresh:' + key : key, c.token, timeout, token =>
+        cached(c.refresh ? undefined : this.store, key, 'search', 15 * 60, async () => {
+          const page = await load({ ...c, token });
+          token.check(); // An abandoned transport must not overwrite a newer result.
+          return page;
+        }));
+      c.token?.check();
+      return structuredClone(rows.slice(0, limit));
+    } catch (error) {
+      c.token?.check();
+      // Recovery may have different permissions and filters for each listener.
+      return this.recoverSearch(q, limit, c, error, kind);
+    }
+  }
+
   search(q: string, limit = 15, c: Ctx = {}): Promise<Track[]> {
-    return cached(c.refresh ? undefined : this.store, `yt:search:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
-      const r = await this.lean('search', { query: q, params: SONGS_FILTER }, c, SONG_PAGE_PARTS);
-      return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x, 'song'));
-    }).catch(error => this.recoverSearch(q, limit, c, error, 'songs'));
+    return this.searchPage('songs', q, limit, c, async ctx => {
+      const r = await this.lean('search', { query: q, params: SONGS_FILTER }, ctx, SONG_PAGE_PARTS);
+      return parseSearchSongs(r).map((x) => this.toTrack(x, 'song'));
+    });
   }
 
   /**
@@ -628,10 +653,10 @@ export class YouTubeMusic {
    * results are ordinary YouTube ids, so the shells download them exactly as they do a song.
    */
   searchVideos(q: string, limit = 15, c: Ctx = {}): Promise<Track[]> {
-    return cached(c.refresh ? undefined : this.store, `yt:videos:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
-      const r = await this.lean('search', { query: q, params: VIDEOS_FILTER }, c, SONG_PAGE_PARTS);
-      return parseSearchSongs(r).slice(0, limit).map((x) => this.toTrack(x));
-    }).catch(error => this.recoverSearch(q, limit, c, error, 'videos'));
+    return this.searchPage('videos', q, limit, c, async ctx => {
+      const r = await this.lean('search', { query: q, params: VIDEOS_FILTER }, ctx, SONG_PAGE_PARTS);
+      return parseSearchSongs(r).map((x) => this.toTrack(x));
+    });
   }
 
   /**
@@ -640,25 +665,25 @@ export class YouTubeMusic {
    * key, so neither search answers for the other.
    */
   searchYouTube(q: string, limit = 15, c: Ctx = {}): Promise<Track[]> {
-    return cached(c.refresh ? undefined : this.store, `yt:site:${fold(q)}:${limit}`, 'search', 15 * 60, async () => {
+    return this.searchPage('site', q, limit, c, async ctx => {
       const o: Parameters<Http['getJson']>[1] = {
         maxBytes: MAX_BYTES,
-        ...((c.foreground || c.meter?.foreground) && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
+        ...((ctx.foreground || ctx.meter?.foreground) && this.recovery ? { timeoutMs: 4500, retries: 0 } : {}),
         method: 'POST',
         body: JSON.stringify({ query: q, params: YT_VIDEOS_ONLY, ...YT_WEB_CONTEXT }),
         headers: { 'user-agent': UA, 'content-type': 'application/json', origin: 'https://www.youtube.com' },
       };
-      if (c.meter) o.meter = c.meter;
-      if (c.token) o.token = c.token;
+      if (ctx.meter) o.meter = ctx.meter;
+      if (ctx.token) o.token = ctx.token;
       const held = siteRefusedUntil.get(this.http);
-      c.token?.check();
+      ctx.token?.check();
       if (held && held.until > Date.now()) throw new ProviderError('YouTube search paused (HTTP '+held.code+').');
       const r = await this.http.getJson<Json>(YT_API+'search?prettyPrint=false', o).catch(error => {
         pauseSearch(siteRefusedUntil,this.http,error);
         throw error;
       });
-      return parseYouTubeSearch(r).slice(0, limit).map((x) => ({ ...this.toTrack(x, 'song'), url: `https://www.youtube.com/watch?v=${x.videoId}` }));
-    }).catch(error => this.recoverSearch(q, limit, c, error, 'site'));
+      return parseYouTubeSearch(r).map((x) => ({ ...this.toTrack(x, 'song'), url: `https://www.youtube.com/watch?v=${x.videoId}` }));
+    });
   }
 
   /**

@@ -112,6 +112,11 @@ export class RemoteQueue implements QueueAudioPort {
   private watchHandle: unknown = null;
   private watchBusy = false;
   private readonly snapshots = new Map<string, Promise<unknown>>();
+  private sequence = 0;
+  private readonly received = new Map<string, number>();
+  private readonly listReceived = new Map<string, number>();
+  private latestTotals = 0;
+  private latestExpired = 0;
 
   constructor(private readonly client: Pick<ServiceClient, 'request'>, private readonly now: () => number = Date.now,
     private readonly timer: WatchTimer = realTimer) {}
@@ -218,41 +223,59 @@ export class RemoteQueue implements QueueAudioPort {
 
   private async send(op: string, body: unknown, sig?: string): Promise<unknown> {
     if (this.disposed) throw new Error('The queue view was disposed.');
+    const sequence = ++this.sequence;
     const r = await this.client.request('POST', QUEUE_PATH + op, bridgeBody(body));
     if (this.disposed) return r.body;
     if (r.status < 200 || r.status >= 300) {
       const b = r.body as { message?: string } | null;
       throw new Error(b?.message ?? `HTTP ${r.status}`);
     }
-    this.absorb(r, sig);
+    this.absorb(r, sequence, sig);
     return r.body;
   }
 
-  private absorb(r: ServiceResponse, sig?: string): void {
+  private absorb(r: ServiceResponse, sequence: number, sig?: string): void {
     let changed = false;
     const snap = r.cacheSnapshot as Partial<CacheSnapshot> | undefined;
     if (snap && Array.isArray(snap.tracks)) {
       for (const raw of snap.tracks) {
         const d = validDto(raw);
-        if (!d) continue;
+        // A slow background snapshot may finish after a tap, a file arrival
+        // or an eviction. Still accept unrelated rows from the older batch.
+        if (!d || sequence < (this.received.get(d.key) ?? 0)) continue;
+        this.received.set(d.key, sequence);
         const old = this.dtos.get(d.key);
         if (!old || JSON.stringify(old) !== JSON.stringify(d)) { this.dtos.set(d.key, d); changed = true; }
       }
-      while (this.dtos.size > 5000) this.dtos.delete(this.dtos.keys().next().value!);
+      while (this.dtos.size > 5000) {
+        const key = this.dtos.keys().next().value!;
+        this.dtos.delete(key);
+        this.received.delete(key);
+      }
     }
-    if (snap && Array.isArray(snap.expired) && snap.expired.every(k => str(k, 512))) {
+    if (sequence >= this.latestExpired && snap && Array.isArray(snap.expired) && snap.expired.every(k => str(k, 512))) {
+      this.latestExpired = sequence;
       const next = new Set(snap.expired);
       if (next.size !== this.expired.size || [...next].some(k => !this.expired.has(k))) { this.expired = next; changed = true; }
     }
     const body = r.body as { counts?: unknown; all?: unknown } | null;
     const counts = validCounts(body?.counts);
-    if (counts && sig !== undefined) {
+    if (counts && sig !== undefined && sequence >= (this.listReceived.get(sig) ?? 0)) {
+      this.listReceived.set(sig, sequence);
       if (JSON.stringify(this.counts.get(sig)) !== JSON.stringify(counts)) changed = true;
       this.counts.set(sig, counts);
-      while (this.counts.size > 32) this.counts.delete(this.counts.keys().next().value!);
+      while (this.counts.size > 32) {
+        const key = this.counts.keys().next().value!;
+        this.counts.delete(key);
+        this.listReceived.delete(key);
+      }
     }
     const all = validCounts(body?.all);
-    if (all) { if (JSON.stringify(this.all) !== JSON.stringify(all)) changed = true; this.all = all; }
+    if (all && sequence >= this.latestTotals) {
+      this.latestTotals = sequence;
+      if (JSON.stringify(this.all) !== JSON.stringify(all)) changed = true;
+      this.all = all;
+    }
     if (changed) for (const f of this.listeners) f();
   }
 }

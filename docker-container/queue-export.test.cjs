@@ -55,6 +55,28 @@ test('browser MP3 and single-use ordered ZIP only read files held by the issuing
   assert.match(files[2],/02 - Missing/);
   assert.equal((await get(a)).status,404);
 });
+test('Downbeat guest exports use only the requested recording in that session',async t=>{
+  const base=await fixture(t),a=await browser(base),b=await browser(base);
+  const request={url,source:'downbeat',label:'Song'};
+  const start={...request,op:'start',tool:'yt-dlp',cache:true,format:'original',offline:true};
+  assert.equal((await post(base,a,'downloads',{...start,url:url+'&list=test'})).status,400);
+  assert.equal((await post(base,a,'downloads',start)).status,200);
+  assert.equal((await post(base,b,'mp3',request)).status,404);
+  assert.equal((await post(base,a,'mp3',{...request,url:'https://soundcloud.com/a/b'})).status,400);
+  assert.equal((await post(base,a,'mp3',{...request,url:url.slice(0,-1)+'2'})).status,404);
+  const res=await post(base,a,'mp3',request);
+  assert.equal(res.headers.get('content-type'),'audio/mpeg');
+  assert.equal(await res.text(),'fixture:0123456789');
+  // Re-exporting a held Downbeat recording never spends a provider request
+  // or the shared address's ordinary MP3 allowance.
+  for(let i=0;i<32;i++){
+    const repeated=await post(base,a,'mp3',request);
+    assert.equal(repeated.status,200);
+    assert.equal(await repeated.text(),'fixture:0123456789');
+  }
+  assert.equal((await post(base,b,'mp3',request)).status,404);
+  assert.equal((await post(base,a,'mp3',{url,label:'Regular export'})).status,200);
+});
 test('only an admin can make public metadata available to anonymous guests and signed-in users',async t=>{
   const lifecycle={admin:key(),youtube:async address=>{
     if(new URL(address).pathname.endsWith('/search'))return Response.json({items:[{id:{videoId:'fixture0001'}}]});

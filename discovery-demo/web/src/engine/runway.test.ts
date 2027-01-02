@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '../api';
 import { BackgroundFill } from './background-fill';
 import { preloadOrder } from './runway';
-import { countUnheard, REFILL_AT, UNHEARD_MINIMUM } from '../../../../docker-container/discovery-reserve.js';
+import { preloadDiscover, countUnheard, REFILL_AT, UNHEARD_MINIMUM } from '../../../../docker-container/discovery-reserve.js';
 
 const t = (key: string) => ({ key, title: key }) as Track;
 
@@ -26,6 +26,14 @@ describe('the Discover reserve', () => {
 });
 
 describe('the preload order follows the listener', () => {
+  it('keeps the current song and 50 fresh recordings ahead of aliases and prior listens', () => {
+    const rows = Array.from({ length: 80 }, (_, i) => ({ ...t(String(i)), artist: 'Test' }));
+    rows[2]!.title = rows[1]!.title;
+    rows[68]!.title = rows[3]!.title;
+    const ordered = preloadDiscover(rows, '0', row => row.key === '68');
+    expect(ordered.slice(0,51)).toEqual([rows[0],rows[1],...rows.slice(4,53)]);
+    expect(new Set(ordered)).toEqual(new Set(rows));
+  });
   const rows = ['a', 'b', 'c', 'd', 'e'].map(t);
   it('puts the song playing first, the unheard rows next in play order, the heard rows last', () => {
     const out = preloadOrder(rows, (x) => x.key, { currentKey: 'c', heard: new Set(['a', 'b', 'c']) });

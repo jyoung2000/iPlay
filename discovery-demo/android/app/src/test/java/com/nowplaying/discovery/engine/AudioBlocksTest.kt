@@ -81,6 +81,49 @@ class AudioBlocksTest {
     }
   }
 
+  @Test fun offlineValidationAndPlaybackNeverShareMutableCursorsOrEvictEachOthersStarts() {
+    bytes = ByteArray(block * 80 + 123) { (it % 251).toByte() }
+    "OggS".toByteArray().copyInto(bytes)
+    AudioBlocks { response(it) }.use { kept ->
+      kept.prepareStart()
+      val dst = ByteArray(20)
+      val initial = opens.toList()
+      kept.reader(offline = true).use { probe ->
+        assertEquals(20,probe.readAt(0,dst,0,20))
+        assertThrows(IOException::class.java) { probe.readAt(9L*block,dst,0,20) }
+        assertEquals(initial,opens)
+      }
+      kept.reader().use { foreground ->
+        for (i in 8..60) assertEquals(20,foreground.readAt(i.toLong()*block,dst,0,20))
+      }
+      val calls = opens.size
+      kept.reader().use { replay ->
+        for (i in listOf(0,1,7,79,80)) {
+          assertEquals(20,replay.readAt(i.toLong()*block,dst,0,20))
+          assertArrayEquals(bytes.copyOfRange(i*block,i*block+20),dst)
+        }
+      }
+      assertEquals(calls,opens.size)
+    }
+  }
+
+  @Test fun preparedMp4DefersTheExtractorProbeButStillSupportsLaterReads() {
+    bytes = ByteArray(block * 80 + 123) { (it % 251).toByte() }
+    "ftyp".toByteArray().copyInto(bytes, 4)
+    AudioBlocks { response(it) }.use { reader ->
+      assertFalse(reader.deferIndex())
+      reader.prepareStart()
+      assertTrue(reader.deferIndex())
+      assertTrue(reader.startProbeAllowed(AudioBlocks.START_BYTES - 1L))
+      assertFalse(reader.startProbeAllowed(AudioBlocks.START_BYTES.toLong()))
+      assertTrue(reader.startProbeAllowed(bytes.lastIndex.toLong()))
+      assertEquals(listOf(0L, 71L * block), opens)
+      val offset = AudioBlocks.START_BYTES.toLong()
+      assertEquals(1, reader.readAt(offset, ByteArray(1), 0, 1))
+      assertEquals(offset, opens.last())
+    }
+  }
+
   @Test fun preparedShortOggRetainsItsTailWithoutDuplicateOverlappingRanges() {
     bytes = ByteArray(block * 12 + 123) { (it % 251).toByte() }
     "OggS".toByteArray().copyInto(bytes)

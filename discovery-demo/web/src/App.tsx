@@ -13,6 +13,7 @@ import { searchChoices } from './engine/quick-picks';
 import { guestDiscoveryRequested, guestQueueItems, guestQueueReady, temporaryGuest } from './engine/guest-start';
 import { AccountMenu, HubSettings, useDockerPreload, useHubSync, useLinkedLibrary } from './HubSettings';
 import { editOrder, linkedPlaylistRows, linkedQueueBase, linkedRows, readOrder, subscribeOrder } from './engine/linked-order';
+import { plannedTracks, playbackHistory, committedRows, sharedWindow, subscribeWindow } from './engine/shared-preload';
 import { DockerAdmin, useAdmin } from './DockerAdmin';
 import { useDockerSaved } from './useDockerSaved';
 import { cachedStart, requestedRun, withRequestedNext } from './engine/queue-context';
@@ -49,6 +50,7 @@ import { algorithmPlaylists } from './engine/listening-targets';
 import { listMixNote } from './list-mix-note';
 import { logEvent, logNativePlayback, monitorRuntime } from './engine/diagnostics';
 import { QueuePreparation } from './QueuePreparation';
+import { preloadDiscover } from '../../../docker-container/discovery-reserve.js';
 import { NEXT_TRACKS } from './engine/queue-controls';
 import { ListDownloadButton, ListFolderButton, ListLoadedNote } from './ListDownloadBar';
 import { QuickPicksSkeleton } from './QuickPicksSkeleton';
@@ -270,6 +272,7 @@ export function App() {
   const [checkingLink, setCheckingLink] = useState(() => !!window.AirwaveNative?.hubAvailable?.());
   const linkedLibrary = useLinkedLibrary();
   const sharedOrder = useSyncExternalStore(subscribeOrder, () => readOrder(linkedLibrary));
+  const sharedPlan = useSyncExternalStore(subscribeWindow, () => sharedWindow(linkedLibrary));
   const dealing = useRef(false);
   const [showHistory, setShowHistory] = useState(false);
   const [settingsEpoch, setSettingsEpoch] = useState(0);
@@ -1177,7 +1180,7 @@ export function App() {
     // A queue that cannot fill a cache (a test double, or a platform with no downloader) just has nothing to order.
     queueAudio.downloadAll?.([t], true);
   };
-  const play = (it: RecItem, o?: { newRound?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number; pick?: boolean }) => {
+  const play = (it: RecItem, o?: { newRound?: boolean; advance?: boolean; back?: boolean; forward?: boolean; keepList?: boolean; at?: number; pick?: boolean }) => {
     if (it.track.provider === 'radio' && it.track.radio_station) { tune(it.track.radio_station); return; }
     if (radioSession.get().station) {
       if (!window.AirwaveNative?.docker) { void radioSession.stop().then(() => play(it, o)); return; }
@@ -1206,7 +1209,7 @@ export function App() {
     if (o?.at !== undefined) historyPosRef.current = o.at;
     else if (!o?.back && !o?.forward) pushHistory(it.track.key);
     if (!o?.back && !o?.forward) artistRunRef.current = [...artistRunRef.current.slice(-(MAX_ARTIST_RUN - 1)), it.track.artists?.[0] ?? it.track.artist ?? ''];
-    setPlaying({ track: it.track, playback: it.playback, ...(sent ? { nativeStarted: true } : {}) });
+    setPlaying({ track: it.track, playback: it.playback, ...(o?.advance ? { advance: true } : {}), ...(sent ? { nativeStarted: true } : {}) });
     setFocusKey(it.track.key);
   };
   const queueAddTailRef = useRef<{ current: string | null; last: string } | null>(null);
@@ -1420,6 +1423,38 @@ export function App() {
   const dockerStart = !!window.AirwaveNative?.docker && mayStartHeld;
   const idleDesktop = !playingKey && !!window.AirwaveNative?.desktopHub && mayStartHeld;
   const discoverOnce = playingContext === null && !queueList && !result?.sample;
+  // The linked catalog can repair missing slots by key. Never silently
+  // replace an unheard selection with a later cache hit.
+  const orderedDiscover = discoverOnce && (linkedQueue || (!shuffle && !!window.AirwaveNative?.docker));
+  // An unsynced tap, an order edit or an incomplete queue temporarily owns
+  // the cursor. Keep the shared count while the new selection is in flight.
+  const linkedPlan = linkedQueue && playingContext === null && !sharedOrder.pending &&
+    sharedPlan?.orderVersion === sharedOrder.version ? sharedPlan : null;
+  const sharedTracks = useMemo(() => linkedPlan &&
+    plannedTracks(linkedPlan, queueOrder.map(r => r.track), playing?.restored ? null : playingKey),
+    [linkedPlan, queueOrder, playingKey, playing?.restored]);
+  // A queue-level Play can outrun its acknowledgement. Keep the confirmed
+  // suffix while that head starts. A different local pick still takes priority.
+  const committedKeys = useMemo(() => {
+    if (!orderedDiscover || !linkedPlan || !linkedPlan.keys.length) return [];
+    if (sharedTracks) return linkedPlan.keys;
+    if (playingKey !== linkedPlan.keys[0] ||
+        !plannedTracks(linkedPlan,queueOrder.map(r => r.track))) return [];
+    return linkedPlan.keys.slice(1);
+  }, [orderedDiscover, linkedPlan, sharedTracks, playingKey, queueOrder]);
+  const hasSelectedHead = !!playingKey && !committedKeys.includes(playingKey) &&
+    (linkedPlan?.current === playingKey || linkedPlan?.keys[0] === playingKey);
+  const queuePlayRows = useMemo(() => committedRows(queueOrder,
+    hasSelectedHead && playingKey && committedKeys.length ? [playingKey,...committedKeys] : committedKeys),
+    [queueOrder, committedKeys, hasSelectedHead, playingKey]);
+  const sharedUpcoming = useMemo(() => {
+    const offset = hasSelectedHead ? 1 : 0;
+    return queuePlayRows.slice(offset, offset + committedKeys.length);
+  }, [queuePlayRows, committedKeys, hasSelectedHead]);
+  const actualHistory = heardNow();
+  const playbackHeard = useMemo(() => playbackHistory(actualHistory, committedKeys,
+    playing?.restored ? undefined : heardRef.current),
+    [actualHistory, committedKeys, playing?.restored, playingKey, nativeRoundRevision]);
   const discoverShuffle = shuffle && playingContext === null && !result?.sample;
   const visibleOrder = linkedQueue || (discoverShuffle && showShuffleOrder) ? queueOrder : queueBase;
   // Shared order includes the history at the head. A queue-level Play must
@@ -1427,16 +1462,20 @@ export function App() {
   const startRows = () => {
     if (queueList || result?.sample) return queueOrder;
     const heard = discoverOnce ? heardNow() : heardOnRecord;
+    if (sharedUpcoming.length && (!queueBase[0]?.pickedFirst || queueBase[0].track.key === committedKeys[0])) {
+      const fresh = sharedUpcoming.filter(row => (playing?.restored || row.track.key !== playingKey) &&
+        !playbackHeard.has(row.track.key) && !hidden.has(row.track.key));
+      if (fresh.length) return fresh;
+    }
     return queueOrder.filter(row => row.track.key !== playingKey && !heard.has(row.track.key));
   };
-  const firstHeld = () => cachedStart(startRows(), t => queueAudio.isReady(t) || !!hubStream(t.key));
+  const firstHeld = () => cachedStart(orderedDiscover ? startRows().slice(0, 1) : startRows(), t => queueAudio.isReady(t) || !!hubStream(t.key));
   // Selecting a row sets playingKey before a source is known. A failed
   // selection can remain on the deck indefinitely, including after a handoff.
   // Never make that row the queue's start merely because it is selected.
   const blocked = !!playing && playing === unavailableSelection && playingContext === null;
   const canStartQueue = !playingKey || blocked || (!!playing?.restored && !songPlaying);
   const idleStart = useSyncExternalStore(subscribeQueue, () => (dockerStart || idleDesktop) && canStartQueue ? firstHeld() : null);
-  const queuePlayRows = queueOrder;
   const visibleQueue = visibleOrder;
   const queueIdentity = useMemo(() => visibleQueue.map(row => row.track.key).join('\n'), [visibleQueue]);
   const [walk, setWalk] = useState<string[]>([]);
@@ -1451,10 +1490,9 @@ export function App() {
     play(it, {keepList});
   };
   const playRow = (it: RecItem) => selectRow(it);
-  const actualHistory = heardNow();
   const stepHistory = useMemo(() => !shuffle && discoverOnce
-    ? orderedHistory(actualHistory, walk, playingKey) : actualHistory,
-    [actualHistory, shuffle, discoverOnce, walk, playingKey, heardOnRecord, nativeRoundRevision]);
+    ? orderedHistory(playbackHeard, walk, playingKey) : playbackHeard,
+    [playbackHeard, shuffle, discoverOnce, walk, playingKey, heardOnRecord, nativeRoundRevision]);
   const playQueue = () => {
     const select = (t: Track) => {
       const it = queueRows.find((x) => x.track.key === t.key);
@@ -1465,6 +1503,11 @@ export function App() {
       owedNextRef.current = playingKey ?? '';
       askQueueTopUp(playingKey ?? '', true);
       flash('Every song in this queue has played. Waiting for new songs.');
+      return;
+    }
+    if (orderedDiscover) {
+      const first = startRows()[0];
+      if (first) select(first.track);
       return;
     }
     const preferReady = canStartQueue && (dockerStart || (idleDesktop && !!idleStart));
@@ -1601,7 +1644,7 @@ export function App() {
     const canRecover = /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(t.url ?? '');
     return state !== 'blocked' && (state !== 'failed' || canRecover) && orderReady(t);
   }), [orderReady, readySignature]);
-  const stepReady = playingContext === SEARCH_CONTEXT && !shuffle ? undefined : followReady(shuffle, ready, availableInOrder);
+  const stepReady = orderedDiscover || (playingContext === SEARCH_CONTEXT && !shuffle) ? undefined : followReady(shuffle, ready, availableInOrder);
   const laterReady = stepReady && shuffle ? availableInOrder : undefined;
   // MOOD-QUEUE-001: with shuffle on, the next song is picked from the few that fit the mood best.
   const moodShuffle = moodOn && shuffle && moodFitState ? { fit: moodFitState.fit, confidence: moodFitState.confidence, adventurous: settings?.adventurous ?? 1.0 } : null;
@@ -1629,7 +1672,12 @@ export function App() {
   };
   const forwardStep = forwardTrail()?.step ?? null;
   const requestedStep = requested[0] && inQueue ? { item: requested[0], wrapped: false } : null;
-  const nextStep = requestedStep ?? forwardStep ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
+  const linkedSuccessor = () => {
+    if (!playingKey || !sharedUpcoming.length) return null;
+    const item = sharedUpcoming.find(x => x.track.key !== playingKey && !stepHistory.has(x.track.key) && !hidden.has(x.track.key));
+    return item ? {item, wrapped:false} : null;
+  };
+  const nextStep = requestedStep ?? forwardStep ?? linkedSuccessor() ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, queueOpts);
   // An explicit Next can open a new round when the automatic one stops (owner 2026-11-28). Computed only when the
   // automatic step is empty, so the shuffle's committed pick is not rewritten on ordinary renders.
   // `peek`: availability only, so rendering never commits a shuffle pick; goNext makes the real choice.
@@ -1672,7 +1720,7 @@ export function App() {
     if (forward) { play(forward.step.item, { forward: true, at: forward.at, keepList: true }); return; }
     // Recheck the shell's current local-file answer at the moment of transition: eviction can
     // happen after Up Next was rendered. A stale pick must never become a spinner or preview.
-    const live = stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
+    const live = linkedSuccessor() ?? stepQueue(activeItems, inQueue ? playingKey : null, 1, hidden, { ...queueOpts, manual: manual === true });
     const held = live && (!stepReady || stepReady(live.item.track) || (laterReady?.(live.item.track) ?? false)) ? live : null;
     const chosen = manual === true ? pressStep(held, false) : held;
     // AA-SHUFFLE-NO-REPEAT-001 (owner, 2026-12-04: "Ensure no songs repeat on android auto while shuffle is on"): a
@@ -1685,7 +1733,7 @@ export function App() {
     }
     if (chosen) {
       if (walk.length && walk.indexOf(chosen.item.track.key) <= walk.indexOf(playingKey ?? '')) setWalk([]);
-      play(chosen.item, { newRound: chosen.wrapped, keepList: true });
+      play(chosen.item, { newRound: chosen.wrapped, keepList: true, advance: true });
     }
   };
   const goPrev = () => {
@@ -1930,7 +1978,7 @@ export function App() {
   // Preload from the current position. Cache hits never change the visible order.
   // While idle, check the actual first row even if the UI can already
   // offer a playable fallback or another device restored a paused song.
-  const prepareHead = !!window.AirwaveNative?.docker && canStartQueue;
+  const prepareHead = !!window.AirwaveNative?.docker && canStartQueue && !(orderedDiscover && playingKey);
   // Give startup hydration a chance to finish. Search only the idle head,
   // never every row or the changing playback order during a shuffle.
   const catalogHead = prepareHead && loaded && autoPreload && !result?.sample ? startRows()[0]?.track : undefined;
@@ -1941,10 +1989,15 @@ export function App() {
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [catalogHead]);
-  const queueTracks = useMemo(() => preloadOrder(queueOrder.map(row => row.track),
-    (t) => t.key, { currentKey: !prepareHead && playingContext === null ? playingKey : null,
-      heard: stepHistory, sequential: !discoverShuffle, skipHeard: discoverOnce }),
-  [queueOrder, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, discoverOnce, nativeRoundRevision, stepHistory]);
+  const queueTracks = useMemo(() => {
+    const currentKey = !prepareHead && playingContext === null && !(playing?.restored && sharedUpcoming.length && !linkedPlan?.current)
+      ? playingKey : null;
+    const rows = preloadOrder(queuePlayRows.map(row => row.track), t => t.key,
+      { currentKey, heard: stepHistory, sequential: !discoverShuffle, skipHeard: discoverOnce });
+    return discoverOnce ? preloadDiscover(rows, currentKey, t => stepHistory.has(t.key)) : rows;
+  },
+  [queuePlayRows, prepareHead, playingKey, playingContext, heardOnRecord, discoverShuffle, discoverOnce, nativeRoundRevision,
+    stepHistory, playing?.restored, sharedUpcoming, linkedPlan?.current]);
   const [quickRows,setQuickRows]=useState<Track[]>([]);
   const [artistRows,setArtistRows]=useState<Track[]>([]);
   // Matching a grid to hundreds of catalog entries can be expensive. Changing
@@ -1968,11 +2021,13 @@ export function App() {
     ...(playing ? [[playing.track], requested.map(x => x.track),
       (playingContext === null ? queueTracks : contextTracks).slice(0, NEXT_TRACKS + 1)] : []),
     contextTracks,
-    ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(8,Math.max(0,(dockerPreload?.songs??500)-1))),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
+    ...(savedPlan.pending.length?[warmTracks.slice(0,Math.min(NEXT_TRACKS, dockerPreload?.songs ?? NEXT_TRACKS)),savedPlan.pending.filter(t=>!queueTracks.some(row=>row.key===t.key))]:[]),
     warmTracks,
     tab === 'saved' && (!window.AirwaveNative?.docker||savedPlan.enabled) ? savedTracks(saved, lists, visibleSavedList) : []),
     [playing?.track, playingContext, requested, contextTracks, warmTracks, queueTracks, tab, saved, lists, visibleSavedList,savedPlan,dockerPreload?.songs]);
-  const cacheTracks = listedTracks;
+  const sharedCount = sharedTracks?.length ?? (linkedPlan?.target || undefined);
+  const cacheTracks = useMemo(() => sharedTracks ? preparationTracks(null, [], sharedTracks, listedTracks) : listedTracks,
+    [sharedTracks, listedTracks]);
   const queueSongCount = useMemo(() => new Set(queueTracks.map((t) => t.key)).size, [queueTracks]);
   // TASTE-SPIN-001: the taste line's arrow turns while a song plays.
   const activeDiscoveryTicker = useRef<ActiveDiscoveryTicker | null>(null);
@@ -2091,8 +2146,10 @@ export function App() {
   const cardCache = useMemo(() => (key: string) => withJob(queueCache(key), dls.jobOf(key)), [queueCache, dls.jobOf]);
 
   const profileInAlgorithm = isNative() || !!window.AirwaveNative?.docker;
-  const preloaded = usePreloadedCount(profileInAlgorithm && tab !== 'profile' && tab !== 'saved' ? [] : queueTracks, cardCache);
-  const preloadLabel = preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
+  const preloaded = usePreloadedCount(profileInAlgorithm && tab !== 'profile' && tab !== 'saved' ? [] : sharedTracks ?? queueTracks, cardCache);
+  const preloadLabel = sharedTracks?.length && sharedPlan
+    ? `${preloaded}/${sharedPlan.target} preloaded here · ${sharedPlan.ready} on server`
+    : preloaded + (preloaded === 1 ? ' song preloaded' : ' songs preloaded');
 
   // MEDIA-NATIVE-001: mirror the player onto the Android native MediaSession / Android Auto. Every
   // call is a no-op outside the Android app, so these run unconditionally but only act in the shell.
@@ -2832,7 +2889,7 @@ export function App() {
     });
     await favArtistsStore.reload();
     nudgeMood();
-  }, warmTracks, () => finding() || running, () => setCheckingLink(false), {
+  }, sharedTracks ?? warmTracks, () => finding() || running, () => setCheckingLink(false), {
     title: currentTrack?.title || radioStation?.name || '',
     artist: currentTrack ? artistOf(currentTrack) : '',
     playing: radioStation ? liveRadio : songPlaying,
@@ -3587,9 +3644,10 @@ export function App() {
       </main>
 
       <aside className="rail" aria-label="Player">
-        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} playingKey={playingKey} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
+        {(!radioStation || !autoPreload) && <QueuePreparation tracks={cacheTracks} playingKey={playingKey} passive={!!playing?.restored && !songPlaying} windowsPreload={settings?.windows_preload} parallel={dockerPreload?.parallel ?? settings?.dl_parallel ?? 0}
           cacheGb={settings?.cache_gb ?? 1}
-          preload={{ target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
+          preload={sharedCount !== undefined ? {target:'count',count:sharedCount,shared:true} :
+            { target: dockerPreload ? dockerPreload.songs >= 10000 ? 'all' : 'count' : settings?.preload_target ?? 'count', count: dockerPreload?.songs ?? settings?.preload_count ?? 100 }} />}
         {radioStation ? <RadioPlayer docked={docked} onOpenArtist={openArtist} onPlaySong={playFromRadio} onDownloadSong={dls.on ? dls.downloadTrack : undefined} /> : <Player
           readyTap={readyTap} transport={transport} transportList={playingContext}
           onOpenArtist={openArtist}
@@ -3600,7 +3658,7 @@ export function App() {
           onMoodListen={moodListen}
           onPausedChange={(p) => setSongPlaying(!p)}
           onUnavailableChange={dockerStart ? setUnavailableSelection : undefined}
-          onPlayReady={idleStart && idleStart !== playingKey ? playQueue : undefined}
+          onPlayReady={!(orderedDiscover && playingKey) && idleStart && idleStart !== playingKey ? playQueue : undefined}
           playing={playing}
           upNext={upNext}
           continuousNext={projectedNext}
@@ -3608,6 +3666,12 @@ export function App() {
           canPrev={Boolean(prevStep)}
           canNext={Boolean(nextPress || (discoverOnce && playingKey))}
           canAdvance={Boolean(nextStep)}
+          keepOrder={orderedDiscover}
+          onReadyAdvance={!orderedDiscover && playing?.advance && nextStep && !nextStep.wrapped && ready?.(nextStep.item.track)
+            ? () => {
+              // The file can arrive or be evicted between render and the deadline.
+              if (!ready(playing.track) && ready(nextStep.item.track)) goNext();
+            } : undefined}
           shuffle={shuffle}
           repeat={repeat}
           cacheGb={settings?.cache_gb ?? 1}
@@ -3645,9 +3709,9 @@ export function App() {
             setTab('discover');
             window.setTimeout(() => searchRef.current?.querySelector('input')?.focus(), 0);
           }}
-          onPickUpNext={(k) => {
+          onPickUpNext={(k, advance) => {
             const it = activeItems.find((x) => x.track.key === k);
-            if (it) play(it, { keepList: true });
+            if (it) play(it, { keepList: true, advance: advance && k !== requestedStep?.item.track.key });
           }}
         />}
       </aside>

@@ -137,8 +137,16 @@ export function searchVariants(t: Pick<Track, 'title' | 'artists'>): string[] {
   const lead = artists.length === 1 && first.includes(', ') && /, .*?(?:, | & )/.test(first)
     ? first.split(', ')[0]!.trim() : first;
   const plain = withoutFeature(title);
+  // Some catalogs store the radio edition separately or use "Radio Version".
+  // Change only the queries, keeping the original track for identity checks.
+  const base = plain.replace(/\s*(?:[([]\s*radio (?:edit|version)\s*[)\]]|[-–—]\s*radio (?:edit|version))$/i, '').trim();
+  const radio = base && base !== plain ? [
+    [artists.join(' '), base].join(' '),
+    [lead, base, /radio edit/i.test(plain) ? 'Radio Version' : 'Radio Edit'].join(' '),
+  ] : [];
   const out = [
     `${lead} ${title}`,
+    ...radio,
     ...(lead !== first ? [`${lead} ${plain}`] : []),
     `${first} ${title}`,
     `${first} ${plain}`,

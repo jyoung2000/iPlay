@@ -5,6 +5,7 @@ import { readySources } from './ready-source';
 import { songSources } from './song-sources';
 import { appleBrowser } from './apple-touch';
 import { saveAppleMp3, type Mp3Result } from './apple-download';
+import { downbeatUrl, prepareDownbeat } from './downbeat';
 
 // These are identifiers for files the current library already holds. Never
 // send a local file path, signed stream, private sharing URL or bearer token.
@@ -68,11 +69,34 @@ function mp3Name(label:string) {
 
 export async function downloadMp3(track: Track): Promise<Mp3Result> {
   const item = entry(track);
+  // A selected YouTube recording supplies its own ID. A stale source hint
+  // for an older queue row must never replace it on a manual download.
+  const direct = targetFor(track)?.url;
+  const recording = direct && downbeatUrl(direct);
+  if (recording && window.AirwaveNative?.docker) return saveDownbeat(recording, item.label);
   const res = await request('/hub/mp3', item);
+  return saveMp3(res, item.label);
+}
+
+export async function saveDownbeat(input: string, title?: string, signal?: AbortSignal): Promise<Mp3Result> {
+  const { url, label, check } = await prepareDownbeat(input, title, signal);
+  check();
+  if (!window.AirwaveNative?.docker) {
+    const output = await dl.exportAudio(false, [{url, title:label, artist:'', n:1}], 1, 'downbeat');
+    if (output.cancelled) return 'cancelled';
+    if (output.saved !== 1) throw Error('Could not save this MP3. Check the destination and free space.');
+    return 'sent';
+  }
+  const res = await request('/hub/mp3', {url,label,source:'downbeat'});
+  return saveMp3(res, label, check);
+}
+
+async function saveMp3(res: Response, label: string, check?: () => void): Promise<Mp3Result> {
   if (!/^audio\/mpeg(?:\s*;|$)/i.test(res.headers.get('Content-Type') ?? '')) throw Error('Could not prepare this MP3.');
   const blob = await res.blob();
+  check?.();
   if (!blob.size) throw Error('The MP3 was empty. Please try again.');
-  const name = mp3Name(item.label);
+  const name = mp3Name(label);
   const appleFile = appleBrowser() ? new File([blob],name,{type:'audio/mpeg'}) : null;
   const href = URL.createObjectURL(appleFile ?? blob);
   let result: Mp3Result = 'cancelled';

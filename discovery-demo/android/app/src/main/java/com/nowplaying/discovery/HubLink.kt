@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import com.nowplaying.discovery.engine.AudioBlocks
+import com.nowplaying.discovery.engine.DecodedSource
 import com.nowplaying.discovery.engine.ProgressiveAudio
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,25 +29,51 @@ internal fun recentSourceSnapshot(savedAt: Long, now: Long): Boolean =
 /** Only public, server-confirmed track pages, never tokens or filesystem paths.
  * Keep these in memory for Android Auto when the UI WebView isn't running. */
 internal class HubSources {
-  @Volatile private var links: Map<String,String> = emptyMap()
-  fun get(key: String): String? = links[key]
-  fun holds(url: String): Boolean = links.containsValue(url)
-  fun encode(): String = JSONArray().apply { links.forEach { (key,url) -> put(JSONArray().put(key).put(url)) } }.toString()
-  fun restore(raw: String?) {
-    if (raw == null || raw.length > 32 * 1024 * 1024) return
+  private class Snapshot(val links: Map<String,String>) { val urls = links.values.toHashSet() }
+  @Volatile private var snapshot = Snapshot(emptyMap())
+  private var requested = 0L
+  private var applied = 0L
+  @Volatile var window: LinkedWindow? = null
+    private set
+  @Synchronized fun begin(): Long = ++requested
+  fun get(key: String): String? = snapshot.links[key]
+  fun holds(url: String): Boolean = url in snapshot.urls
+  fun encode(): String = JSONArray().apply { snapshot.links.forEach { (key,url) -> put(JSONArray().put(key).put(url)) } }.toString()
+  @Synchronized fun restore(raw: String?) {
+    if (requested != 0L || raw == null || raw.length > 32 * 1024 * 1024) return
     runCatching { receive(JSONObject().put("cachedSources",JSONArray(raw))) }
   }
-  fun clear() { links = emptyMap() }
-  fun receive(reply: JSONObject) {
-    val rows = reply.optJSONArray("cachedSources") ?: return // unchanged version
-    links = buildMap {
+  @Synchronized fun clear() { applied = ++requested; snapshot = Snapshot(emptyMap()); window = null }
+  // Service and foreground sync can overlap. An older reply may still be
+  // useful for its own acknowledgement, but cannot roll back the audio map.
+  @Synchronized fun receive(reply: JSONObject, request: Long = begin()): Boolean {
+    fun stale(): Boolean {
+      // The page must not re-introduce a withdrawn alias or stale order.
+      reply.remove("cachedSources")
+      reply.remove("sourceVersion")
+      reply.remove("preloadWindow")
+      return false
+    }
+    if (request <= applied) return stale()
+    if (reply.has("preloadWindow")) {
+      val candidate = LinkedWindow.read(reply.optJSONObject("preloadWindow"))
+      val prior = window
+      if (candidate != null && prior != null &&
+          (candidate.queueRev < prior.queueRev || candidate.orderVersion < prior.orderVersion)) return stale()
+      window = candidate
+      applied = request
+    }
+    val rows = reply.optJSONArray("cachedSources") ?: return false
+    snapshot = Snapshot(buildMap {
       for (i in 0 until minOf(rows.length(), 10_000)) {
         val row = rows.optJSONArray(i) ?: continue
         val key = row.opt(0) as? String ?: continue
         val url = row.opt(1) as? String ?: continue
         if (key.length in 1..512 && url.length <= 500 && hubPublicPage.matches(url)) put(key,url)
       }
-    }
+    })
+    applied = request
+    return true
   }
 }
 
@@ -67,25 +94,36 @@ internal class HubTransfers {
 }
 
 /** Guarded by sourceLock. Only disconnected startup ranges live here, at most
- * 288 KiB per song for the paused selection and ten distinct upcoming songs.
- * Taking a block transfers ownership to exactly one decoder. */
+ * 288 KiB per song for the paused selection and 50 distinct upcoming songs.
+ * A decoder owns its reader. Only tested starts are reusable and advertised. */
 internal class HubPrefixes {
-  private class Warm(val link:HubLink.Session,val created:Long,val blocks:AudioBlocks)
+  private class Warm(val link:HubLink.Session,val created:Long,val blocks:AudioBlocks,val playable:Boolean)
   private val entries = LinkedHashMap<String,Warm>()
   fun contains(source:String, link:HubLink.Session, now:Long):Boolean {
     val entry = entries[source] ?: return false
     return link.preload && entry.link.client == link.client && entry.link.library == link.library &&
       now - entry.created in 0L until 600_000L
   }
-  fun put(source:String, link:HubLink.Session, now:Long, blocks:AudioBlocks) {
+  fun put(source:String, link:HubLink.Session, now:Long, blocks:AudioBlocks, playable:Boolean = false) {
     entries.remove(source)?.blocks?.close()
     if (entries.size >= NEXT_TRACKS + 1) entries.remove(entries.keys.first())?.blocks?.close()
-    entries[source] = Warm(link,now,blocks)
+    entries[source] = Warm(link,now,blocks,playable && blocks.startPrepared)
   }
-  fun take(source:String, link:HubLink.Session, now:Long):AudioBlocks? =
-    if (contains(source,link,now)) entries.remove(source)?.blocks else null
+  fun take(source:String, link:HubLink.Session, now:Long):AudioBlocks? {
+    if (!contains(source,link,now)) return null
+    val entry = entries.getValue(source)
+    return if (entry.playable) entry.blocks.reader() else entries.remove(source)?.blocks
+  }
+  fun hasStart(source: String) = entries[source]?.playable == true
+  // A busy codec may time out during a probe. Retry with the same disconnected
+  // bytes, leaving a foreground tap free to take its own reader meanwhile.
+  fun retryProbe(source: String, link: HubLink.Session, now: Long): AudioBlocks? {
+    if (!contains(source,link,now)) return null
+    val warm = entries.getValue(source)
+    return if (!warm.playable && warm.blocks.startPrepared) warm.blocks.reader() else null
+  }
   fun prepared(link: HubLink.Session, now: Long): Set<String> =
-    entries.keys.filterTo(mutableSetOf()) { contains(it, link, now) && entries[it]?.blocks?.startPrepared == true }
+    entries.keys.filterTo(mutableSetOf()) { contains(it, link, now) && entries[it]?.playable == true }
   fun retain(held:(String)->Boolean) {
     for (source in entries.keys.filterNot(held)) entries.remove(source)?.blocks?.close()
   }
@@ -115,6 +153,7 @@ internal object HubLink {
     private set
   private val sources = HubSources()
   fun cachedSource(key: String) = sources.get(key)
+  internal fun preloadWindow(): LinkedWindow? = sources.window
   fun held(url: String) = sources.holds(url)
   fun canStreamInstead(url:String) = held(url) && android.os.SystemClock.elapsedRealtime()>=unavailableUntil
   @Volatile private var initialized = false
@@ -445,6 +484,7 @@ internal object HubLink {
       "sync" -> {
         val link = p.all
         check(link["library"] == data.optString("library")) { "Music server link changed" }
+        val request = sources.begin()
         val reply = post(connect(link["url"] as String,"/hub/sync",link["secret"] as String),data) {
           // A revoked credential must not keep a stale account open. Never
           // clear a new login because an earlier request finished late.
@@ -464,9 +504,8 @@ internal object HubLink {
           }
           if (p.getBoolean("preload",false) && p.getBoolean("automatic",true)) {
             unavailableUntil = 0L
-            if (reply.has("cachedSources")) {
+            if (sources.receive(reply,request)) {
               initialized = true
-              sources.receive(reply)
               prefixes.retain(::held)
               val next=sources.encode()
               val now=System.currentTimeMillis()
@@ -474,7 +513,7 @@ internal object HubLink {
                 p.edit().putString(savedSources,next).putLong(confirmedAt,now).apply()
               }
             }
-          } else { dropSources(); reply.remove("cachedSources"); reply.remove("sourceVersion") }
+          } else { dropSources(); reply.remove("cachedSources"); reply.remove("sourceVersion"); reply.remove("preloadWindow") }
         }
         return reply
       }
@@ -518,7 +557,16 @@ internal object HubLink {
 
   private fun query(url: String) = "?u=" + URLEncoder.encode(url,"UTF-8")
 
-  /** Playback takes ownership of the retained bytes. Every further range rechecks the pairing. */
+  /** Test the retained bytes on a disconnected reader before telling the
+   * phone that this recording can start. Never probe a live network stream. */
+  internal fun verifyStart(context: Context, source: String, blocks: AudioBlocks): Boolean {
+    if (!blocks.startPrepared) return false
+    return runCatching {
+      val data = ProgressiveAudio(blocks.reader(offline = true), probe = true)
+      DecodedSource(context, Uri.parse(source), data = data).use { it.awaitStart(1500) }
+    }.getOrDefault(false)
+  }
+
   internal fun warm(context:Context,source:String, idle:Boolean = false) {
     val link=session(context) ?: return
     if (!link.preload || !held(source) || android.os.SystemClock.elapsedRealtime()<unavailableUntil) return
@@ -526,15 +574,22 @@ internal object HubLink {
       context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
     }.getOrDefault(true)
     if (idle && metered) return
-    synchronized(sourceLock) {
-      if (prefixes.contains(source,link,android.os.SystemClock.elapsedRealtime())) return
+    val retry = synchronized(sourceLock) {
+      val now = android.os.SystemClock.elapsedRealtime()
+      if (prefixes.contains(source,link,now) && (metered || prefixes.hasStart(source))) return
+      prefixes.retryProbe(source,link,now)
     }
     val p=prefs(context)
-    val blocks=streamBlocks(source,{null},{p.all},prefixOnly=true,prepareStart=!metered) ?: return
-    if (metered) blocks.keepPrefix() else blocks.prepareStart()
+    val blocks=retry ?: streamBlocks(source,{null},{p.all},prefixOnly=true,prepareStart=!metered) ?: return
+    if (retry == null) {
+      if (metered) blocks.keepPrefix() else blocks.prepareStart()
+    }
+    val playable = !metered && verifyStart(context,source,blocks)
     synchronized(sourceLock) {
-      if (link!=session(context) || !held(source)) { blocks.close(); return }
-      prefixes.put(source,link,android.os.SystemClock.elapsedRealtime(),blocks)
+      val now = android.os.SystemClock.elapsedRealtime()
+      if (link!=session(context) || !held(source) || (prefixes.contains(source,link,now) &&
+          (prefixes.hasStart(source) || (retry != null && !playable)))) { blocks.close(); return }
+      prefixes.put(source,link,now,blocks,playable)
     }
   }
 
@@ -542,11 +597,12 @@ internal object HubLink {
   internal fun hasWarmPrefix(context: Context, source: String): Boolean {
     val link = session(context) ?: return false
     return synchronized(sourceLock) {
-      held(source) && prefixes.contains(source, link, android.os.SystemClock.elapsedRealtime())
+      held(source) && prefixes.contains(source, link, android.os.SystemClock.elapsedRealtime()) &&
+        prefixes.hasStart(source)
     }
   }
 
-  /** Only the selected song is probed. The native decoder gets bytes, never the token or server URL. */
+  /** The native decoder gets bytes, never the token or server URL. */
   fun stream(context: Context, source: String, local: () -> File?): ProgressiveAudio? {
     val p = prefs(context)
     val link=session(context)

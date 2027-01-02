@@ -40,6 +40,204 @@ function controlled(t, network, retainQueue=false) {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const start = (dl, id, background = true) => dl.handle({ op: 'start', url: url(id), tool: 'yt-dlp', format: 'original', cache: true, background }).job;
 
+test('Downbeat uses one exact anonymous audio job, even with a saved YouTube sign-in', async t => {
+  const { dl, active, options } = controlled(t);
+  const req = { op:'start', tool:'yt-dlp', source:'downbeat', url:url('Ab_123456-7'), format:'mp3' };
+  let opened = 0;
+  options.cookies = () => ({ openFor() { opened++; return null; }, close() {} });
+  for (const bad of [req.url + '&list=x', req.url + '#secret', 'https://soundcloud.com/a/b', req.url.slice(0,-1)])
+    assert.throws(() => dl.handle({ ...req, url:bad }), /Downbeat/);
+  const job = dl.handle(req).job;
+  assert.equal(dl.handle(req).job.id, job.id);
+  await settle();
+  assert.equal(opened, 0);
+  assert.equal(active.length, 1);
+  const {args} = active[0];
+  assert.deepEqual(args.slice(-2), ['--',req.url]);
+  assert.equal(args[0], '--ignore-config');
+  assert.ok(args.includes('--no-playlist') && args.includes('--extract-audio'));
+  assert.equal(args[args.indexOf('--format')+1], 'bestaudio/best');
+  assert.equal(args[args.indexOf('--audio-quality')+1], '0');
+  assert.equal(args[args.indexOf('--audio-format')+1], 'mp3');
+  assert.ok(!args.includes('--cookies') && !args.includes('--limit-rate'));
+  active[0].finish();
+  await settle();
+});
+
+test('ordinary anonymous preloads get Downbeat audio selection and honor provider pause', async t => {
+  const { dl, active, options } = controlled(t);
+  const job = start(dl, 'Ab_123456-7', false);
+  await settle();
+  assert.ok(active[0].args.includes('bestaudio/best'));
+  assert.ok(!active[0].args.includes('--audio-format'));
+  active[0].finish(); await settle();
+  assert.equal(dl.handle({ op:'jobs' }).jobs.find(j => j.id===job.id).source, 'downbeat');
+  options.youtubeBackoff = { until: () => Date.now()+5000 };
+  assert.throws(() => start(dl, 'Ab_123456-8', false), /paused/);
+  assert.equal(active.length, 1);
+});
+
+test('a stale Windows preload start reuses the new local file during provider cooldown and reports eviction', async t => {
+  const { dl, active, options } = controlled(t);
+  const events = [], changes = [];
+  options.reuseLocal = true;
+  options.onJobEvent = e => events.push([e.url, e.state]);
+  options.onAvailabilityChange = u => changes.push(u);
+  const link = url('local-cache');
+  start(dl, 'local-cache'); await settle();
+  active[0].finish(); await settle();
+  options.youtubeBackoff = { until: () => Date.now() + 100000 };
+  const hit = dl.handle({op:'start', url:link, tool:'yt-dlp', format:'original', cache:true, background:true});
+  assert.equal(hit.cached, true);
+  assert.equal(hit.file.bytes, 20);
+  assert.equal(hit.job, null);
+  assert.equal(active.length, 1);
+  assert.deepEqual(events, [[link, 'ready'], [link, 'ready']]);
+  await dl.handle({ op: 'evict', url: link });
+  assert.deepEqual(changes, [link]);
+  assert.throws(() => start(dl, 'local-cache'), /paused/);
+});
+
+test('a cancelled cross-volume copy never displaces a ready song or publishes its own file', async t => {
+  const { dl, active } = controlled(t);
+  const limit = 256 * 1024 ** 2;
+  keepAll(dl, 1, 'new', 'old');
+  start(dl, 'old'); await settle();
+  active[0].finish(limit); await settle();
+  assert.equal(dl.hasLocal(url('old')), true);
+  const next = start(dl, 'new'); await settle();
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    if (src.endsWith('song.opus')) throw Object.assign(new Error('cross drive'), { code: 'EXDEV' });
+    return rename(src, dest);
+  });
+  t.mock.method(fs.promises, 'copyFile', async (src, dest) => {
+    fs.copyFileSync(src, dest);
+    dl.handle({ op: 'cancel', id: next.id });
+  });
+  active[1].finish(20); await settle();
+  assert.equal(dl.handle({op:'jobs'}).jobs.find(j => j.id === next.id).state, 'cancelled');
+  assert.equal(dl.hasLocal(url('old')), true);
+  assert.equal(dl.hasLocal(url('new')), false);
+  assert.equal(dl.cacheStatus().bytes, limit);
+});
+
+test('Windows reads the opened recording after a simultaneous eviction and leaves no seekable stale row', async t => {
+  const { dl, active } = controlled(t);
+  const { localAudioResponse } = require('./local-audio.cjs');
+  const link = url('abcdefghijk'), alias = link.replace('music.', 'www.');
+  start(dl, 'abcdefghijk'); await settle();
+  active[0].finish(20); await settle();
+  const data = Buffer.from('0123456789abcdefghij');
+  fs.writeFileSync(dl.localFile(link), data);
+  const play = (range, method = 'GET') => localAudioResponse(
+    new Request('https://app.test/local-audio', { method, headers: range ? { range } : {} }), alias, dl);
+  const head = play(undefined, 'HEAD');
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get('content-length'), '20');
+  assert.equal(play('bytes=20-').status, 416);
+  assert.equal(play('bytes=-0').status, 416);
+  assert.equal(await play('bytes=-3').text(), 'hij');
+  const response = play('bytes=4-12');
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), 'bytes 4-12/20');
+  await dl.handle({ op: 'evict', url: link });
+  assert.equal(await response.text(), '456789abc');
+  assert.equal(play('bytes=0-').status, 404);
+});
+
+test('a temporarily locked cache entry cannot wipe later preloads on restart', async t => {
+  const { dl, active, options } = controlled(t);
+  start(dl, 'locked'); start(dl, 'next'); await settle();
+  active[0].finish(); active[1].finish(); await settle();
+  const locked = dl.localFile(url('locked'));
+  const stat = fs.lstatSync;
+  let blocked = true;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (blocked && file === locked) throw Object.assign(Error('busy'), { code:'EBUSY' });
+    return stat(file, ...args);
+  });
+  const again = createDownloads(options);
+  assert.equal(again.localFile(url('locked')), null);
+  assert.equal(again.hasLocal(url('next')), true);
+  assert.equal(again.cacheStatus().bytes, 40);
+  blocked = false;
+  assert.equal(again.localFile(url('locked')), locked);
+});
+
+test('a truncated saved copy cannot mask a healthy queue copy after restart', async t => {
+  const { dl, active, options } = controlled(t);
+  const { localAudioResponse } = require('./local-audio.cjs');
+  const link = url('copy');
+  start(dl, 'copy'); await settle();
+  active[0].finish(20); await settle();
+  const queueFile = dl.localFile(link);
+  await dl.handle({ op:'keep', url:link });
+  const kept = dl.localFile(link);
+  assert.notEqual(kept, queueFile);
+  fs.truncateSync(kept, 2);
+  const again = createDownloads(options);
+  assert.deepEqual(again.handle({ op:'local-batch', urls:[link] }).items[link], { kept:false, cached:true });
+  assert.equal(again.localFile(link), queueFile);
+  const request = new Request('https://app.test/local-audio');
+  assert.equal((await localAudioResponse(request, link, again).arrayBuffer()).byteLength, 20);
+  await again.handle({ op:'evict', url:link });
+  assert.equal(again.hasLocal(link), false);
+  assert.equal(localAudioResponse(request, link, again).status, 404);
+  assert.equal(fs.statSync(kept).size, 2, 'a damaged user file remains untouched');
+});
+
+test('a file truncated during open is refused even after an earlier successful size check', async t => {
+  const { dl, active } = controlled(t);
+  const { localAudioResponse } = require('./local-audio.cjs');
+  const link = url('late');
+  start(dl, 'late'); await settle();
+  active[0].finish(20); await settle();
+  const file = dl.localFile(link);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (p, flags, ...args) => {
+    if (p === file && flags === 'r') fs.truncateSync(p, 4);
+    return open(p, flags, ...args);
+  });
+  const response = localAudioResponse(new Request('https://app.test/local-audio'), link, dl);
+  assert.equal(response.status, 404);
+  assert.equal(dl.hasLocal(link), false);
+});
+
+test('two libraries pace speculative YouTube starts together without occupying slots or delaying Play',async t=>{
+  const first=controlled(t), second=controlled(t);
+  const {createYoutubeBackoff}=require('./streams.cjs');
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000000});
+  const guard=createYoutubeBackoff();
+  let reservations=0;
+  for(const {options} of [first,second]){
+    options.youtubeBackoff=guard;
+    options.network={permitted:()=>true,track(){},untrack(){},update(){},
+      slots:{acquire(){reservations++;return true},release(){reservations--}}};
+  }
+  start(first.dl,'aaaaaaaaaaa');
+  start(second.dl,'bbbbbbbbbbb');
+  start(second.dl,'ccccccccccc');
+  await tick();
+  assert.equal(first.active.length,1);
+  assert.equal(second.active.length,0);
+  assert.equal(reservations,1);
+  start(second.dl,'ccccccccccc',false);
+  await tick();
+  assert.deepEqual(second.active.map(j=>j.url),[url('ccccccccccc')]);
+  assert.equal(reservations,1);
+  t.mock.timers.tick(1999);
+  await tick();
+  assert.equal(second.active.length,1);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.deepEqual(second.active.map(j=>j.url),[url('ccccccccccc'),url('bbbbbbbbbbb')]);
+  assert.equal(reservations,2);
+  for(const transfer of [...first.active,...second.active])transfer.finish();
+  await tick();
+  assert.equal(reservations,0);
+});
+
 test('SoundCloud preloads require full renditions, bound retries and reject partial HLS',async t=>{
   const {dl,active}=controlled(t);
   const source='https://soundcloud.com/fixture/test';
@@ -695,6 +893,9 @@ test('a finished spotdl download is registered, so pressing Download again does 
   const held = dl.handle({ op: 'local', url: track });
   assert.ok(held.file, 'the shell knows it holds this song');
   assert.equal(held.kept, true, 'an explicit download is a kept copy');
+  const response = require('./local-audio.cjs').localAudioResponse(new Request('https://app.test/local-audio'), track, dl);
+  assert.equal(response.status, 200);
+  assert.equal((await response.arrayBuffer()).byteLength, held.file.bytes);
   // Second press: the app can now see the file, and no duplicate is written.
   assert.deepEqual(songs(), ['full-song.opus'], 'no "Artist - Title (2).opus" duplicate');
   dl.shutdown();

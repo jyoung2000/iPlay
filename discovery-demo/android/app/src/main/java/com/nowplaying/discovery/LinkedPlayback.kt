@@ -25,7 +25,8 @@ internal class LinkedPlayback(
   private var expedited=false
   private var last:HubLink.Session?=null
   private var lease=HubLease()
-  private var pending:HubPoint?=null
+  private data class Pending(val point: HubPoint, val transport: Long, val serverOffset: Long)
+  private var pending:Pending?=null
   private var priority=LinkedPreloadPlan()
   private var retryAt=0L
   @Volatile private var closed=false
@@ -39,7 +40,8 @@ internal class LinkedPlayback(
     val plan=priority
     val idle = !player.playWhenReady
     val (urls,held,keys)=plan.window(now,song,next,HubLink::cachedSource,idle,
-      canWarm = !preparing, canSubmit = !submitting) ?: return
+      canWarm = !preparing, canSubmit = !submitting, orderedDiscover = player.orderedDiscover,
+      spare = player.linkedSpare) ?: return
     // A slow server admission must not stall range preparation, or vice versa.
     // One batch per kind, then resample instead of queuing stale playheads.
     if (urls.isNotEmpty() || keys.isNotEmpty()) {
@@ -48,7 +50,7 @@ internal class LinkedPlayback(
         val count=runCatching {
           if (closed || MusicPause.shared.updating || link!=HubLink.session(context)) return@runCatching 0
           val payload=JSONObject().put("urls",JSONArray(urls))
-          if (keys.isNotEmpty()) payload.put("keys",JSONArray(keys))
+          if (keys.isNotEmpty()) payload.put("keys",JSONArray(keys)).put("idle",idle)
           HubLink.exchange(context,link,"preload",payload).optInt("count",0)
         }.getOrDefault(0)
         main.post {
@@ -74,8 +76,12 @@ internal class LinkedPlayback(
         // The plan's cooldown ends the chain when the new window is covered.
         main.post {
           preparing=false
-          if (!closed && !MusicPause.shared.updating && link==HubLink.session(context) && priority===plan)
-            prioritize(link,SystemClock.elapsedRealtime())
+          if (!closed && !MusicPause.shared.updating && link==HubLink.session(context) && priority===plan) {
+            val at=SystemClock.elapsedRealtime()
+            val present=held.filterTo(mutableSetOf()) { HubLink.hasWarmPrefix(context,it) }
+            plan.warmResult(at,held,present)
+            prioritize(link,at)
+          }
         }
       }
     }
@@ -172,9 +178,16 @@ internal class LinkedPlayback(
     last=link
     if (link==null || MusicPause.shared.updating) { schedule(2500); return }
     if (link.preload) player.reconsiderLinked()
-    pending?.let {
-      if (player.playWhenReady) pending=null
-      else if (player.follow(it)) { pending=null; HubLink.acceptSession(context,link,it.session) }
+    pending?.let { restore ->
+      val point = restore.point
+      val now = SystemClock.elapsedRealtime() + restore.serverOffset
+      if (player.playWhenReady || player.transportRevision != restore.transport) pending=null
+      else if (link.preload && player.discoverSession() && point.staleForDiscover(now)) {
+        if (player.keepDiscoverIdle(point)) pending=null
+      } else if (player.follow(point)) {
+        pending=null
+        HubLink.acceptSession(context,link,point.session)
+      }
     }
     val now=SystemClock.elapsedRealtime()
     watch(link,now)
@@ -207,6 +220,9 @@ internal class LinkedPlayback(
                 lease.followed(data.getLong("revision"))
                 pending=answer.restore.takeUnless {
                   data.optBoolean("own") && player.restoredAt > it.updatedAt
+                }?.let {
+                  val serverTime = data.optLong("serverTime", System.currentTimeMillis())
+                  Pending(it, player.transportRevision, serverTime - SystemClock.elapsedRealtime())
                 }
               }
             }

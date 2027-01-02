@@ -13,6 +13,7 @@ import { api } from './api';
 import { App } from './App';
 import * as hub from './HubSettings';
 import { beginOrderSync, readOrder } from './engine/linked-order';
+import { publishWindow } from './engine/shared-preload';
 import { LIST_LOOK_MS, listStart, resetShuffleNextForTests } from './util';
 
 const tracks = ['a', 'b', 'c', 'd'].map(key => ({ key, title: key.toUpperCase(), artists: ['Test'], provider: 'deezer', platform_id: key, preview: `/fixture/${key}`, tags: [] } as unknown as Track));
@@ -157,7 +158,26 @@ describe('Docker Discover queue start', () => {
     expect(localStorage.getItem('airwave.shuffle')).toBe('off');
   });
 
-  it.each([{docker:true,linked:true},{hubAvailable:()=>true}])('starts the shared shuffle at the first unheard ready row on %j',async bridge=>{
+  it('uses the committed unheard window for Play and Next even when this device has different listening history',async()=>{
+    vi.stubGlobal('AirwaveNative',{docker:true,linked:true});
+    vi.spyOn(hub,'useLinkedLibrary').mockReturnValue('window-test');
+    beginOrderSync('window-test').receive({version:1,keys:['a','b','c','d']});
+    shell.ready=new Set(['a','c','d']);
+    render(<App/>);
+    await screen.findByRole('button',{name:'Queue a'});
+    try {
+      await act(async()=>publishWindow('window-test',{queueRev:5,orderVersion:1,current:null,keys:['b','d'],ready:1,target:2}));
+      click('Play now playing queue');
+      expect(current()).toBe('b');
+      await act(async()=>publishWindow('window-test',{queueRev:5,orderVersion:1,current:'b',keys:['d'],ready:1,target:2}));
+      click('Fixture Next');
+      expect(current()).toBe('d');
+      click('Queue c');
+      expect(current()).toBe('c');
+    } finally { await act(async()=>publishWindow('window-test',null)); }
+  });
+
+  it.each([{docker:true,linked:true},{hubAvailable:()=>true}])('starts the shared shuffle at the first unheard row on %j',async bridge=>{
     vi.stubGlobal('AirwaveNative',bridge);
     vi.spyOn(hub,'useLinkedLibrary').mockReturnValue('test-linked');
     beginOrderSync('test-linked').receive({version:1,keys:['d','c','b','a']});
@@ -190,11 +210,12 @@ describe('Docker Discover queue start', () => {
     await screen.findByRole('button',{name:'Queue a'});
     expect(order()).toBe('abcd');
     click('Play now playing queue');
-    expect(current()).toBe('b');
+    expect(current()).toBe('a');
     await update('a','b','d');
+    expect(current()).toBe('a');
     expect(order()).toBe('abcd');
   });
-  it('keeps the queue stable through out-of-order arrivals and continues forward from a cached start',async()=>{
+  it('holds the ordered head through out-of-order arrivals and continues forward from its repaired copy',async()=>{
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
     expect(order()).toBe('abcd');
@@ -205,15 +226,18 @@ describe('Docker Discover queue start', () => {
     const look=vi.fn();
     shell.look=look;
     click('Play now playing queue');
-    expect(current()).toBe('b');
+    expect(current()).toBe('a');
     expect(look).not.toHaveBeenCalled();
     await update('a','b','c','d');
     expect(order()).toBe('abcd');
+    expect(current()).toBe('a');
+    click('Fixture Next');
+    expect(current()).toBe('b');
     click('Fixture Next');
     expect(current()).toBe('c');
     expect(order()).toBe('abcd');
   });
-  it.each(['Play first ready song','Play now playing queue'])('offers a cached start through %s after a failed selection without autoplay',async name=>{
+  it.each(['Queue b','Play now playing queue'])('waits for an explicit %s after a failed selection without autoplay',async name=>{
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
     click('Queue a');
@@ -222,16 +246,19 @@ describe('Docker Discover queue start', () => {
     await update('b','d');
     await waitFor(()=>expect(order()).toBe('abcd'));
     expect(current()).toBe('a');
+    expect(screen.queryByRole('button',{name:'Play first ready song'})).toBeNull();
     click(name);
     expect(current()).toBe('b');
     expect(order()).toBe('abcd');
   });
-  it('rechecks a cold queue before starting without shuffle',async()=>{
+  it('does not select a later hit when the ordered queue is cold',async()=>{
     shell.look=async()=>{shell.ready.add('d');};
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
     click('Play now playing queue');
-    await waitFor(()=>expect(current()).toBe('d'));
+    await waitFor(()=>expect(current()).toBe('a'));
+    await update('d');
+    expect(current()).toBe('a');
     expect(order()).toBe('abcd');
   });
   it('starts on the first shown cached song without a second random draw when shuffle is on',async()=>{
@@ -256,14 +283,12 @@ describe('Docker Discover queue start', () => {
     click('Play now playing queue');
     expect(current()).toBe('a');
   });
-  it('leaves an explicit song tap alone while the queue check is pending',async()=>{
-    let finish!:()=>void;
-    shell.look=()=>new Promise<void>(resolve=>{finish=resolve;});
+  it('leaves an explicit song tap alone when a different recording finishes preparing',async()=>{
     render(<App />);
     await screen.findByRole('button',{name:'Queue a'});
     click('Play now playing queue');
     click('Queue c');
-    await act(async()=>{shell.ready.add('b'); finish();});
+    await update('b');
     expect(current()).toBe('c');
     expect(order()).toBe('abcd');
   });

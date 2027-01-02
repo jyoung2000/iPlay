@@ -16,6 +16,7 @@
  * against 2.87 s to its first streamed bytes; a 63 MB hour-long upload took 6.5 s against 2.75 s.
  */
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const dns = require('node:dns').promises;
 const https = require('node:https');
 const { Readable } = require('node:stream');
@@ -95,22 +96,54 @@ function parseStream(stdout) {
   return { url: u.toString(), headers, ext: String(o.ext || ''), duration: Number(o.duration) || null, expiresAt: Number.isFinite(expire) && expire > 0 ? expire * 1000 : null };
 }
 
-/**
- * @param {{ toolsDir: string, spawnImpl?: typeof spawn, fetchImpl?: (url: string, init: any) => Promise<Response>, lookupImpl?: typeof dns.lookup, requestImpl?: typeof https.request, now?: () => number }} cfg
- */
-// Share the pause between foreground lookups and background downloads on
-// this machine. Already resolved streams and active transfers remain usable.
-function createYoutubeBackoff(now=Date.now) {
-  let until=0;
-  const pause = () => { until=Math.max(until,now()+300000); };
+// A lookup denial stops cold work. A media denial also stops new ranges on
+// warm URLs. Never interrupt an open response or gate locally stored audio.
+function createYoutubeBackoff(now=Date.now, file) {
+  let lookup=0, media=0;
+  // Local admission policy for speculative transfers, independent of provider
+  // deadlines. All library workers in one hub share this clock.
+  let nextBackground=0;
+  if(file)try {
+    const state=JSON.parse(fs.readFileSync(file,'utf8'));
+    if(Number.isSafeInteger(state.lookup)&&state.lookup>now())lookup=state.lookup;
+    if(Number.isSafeInteger(state.media)&&state.media>now())media=state.media;
+  } catch { /* first start or unreadable state */ }
+  function save() {
+    if(!file)return;
+    try {
+      fs.writeFileSync(file+'.tmp',JSON.stringify({lookup,media}),{mode:0o600});
+      fs.renameSync(file+'.tmp',file);
+    } catch { /* keep the in-memory deadline even on a read-only volume */ }
+  }
+  function pause() {
+    const until=now()+300000;
+    if(until>lookup){lookup=until;save();}
+  }
   return {
     pause,
+    backgroundDelay(url) {
+      return isYouTubeUrl(url)?Math.max(0,nextBackground-now()):0;
+    },
+    transferStarted(url) {
+      if(isYouTubeUrl(url))nextBackground=now()+2000;
+    },
+    mediaDenied(raw) {
+      const time=now(), value=String(raw??'').trim();
+      const retry=/^\d+$/.test(value)?time+Number(value)*1000:Date.parse(value);
+      const until=Number.isSafeInteger(retry)&&retry>time?retry:time+300000;
+      if(until>media){media=until;save();}
+      return media;
+    },
+    mediaUntil(url) { return media>now()&&isYouTubeUrl(url)?media:0; },
     observe(url,text) {
       const last=terminalLine(text);
       if(isYouTubeUrl(url)&&/not a bot|HTTP (?:Error )?429\b|too many requests/i.test(last))
         pause();
     },
-    until(url) { return until>now()&&isYouTubeUrl(url)?until:0; }
+    until(url) {
+      const until=Math.max(lookup,media);
+      return until>now()&&isYouTubeUrl(url)?until:0;
+    }
   };
 }
 
@@ -129,7 +162,7 @@ function createStreams(cfg) {
         lookup: (_host, opts, callback) => opts?.all ? callback(null, [selected]) : callback(null, selected.address, selected.family),
       }, (upstream) => {
         const responseHeaders = {};
-        for (const k of [...PASS, 'location']) if (upstream.headers[k]) responseHeaders[k] = upstream.headers[k];
+        for (const k of [...PASS, 'location', 'retry-after']) if (upstream.headers[k]) responseHeaders[k] = upstream.headers[k];
         resolve(new Response(Readable.toWeb(upstream), { status: upstream.statusCode, headers: responseHeaders }));
       });
       r.on('timeout', () => r.destroy(new Error('Media request timed out.')));
@@ -268,12 +301,22 @@ function createStreams(cfg) {
     return pending;
   }
 
+  function deferred(until) {
+    const seconds=Math.max(1,Math.ceil((until-now())/1000));
+    return new Response('YouTube requests temporarily paused.', {status:429,
+      headers:{'retry-after':String(seconds),'cache-control':'no-store'}});
+  }
+
   /** Serve the source's audio for `sourceUrl` at the app's origin, one range at a time. */
   async function serve(req, sourceUrl) {
+    const held=cfg.youtubeBackoff?.mediaUntil(sourceUrl);
+    if(held)return deferred(held);
     let s;
     try {
       s = await resolve(sourceUrl);
     } catch (e) {
+      const until=cfg.youtubeBackoff?.until(sourceUrl);
+      if(until&&e?.reason!=='age-verification')return deferred(until);
       const headers = { 'content-type': 'text/plain' };
       if (e && e.reason === 'age-verification') headers['x-stream-error'] = 'age-verification';
       return new Response(String(e && e.message || e), { status: 404, headers });
@@ -285,6 +328,10 @@ function createStreams(cfg) {
       r = await fetchPublic(s.url, headers, req.signal);
     } catch (e) {
       return new Response(String(e && e.message || e), { status: 502, headers: { 'content-type': 'text/plain' } });
+    }
+    if (r.status === 429 && cfg.youtubeBackoff && isYouTubeUrl(sourceUrl)) {
+      void r.body?.cancel().catch(() => {});
+      return deferred(cfg.youtubeBackoff.mediaDenied(r.headers.get('retry-after')));
     }
     if (r.status === 403 || r.status === 410) known.delete(streamKey(sourceUrl)); // the link expired: ask afresh next time
     if (r.status !== 200 && r.status !== 206) {

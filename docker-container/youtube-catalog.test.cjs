@@ -14,7 +14,7 @@ async function fixture(t,count,handler){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jplay-catalog-'));
   const db=new DatabaseSync(':memory:');
   t.after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true})});
-  const state={time:Date.parse('2026-03-08T09:00:00Z'),calls:[],ids:[],logs:[]};
+  const state={db,time:Date.parse('2026-03-08T09:00:00Z'),calls:[],ids:[],logs:[]};
   const request=async(address,{body,headers})=>{
     if(body){
       const code=body.get('code')||body.get('refresh_token');
@@ -27,7 +27,7 @@ async function fixture(t,count,handler){
   };
   state.open=()=>youtubeLibrary(db,dir,request,()=>state.time,log=>state.logs.push(log));
   const service=state.service=state.open();
-  state.registry=youtubeAccounts(db);
+  state.registry=youtubeAccounts(db,{now:()=>state.time});
   if(!count)service.configure({apiKey:key(),publicCatalog:true});
   else service.configure({clientId:'catalog.apps.googleusercontent.com',clientSecret:key()});
   for(let i=0;i<count;i++){
@@ -40,6 +40,131 @@ async function fixture(t,count,handler){
   }
   return state;
 }
+
+function musicPage(call) {
+  const ids=['example0001','example0002'];
+  if(call.path.endsWith('/search'))return Response.json({items:ids.map(videoId=>({id:{videoId}}))});
+  return Response.json({items:ids.map(id=>({id,status:{privacyStatus:'public',uploadStatus:'processed'},
+    snippet:{title:'Fixture',channelTitle:'Artist - Topic',channelId:'UC'+'a'.repeat(22),description:'omit-this'},
+    contentDetails:{duration:'PT2M3S'}}))});
+}
+
+test('Galaxy, Windows, web and queue workers share a verified page across restarts and project holds',async t=>{
+  const f=await fixture(t,1,call=>call.params.get('q')==='limit'?denied('quotaExceeded'):musicPage(call));
+  const ask=(service,q,limit=10,owner=key())=>service.searchResult(q,limit,false,()=>true,owner);
+  const [phone,windows]=await Promise.all([ask(f.service,'Private Query Café',1),ask(f.service,'private  query CAFE\u0301')]);
+  assert.equal(phone.items.length,1);
+  assert.equal(windows.items.length,2);
+  phone.items[0].title='changed locally';
+  assert.equal(windows.items[0].title,'Fixture');
+  assert.equal(f.calls.length,2);
+  f.time+=3600000;
+  assert.equal((await ask(f.service,'limit')).status,'quota');
+  const web=f.open();
+  assert.deepEqual(await ask(web,' PRIVATE query café '),{...windows,cached:true});
+  assert.deepEqual(await web.search('private query café',10,true,()=>true,key()),windows.items);
+  assert.equal(web.catalogAccountsView().searchBudget.used,2);
+  assert.equal(f.calls.length,3);
+  const rows=f.db.prepare('SELECT * FROM youtube_lookup_cache').all();
+  assert.equal(rows.length,1);
+  assert.doesNotMatch(JSON.stringify(rows),/private query|omit-this|https?:|auth-0/i);
+  f.time+=7*86400000;
+  assert.equal((await ask(f.open(),'private query café')).status,'ok');
+  assert.equal(f.calls.length,5);
+});
+
+test('private results never enter the hub disk cache and changing public credentials invalidates saved pages',async t=>{
+  const f=await fixture(t,0,musicPage);
+  const owner=randomBytes(32).toString('base64url');
+  f.service.profileSearch(owner,{apiKey:key()});
+  await f.service.search('question',10,false,()=>true,owner);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM youtube_lookup_cache').get().n,0);
+  await f.service.search('question');
+  assert.equal(f.calls.length,4);
+  f.service.configure({apiKey:key(),publicCatalog:true});
+  assert.equal(f.db.prepare('SELECT count(*) n FROM youtube_lookup_cache').get().n,0);
+  await f.open().search('question');
+  assert.equal(f.calls.length,6);
+});
+
+test('automatic routing uses an unused account before sending a new search and coalesces duplicates',async t=>{
+  const f=await fixture(t,2,empty);
+  await f.service.search('first');
+  await f.service.search('FIRST');
+  assert.equal(f.service.catalogAccountsView().activeId,f.ids[0],'cache hits do not switch accounts');
+  await Promise.all([f.service.search('second'),f.service.search(' SECOND ')]);
+  const snap=f.service.catalogAccountsView();
+  assert.deepEqual(f.calls.map(c=>c.auth),['Bearer auth-0','Bearer auth-1']);
+  assert.equal(snap.activeId,f.ids[1]);
+  assert.equal(snap.lastAutoSwitch.reason,'unused');
+  await f.service.search('third');
+  assert.equal(f.calls.at(-1).auth,'Bearer auth-1','stay on the selected account once both are used');
+});
+
+test('one account-specific retry prefers another idle unused account in a larger pool',async t=>{
+  const f=await fixture(t,3,(_,n)=>n===2?denied('userRateLimitExceeded'):empty());
+  await f.service.search('first');
+  await f.service.search('second');
+  assert.deepEqual(f.calls.map(c=>c.auth),['Bearer auth-0','Bearer auth-1','Bearer auth-2']);
+  const snap=f.service.catalogAccountsView();
+  assert.equal(snap.activeId,f.ids[2]);
+  assert.equal(snap.lastAutoSwitch.reason,'rate-limited');
+});
+
+test('an unused account on cooldown becomes eligible only after recovery',async t=>{
+  const f=await fixture(t,2,empty);
+  f.registry.mutate('catalog',2,'health',{accountId:f.ids[1],platform:'docker',
+    state:'temporarily_unavailable',scope:'account',cooldownUntil:f.time+60000,lastCheckedAt:f.time});
+  await f.service.search('first');
+  await f.service.search('second');
+  f.time+=61000;
+  await f.service.search('third');
+  assert.deepEqual(f.calls.map(c=>c.auth),['Bearer auth-0','Bearer auth-0','Bearer auth-1']);
+});
+
+test('a reconnected catalog account with zero requests takes over without replaying requests',async t=>{
+  const f=await fixture(t,2,empty);
+  const [first,other]=f.ids;
+  f.service.catalogAccount('disconnect','','',other);
+  for(let n=0;n<11;n++){
+    if(n===7)f.time+=61000;
+    await f.service.search('song '+n);
+  }
+  assert.equal(f.service.catalogAccountsView().activeId,first);
+  const {url,binding}=f.service.catalogAccount('connect','https://fixture.test','session',other);
+  const params=new URL(url).searchParams;
+  params.set('code','renewed');
+  await f.service.callback(params,binding,'fixture.test',()=>true);
+  const snap=f.service.catalogAccountsView();
+  assert.equal(snap.activeId,other);
+  assert.deepEqual(snap.accounts.map(a=>a.diagnostics.requestsToday),[11,0]);
+  assert.deepEqual(snap.searchBudget,{used:11,limit:90});
+  assert.equal(f.calls.length,11);
+  await f.service.search('new');
+  assert.equal(f.calls.at(-1).auth,'Bearer renewed');
+});
+
+test('an unused account cannot override manual mode or the daily server cap',async t=>{
+  const f=await fixture(t,2,empty);
+  f.registry.mutate('catalog',2,'auto-switch',{enabled:false});
+  for(let n=0;n<90;n++){
+    if(n%8===0)f.time+=61000;
+    assert.equal((await f.service.searchResult('query '+n)).status,'empty');
+  }
+  assert.ok(f.calls.every(c=>c.auth==='Bearer auth-0'));
+  f.registry.mutate('catalog',3,'auto-switch',{enabled:true});
+  const reopened=f.open();
+  const result=await reopened.searchResult('waiting');
+  assert.equal(result.status,'quota');
+  assert.equal(f.calls.length,90);
+  const snap=reopened.catalogAccountsView();
+  assert.deepEqual(snap.searchBudget,{used:90,limit:90});
+  assert.equal(snap.quotaUntil,result.retryAt);
+  assert.equal(snap.lastAutoSwitch,null);
+  f.time=result.retryAt;
+  assert.equal((await reopened.searchResult('waiting')).status,'empty');
+  assert.deepEqual(reopened.catalogAccountsView().searchBudget,{used:1,limit:90});
+});
 
 test('project quota survives restart, split and retry until Pacific midnight across DST',async t=>{
   const f=await fixture(t,3,(_,n)=>n===1?denied('quotaExceeded'):empty());
@@ -220,6 +345,80 @@ test('personal Google grants only back public metadata with explicit consent',as
   f.service.account('disconnect',owner,'','');
   await lookup();
   assert.equal(f.calls.length,2);
+});
+
+test('a burst on one grant stops at the first 429 and charges only the dispatch',async t=>{
+  let finish;
+  const f=await fixture(t,1,(_,n)=>n===1?new Promise(done=>{finish=done}):empty());
+  const pending=Array.from({length:8},(_,i)=>f.service.searchResult('row '+i));
+  await tick();
+  assert.equal(f.calls.length,1);
+  const until=f.time+185000;
+  finish(Response.json({}, {status:429,headers:{'retry-after':new Date(until).toUTCString()}}));
+  const replies=await Promise.all(pending);
+  assert.equal(f.calls.length,1);
+  for(const r of replies)assert.deepEqual(r,{items:[],status:'cooldown',retryAt:until});
+  assert.equal(f.service.catalogAccountsView().accounts[0].diagnostics.requestsToday,1);
+  assert.equal(f.service.catalogAccountsView().searchBudget.used,1);
+  f.time=until-1;
+  assert.equal((await f.open().searchResult('after restart')).status,'cooldown');
+  f.time++;
+  assert.equal((await f.service.searchResult('recovered')).status,'empty');
+  assert.equal(f.calls.length,2);
+});
+
+test('a disconnected waiter spends no search slot and cannot suppress the next lookup',async t=>{
+  let finish,valid=true;
+  const f=await fixture(t,0,(_,n)=>n===1?new Promise(done=>{finish=done}):empty());
+  const first=f.service.searchResult('first');
+  const abandoned=f.service.searchResult('abandoned',5,false,()=>valid);
+  const next=f.service.searchResult('next');
+  await tick();
+  valid=false;
+  finish(empty());
+  assert.equal((await first).status,'empty');
+  assert.equal((await abandoned).status,'disabled');
+  assert.equal((await next).status,'empty');
+  assert.deepEqual(f.calls.map(c=>c.params.get('q')),['first','next']);
+  assert.equal(f.service.catalogAccountsView().searchBudget.used,2);
+});
+
+test('overlapping grants keep the longest project hold even across the quota reset',async t=>{
+  const resolvers=[];
+  const f=await fixture(t,2,()=>new Promise(done=>resolvers.push(done)));
+  f.registry.mutate('catalog',2,'spread',{enabled:true});
+  const a=f.service.searchResult('a'),b=f.service.searchResult('b');
+  await tick();
+  assert.equal(resolvers.length,2);
+  const retryAt=f.time+86400000;
+  resolvers[0](Response.json({},{status:429,headers:{'retry-after':'86400'}}));
+  assert.equal((await a).retryAt,retryAt);
+  resolvers[1](denied('quotaExceeded'));
+  assert.deepEqual(await b,{status:'quota',items:[],retryAt});
+  const recovered=f.open();
+  assert.equal(recovered.catalogAccountsView().quotaUntil,retryAt);
+  f.time=retryAt-1;
+  assert.deepEqual(await recovered.searchResult('still held'),{status:'quota',items:[],retryAt});
+  assert.equal(f.calls.length,2);
+});
+
+test('the production Google transport exposes only Retry-After from a rejected request',async t=>{
+  const {EventEmitter}=require('node:events');
+  const {googleRequest}=require('./google-http.cjs');
+  t.mock.method(require('node:https'),'request',(_url,_opts,receive)=>{
+    const req=new EventEmitter();
+    req.end=()=>{
+      const res=Object.assign(new EventEmitter(),{statusCode:429,headers:{'retry-after':'183','set-cookie':'private'}});
+      receive(res);
+      res.emit('data',Buffer.from('{}'));
+      res.emit('end');
+    };
+    return req;
+  });
+  const response=await googleRequest('https://youtube.googleapis.com/youtube/v3/search',{});
+  assert.equal(response.status,429);
+  assert.equal(response.headers.get('retry-after'),'183');
+  assert.equal(response.headers.get('set-cookie'),null);
 });
 
 test('a shared Retry-After pauses all accounts and survives a service restart',async t=>{

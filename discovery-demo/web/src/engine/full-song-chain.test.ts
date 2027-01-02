@@ -26,6 +26,30 @@ const cand = (o: Partial<Track> = {}): Track => ({
   duration: 180, ...o,
 } as Track);
 
+describe('radio edition lookups', () => {
+  const artists = ['Diddy', 'Keyshia Cole'];
+  const target = track({title:'Last Night (feat. Keyshia Cole) (Radio Edit)', artists, duration:255, explicit:false});
+  const radio = cand({title:'Last Night (Radio Version)', artists, duration:255, explicit:false});
+
+  it('finds a catalog with separate credits and Radio Version metadata within two queries', async () => {
+    const search = vi.fn(async (q:string) => q === 'Diddy Keyshia Cole Last Night' ? [radio] : []);
+    const result = await findFullSong(target, {ytm:{search},sc:null}, {maxQueries:2});
+    expect(result).toMatchObject({id:radio.platform_id, source:'match'});
+    expect(search.mock.calls.map(c=>c[0])).toEqual(['Diddy '+target.title, 'Diddy Keyshia Cole Last Night']);
+  });
+
+  it('rejects the long album cut, official video, unrelated credits and remixes even on broader searches', async () => {
+    const search = async () => [
+      {...radio, title:'Last Night', duration:389},
+      {...radio, title:'Last Night (Official Music Video)', duration:264},
+      {...radio, title:'Last Night (Radio Edit)', artists:['Unrelated artist']},
+      {...radio, title:'Last Night (Club Remix) (Radio Edit)'},
+      {...radio, title:'Last Night (Radio Edit)', duration:259},
+    ];
+    expect((await findFullSong(target, {ytm:{search},sc:null})).id).toBeNull();
+  });
+});
+
 describe('cross-catalog album timing', () => {
   const artists = ['Migos', 'Nicki Minaj', 'Cardi B'];
   const song = track({title:'MotorSport', artists, duration:308, explicit:true});

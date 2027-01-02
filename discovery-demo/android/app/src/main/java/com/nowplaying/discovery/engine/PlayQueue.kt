@@ -54,6 +54,7 @@ class PlayQueue<T>(
   private val onShuffled: (T) -> Unit = {},
   /** SHUFFLE-WINDOW-001: the window itself; 0 turns it off. */
   private val shuffleWindowMs: Long = 0L,
+  private val keepDiscoverOrder: () -> Boolean = { false },
   private val clock: () -> Long = System::currentTimeMillis,
 ) {
   /** ARTIST-RUN-001: the artists (artistKey) of the last songs made current, oldest first. */
@@ -374,15 +375,16 @@ class PlayQueue<T>(
     val all = drawn + items.indices.filter { it !in seen }
     // Same rule as findNext's open list (playedThisRound covers both the round's heard set and the
     // first-round heard-before marks), so the published timeline can never offer a next findNext refuses.
+    val linked = orderedDiscover
     fun reachable(i: Int) = i != at &&
       !playedThisRound(i) &&
-      (isPlayable(items[i]) || canStream(items[i]) || canFollow(items[i]))
+      (linked || isPlayable(items[i]) || canStream(items[i]) || canFollow(items[i]))
     val reach = all.filter(::reachable)
     // Respect the phone's cue and the same history, artist and cooldown rules as Next.
     val first = cued?.let { key -> reach.firstOrNull { identityOf(items[it]) == key } } ?: peekNextPressed()
     val (local, waiting) = reach.partition { isPlayable(items[it]) }
     val (streams, pending) = waiting.partition { canStream(items[it]) }
-    val ranked = listOf(local, streams, pending).flatMap { tier ->
+    val ranked = if (linked) reach else listOf(local, streams, pending).flatMap { tier ->
       val (new, old) = tier.partition(::fresh)
       new + old
     }
@@ -435,13 +437,21 @@ class PlayQueue<T>(
 
   /** A sync can remove the paused selection without starting a fresh round.
    * Stage an unheard preview and leave the recording uncounted until Play. */
-  fun stageLinked(entries: List<T>) {
+  fun stageLinked(entries: List<T>, committed: List<String> = emptyList()) {
     if (entries.isEmpty()) { set(emptyList(), -1); return }
     if (!shuffle) { set(emptyList(), -1); stage(entries); return }
+    // The account already filtered this exact preview for history. A stale
+    // peer flag retained across a process restart must not reorder it. Keep
+    // local plays, explicit replay, and any newer marks in the incoming rows.
+    if (orderedDiscover && committed.isNotEmpty() &&
+        entries.take(committed.size).map(identityOf) == committed) {
+      peerHeard.removeAll(committed.toSet())
+    }
     val saved = control()
     rememberPeers(entries)
     val open = entries.indices.filterNot { blocked(entries[it]) }
-    val first = open.firstOrNull { isPlayable(entries[it]) } ?: open.firstOrNull { canStream(entries[it]) } ?: open.firstOrNull() ?: 0
+    val first = if (orderedDiscover) open.firstOrNull() ?: 0 else
+      open.firstOrNull { isPlayable(entries[it]) } ?: open.firstOrNull { canStream(entries[it]) } ?: open.firstOrNull() ?: 0
     restore(entries, saved.copy(index = first, staged = true, order = entries.map(identityOf), nextRound = emptyList()))
   }
 
@@ -644,13 +654,17 @@ class PlayQueue<T>(
   internal fun advancePastStall(
     waitedMs: Long, automatic: Boolean, playing: Boolean, pageLive: Boolean,
   ): Boolean {
-    if (!automatic || !playing || pageLive || staged || repeat != Repeat.OFF || waitedMs < 15_000L) return false
+    if (!automatic || !playing || pageLive || staged || repeat != Repeat.OFF || orderedDiscover || waitedMs < READY_SUCCESSOR_GRACE_MS) return false
     val next = peekAfterEnd() ?: return false
     if (next == index || (!isPlayable(items[next]) && waitedMs < FILE_WAIT_LIMIT_MS)) return false
     return advance(pressed = false) != null
   }
 
   /** PLAY-IN-ORDER-001: in order, a song that can stream takes its turn too; shuffle keeps to songs on the phone. */
+  // Linked shuffle is a shared deal. Local file availability must never
+  // reshuffle it differently on the phone, car and another account device.
+  internal val orderedDiscover: Boolean get() = playsOnce && keepDiscoverOrder()
+
   private fun inOrderPlayable(i: Int): Boolean = isPlayable(items[i]) || (!shuffle && canStream(items[i]))
 
   /**
@@ -836,6 +850,10 @@ class PlayQueue<T>(
   /** The next playable index and whether reaching it crosses into the next round. */
   private fun findNext(wrap: Boolean, manual: Boolean = false): Pair<Int, Boolean>? {
     if (shuffle) {
+      if (orderedDiscover) {
+        order.firstOrNull { !playedThisRound(it) }?.let { return it to false }
+        if (!wrap || repeat != Repeat.ALL) return null
+      }
       // ARTIST-RUN-001 (owner, 2026-11-24): the now playing queue never plays one artist more than four times in a row
       // while another artist's song is left to play.
       val run = if (once) runArtist() else ""
@@ -864,10 +882,11 @@ class PlayQueue<T>(
     }
     val pos = order.indexOf(index)
     if (playsOnce) {
-      // Collect earlier misses only after the remaining suffix has played.
+      // In a linked ordered queue a missing source is a repairable slot.
+      // Readiness affects how we open the song, never which song is next.
       for (offset in 1..order.size) {
         val i = order[(pos + offset) % order.size]
-        if (!playedThisRound(i) && inOrderPlayable(i)) return i to false
+        if (!playedThisRound(i) && (orderedDiscover || inOrderPlayable(i))) return i to false
       }
       return null
     }
@@ -923,6 +942,7 @@ class PlayQueue<T>(
   }
 
   companion object {
+    internal const val READY_SUCCESSOR_GRACE_MS = 1_500L
     internal const val FILE_WAIT_LIMIT_MS = 120_000L
     /** ARTIST-RUN-001: no more songs than this in a row by one artist (the now playing queue's shuffle). */
     const val MAX_ARTIST_RUN = 4

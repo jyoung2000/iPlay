@@ -29,7 +29,7 @@ it('preloads both grids ahead of a long queue without changing playback order',(
   const queue=Array.from({length:150},(_,i)=>({...a,key:'row'+i}));
   const before=queue.slice();
   const plan=withGridPreloads(queue,[a,queue[149]!,c],[b,c]);
-  expect(plan.slice(0,14)).toEqual([...before.slice(0,10),a,b,before[149],c]);
+  expect(plan.slice(0,54)).toEqual([...before.slice(0,50),a,b,before[149],c]);
   expect(plan).toHaveLength(153);
   const docker=withGridPreloads(queue,[a,queue[149]!,c],[b,c],true);
   expect(docker.filter(t=>t.key.startsWith('row'))).toEqual(before);

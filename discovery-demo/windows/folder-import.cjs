@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** The audio the importer picks up. Mirrors AUDIO_MIME in main.cjs for the formats a deck can play. */
+/** The audio the importer picks up. Mirrors AUDIO_MIME in local-audio.cjs for the formats a deck can play. */
 const IMPORT_EXTS = ['mp3', 'm4a', 'opus', 'ogg', 'flac', 'wav', 'webm'];
 const IMPORT_PREFIX = 'imported:';
 /** One folder is capped so a mistaken "import C:\" cannot walk a whole drive into the app. */
@@ -324,7 +324,10 @@ function createFolderImport(cfg) {
       return fold(full) === root || fold(full).startsWith(root + path.sep);
     });
     if (!inside) return null;
-    try { return fs.statSync(full).isFile() ? full : null; } catch { return null; }
+    try {
+      const stat = fs.statSync(full);
+      return stat.isFile() && stat.size > 0 ? full : null;
+    } catch { return null; }
   }
 
   /**

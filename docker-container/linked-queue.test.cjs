@@ -97,6 +97,44 @@ test('a phone can prioritize an unresolved deep queue row by key without rewriti
   });
 });
 
+test('a restored device repairs the current row and eleven actual gaps in order, without moving the server cursor',async t=>{
+  const {phone,open,resolvers,opts}=setup(t),a=phone(),b=phone(),service=open();
+  const rows=Array.from({length:300},(_,i)=>({track:{provider:'deezer',key:'deezer:'+i,title:'Title '+i,artist:'Artist',duration:255}}));
+  const gaps=[0,1,2,3,4,5,6,7,8,9,15,19].map(i=>rows[225+i].track.key);
+  a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
+  service.control(a.user,a.id,enabled);
+  service.focus(a.user,a.id,gaps,true);
+  assert.deepEqual([...service.focused(a.user,a.id)],gaps);
+  assert.equal(service.focused(b.user,b.id),undefined);
+  assert.equal(service.focused(a.user,b.id),undefined);
+  await service.tick();
+  assert.deepEqual(resolvers[0].input.resolveTracks.map(x=>x.track.key),gaps.slice(0,9));
+  await service.tick();
+  assert.deepEqual(resolvers[1].input.resolveTracks.map(x=>x.track.key),gaps.slice(9));
+  a.library(s=>assert.deepEqual(readQueue(s).result.items,rows));
+  opts.now+=31_000;
+  assert.equal(service.focused(a.user,a.id),undefined);
+});
+
+test('idle repair hints never displace the current playing device',async t=>{
+  const {phone,open,opts}=setup(t),a=phone(),service=open();
+  opts.songs=1;
+  a.library(s=>{
+    write(s,{queue:from([song(1),song(2),song(3)]),preferences:{discover_while_listening:false}});
+    s.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)")
+      .run(JSON.stringify({key:'test-2',playing:true,updatedAt:opts.now}));
+  });
+  service.control(a.user,a.id,enabled);
+  service.focus(a.user,a.id,['test-3'],true);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2)]);
+  // Renewal after the playback lease expires can repair the other device.
+  opts.now+=31_000;
+  service.focus(a.user,a.id,['test-3'],true);
+  await service.tick();
+  assert.deepEqual(a.dl.starts,[media(2),media(3)]);
+});
+
 test('an explicit key can recover a delayed metadata lookup but never loops on a refusal',async t=>{
   const {phone,open,opts,resolvers}=setup(t),a=phone(),service=open();
   const track={key:'deezer:late',provider:'deezer',title:'Cold',artist:'Test',duration:123};
@@ -327,12 +365,12 @@ test('an active sequential queue sends the current song and its successors befor
   assert.deepEqual(reply.cachedSources.map(([_,url])=>url),expected);
 });
 
-test('paused and sleeping account players keep the current song plus ten successors across restart and sync',async t=>{
+test('paused and sleeping account players keep the current song plus fifty successors across restart and sync',async t=>{
   const {phone,open,opts}=setup(t),a=phone();
-  const rows=Array.from({length:42},(_,i)=>({track:{key:'row-'+i,provider:'ytmusic',platform_id:String(i).padStart(11,'0')}}));
+  const rows=Array.from({length:95},(_,i)=>({track:{key:'row-'+i,provider:'ytmusic',platform_id:String(i).padStart(11,'0')}}));
   const order=rows.map(r=>r.track.key);
   const head={key:'row-25',positionMs:5000,durationMs:100000,playing:false,shuffle:false,updatedAt:opts.now};
-  const expected=order.slice(25,36);
+  const expected=order.slice(25,76);
   const setHead=()=>a.library(s=>s.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head)));
   a.library(s=>write(s,{queue:from(rows),preferences:{discover_while_listening:false}}));
   setHead();
@@ -347,11 +385,12 @@ test('paused and sleeping account players keep the current song plus ten success
   const restart=open();
   let protectedWindow;
   a.dl.setQueueOrder=(urls,n)=>{protectedWindow=urls.slice(0,n)};
-  for(let i=0;i<3;i++)await restart.tick();
+  // Three transfer slots per tick, including the first tick before restart.
+  for(let i=0;i<16;i++)await restart.tick();
   assert.deepEqual(protectedWindow,expected.map(key=>'https://music.youtube.com/watch?v='+key.slice(4).padStart(11,'0')));
   a.library(s=>{
     const reply=queueSources(s,{wantSources:true},{conflicts:[]},a.dl.hasLocal);
-    assert.deepEqual(reply.cachedSources.slice(0,11).map(([key])=>key),expected);
+    assert.deepEqual(reply.cachedSources.slice(0,51).map(([key])=>key),expected);
     assert.equal(queuePlan(s.db,opts.now+3600000).ahead[0].key,order[0]);
   });
   head.positionMs=head.durationMs;
@@ -847,6 +886,80 @@ test('playhead order, skips, taste, artists and mood drive append-only discovery
   assert.equal(jobs.length,2);
 });
 
+test('a deep jump prepares 50 distinct unheard successors after a cross-device listen and queue edit', t=>{
+  const {state,opts}=setup(t);
+  const rows=Array.from({length:310},(_,i)=>({track:{...song(i).track,title:'Tune '+i,artist:'Fixture'}}));
+  const prior={...rows[226].track,key:'other-client'};
+  rows[228].track.title=rows[227].track.title;
+  write(state,{},[{event_id:'elsewhere',kind:'complete',key:prior.key,track:prior,ts:opts.now/1000}]);
+  write(state,{queue:from(rows)});
+  state.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)")
+    .run(JSON.stringify({key:'test-225',playing:true,shuffle:false,updatedAt:opts.now}));
+  const plan=queuePlan(state.db,opts.now);
+  assert.deepEqual(plan.ahead.slice(0,51).map(t=>t.key),
+    ['test-225','test-227',...rows.slice(229,278).map(r=>r.track.key)]);
+  assert.equal(plan.ahead.length,310);
+  assert.deepEqual(readQueue(state).result.items,rows);
+});
+
+test('sync probes the scheduler’s actual successors and excludes a missing file from the next version immediately',t=>{
+  const {state,opts}=setup(t);
+  const rows=Array.from({length:130},(_,i)=>({track:{key:'row-'+i,title:'Tune '+i,artist:'Fixture',
+    url:'https://soundcloud.com/fixture/song-'+i,provider:'soundcloud'}}));
+  const prior={...rows[41].track,key:'other-client'};
+  rows[43].track.title=rows[42].track.title;
+  write(state,{},[{event_id:'other-device',kind:'complete',key:prior.key,track:prior,ts:opts.now/1000}]);
+  write(state,{queue:from(rows)});
+  state.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)")
+    .run(JSON.stringify({key:'row-40',playing:false,shuffle:false,updatedAt:opts.now}));
+  const expected=queuePlan(state.db,opts.now).ahead.slice(0,51);
+  assert.deepEqual(expected.map(t=>t.key),['row-40','row-42',...rows.slice(44,93).map(r=>r.track.key)]);
+  const files=new Set(rows.map(r=>r.track.url));
+  const probe=require('./queue-sources.cjs').queueProbe(url=>files.has(url),()=>opts.now);
+  const sync=version=>queueSources(state,{wantSources:version||true,wantAllSources:true},
+    {conflicts:[]},probe.fresh,[],{tail:probe.recent});
+  const initial=sync();
+  const last=expected.at(-1);
+  files.delete(last.url); // External truncation or mount change, no cache event.
+  const next=sync(initial.sourceVersion);
+  assert.notEqual(next.sourceVersion,undefined,'even the last real successor must bypass stale tail hits');
+  assert.deepEqual(initial.cachedSources.slice(0,51).map(([key])=>key),expected.map(t=>t.key));
+  assert.ok(!next.cachedSources.some(([key])=>key===last.key));
+  files.add(last.url);
+  assert.deepEqual(sync(next.sourceVersion).cachedSources,initial.cachedSources);
+  // Reusing the same queue revision after a history edit must re-evaluate eligibility.
+  const heard=rows[42].track;
+  write(state,{},[{event_id:'new-listen',kind:'complete',key:heard.key,track:heard,ts:opts.now/1000}]);
+  assert.deepEqual(sync().cachedSources.slice(0,51).map(([key])=>key),
+    queuePlan(state.db,opts.now).ahead.slice(0,51).map(t=>t.key));
+});
+
+test('a shared window follows the active queue and explicit playlist, bounded by real rows and server capacity',t=>{
+  const {state,opts}=setup(t);
+  const rows=Array.from({length:73},(_,i)=>({track:{key:'s'+i,provider:'soundcloud',
+    title:'Track '+i,artist:'Test',url:'https://soundcloud.com/fixture/song-'+i}}));
+  const files=new Set(rows.filter((_,i)=>i!==6).map(r=>r.track.url));
+  const get=(windowLimit=10000)=>queueSources(state,{wantSources:true},{conflicts:[]},u=>files.has(u),
+    [],{windowLimit}).preloadWindow;
+  write(state,{queue:from(rows)});
+  assert.equal(get().target,50);
+  const head={key:'s5',positionMs:15,durationMs:120000,updatedAt:opts.now,playing:true,heard:['s0','s1']};
+  state.db.prepare("INSERT OR REPLACE INTO meta VALUES('listening_handoff_v1',?)").run(JSON.stringify(head));
+  const running=get();
+  assert.deepEqual(running.keys,rows.slice(6,56).map(r=>r.track.key));
+  assert.equal(running.target,51);
+  assert.equal(running.ready,50);
+  assert.deepEqual(get(3),{...running,target:3,keys:['s6','s7'],ready:2});
+  const playlist={...from([rows[5],rows[1],rows[6],rows[1],rows[2]]),playlist:'fixture'};
+  write(state,{queue:playlist,preferences:{preload_target:'all'}},
+    [{event_id:'other',key:'s6',kind:'complete',track:rows[6].track,ts:opts.now/1000}]);
+  const explicit=get();
+  assert.deepEqual(explicit.keys,['s1','s6','s2']);
+  assert.equal(explicit.target,4);
+  assert.equal(explicit.ready,3);
+  assert.deepEqual(readQueue(state),playlist);
+});
+
 test('a ten-song cache keeps a separate reserve of distinct unheard songs after linked history sync',async t=>{
   const {state,open,jobs,opts,dl}=setup(t);
   const link=state.pair(state.code(),'android','test',token());
@@ -1308,6 +1421,24 @@ test('queue repair uses only the active library catalogue, filters variants and 
   finish([track]);
   await Promise.resolve();
   assert.equal(replies.length,1);
+});
+
+test('queue repair admits a matching official radio edition without dropping its version or trusting reuploads',async t=>{
+  const {phone,open,opts,resolvers}=setup(t),account=phone();
+  const replies=[];
+  const original={title:'Last Night (Radio Edit)',channelTitle:'Diddy - Topic'};
+  const candidates=[original,{...original,channelTitle:'Clean Radio Promo'},
+    {...original,title:'Last Night (Remix) (Radio Edit)'},{...original,title:'Last Night (Fan Edit)'}];
+  opts.youtube={publicEnabled:id=>id===account.user.id,search:async()=>candidates};
+  const service=open();
+  account.library(s=>write(s,{queue:from([{track:{key:'edition',artist:'Diddy',provider:'deezer',title:'Last Night (feat. Keyshia Cole) (Radio Edit)',duration:255}}]),preferences:{discover_while_listening:false}}));
+  service.control(account.user,account.id,enabled);
+  await service.tick();
+  const {task}=resolvers[0];
+  task.postMessage=m=>replies.push(m);
+  task.emit('message',{catalogId:1,query:'Diddy Last Night',limit:10,fallback:true});
+  await Promise.resolve();
+  assert.deepEqual(replies,[{catalogId:1,items:[original]}]);
 });
 
 test('My Music mirrors only opted-in saved songs and playlist members without a browser, also after restart',async t=>{

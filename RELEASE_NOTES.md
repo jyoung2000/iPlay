@@ -1,3 +1,13 @@
+# jPlay 0.20.178 for Android, Windows and Docker
+
+- Open **Settings → Music sources → Downbeat** to save a single YouTube or YouTube Music recording as an MP3. Guests can use public links without signing in. Only save audio you have permission to download. Provider access rules and rate limits still apply.
+- Downbeat reuses a recording already in your library when available. It discards playlist and tracking parameters and keeps the selected video ID.
+- Linked Discover prepares up to 50 upcoming recordings in order and retries missing entries. YouTube lookups share cached results and respect retry delays.
+
+Android version code 239. Use ARM64 for most current phones or universal for ARM64 and x86-64. Install over the existing app to keep its data.
+
+Windows includes an x64 installer and a portable build. The Docker package includes the web app, an amd64 image and upgrade scripts for Unraid. See the [Docker setup guide](https://github.com/jyoung2000/iPlay/blob/v0.20.178/docker-container/README.md).
+
 # jPlay 0.20.175 for Android, Windows and Docker
 
 - Discover checks artist credits before recommending songs. Misleading titles, false feature claims and conflicting artist pages are filtered from new picks, including Android Auto.

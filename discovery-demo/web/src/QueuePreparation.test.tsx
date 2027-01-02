@@ -19,17 +19,17 @@ vi.mock('./engine/queue-audio', async () => {
   }) };
 });
 afterEach(() => { cleanup(); rig.states.clear(); rig.started.length = 0; });
-it('protects the current track and the next ten as playback advances with a small preload setting', async () => {
-  const tracks = Array.from({length:14}, (_,i)=>({key:'rolling'+i,title:'Track '+i,artist:'Test'} as Track));
+it('protects the current track and the next fifty as playback advances with a small preload setting', async () => {
+  const tracks = Array.from({length:65}, (_,i)=>({key:'rolling'+i,title:'Track '+i,artist:'Test'} as Track));
   const {queueAudio} = await import('./engine/queue-audio');
   const renderQueue = (start:number) => <QueuePreparation tracks={tracks.slice(start)} parallel={1}
     preload={{target:'count',count:2}} playingKey={tracks[start]!.key} />;
   const view = render(renderQueue(0));
   const loader = queueAudio as import('./engine/queue-preload').QueuePreloader;
   const wanted = () => tracks.filter(t=>loader.cardFacts(t.key).inTarget);
-  expect(wanted()).toEqual(tracks.slice(0,11));
+  expect(wanted()).toEqual(tracks.slice(0,51));
   view.rerender(renderQueue(1));
-  expect(wanted().slice(-11)).toEqual(tracks.slice(1,12));
+  expect(wanted().slice(-51)).toEqual(tracks.slice(1,52));
 });
 it('waits for a Windows opt-in and keeps only requested downloads after opt-out', async () => {
   vi.stubGlobal('AirwaveNative', { downloads: vi.fn() });

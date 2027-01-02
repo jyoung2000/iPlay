@@ -1,4 +1,5 @@
 import { readySources } from './ready-source';
+import { publishWindow } from './shared-preload';
 import { localLibrary, sourceUrlFor } from './local-audio';
 import type { Track } from '../api';
 import type { Store } from './store';
@@ -28,7 +29,7 @@ export function cachedSources(store: Store): Pair[] {
   for (const [key,track] of tracks) {
     if (!key || key.length>512 || String(track?.provider)==='imported') continue;
     const direct = track?.provider === 'ytmusic' ? sourceUrlFor(track.platform_id) : track?.url;
-    const url = [readySources.get(key,links),direct].find(candidate=>shareable(candidate) && localLibrary.status(candidate)==='ready');
+    const url = [readySources.get(key,links),direct].find(candidate=>shareable(candidate) && localLibrary.verified(candidate));
     if (url && (!version || hints.get(key)!==url)) pairs.push([key, url]);
     if (pairs.length === MAX_LINKED_SOURCES) break;
   }
@@ -58,9 +59,13 @@ export function sourceSnapshot(library: string): SourceUpdate {
 export function requestSources(library: string) {
   if (active !== library) {
     const before = new Map(hints);
+    const previous = active;
     active = library;
     version = '';
+    checkedAt = 0;
+    publishWindow(library, null);
     hints.clear();
+    if (previous && typeof window !== 'undefined' && window.AirwaveNative?.docker) localLibrary.resetServerFiles();
     if (before.size) for (const fn of listeners) fn(before);
   }
   if (checkedAt && (Date.now() < checkedAt || Date.now() - checkedAt >= 60_000)) refreshLinkedSources();

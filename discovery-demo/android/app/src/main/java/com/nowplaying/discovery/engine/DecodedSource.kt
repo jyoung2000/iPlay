@@ -49,7 +49,10 @@ class DecodedSource(
   private val lock = Object()
   /** STUTTER-FREE-001: a network song banks far more audio than a file on the device. */
   private val plan = SourceBuffering.plan(uri.scheme)
-  private val capacity = plan.capacityFrames
+  private val rangeSource = data as? ProgressiveAudio
+  private val retainedStart = rangeSource?.preparedStart == true
+  // Validation runs one decoder at a time. It only needs the startup ring.
+  private val capacity = if (rangeSource?.probe == true) PcmSource.SAMPLE_RATE else plan.capacityFrames
   /** How much must be banked before this song plays; it rises while the link keeps starving. */
   private val refill = RefillPolicy(plan)
   private val ringL = FloatArray(capacity)
@@ -108,9 +111,32 @@ class DecodedSource(
   }
 
   override val positionFrames: Long get() = synchronized(lock) { position }
-  override val ready: Boolean get() = synchronized(lock) { failure == null && (decodedToEnd || !priming) }
-  override val ended: Boolean get() = synchronized(lock) { decodedToEnd && count == 0 }
-  override val error: Throwable? get() = failure ?: (data as? ProgressiveAudio)?.failure
+  override val ready: Boolean get() = synchronized(lock) { error == null && (decodedToEnd || !priming) }
+  // An extractor reports a failed read as EOF. Never promote the next song on that signal.
+  override val ended: Boolean get() = synchronized(lock) { decodedToEnd && count == 0 && error == null }
+  override val error: Throwable?
+    get() {
+      val rangeError = rangeSource?.failure ?: return failure
+      // The decoder runs up to twelve seconds ahead. A failed *future* range
+      // must not discard the current PCM (possibly still a silent intro).
+      // Probes and unprimed streams must still fail immediately. Once the
+      // ring drains, surface the error at the actual playback position.
+      return synchronized(lock) {
+        if (!rangeSource.probe && !priming && count > 0) null else failure ?: rangeError
+      }
+    }
+
+  /** Background-only proof that the retained ranges alone produce a playable
+   * buffer with this device's own extractor, codec and resampler. */
+  internal fun awaitStart(timeoutMs: Long): Boolean = synchronized(lock) {
+    val until = android.os.SystemClock.elapsedRealtime() + timeoutMs
+    while (running && priming && !decodedToEnd && error == null) {
+      val left = until - android.os.SystemClock.elapsedRealtime()
+      if (left <= 0) break
+      lock.wait(left)
+    }
+    running && error == null && count > 0 && (!priming || decodedToEnd)
+  }
 
   override fun read(dst: Array<FloatArray>, offset: Int, frames: Int): Int = synchronized(lock) {
     // STUTTER-FREE-001: don't play the opening scraps while the ring is still priming. The same
@@ -119,7 +145,7 @@ class DecodedSource(
     // STUTTER-FREE-001: while there is more song coming, hand over a whole request or nothing. Giving
     // out the last scraps in the ring made the engine pad the rest of the quantum with silence, which
     // is the dropout the listener hears; refilling first and playing on is what they want instead.
-    if (count < frames && !decodedToEnd) {
+    if (count < frames && !decodedToEnd && rangeSource?.failure == null) {
       ranShort()
       return 0
     }
@@ -197,7 +223,7 @@ class DecodedSource(
         }
         if (seek != null) {
           if (seek > 0 && needsSeekIndex) {
-            // Rebuild the full Ogg index on the decode thread only on demand.
+            // Rebuild the full index on the decode thread only on demand.
             extractor.release()
             extractor = MediaExtractor()
             extractor.setDataSource(requireNotNull(data))
@@ -262,7 +288,10 @@ class DecodedSource(
         }
       }
     } catch (e: Throwable) {
-      if (running) failure = e
+      synchronized(lock) {
+        if (running) failure = e
+        lock.notifyAll()
+      }
     } finally {
       // Only the decoder uses these resources. Let it finish its last read,
       // without making the main or audio thread join a blocking codec.
@@ -338,11 +367,16 @@ class DecodedSource(
         if (priming && plan.network && generation == 0 && firstFrameNs >= 0) {
           val now = System.nanoTime()
           if (firstFrameNs == 0L) firstFrameNs = now
-          if (SourceBuffering.fastStart(count, (now - firstFrameNs) / 1_000_000L)) priming = false
+          if ((retainedStart && count >= PcmSource.SAMPLE_RATE / 2) ||
+              SourceBuffering.fastStart(count, (now - firstFrameNs) / 1_000_000L)) priming = false
         }
         if (refill.satisfied(count)) priming = false
         if (!priming) firstFrameNs = -1L
         lock.notifyAll()
+        // A prepared spare may sit paused for minutes. Reading beyond its
+        // prefix now can turn a good start into a timeout before the tap.
+        // Resume read-ahead on the first PCM pull, a seek, or close.
+        while (retainedStart && running && gen == 0 && generation == 0 && position == 0L && !priming) lock.wait()
       }
     }
     return true

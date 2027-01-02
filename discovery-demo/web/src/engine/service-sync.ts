@@ -2,6 +2,7 @@ import { hubRequest } from './downloads';
 import { receiveSources, requestSources, type SourceUpdate } from './hub-sources';
 import { listeningId } from './session';
 import { editOrder, readOrder } from './linked-order';
+import { playbackHistory, sharedWindow, windowKeys } from './shared-preload';
 import { SyncRetry } from './sync-retry';
 import { startedOnRecord, unionHeard } from './shuffle-order';
 import type { Track } from '../api';
@@ -11,7 +12,26 @@ export function carQueueSnapshot(library:string, tracks:Track[], song:(t:Track)=
     feedback:ReadonlySet<string>, cleared:boolean, discover=false) {
   const order=readOrder(library);
   const shuffle=order.shuffle ?? (order.keys.length>0);
-  const heard=discover || shuffle ? unionHeard(feedback,startedOnRecord()) : new Set<string>();
+  let heard=discover || shuffle ? unionHeard(feedback,startedOnRecord()) : new Set<string>();
+  // Only 500 rows fit in the car bridge. Choose that slice after projecting
+  // the committed cursor. A local history filter can otherwise trim away the
+  // server's actual next song even before anyone has pressed Play.
+  const plan = discover && !cleared && !order.pending ? sharedWindow(library) : null;
+  if (plan && plan.orderVersion === order.version && plan.target) {
+    const ahead = windowKeys(plan).slice(0,500);
+    const byKey = new Map(tracks.map(track => [track.key,track]));
+    if (ahead.every(k => byKey.has(k))) {
+      const selected = new Set(ahead);
+      // The server already deduplicated this window against listening history.
+      // Old device-only starts would cause PlayQueue to skip even its second
+      // row. Preserve history outside the projection and the live native round.
+      heard = playbackHistory(heard, ahead);
+      const rest = tracks.filter(track => !selected.has(track.key));
+      const spare = 500 - ahead.length;
+      const remaining = spare ? [...rest.filter(t => !heard.has(t.key)), ...rest.filter(t => heard.has(t.key))] : [];
+      tracks = [...ahead.map(k => byKey.get(k)!), ...remaining.slice(0,spare)];
+    }
+  }
   // A full bridge window must leave space for fresh rows appended behind old plays.
   // Drop only as much history as necessary, retaining the order of the remaining rows.
   let excess = tracks.length - 500;
@@ -45,6 +65,7 @@ export class ServiceSync {
   private shuffle?:string[];
   private orderVersion=0;
   private queueRev=0;
+  private deliveredWindow='';
   private pendingClear='';
   private readonly retry=new SyncRetry();
   constructor(private sync:()=>Promise<{changed:boolean;conflicts:string[];queueCleared?:boolean;queueChanged?:boolean;queueRev?:number;queuePending?:boolean}>, private refresh:(cleared:boolean,keys:string[],library:string)=>Promise<void>) {}
@@ -109,10 +130,14 @@ export class ServiceSync {
       if(result.queueCleared)this.pendingClear=info.library;
       if(result.queuePending){this.retry.schedule(null,()=>void this.tick());return}
       const order=readOrder(info.library);
+      // A handoff can move the playhead without editing the queue. Redeliver
+      // changed positions while ignoring server-only readiness updates.
+      const plan = sharedWindow(info.library);
+      const cursor = plan ? JSON.stringify([plan.current, plan.keys.slice(0,500)]) : '';
       // The cursor belongs to the store. Track what the native player actually
       // received separately, including edits already acknowledged by the phone.
       const unchanged=!result.changed && !result.queueChanged && this.library===info.library &&
-        this.orderVersion===order.version && this.queueRev===(result.queueRev??0);
+        this.orderVersion===order.version && this.queueRev===(result.queueRev??0) && this.deliveredWindow===cursor;
       const blocked=result.conflicts.includes('queue') || (result.conflicts.length && result.queueRev===undefined && !result.queueChanged);
       if(!this.pendingClear && (blocked || unchanged)){this.retry.reset();return}
       const current=await hubRequest<Info>('info');
@@ -121,6 +146,7 @@ export class ServiceSync {
       await this.refresh(!!this.pendingClear,latest.keys,info.library);
       this.pendingClear='';
       this.library=info.library;
+      this.deliveredWindow=cursor;
       this.orderVersion=latest.version;
       this.queueRev=result.queueRev??0;
       this.retry.reset();

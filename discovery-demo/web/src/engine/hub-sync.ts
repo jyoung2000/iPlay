@@ -5,21 +5,22 @@ import { phoneQueueAudio, preferLocal, type PreloadNetwork, type QueueAudioPlan 
 import { hubRequest } from './downloads';
 import { parsePlaylists } from './playlists';
 import type { FeedbackRow, Store } from './store';
-import { cachedSources, receiveSources, requestSources, sourceSnapshot, type SourceUpdate } from './hub-sources';
+import { activeSources, cachedSources, receiveSources, requestSources, sourceSnapshot, type SourceUpdate } from './hub-sources';
 import { validateAlgorithmList } from './algorithms';
 import { clampPlayThrough, clampSlider } from './crossfade';
 import { parseEq } from './eq';
 import { phoneProfile, receiveProfile, type PhoneProfile } from './phone-profile';
 import { isSimilarityPercent } from './similar-sound';
 import { beginRadioSync, type RadioReply } from './radio-library';
-import { beginOrderSync, queueFingerprint, type QueueOrder } from './linked-order';
+import { beginOrderSync, queueFingerprint, readOrder, type QueueOrder } from './linked-order';
+import { plannedTracks, publishWindow, validWindow, type PreloadWindow } from './shared-preload';
 import type { LinkedDiagnostics } from './hub-diagnostics';
 
 type Fields = Record<string, unknown>;
 type Cursor = { library: string; rev: number; hashes: Record<string,string>; ids: string[]; preferences?: Fields; queueResetRev?:number; queueRev?:number };
 type Delta = { library:string; since:number; changes:Fields; events:FeedbackRow[]; removed:string[]; queueCleared:boolean; queueBaseRev:number };
 type Reply = { rev:number; records:Fields; feedback:FeedbackRow[]; deleted:string[]; conflicts:string[]; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueClearRejected?:boolean };
-type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile};
+type PhoneUpdate = {library:string; sources:SourceUpdate; profile?:PhoneProfile; preloadWindow?:PreloadWindow|null};
 export type SyncStatus = { changed:boolean; rev:number; conflicts:string[]; phone?:PhoneUpdate; queueCleared?:boolean; queueResetRev?:number; queueRev?:number; queueChanged?:boolean; queuePending?:boolean; committedQueue?:{count:number;order:string} };
 const cursorKey = 'hub_cursor_v1';
 const keys = ['mood_manual','mood_log','favourite_artists','saved_dates','saved_tags','list_tracks'];
@@ -314,6 +315,11 @@ export async function applyPhoneUpdate(update:PhoneUpdate) {
   }
   requestSources(link.preload ? link.library : '');
   if (link.preload) receiveSources(link.library, update.sources);
+  const order = readOrder(link.library);
+  const plan = update.preloadWindow;
+  if (link.preload && !order.pending && plan && validWindow(plan, plan.queueRev, order.version)) {
+    publishWindow(link.library, plan);
+  } else if (plan === null || !link.preload) publishWindow(link.library, null);
   if (update.profile) receiveProfile(link.library, update.profile);
 }
 
@@ -341,8 +347,10 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
     const phone=typeof window!=='undefined' && window.AirwaveNative?.hubAvailable?.();
     const desktop=typeof window!=='undefined' && window.AirwaveNative?.desktopHub;
     let plan: QueueAudioPlan | undefined;
+    let windowReply: PreloadWindow | undefined;
     let radio=await beginRadioSync(info.library,!!phone);
     const send=async (delta:Delta)=>{
+      if (library && !activeSources(library)) throw Error('Music server link changed');
       const order=beginOrderSync(info.library);
       const nativeProfile=phone || (typeof window!=='undefined' && window.AirwaveNative?.desktopHub);
       const avatar=nativeProfile ? phoneProfile(info.library) : undefined;
@@ -350,7 +358,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       // Any diagnostics arriving while sending belong to the next exchange.
       const batch=unsent.get(store);
       const events=automatic&&batch?.library===info.library?batch.events:[];
-      const reply=await hubRequest<Reply & SourceUpdate & {preloadNetwork?:PreloadNetwork;queueAudio?:QueueAudioPlan;profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
+      const reply=await hubRequest<Reply & SourceUpdate & {preloadWindow?:PreloadWindow;preloadNetwork?:PreloadNetwork;queueAudio?:QueueAudioPlan;profile?:PhoneProfile;radio?:RadioReply;queueOrder?:QueueOrder}>('sync',{
         queueOrder:order.delta,
         ...(queueProbe?{queueProbe}:{}),
         ...(events.length?{diagnostics:events,diagnosticsPlatform:phone?'android':'windows'}:{}),
@@ -362,6 +370,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
             {automatic,preload:automatic,discovering} : {discovering},
         ...(library ? requestSources(library) : {}),...(publish.length?{cachedSources:publish}:{}),
       });
+      if (library && !activeSources(library)) throw Error('Music server link changed');
       if(events.length){
         const current=unsent.get(store);
         if(current===batch)unsent.delete(store);
@@ -372,6 +381,7 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
       if(!reply.conflicts.includes('queue')||reply.queueCleared)order.receive(reply.queueOrder);
       if(nativeProfile && reply.profile)receiveProfile(info.library,reply.profile);
       receiveSources(library,reply);
+      windowReply = reply.preloadWindow;
       const network=reply.preloadNetwork;
       const localFirst=preferLocal(info.linkMbps,network);
       plan=desktop&&network ? {enabled:true,songs:network.songs,desktop:true,localFirst} :
@@ -398,17 +408,28 @@ export function syncHub(store:Store,resolve?:unknown,discovering=false,diagnosti
         else localStorage.setItem('jplay.library-revision.'+info.library,String(Math.max(status.rev,status.queueRev??0)));
       } catch { /* foreground refresh still runs */ }
     }
+    // Commit the window only after the queue transaction, including a
+    // possible second exchange. A conflict or newer local edit takes priority.
+    const settled = automatic && !status.queuePending && !status.conflicts.includes('queue');
+    const order = readOrder(library);
+    const shared = library && settled && !order.pending &&
+      validWindow(windowReply, status.queueRev, order.version) ? windowReply! : null;
+    if (library && !activeSources(library)) throw Error('Music server link changed');
+    if (library) publishWindow(library, shared);
     if (queueTracks) {
       // A phone view can share this request with a service which already
       // consumed the change. Describe the committed queue even on a no-op.
-      const settled = automatic && !status.queuePending && !status.conflicts.includes('queue');
       try {
         const tracks=settled && (queueProbe || phone || (desktop && plan)) ? queueTracks(info.library) : undefined;
         if (tracks) status.committedQueue = queueFingerprint(tracks.map(t=>t.key).join('\n'));
-        if (phone || desktop) phoneQueueAudio.update(settled && (info.preload || desktop) ? library : '',plan,()=>tracks??[]);
+        if (phone || desktop) {
+          const priority = shared ? plannedTracks(shared, tracks ?? []) : tracks;
+          const policy = plan && shared ? {...plan, songs:shared.target} : plan;
+          phoneQueueAudio.update(settled && (info.preload || desktop) ? library : '', policy, () => priority ?? []);
+        }
       } catch { if (phone || desktop) phoneQueueAudio.reset(); } // Optional work must not fail a completed sync.
     }
-    if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library)};
+    if (phone) status.phone={library:info.library,sources:sourceSnapshot(library),profile:phoneProfile(info.library),preloadWindow:shared};
     return status;
   })().finally(()=>pending.delete(store));
   pending.set(store,work);

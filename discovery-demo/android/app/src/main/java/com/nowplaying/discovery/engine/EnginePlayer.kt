@@ -34,6 +34,7 @@ import com.nowplaying.discovery.ListeningIdle
 import com.nowplaying.discovery.MediaHub
 import com.nowplaying.discovery.HubPoint
 import com.nowplaying.discovery.HubLink
+import com.nowplaying.discovery.LinkedWindow
 import com.nowplaying.discovery.HostedYouTube
 import com.nowplaying.discovery.heldForPlayback
 import com.nowplaying.discovery.deckSource
@@ -215,6 +216,7 @@ class EnginePlayer(
     artistOf = { it.song.artist }, identityOf = { it.song.id },
     // PLAY-IN-ORDER-001: in order, a song still downloading plays in its turn, streamed from its platform.
     canStream = { Streams.streamable(it.song.source) },
+    keepDiscoverOrder = { HubLink.session(context)?.preload == true },
     // SHUFFLE-WINDOW-001: what played under shuffle in the last twenty-five minutes, and where that is recorded.
     shuffledAt = { playedWindow.lastAt(it.song.id) },
     onShuffled = { playedWindow.mark(it.song.id); savePlayedWindow() },
@@ -241,6 +243,9 @@ class EnginePlayer(
   private var preparedNextKey: String? = null
   private var preparedSource: String? = null
   private var preparedDecoder: PcmSource? = null
+  // A provider URL can become a confirmed or locally primed Docker source
+  // without changing its string. Track what the current open actually used.
+  private var selectedHubAttempt: Pair<String, Boolean>? = null
   private var primingStream: PcmSource? = null
   private var openingGeneration = -1
   private var mix = 0
@@ -448,6 +453,7 @@ class EnginePlayer(
   fun libraryChanged(list: List<MediaHub.Song>, shuffle: Boolean, repeat: Int, once: Boolean = false) {
     if (radioLive) return
     if (pageLive && list.isNotEmpty()) {
+      queue.playsOnce = once
       val current = queue.current
       val mediaIds = queue.items.associate { it.song.id to it.mediaId }
       val entries = list.map { s -> Entry(s, mediaIds[s.id] ?: s.id) }
@@ -464,7 +470,6 @@ class EnginePlayer(
       }
       detachedKey = current?.song?.id?.takeIf { removed && (playingSelection() || waitingForFresh()) }
       queue.shuffle = shuffle
-      queue.playsOnce = once
       // Use the phone's actual deal, including any explicit play-next requests.
       if (shuffle && once) queue.arrangeRound(entries.map { it.mediaId })
       val chosen = repeatSync.fromPage(repeat)
@@ -551,6 +556,24 @@ class EnginePlayer(
       (queue.playedForPage()+HubPoint.keys(phone?.optJSONArray("heard"))).filter(HubPoint::safeKey).distinct().takeLast(500))
   }
 
+  /** A historic pause cannot choose the head of an idle linked Discover queue.
+   * The playhead poll can win the race with service sync. Wait for the matching
+   * committed rows before migrating an untouched, previously adopted pause. */
+  internal fun keepDiscoverIdle(point: HubPoint): Boolean {
+    if (!restored || queue.staged || playWhenReady || pageLive || !discoverSession() ||
+        transportRevision != 0L || !point.matchesPausedRestore(queue.current?.song?.id, pendingStartMs, idleSince))
+      return true
+    val window = HubLink.preloadWindow() ?: return false
+    if (window.current != null) return true
+    if (!queue.orderedDiscover || window.keys.isEmpty() ||
+        queue.items.take(window.keys.size).map { it.song.id } != window.keys) return false
+    stageReplacement(queue.items.toList(), window.keys)
+    nativeChange()
+    invalidateState()
+    emit(null)
+    return true
+  }
+
   /** A foreign selection is never allowed to inject media. Wait for the
    * corresponding library row, then move the pointer paused without opening it. */
   internal fun follow(point: HubPoint): Boolean {
@@ -597,21 +620,34 @@ class EnginePlayer(
 
   private var windowVersion = -1L
   private var windowCue: String? = null
+  private var sharedWindow: LinkedWindow? = null
   private var windowRows = emptyList<MediaHub.Song>()
 
   /** The service loader and the paired cache must follow the same playhead.
    * Reuse the projection across player heartbeats, including a long shuffle. */
   private fun preloadWindow(includeIdle: Boolean = false): List<MediaHub.Song> {
     val current = queue.current?.song ?: return emptyList()
-    if (radioLive || (!playWhenReady && !includeIdle) || ended || error != null) return emptyList()
+    if (radioLive || (!playWhenReady && !includeIdle) || ended ||
+        (error != null && !(includeIdle && queue.orderedDiscover))) return emptyList()
     val next = preparedNextKey ?: cue?.id
-    if (windowVersion != queue.version || windowCue != next || windowRows.firstOrNull()?.id != current.id) {
+    val shared = if (!queue.orderedDiscover) null else HubLink.preloadWindow()?.takeIf {
+      watchedLink?.let(::samePairing) != true ||
+        (it.queueRev >= watchedRevision && it.orderVersion >= watchedOrder)
+    }
+    if (windowVersion != queue.version || windowCue != next || sharedWindow != shared ||
+        (windowRows.isNotEmpty() && windowRows.first().id != current.id)) {
       windowVersion = queue.version
       windowCue = next
-      windowRows = listOf(current) + queue.preloadAhead(NEXT_TRACKS, upcoming()?.let { Entry(it) }).map { it.song }
+      sharedWindow = shared
+      val upcoming = upcoming()
+      windowRows = shared?.project(current.id, queue.staged, upcoming?.id, queue.items.map { it.song })
+        ?: (listOf(current) + queue.preloadAhead(NEXT_TRACKS, upcoming?.let { Entry(it) }).map { it.song })
     }
     return windowRows
   }
+
+  internal val orderedDiscover get() = queue.orderedDiscover
+  internal val linkedSpare get() = preparedLinked?.takeIf { preparedNextKey != null && preparedSource == it }
 
   internal fun linkedSources(): Pair<MediaHub.Song?, List<MediaHub.Song>> {
     // An idle library can retain bounded server ranges. It never claims playback
@@ -620,10 +656,9 @@ class EnginePlayer(
     val current = window.firstOrNull() ?: return null to emptyList()
     val next = upcoming()
     if (loadedKey != null && next?.let { hubSource(it.id) } != preparedLinked) prepareNext()
-    // The spare deck already reads its own first block. Do not race it.
-    return current to window.drop(1).filterNot {
-      it.id == preparedNextKey && preparedLinked != null && preparedSource == preparedLinked
-    }
+    // Preserve the complete shared window. The scheduler skips only the
+    // spare's range request, without dropping its position from this list.
+    return current to window.drop(1)
   }
 
   /** A sync may complete after the user taps a row without a stream URL.
@@ -631,11 +666,23 @@ class EnginePlayer(
   internal fun reconsiderLinked() {
     val song = queue.current?.song ?: return
     if (radioLive || !playWhenReady) return
-    if (waitingFor!=song.id || loadedKey!=null) return
-    val match=hubSource(song.id) ?: return
-    if (waitingSource==match) return
-    waitingSource=match
-    playFromSource(song.copy(source=match),++loadGeneration)
+    if (loadedKey!=null) return
+    val match = hubSource(song.id) ?: return
+    val previous = selectedHubAttempt
+    if (previous?.first == match && (previous.second || !hubWarm(match))) return
+    // The foreground wait may have ended before a delayed cache update.
+    // Only retry the same still-requested recording, never a paused player.
+    if (waitingFor!=song.id) {
+      if (error?.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND &&
+          queue.orderedDiscover) {
+        error = null
+        loadCurrent(pendingStartMs, chosen = true, automatic = automaticWait)
+      }
+      return
+    }
+    if (hubStream == null) return
+    waitingSource = match
+    playFromSource(song.copy(source=match), ++loadGeneration)
   }
 
   // Send a sync hint to the active UI and the service that owns the store.
@@ -691,7 +738,7 @@ class EnginePlayer(
   private var detachedKey: String? = null
   private fun playingSelection() = playWhenReady && !ended && error == null
 
-  private fun stageReplacement(rows: List<Entry>) {
+  private fun stageReplacement(rows: List<Entry>, committed: List<String> = emptyList()) {
     tookControl()
     ++loadGeneration
     main.removeCallbacks(fileWatch)
@@ -702,7 +749,7 @@ class EnginePlayer(
     engine.setNext(null, null)
     if (playWhenReady) { playWhenReady = false; holdWake(false) }
     restored = false; pendingStartMs = 0; ended = false; error = null
-    queue.stageLinked(rows)
+    queue.stageLinked(rows, committed)
     engine.setRepeatOne(queue.repeatsSong)
   }
 
@@ -719,11 +766,15 @@ class EnginePlayer(
     queue.playsOnce = discover
     MediaHub.rememberQueueFound(songs)
     val rows = songs.map { Entry(MediaHub.sourced(it)) }
+    val committed = HubLink.preloadWindow()?.takeIf {
+      it.current == null && (watchedLink?.let(::samePairing) != true ||
+        (it.queueRev >= watchedRevision && it.orderVersion >= watchedOrder))
+    }?.keys.orEmpty()
     val current = queue.current
-    if (current == null || queue.staged) queue.stageLinked(rows)
+    if (current == null || queue.staged) queue.stageLinked(rows, committed)
     else {
       val index = rows.indexOfFirst { it.song.id == current.song.id }
-      if (index < 0 && !playingSelection() && !waitingForFresh()) stageReplacement(rows)
+      if (index < 0 && !playingSelection() && !waitingForFresh()) stageReplacement(rows, committed)
       else {
         if (index < 0) detachedKey = current.song.id
         val matching = if (index < 0) listOf(current) + rows else rows
@@ -1510,6 +1561,7 @@ class EnginePlayer(
     primingStream = null
     val prepared = preparedDecoder
     preparedDecoder = null
+    selectedHubAttempt = null
     openingGeneration = gen
     previousPress.clear()
     waitingSource = song.source
@@ -1562,7 +1614,7 @@ class EnginePlayer(
     opener.execute {
       if (gen != loadGeneration) return@execute
       val openingAt = SystemClock.elapsedRealtime()
-      val source = runCatching { resolve(song)?.let { DecodedSource(context, it) } }
+      val source = runCatching { resolveLocal(song)?.let { DecodedSource(context, it) } }
         .onFailure { Log.w(TAG, "could not open ${song.id}", it) }
         .getOrNull()
       main.post {
@@ -1570,7 +1622,7 @@ class EnginePlayer(
         openingGeneration = -1
         if (source == null) {
           // Shuffle can select a stream once local files run out. Open that selection before advancing again.
-          if (chosen || Streams.streamable(song.source) || hubSource(song.id) != null) {
+          if (chosen || queue.orderedDiscover || Streams.streamable(song.source) || hubSource(song.id) != null) {
             waitingFor = song.id
             Log.i(TAG, "waiting for the file of ${song.id.take(60)} (link=${song.source != null})")
             watchForFile()
@@ -1706,8 +1758,16 @@ class EnginePlayer(
       startStream(song, gen, hostedSource(song), hosted = true)
   }
 
+  // Queue metadata can still contain the original provider URL while the
+  // completed file was saved against the confirmed alias (or just a key).
+  private fun resolveLocal(song: MediaHub.Song): Uri? {
+    resolve(song)?.let { return it }
+    val match = hubSource(song.id)?.takeIf { it != song.source } ?: return null
+    return resolve(song.copy(source = match))
+  }
+
   private fun localFile(song: MediaHub.Song) =
-    runCatching { resolve(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
+    runCatching { resolveLocal(song)?.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it) } }.getOrNull()
 
   /** Returns true when playback was handed off or this selection was superseded. */
   private fun openHubStream(song: MediaHub.Song, gen: Int): Boolean {
@@ -1730,6 +1790,7 @@ class EnginePlayer(
     val url = song.source ?: return
     val confirmed = tryHub && hubStream != null && hubSource(song.id) == url
     if (confirmed) {
+      selectedHubAttempt = url to hubWarm(url)
       val priority = if (hubOpens.busy && !streamer.busy) streamer else hubOpens
       cancelHead()
       priority.execute {
@@ -1888,7 +1949,10 @@ class EnginePlayer(
   private fun alreadyHeard(song: MediaHub.Song) = (queue.shuffle || queue.playsOnce) && !queue.replaying(song.id) &&
     (song.heard || playedWindow.blocked(song.id) || queue.alreadyPlayed(song.id))
 
-  private fun currentCue() = cue?.takeIf { cueFor == queue.current?.song?.id && !alreadyHeard(it) }
+  private fun currentCue() = cue?.takeIf { candidate ->
+    cueFor == queue.current?.song?.id && !alreadyHeard(candidate) &&
+      (pageLive || !queue.orderedDiscover || candidate.id == queue.peekAfterEnd()?.let { queue.items[it].song.id })
+  }
 
   /** What comes after the current song: the page's cue when it gave one, else the queue's choice. */
   private fun upcoming(): MediaHub.Song? {
@@ -1938,7 +2002,7 @@ class EnginePlayer(
     val warmHosted = streamingHosted && playingStream
     preparer.execute {
       if (gen != loadGeneration) return@execute
-      val local = runCatching { resolve(next)?.let { DecodedSource(context, it) } }.getOrNull()
+      val local = runCatching { resolveLocal(next)?.let { DecodedSource(context, it) } }.getOrNull()
       var origin = Origin.FILE
       var source: PcmSource? = local
       val link = next.source
@@ -2120,7 +2184,7 @@ class EnginePlayer(
       // SEARCH-DL-001: a chosen song with no file yet keeps being watched; the page's download fills in its source.
       // A linked cache hit may have a URL even when the local row does not.
       val current = queue.current?.takeIf { it.song.id == id } ?: return
-      if (current.song.source == null) {
+      if (current.song.source == null && hubSource(id) == null) {
         continueWaiting(current.song)
         return
       }
@@ -2128,7 +2192,7 @@ class EnginePlayer(
       val gen = loadGeneration
       fileProbeBusy = true
       opener.execute(discard = { fileProbeBusy = false }) {
-        val landed = gen == loadGeneration && runCatching { resolve(entry.song) }.getOrNull() != null
+        val landed = gen == loadGeneration && runCatching { resolveLocal(entry.song) }.getOrNull() != null
         main.post {
           fileProbeBusy = false
           if (gen != loadGeneration || waitingFor != id) return@post
@@ -2148,7 +2212,7 @@ class EnginePlayer(
   private val stopLanded = landed { url ->
     main.post {
       val song = queue.current?.song
-      if (song?.source != url) return@post
+      if (song == null || (song.source != url && hubSource(song.id) != url)) return@post
       // A file that lands for the chosen song revives it even after a stream attempt already failed
       // (that path clears waitingFor and leaves an error with nothing loaded).
       if (waitingFor == null && loadedKey == null) {
@@ -2165,7 +2229,8 @@ class EnginePlayer(
   private fun watchForFile() {
     waitedSince = android.os.SystemClock.elapsedRealtime()
     main.removeCallbacks(fileWatch)
-    main.postDelayed(fileWatch, FILE_WATCH_MS)
+    val delay = if (automaticWait && !pageLive) PlayQueue.READY_SUCCESSOR_GRACE_MS else FILE_WATCH_MS
+    main.postDelayed(fileWatch, delay)
   }
 
   /* -------------------------------------------------------------- telling the page */
@@ -2212,6 +2277,24 @@ class EnginePlayer(
     emit(entry)
   }
 
+  private var publishedStarts = emptySet<String>()
+  private var checkPausedAt = 0L
+  private fun preparedKeys(snap: AudioEngine.Snapshot): Set<String> {
+    if (radioLive) return emptySet()
+    val keys = linkedSetOf<String>()
+    val held = HubLink.preparedSources(context)
+    if (held.isNotEmpty()) for (song in preloadWindow(includeIdle = true)) {
+      // Startup ranges cannot promise a seek to a remote resume position.
+      if (song.id == queue.current?.song?.id && positionMs(snap) > 0) continue
+      if (hubSource(song.id) in held) keys.add(song.id)
+    }
+    val spare = preparedDecoder
+    preparedNextKey?.takeIf { spare != null && spare.ready && !spare.ended && spare.error == null &&
+      (preparedOrigin != Origin.HUB || (preparedLinked != null && preparedLinked == hubSource(it))) }?.let(keys::add)
+    loadedKey?.takeIf { it == snap.key && !ended && error == null && engine.canResume(it) }?.let(keys::add)
+    return keys
+  }
+
   private fun stateJson(event: JSONObject?): JSONObject {
     val snap = engine.snapshot
     val current = queue.current
@@ -2245,16 +2328,8 @@ class EnginePlayer(
       .put("pageLive", pageLive)
       .apply {
         if (pageLive && hubStream != null) {
-          // Queue membership or a server hit alone says nothing about bytes on this device.
-          val held = HubLink.preparedSources(context)
-          val keys = JSONArray()
-          if (held.isNotEmpty()) for (song in preloadWindow(includeIdle = true)) {
-            if (hubSource(song.id) in held) keys.put(song.id)
-          }
-          preparedNextKey?.takeIf { preparedDecoder?.ready == true && preparedDecoder?.error == null }
-            ?.let { keys.put(it) }
-          if (loadedKey != null && loadedKey == snap.key && !snap.buffering && !ended) keys.put(loadedKey)
-          put("preparedKeys", keys)
+          publishedStarts = preparedKeys(snap)
+          put("preparedKeys", JSONArray(publishedStarts))
         }
       }
       .put("preloadKeys", JSONArray(preloadWindow().map { it.id }))
@@ -2319,6 +2394,12 @@ class EnginePlayer(
       }
       // Nothing moves once the song has ended: the end itself was reported when it happened.
       if (playWhenReady && !ended) emit(null, tick = true)
+      else if (pageLive && hubStream != null && SystemClock.elapsedRealtime() >= checkPausedAt) {
+        // Starts can arrive, expire or be evicted while the transport is
+        // paused. A changed set is the only reason to wake the idle page.
+        checkPausedAt = SystemClock.elapsedRealtime() + 750
+        if (preparedKeys(engine.snapshot) != publishedStarts) emit(null)
+      }
       main.postDelayed(this, TICK_MS)
     }
   }

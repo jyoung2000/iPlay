@@ -122,7 +122,11 @@ export function parseTitle(title: string, extraVersion = ''): ParsedTitle {
   const dash = DASH_SUFFIX.exec(title || '');
   if (dash) decorations += ' ' + (dash[1] ?? '');
   const decFold = fold(decorations);
-  const versions = new Set(VERSION_PATTERNS.filter(([, pat]) => pat.test(decFold)).map(([name]) => name));
+  // "Edit" normally marks a remix. In "Radio Edit" it is already
+  // accounted for by radio-edit. Keep any independent remix credit.
+  const remixText = decFold.replace(/\bradio edit\b/g, ' ');
+  const versions = new Set(VERSION_PATTERNS.filter(([name, pat]) =>
+    pat.test(name === 'remix' ? remixText : decFold)).map(([name]) => name));
   const editionM = EDITION_PATTERN.exec(decFold);
   let core = (title || '').replace(new RegExp(BRACKETS.source, 'g'), ' ');
   core = core.replace(new RegExp(FEAT_PATTERN.source, 'gi'), ' ');

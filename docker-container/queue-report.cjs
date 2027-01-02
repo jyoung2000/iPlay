@@ -1,7 +1,7 @@
 'use strict';
 // Read-only local operator report. Output contains counts, coarse statuses and timings only.
 // Match queue cache files, not permanent playlist files. The full queue response is bounded at 10,000.
-const {queueSources,queueTracks,directSources}=require('./queue-sources.cjs');
+const {queueSources,queueTracks,directSources,PLAYBACK_WINDOW}=require('./queue-sources.cjs');
 const {recordingUrls}=require('./recording-id.js');
 const watch=process.argv[2]?.match(/^--watch=([\w-]{11})$/)?.[1];
 const {DatabaseSync}=require('node:sqlite'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
@@ -56,7 +56,7 @@ for(const row of [{},...users]){
  const scopeHistory={};
  const plan=queuePlan(s,now,scopeHistory);
  probe.unheard=plan.queue.playlist?null:queueUnheard(s,plan,scopeHistory);
- const next=plan.ahead.filter(t=>t.key!==plan.current).slice(0,10).map(t=>keys.has(t.key));
+ const next=plan.ahead.filter(t=>t.key!==plan.current).slice(0,PLAYBACK_WINDOW-1).map(t=>keys.has(t.key));
  probe.window={current:plan.current?keys.has(plan.current):null,upcoming:next.length,
    ready:next.filter(Boolean).length,firstGap:next.indexOf(false)+1};
  // Optional operator check for one recording in a linked queue. No user

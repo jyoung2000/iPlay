@@ -145,6 +145,15 @@ class AudioEngine(
   @Volatile var snapshot: Snapshot = Snapshot(null, false, false, 0, PcmSource.UNKNOWN, null)
     private set
 
+  // A paused output is never marked buffering, even while the decoder is
+  // opening or has failed. Query the live ring for actual resume readiness.
+  private data class Resume(val key: String, val source: PcmSource)
+  @Volatile private var resume: Resume? = null
+  internal fun canResume(key: String): Boolean {
+    val current = resume ?: return false
+    return !closed && current.key == key && current.source.ready && !current.source.ended && current.source.error == null
+  }
+
   private val out = arrayOf(FloatArray(QUANTUM * CHUNK_QUANTA), FloatArray(QUANTUM * CHUNK_QUANTA))
   private val quantumOut = arrayOf(FloatArray(QUANTUM), FloatArray(QUANTUM))
   private val interleaved = FloatArray(QUANTUM * CHUNK_QUANTA * 2)
@@ -214,6 +223,7 @@ class AudioEngine(
     deck.given = source
     deck.heard = 0
     source.seekTo(startFrame)
+    resume = Resume(key, source)
     liveShort = true // a new song is buffering until it first sounds
     rebuffering = false
     endedReported = null
@@ -580,6 +590,7 @@ class AudioEngine(
     live.given = null
     live.key = null
     active = spare.id
+    resume = spare.source?.let { source -> spare.key?.let { Resume(it, source) } }
     next = NextState.NONE
     // transitionTo already made this deck live. Cutting here would destroy its fade-in.
     endedReported = null

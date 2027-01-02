@@ -7,7 +7,17 @@ const {publicSource}=require('./saved-audio.cjs');
 const {retrySource}=require('./preload-log.cjs');
 const {catalogWaitMs}=require('./youtube-library.cjs');
 const {officialCandidate}=require('./discovery.cjs');
-const {queueSources,queueTracks,queueKeys,completeOrder,directSources,libraryAlternates,heldWatchAlias,resumable,PLAYBACK_WINDOW}=require('./queue-sources.cjs');
+// Only repair of an existing radio cut may consider that exact release
+// label. Still filter the channel and every other variant, then send the
+// ORIGINAL title to the worker for its credit, edition and duration check.
+function catalogCandidate(row,radioEdit){
+  if(officialCandidate(row))return true;
+  if(!radioEdit||typeof row?.title!=='string')return false;
+  const title=row.title.replace(/\s*(?:\(radio edit\)|\[radio edit\]|[-\u2013\u2014]\s*radio edit)\s*$/i,'').trim();
+  return !!title&&title!==row.title&&officialCandidate({...row,title});
+}
+const {queueSources,queueTracks,directSources,libraryAlternates,heldWatchAlias,PLAYBACK_WINDOW}=require('./queue-sources.cjs');
+const {clean,listeningHistory,placements,playbackOrder}=require('./queue-cursor.cjs');
 const {recordingUrls}=require('./recording-id.js');
 const {recording,countUnheard,REFILL_AT}=require('./discovery-reserve.js');
 
@@ -15,36 +25,7 @@ const array=value=>Array.isArray(value)?value:[];
 const read=(db,id)=>db.prepare('SELECT value FROM meta WHERE id=?').get(id)?.value;
 const save=(db,id,value)=>db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(id,String(value));
 const record=(db,id)=>JSON.parse(db.prepare('SELECT body FROM records WHERE id=?').get(id)?.body||'null');
-const clean=t=>typeof t?.key==='string'&&t.key.length>0&&t.key.length<=512&&t.provider!=='imported'&&
-  !t.key.startsWith('imported:')&&t.kind!=='radio-programme'&&!t.radio_station;
 const source=track=>directSources(track)[0]??null;
-// The handoff window and the worker's taste sample are both bounded. Neither
-// is a complete play history. Cache only song identities for this library
-// and invalidate on sync (including deleted events), not every preload tick.
-function listeningHistory(db,scope){
-  const revision=read(db,'revision'),library=read(db,'library');
-  if(scope.history&&scope.history.revision===revision&&scope.history.library===library)return scope.history;
-  const keys=new Map(),names=new Set(),skipped=new Set(),flags=new Map(),hidden=new Set();
-  for(const row of db.prepare("SELECT rev,body FROM events WHERE body!='null'").iterate()){
-    const event=JSON.parse(row.body);
-    if(['hide','dislike','like','save','unhide','undislike'].includes(event.kind)){
-      const last=flags.get(event.key);
-      if(!last||event.ts>last.ts||event.ts===last.ts&&row.rev>last.rev){
-        flags.set(event.key,{ts:event.ts,rev:row.rev});
-        if(event.kind==='hide'||event.kind==='dislike')hidden.add(event.key);
-        else hidden.delete(event.key);
-      }
-    }
-    if(!['skip','complete','partial','replay'].includes(event.kind))continue;
-    if(row.rev>=(keys.get(event.key)||0)){
-      keys.set(event.key,row.rev);
-      if(event.kind==='skip')skipped.add(event.key);else skipped.delete(event.key);
-    }
-    const name=recording(event.track);
-    if(name)names.add(name);
-  }
-  return scope.history={revision,library,keys,names,skipped,hidden};
-}
 // Sequential playback may revisit old listens. Inspect all Discover rows,
 // including played keys needed to identify aliases. Don't count seed-only rows.
 function queueUnheard(db,plan,scope={}){
@@ -58,34 +39,9 @@ function queuePlan(db,now,scope={}){
   const items=array(queue.result?.items).filter(r=>clean(r?.track));
   const tracks=queueTracks(queue);
   for(const [key,track] of tracks)if(!clean(track))tracks.delete(key);
-  const head=JSON.parse(read(db,'listening_handoff_v1')||'null');
-  const recent=head&&now-head.updatedAt<3600000&&tracks.has(head.key);
-  const shuffle=head?.shuffle&&!head.list&&!queue.playlist;
-  const current=recent&&resumable(head,now)?head.key:null;
-  const heard=new Set(recent||shuffle?array(head.heard):[]);
-  if(shuffle&&head.key&&(head.playing||head.positionMs>0))heard.add(head.key);
-  const shared=JSON.parse(read(db,'queue_order_v1')||'null');
-  const ordered=shared ? array(shared.keys).filter(k=>tracks.has(k)) : [];
-  const preferred=items[0]?.pickedFirst ? items[0].track.key : ordered[0];
-  const first=current??preferred??tracks.keys().next().value;
-  // Manual non-shuffle orders may deliberately begin again. Discovery
-  // shuffle keeps the listening history even across edits and appends.
-  const last=JSON.parse(read(db,'queueFillRevision')||'null');
-  const continuous=row&&row.rev===last?.rev;
-  const baseline=continuous?last.baseline:row?.rev;
-  const appends=continuous?array(last.appends):[];
-  const history=row&&listeningHistory(db,scope);
-  if(history){
-    for(const [key,t] of tracks){
-      if(shuffle ? history.keys.has(key)||history.names.has(recording(t)) : history.keys.get(key)>baseline)heard.add(key);
-    }
-  }
-  const order=shared?ordered:recent?array(head.order):[];
-  const keys=queueKeys(tracks,order,heard,{current,first:shuffle&&heard.has(first)?null:first,
-    sequential:!!current&&!shuffle,skip:k=>history?.skipped.has(k)&&history.keys.get(k)>baseline});
-  const ahead=[...keys].map(k=>tracks.get(k));
-  const earlier=[...completeOrder(tracks,order,keys)].slice(ahead.length).map(k=>tracks.get(k));
-  return {queue,items,tracks,ahead,earlier,current,heard,baseline,appends,rev:row?.rev,settings:record(db,'preferences')||{}};
+  const cursor=playbackOrder(db,now,scope,{tracks,rev:row?.rev,playlist:queue.playlist,picks:placements(items),
+    pickedFirst:items[0]?.pickedFirst?items[0].track.key:null});
+  return {queue,items,tracks,...cursor,rev:row?.rev,settings:record(db,'preferences')||{}};
 }
 
 // Each authenticated device grants queue work for its own session. The
@@ -136,15 +92,25 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
   // Transient scheduling only. Never trust a client to supply a track,
   // change the queue or grant access to a file through a preload request.
   const priorities=new Map();
-  function focus(user,device,input){
+  function focus(user,device,input,idle=false){
     if(!Array.isArray(input)||!permitted(device))return;
     const id=user?.id||'';
     const keys=new Set(input.slice(0,PLAYBACK_WINDOW).filter(k=>typeof k==='string'&&k.trim()&&k.length<=512&&
       !/[\x00-\x1f]|^(?:imported:|file:|https?:|content:|[/\\]|[a-z]:[/\\])/i.test(k)));
     if(!keys.size)return;
     for(const [key,row] of priorities)if(row.until<=now())priorities.delete(key);
-    priorities.set(id,{device,keys,until:now()+30_000});
+    // A restored phone can be hundreds of rows away from the server cursor.
+    // Accept a short repair hint without displacing a live playback request.
+    const prior=priorities.get(id);
+    if(idle&&prior&&!prior.idle&&prior.device!==device)return;
+    priorities.set(id,{device,keys,idle,until:now()+30_000});
     schedule();
+  }
+  // A device that is still waiting for its first byte may not own a
+  // playhead yet. Refresh only its own transient repair keys on sync.
+  function focused(user,device){
+    const hint=priorities.get(user?.id||'');
+    if(hint?.device===device&&hint.until>now()&&permitted(device))return hint.keys;
   }
   const resolvers=new Map();
   let search=null,turn=0,lookupTurn=0,rotation=0;
@@ -283,6 +249,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     });
     // As in interactive search, only the parent sees the authorized profile.
     // The resolver can request metadata after a refusal, never credentials.
+    const radioEdit=resolveTracks.some(({track})=>/\bradio (?:edit|version)\b/i.test([track.title,track.version].join(' ')));
     const profile=r.id||undefined;
     const publicCatalog=!!youtube?.publicEnabled(profile);
     const task=resolveWorker({gate:network.gate,seeds:[],feedback:[],fields:{settings},parallel,resolveTracks,
@@ -310,7 +277,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
         const reply=items=>{if(active())task.postMessage({catalogId:m.catalogId,items})};
         if(!publicCatalog||m.fallback!==true||!authorized()){reply([]);return}
         void youtube.search(m.query,m.limit,true,authorized,profile)
-          .then(items=>reply(authorized()?items.filter(officialCandidate):[]),()=>reply([]));
+          .then(items=>reply(authorized()?items.filter(row=>catalogCandidate(row,radioEdit)):[]),()=>reply([]));
         return;
       }
       if(m.done){finish();return}
@@ -425,7 +392,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       const music=r.mirror?musicTracks(s.db,r):null;
       const hint=priorities.get(r.id);
       const focused=new Map();
-      if(hint && hint.until>now() && policy.get(hint.device)?.preload && permitted(hint.device)){
+      if(hint && !(hint.idle&&plan.active) && hint.until>now() && policy.get(hint.device)?.preload && permitted(hint.device)){
         for(const key of hint.keys){
           const t=plan.tracks.get(key);
           if(t&&t.provider!=='imported'&&!t.radio_station&&t.kind!=='radio-programme')focused.set(key,t);
@@ -435,7 +402,8 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       // The player may still be waiting for its first byte and have no
       // published playhead. Prioritize its rows without changing that state.
       const ahead=focused.size?[...focused.values(),...plan.ahead.filter(t=>!focused.has(t.key))]:plan.ahead;
-      r.focusedHead=focused.keys().next().value;
+      // Idle work follows normal lookup backoff, including provider refusals.
+      r.focusedHead=hint?.idle?undefined:focused.keys().next().value;
       const current=r.focusedHead??plan.current;
       const moved=current&&r.current!==current;
       r.current=current;
@@ -447,9 +415,11 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
       for(const key of r.resolved.keys())if(!wantedKey(key))r.resolved.delete(key);
       for(const [slot,worker] of resolvers)if(worker.scope===r){
         for(const key of worker.pending)if(!wantedKey(key))worker.pending.delete(key);
-        // A skip can strand the single repair slot on the previous window.
-        // Keep useful in-flight work and never interrupt another account.
-        if(!worker.pending.size||moved&&slot==='repair'&&![...worker.pending].some(k=>r.window.has(k))){
+        // A skip can leave old work inside the 50-song reserve but far
+        // behind the new head. Keep the repair slot for the current row
+        // and one repair batch of successors. Never cancel another account.
+        const atHead=moved&&slot==='repair'&&ahead.slice(0,4).some(t=>worker.pending.has(t.key));
+        if(!worker.pending.size||moved&&slot==='repair'&&!atHead){
           resolvers.delete(slot);clearTimeout(worker.timer);void worker.task.terminate();
         }
       }
@@ -689,7 +659,7 @@ function linkedQueue({state,accounts,youtube,privateDownloads,dl,held,allowed,ne
     if(r?.mirror)stop(r);
     schedule();
   }
-  return {tick,control,client,focus,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
+  return {tick,control,client,focus,focused,musicChanged,permitted,preparing,stop,reset,searching:()=>!!search,
     jobs:()=>[...scopes.values()].reduce((n,r)=>n+r.jobs.size,0)};
 }
 module.exports={linkedQueue,source,queuePlan,queueUnheard};

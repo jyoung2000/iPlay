@@ -4,6 +4,7 @@ import './youtube-diagnostics.css';
 
 // Provider responses and exceptions may contain credentials. Render only known categories.
 const reasons: Record<string,string> = {
+  unused:'Zero requests today',
   quota:'Shared quota reached', 'rate-limited':'Rate limited', cooldown:'Rate limited',
   timeout:'Request timed out', network:'Network error', unavailable:'Service unavailable',
   denied:'Access denied', revoked:'Access revoked. Sign in again.', expired:'Sign in again',

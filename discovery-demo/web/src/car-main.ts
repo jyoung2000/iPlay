@@ -1,5 +1,6 @@
 import './engine/account-storage';
 import { BackgroundFill } from './engine/background-fill';
+import { serviceWindow, subscribeWindow } from './engine/shared-preload';
 import { REFILL_AT } from '../../../docker-container/discovery-reserve.js';
 import { START_QUEUE_TARGET } from './engine/local-api';
 /**
@@ -148,6 +149,15 @@ async function startService(n: FullBridge): Promise<void> {
       // QUEUE-RUNWAY-001: heard songs are not candidates and go to the back of the hidden download window.
       () => local.heardQueueKeys(), () => canRefill() && local.unheardQueueCount() <= REFILL_AT);
     local.unavailableForPreload = key => queue.unavailable(key);
+    subscribeWindow(() => {
+      const plan = serviceWindow();
+      const settings = local.settings();
+      void queue.limits({preload:plan
+        ? {target:'count',count:plan.target,shared:true}
+        : {target:settings.preload_target === 'all' ? 'all' : 'count',count:Number(settings.preload_count) || START_QUEUE_TARGET}
+      }).catch(() => undefined);
+      fill.poke();
+    });
     let carRefill: Set<string> | null = null;
     local.onDiscoveryChange = (running, cancelled) => {
       if (!running) carRefill = null;

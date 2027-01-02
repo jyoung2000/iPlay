@@ -19,6 +19,7 @@ vi.mock('./engine/local-audio', () => ({
   localLibrary: {
     subscribe: (fn: () => void) => { lib.listeners.add(fn); return () => lib.listeners.delete(fn); },
     status: (url: string) => lib.status.get(url) ?? 'unknown',
+    verified: (url: string) => lib.status.get(url) === 'ready',
     // Asks the shell about one link; it answers "held" only if the file is really there.
     refresh: async (url: string) => { lib.asked.push(url); if (lib.held.has(url)) { lib.status.set(url, 'ready'); lib.listeners.forEach((l) => l()); } },
   },
@@ -123,6 +124,7 @@ describe('the ring follows a download to its end and never goes back', () => {
     await tick(POLL_BUSY_MS * 3);
     expect(seen.at(-1)).toMatchObject({ state: 'downloading', progress: 100 });
     queue.status = 'ready';
+    lib.status.set(url, 'ready');
     await act(async () => { queue.listeners.forEach((l) => l()); });
     await tick(0);
     expect(seen.at(-1)).toMatchObject({ state: 'ready' });

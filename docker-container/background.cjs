@@ -137,7 +137,8 @@ function background({state,accounts,youtube,privateDownloads,dl,held,allowed,net
   return {tick,status,canStore,configure,setAdaptive,setLimits,remember,schedule,prioritize,
     cacheLimit:()=>limits.limitGb,compression:()=>limits.compression||'balanced',
     plan:()=>({parallel:limits.parallel,songs:limits.songs}),
-    musicChanged:engine.musicChanged,client:engine.client,focus:engine.focus,control:engine.control,permitted:engine.permitted,preparing:engine.preparing,
+    musicChanged:engine.musicChanged,client:engine.client,focus:engine.focus,focused:engine.focused,
+    control:engine.control,permitted:engine.permitted,preparing:engine.preparing,
     reset(user){
       engine.reset(user);
       if(!user)configureCache(limits,[],[],[]);

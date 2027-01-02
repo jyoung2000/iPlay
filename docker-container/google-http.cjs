@@ -58,8 +58,13 @@ async function googleRequest(address,{method='GET',headers,body,signal,timing={}
         if(size>1024*1024)res.destroy(Error('Google response too large'));
         else chunks.push(chunk);
       });
-      res.on('end',()=>resolve({status:res.statusCode,ok:res.statusCode===200,
-        json:async()=>JSON.parse(Buffer.concat(chunks).toString())}));
+      res.on('end',()=>{
+        const headers=new Headers();
+        const retry=res.headers?.['retry-after'];
+        if(typeof retry==='string')headers.set('retry-after',retry);
+        resolve({status:res.statusCode,ok:res.statusCode===200,headers,
+          json:async()=>JSON.parse(Buffer.concat(chunks).toString())});
+      });
     });
     req.on('socket',socket=>{
       timing.reused=req.reusedSocket;

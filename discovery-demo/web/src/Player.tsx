@@ -30,7 +30,7 @@ import { loadYouTube, youtubeEmbedUrl, type YTPlayer } from './youtube';
 import { directAudio, mediaAction, playbackSession, prepareAppleNext } from './engine/mobile-browser';
 import { rangePlayback } from './engine/range-playback';
 import { attachElement, bus as audioBus, eqConfig, savedSettingsApplied, mixSlider, playThrough, resumeEngine, setUnprocessable, setVolumeBoost, subscribeEngine } from './audio-engine';
-import { localLibrary, sourceUrlFor } from './engine/local-audio';
+import { browserAudio, localLibrary, sourceUrlFor } from './engine/local-audio';
 import { rescueSource } from './engine/rescue';
 import { pickStream, hlsFirst, hlsInfoUrl, streamAudioUrl, streamableSource } from './engine/stream-pick';
 import { startHls } from './engine/hls';
@@ -85,6 +85,8 @@ function RecordingSearch({ track }: { track: Track }) {
 }
 
 export interface Playing {
+  /** Ordinary queue advance only. A tap, Back, restore or pinned request keeps its recording. */
+  advance?: boolean;
   /** A pressed, verified local song was sent before the queue render. */
   nativeStarted?: boolean;
   track: Track;
@@ -153,13 +155,16 @@ interface Props {
   onWheel: (dir: 1 | -1) => void;
   onSelect: () => void;
   onMenu: () => void;
-  onPickUpNext: (key: string) => void;
+  onPickUpNext: (key: string, advance?: boolean) => void;
   /** ARTIST-PAGE-001: the full-size player's artist line opens the artist's page. */
   onOpenArtist?: ((t: ArtistTarget) => void) | undefined;
   /** TASTE-SPIN-001: play/pause for the taste line's spinner. */
   onPausedChange?: (paused: boolean) => void;
   onUnavailableChange?: (selection: Playing | null) => void;
   onPlayReady?: () => void;
+  /** Present only when the next queue step has a held recording. */
+  keepOrder?: boolean;
+  onReadyAdvance?: () => void;
   onMoodListen?: (key: string, seconds: number) => void;
 }
 
@@ -215,7 +220,7 @@ type Mode = 'full' | 'local' | 'preview' | 'embed' | 'none';
 /** SHUFFLE-ONCE-001: how long a played-out song waits for a next one to carry on by itself. */
 const WAIT_NEXT_MS = 30 * 60_000;
 
-export function Player({ playing, readyTap, transport: rowTransport, transportList, upNext, continuousNext = upNext, idleHead, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onMoodListen }: Props) {
+export function Player({ playing, readyTap, transport: rowTransport, transportList, upNext, continuousNext = upNext, idleHead, allowPreload = true, onResumeRestored, docked, canPrev, canNext, canAdvance = canNext, shuffle, repeat, cacheGb = 1, actions, onShuffle, onRepeat, onRepeatConsumed, onPrev, onNext, onListen, onWheel, onSelect, onMenu, onPickUpNext, onOpenArtist, onPausedChange, onUnavailableChange, onPlayReady, onReadyAdvance, keepOrder, onMoodListen }: Props) {
   // Two decks, because a crossfade needs both songs audible at once: the outgoing song keeps
   // playing on its own element while the incoming one starts on the other. Both elements live for
   // the player's lifetime — a MediaElementAudioSourceNode can be made only once per element.
@@ -237,6 +242,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // The shell's library of downloaded songs, re-read whenever it changes.
   const [libraryTick, setLibraryTick] = useState(0);
   useEffect(() => localLibrary.subscribe(() => setLibraryTick((n) => n + 1)), []);
+  useEffect(() => {
+    if (window.AirwaveNative?.docker) return browserAudio.subscribe(() => setLibraryTick(n => n + 1));
+  }, []);
   const meter = useRef(new ListenMeter());
   const [paused, setPaused] = useState(true);
   const [soundingFile, setSoundingFile] = useState<string | null>(null);
@@ -397,7 +405,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       let a = direct ? audio.current : (mixer.current?.active === 'b' ? deckB : deckA).current;
       if (!a || (track.key === key && !tappedFile.current)) return;
       const url = String(track.provider)==='imported' ? track.url :
-        (window.AirwaveNative?.docker ? cachedRecordingUrl(track) : null) ?? readyLocalUrl(track);
+        cachedRecordingUrl(track) ?? readyLocalUrl(track);
       const source = url && localLibrary.src(url);
       if (!source || !(source.startsWith('/local-audio?') || source.startsWith('blob:'))) return;
       if (direct && repeat==='off' && continuous.current && url &&
@@ -522,7 +530,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // replace the user's file, even when the cached copy is already ready.
   const importedSource = String(playing?.track.provider) === 'imported' && playing?.track.url?.startsWith('imported:') ? playing.track.url : null;
   // FAST-PLAY-001: a song whose file the queue already holds needs no resolution at all.
-  const aliases = useMemo(() => playing && window.AirwaveNative?.docker && !importedSource
+  const aliases = useMemo(() => playing && (window.AirwaveNative?.docker || window.AirwaveNative?.localRanges) && !importedSource
     ? recordingUrls(playing.track) : [], [playing, importedSource]);
   const recording = playing && aliases.length ? cachedRecordingUrl(playing.track) : null;
   const readySource = playing && downloadsAvailable() && !importedSource ? recording ?? readyLocalUrl(playing.track) : null;
@@ -553,7 +561,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   const guessStatus = directGuess ? localLibrary.status(directGuess) : 'missing';
   const heldGuess = guessStatus === 'ready' ? directGuess : null;
   const askingGuess = guessStatus === 'unknown' || guessStatus === 'running' ? directGuess : null;
-  const needsLookup = !deferRestored && !checkingRecording && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!providerEmbed || downloadsAvailable())) && !stayPreview;
+  const needsLookup = !deferRestored && !(native && holdRestored()) && !checkingRecording && Boolean(playing && !importedSource && !knownId && !promotedSource && !readySource && !hintedSource && !heldGuess && (!providerEmbed || downloadsAvailable())) && !stayPreview;
   const lookedUp = found?.key === key;
   const lookingUp = checkingRecording || (needsLookup && !lookedUp);
   const candidate = stayPreview ? null : knownId ?? (lookedUp ? found.id : null);
@@ -593,7 +601,8 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   // times then stay the full recording's own length instead of 0:30 against a 3:44 row.
   // A fresh cache hit supersedes a failed recovery left over from an older selection.
   const browserReady = window.AirwaveNative?.docker ? readySource : null;
-  const localSource = deferRestored || checkingRecording ? null : browserReady ?? (replacement?.key === key ? replacement.url : originalSource);
+  const localSource = deferRestored || checkingRecording ? null :
+    browserReady ?? (replacement?.key === key ? replacement.url ?? readySource : originalSource);
   const linkedStream = native && !!key && !!localSource && !readySource && hubStream(key)===localSource;
   const previewPick = previewBrowser;
   const nextTrackForCache = allowPreload ? upNext[0]?.track : undefined;
@@ -660,10 +669,10 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     void queueAudio.protect(cacheGb, protectedUrls.filter(u => !u.startsWith('imported:'))).catch((e) => setErr('Queue cache: ' + e.message));
   }, [canLocal, localSource, upcomingSource, cacheGb]);
   useEffect(() => {
-    if (canLocal && localSource && playing && !linkedStream && !deferRestored && recording !== localSource) {
+    if (canLocal && localSource && playing && !linkedStream && !deferRestored && recording !== localSource && !(readySource && localSrc)) {
       void localLibrary.ensure(localSource, playing.track.title + ' — ' + playing.track.artist, true);
     }
-  }, [canLocal, key, localSource, linkedStream, deferRestored, recording]);
+  }, [canLocal, key, localSource, linkedStream, deferRestored, recording, readySource, localSrc]);
   useEffect(() => {
     if (!localSource || !playing || canLocal || linkedStream || deferRestored) return;
     void localLibrary.ensure(localSource, `${playing.track.title} — ${playing.track.artist}`, true);
@@ -1090,7 +1099,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           loading() { setLoading(true); setErr(null); },
           progressed() { if (live) resumed(a); },
           checkMissing(stillWaiting) {
-            if (!window.AirwaveNative?.docker || !localSource || !playing || importedSource ||
+            if (!(window.AirwaveNative?.docker || window.AirwaveNative?.localRanges) || !localSource || !playing || importedSource ||
                 (repairedRange.current?.selection === selection && repairedRange.current.url === localSource)) return;
             void localLibrary.confirmMissing(localSource).then(missing => {
               if (!missing || !live || selection !== selectedRequest.current || a !== audio.current || !stillWaiting()) return;
@@ -1642,11 +1651,36 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
     waitingAfter.current = null;
     onNext();
   }, [canAdvance, key]);
+  // The catalogue may hang or retry independently of playback. Only a queue
+  // advance with a real successor can hand off. Never replace a tapped song.
+  // Keep the deadline stable across queue refreshes and player heartbeats.
+  const readyAdvance = useRef(onReadyAdvance);
+  readyAdvance.current = onReadyAdvance;
+  const waitingAdvance = !keepOrder && playing?.advance && onReadyAdvance && canAdvance && canLocal &&
+    repeat === 'off' && !holdRestored() && !localSource && !videoId && !importedSource &&
+    (checkingRecording || needsLookup) ? key : null;
+  useEffect(() => {
+    if (!waitingAdvance) return;
+    const selection = selectedRequest.current;
+    const timer = window.setTimeout(() => {
+      if (selectedRequest.current !== selection || pendingPlay() === false ||
+          deckReport.current?.state === 'playing') return;
+      const st = native ? engineState() : null;
+      if (st && (st.id !== waitingAdvance || !st.playWhenReady || st.playing ||
+          (st.sounding === waitingAdvance && st.soundingPlaying))) return;
+      readyAdvance.current?.();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [waitingAdvance, native]);
+
   // PREVIEW-FALLBACK-001: a song no platform can supply — not in full, and with no preview clip
   // either — is skipped rather than dead-ended (owner: "if a song really cant be played or found on
   // any platform just skip to next track"). Only where the app has nowhere else to go, guarded per
   // song, so a run of unavailable songs cannot skip-storm.
-  const unavailableKey = !holdRestored() && canLocal && lookedUp && !videoId && !foundSource && !localSource && (!previewSrc || (window.AirwaveNative?.docker && found?.failure && playReady)) && !rescue && !importedSource ? key : null;
+  const unavailableKey = !keepOrder && !waitingAdvance && !holdRestored() && canLocal && lookedUp && !videoId &&
+    !foundSource && !localSource && !rescue && !importedSource && repeat === 'off' &&
+    (playing?.advance || (!previewSrc && !found?.failure) || (window.AirwaveNative?.docker && found?.failure && playReady))
+    ? key : null;
   const skippedUnavailable = useRef(new Set<string>());
   // `onNext` is a fresh prop each render, so hold it in a ref: depending on it would restart (and
   // clear) the timer on every re-render — during playback that is several times a second, and the
@@ -1656,12 +1690,13 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
   useEffect(() => {
     if (!canAdvance || !unavailableKey || skippedUnavailable.current.has(unavailableKey)) return;
     const t = setTimeout(() => {
-      if (pendingPlay() === false) return;
+      const st = native ? engineState() : null;
+      if (pendingPlay() === false || (st && (st.id !== unavailableKey || !st.playWhenReady || st.playing))) return;
       skippedUnavailable.current.add(unavailableKey);
       skipNext.current();
     }, 1200);
     return () => clearTimeout(t);
-  }, [canAdvance, unavailableKey]);
+  }, [canAdvance, unavailableKey, native]);
   // PLAYER-SWIPE-001: on the phone's player, swipe the song left for the next one, right for the previous.
   const swipe = usePlayerSwipe({ onNext: next, onPrev, canNext, canPrev, enabled: Boolean(docked && playing) });
 
@@ -2037,6 +2072,7 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
       setEngineStreams(st.streaming && st.id ? st.id : null);
       const ev = st.event;
       if (ev && markEngineEvent(ev.seq)) {
+        const forward = ev.cause === 'next' || ev.cause === 'end' || ev.cause === 'blend';
         if (ev.from.id === key) {
           const heard = ev.from.heardMs / 1000;
           if (ev.cause === 'repeat') {
@@ -2051,9 +2087,9 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
           } else if (ev.advanced) {
             // The engine already moved on to the song this page cued: record this one, then follow.
             if (ev.cause === 'end' || ev.cause === 'blend') recordEnd(heard);
-            if (st.id) onPickUpNext(st.id);
+            if (st.id) onPickUpNext(st.id, forward);
           }
-        } else if (ev.advanced && st.id && st.id !== key) onPickUpNext(st.id);
+        } else if (ev.advanced && st.id && st.id !== key) onPickUpNext(st.id, forward);
       }
       if (!st.id || st.id !== key) return;
       // PLAYER-TRUTH-001: until the chosen song sounds, show the song the listener is actually hearing.
@@ -2227,6 +2263,14 @@ export function Player({ playing, readyTap, transport: rowTransport, transportLi
             if (id === deck || mixer.current?.overlapping) mixer.current?.interrupt();
             if (id === deck && continuous.current) { resetQueue.current(true); return; }
             if (id === deck && rangePlayer.current) { rangePlayer.current.error(); return; }
+            if (id === deck && localSource && src?.startsWith('blob:') && browserAudio.get(localSource) === src &&
+                e.currentTarget.getAttribute('src') === src) {
+              // Fail over once to this recording's range endpoint. Never
+              // retry a broken blob or advance the queue on a decode error.
+              if (e.currentTarget.currentTime > 0) resumeAtRef.current = seconds(e.currentTarget);
+              browserAudio.invalidate(localSource);
+              return;
+            }
             // STREAM-DL-001: a stream that fails gives way to the download, quietly; only a file
             // that fails is an error the listener needs to hear about.
             if (id === deck && streamSrc && (streamNow?.hls || e.currentTarget.src.endsWith(streamSrc)) && key) {

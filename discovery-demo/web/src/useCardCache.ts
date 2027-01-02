@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { publishCards } from './card-cache-context';
 import type { Track } from './api';
 import { dl, downloadsAvailable, targetFor } from './engine/downloads';
-import { localLibrary, sourceUrlFor } from './engine/local-audio';
+import { browserAudio, localLibrary, sourceUrlFor } from './engine/local-audio';
 import { queueAudio } from './engine/queue-audio';
 import { ownVideoId } from './engine/explicit-pref';
 import { songSources } from './engine/song-sources';
@@ -94,7 +94,8 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
       const row = rows.get(key);
       if (key.startsWith('imported:browser:')) return key;
       if (row?.track.url?.startsWith('imported:')) return row.track.url;
-      if (!docker) return row?.direct ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
+      if (!docker) return queueAudio.readyUrl?.(row?.track ?? { key } as Track) ??
+        row?.direct ?? songSources.get(key) ?? readySources.get(key) ?? queueAudio.sourceHint({ key } as Track);
       const track = row?.track;
       if (String(track?.provider) === 'imported' || track?.url?.startsWith('imported:')) return null;
       // The loader needs the complete track to find a verified recording alias.
@@ -164,36 +165,42 @@ export function useCardCache(tracks: Track[], kept: ReadonlySet<string>): (key: 
     if (!available) return localLibrary.subscribe(() => undefined);
     const update = () => { publishCards(); kick.current(); };
     const off = [localLibrary.subscribe(update), queueAudio.subscribe(update), songSources.subscribe(update)];
+    if (docker) off.push(browserAudio.subscribe(() => publishCards()));
     return () => off.forEach(fn => fn());
-  }, [available]);
+  }, [available, docker]);
 
   return useMemo(() => {
     if (!available) return () => null;
     return (key: string) => {
       // Any song the loader has a link for, not only YouTube Music's own: most songs come from another service and
       // are matched to a link, and those showed no progress at all.
-      // READY-FIRST-001: the link the page learned last time (the loader's or the service's own), so a row can be
-      // coloured at first paint from the memories rather than waiting for this session's answer.
       const url = source(key);
       const ring = url ? held.current[url] : undefined;
-      const verified = docker && !!url && localLibrary.verified(url);
-      let card = queueAudio.cardOf(key, { kept: kept.has(key) && (!docker || verified), percent: ring ? ring.percent : null });
+      const verified = !!url && localLibrary.verified(url);
+      let card = queueAudio.cardOf(key, { kept: kept.has(key) && verified, percent: ring ? ring.percent : null });
       if (url?.startsWith('imported:') && localLibrary.status(url) === 'ready') {
         return { ...card, state: 'ready', fromServer: false, glyph: '✓', text: 'Local file', progress: 100, indeterminate: false };
       }
-      if (card.fromServer && native) {
-        if (url && localLibrary.verified(url) && localLibrary.status(url) === 'ready') {
-          return { ...card, fromServer: false, text: 'Ready in queue cache' };
-        }
-        return { ...card, prepared: prepared.current.has(key) };
+      if (docker && verified) {
+        const buffered = !!browserAudio.get(url);
+        return { ...card, state: 'ready', fromServer: true, prepared: buffered, glyph: buffered ? '✓' : '↓',
+          text: buffered ? 'Preloaded on this device' : 'Available on jPlay', progress: buffered ? 100 : 0, indeterminate: false };
+      }
+      if (native && prepared.current.has(key)) {
+        return { ...card, state: 'ready', prepared: true, glyph: '✓', text: 'Prepared on this device', progress: 100, indeterminate: false };
+      }
+      if (card.fromServer && !verified) {
+        return { ...card, prepared: false };
       }
       if (card.state === 'ready') {
-        if (!docker || verified) return card;
+        if (verified || (!docker && url && queueAudio.readyUrl?.({key} as Track) === url)) {
+          return { ...card, fromServer: false, prepared: true };
+        }
         card = cacheStateOf({ status: 'unknown', kept: false, percent: null, blocked: false, inTarget: true, error: null });
       }
       // RING-CLOSE-001: the shell holds this song's file (the player fetched it, or a download just finished). The
       // ring reached 100 and then fell back to an empty outline, because only the loader's list was consulted.
-      if (docker ? verified : url && localLibrary.status(url) === 'ready') return { ...card, state: 'ready', glyph: '✓', text: 'Ready in queue cache', progress: 100, indeterminate: false };
+      if (verified) return { ...card, state: 'ready', glyph: '✓', text: 'Ready in queue cache', progress: 100, indeterminate: false };
       if (card.state === 'failed' && url && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(url)) {
         return {...card, text:'Not cached · Streaming may still work'};
       }

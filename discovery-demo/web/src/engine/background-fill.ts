@@ -2,6 +2,7 @@ import type { Track } from '../api';
 import type { QueuePreloader } from './queue-preload';
 import { phoneTimer } from './native-http';
 import { preloadOrder } from './runway';
+import { plannedTracks, serviceWindow } from './shared-preload';
 
 type Loader = Pick<QueuePreloader, 'subscribe' | 'backgroundQueue' | 'hasWork' | 'needsMoreCandidates'> & Partial<Pick<QueuePreloader, 'mayFill'>>;
 
@@ -37,6 +38,11 @@ export class BackgroundFill {
 
   /** The queue as the hidden loader should want it: unheard first, heard last. */
   private ordered(): readonly Track[] {
+    const shared = plannedTracks(serviceWindow(), this.tracks);
+    if (shared) {
+      const head = new Set(shared.map(t => t.key));
+      return [...shared, ...this.tracks.filter(t => !head.has(t.key))];
+    }
     const heard = this.heard();
     return heard.size ? preloadOrder(this.tracks, (t) => t.key, { currentKey: null, heard }) : this.tracks;
   }

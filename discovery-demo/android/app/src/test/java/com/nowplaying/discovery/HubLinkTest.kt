@@ -15,6 +15,68 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubLinkTest {
+  @Test fun oldForegroundAndServiceResponsesCannotRollBackOrReviveAnEvictedSource() {
+    val links = HubSources()
+    val stale = links.begin()
+    val fresh = links.begin()
+    val page = "https://music.youtube.com/watch?v=fixture0001"
+    // Each HTTP reply owns its JSON. Rejected replies must also be
+    // stripped before they reach the WebView.
+    fun held() = JSONObject("""{"cachedSources":[["track","$page"]]}""")
+    fun empty() = JSONObject("""{"cachedSources":[]}""")
+    assertTrue(links.receive(held(),fresh))
+    val obsolete = empty()
+    assertFalse(links.receive(obsolete,stale))
+    assertFalse(obsolete.has("cachedSources"))
+    assertEquals(page,links.get("track"))
+    val late = links.begin()
+    assertTrue(links.receive(empty(),links.begin()))
+    assertFalse(links.receive(held(),late))
+    assertFalse(links.holds(page))
+    val fromOldAccount = links.begin()
+    links.clear()
+    assertFalse(links.receive(held(),fromOldAccount))
+    assertNull(links.get("track"))
+  }
+
+  @Test fun onlyDecoderValidatedStartsCanBeAdvertisedAndReusedAcrossReaders() {
+    val cache = HubPrefixes()
+    val link = HubLink.Session("lib","client","session",true)
+    val calls = mutableListOf<Reply>()
+    fun start() = HubLink.streamBlocks(source,{ null },{ paired },prefixOnly=true,prepareStart=true) {
+      Reply(it).also(calls::add)
+    }!!.apply { prepareStart() }
+    cache.put("invalid",link,10,start())
+    assertTrue(cache.prepared(link,11).isEmpty())
+    assertFalse(cache.hasStart("invalid"))
+    assertNull(cache.retryProbe("invalid",link.copy(library="other"),11))
+    assertNull(cache.retryProbe("invalid",link,600010))
+    cache.retryProbe("invalid",link,11)!!.use { again ->
+      val buf = ByteArray(16)
+      assertEquals(16,again.readAt(100,buf,0,16))
+      assertTrue(buf.contentEquals(bytes.copyOfRange(100,116)))
+    }
+    assertEquals(1,calls.size)
+    cache.put("valid",link,12,start(),playable=true)
+    assertTrue(cache.hasStart("valid"))
+    assertNull(cache.retryProbe("valid",link,13))
+    assertEquals(setOf("valid"),cache.prepared(link,13))
+    assertTrue(cache.prepared(link.copy(client="other"),13).isEmpty())
+    assertTrue(cache.prepared(link.copy(library="other"),13).isEmpty())
+    assertTrue(cache.prepared(link.copy(preload=false),13).isEmpty())
+    assertTrue(cache.prepared(link,600012).isEmpty())
+    cache.take("valid",link,14)!!.close()
+    val foreground = cache.take("valid",link,15)!!
+    cache.retain { false }
+    assertNull(cache.take("valid",link,16))
+    foreground.use {
+      val buf = ByteArray(16)
+      assertEquals(16,it.readAt(100,buf,0,16))
+      assertTrue(buf.contentEquals(bytes.copyOfRange(100,116)))
+    }
+    assertEquals(2,calls.size)
+  }
+
   @Test fun fullQueueMappingsSurviveRestoreAndClearWithoutAcceptingExtraRows() {
     val links = HubSources()
     val rows = org.json.JSONArray()
@@ -140,7 +202,7 @@ class HubLinkTest {
     val cache = HubPrefixes()
     val link = HubLink.Session("library","phone","session",true)
     val calls = mutableListOf<Reply>()
-    for (i in 0..11) {
+    for (i in 0..51) {
       val blocks = HubLink.streamBlocks(source, { null }, { paired }, true) { Reply(it).also(calls::add) }!!
       blocks.keepPrefix()
       cache.put("url$i",link,1,blocks)
@@ -152,7 +214,7 @@ class HubLinkTest {
     assertNull(cache.take("url3",link.copy(preload=false),2))
     cache.take("url6",link,2)!!.use { blocks ->
       assertEquals(16,blocks.readAt(0,ByteArray(16),0,16))
-      assertEquals(12,calls.size)
+      assertEquals(52,calls.size)
     }
     assertNull(cache.take("url6",link,2))
     assertNull(cache.take("url7",link,600001))

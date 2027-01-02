@@ -25,8 +25,8 @@ export function isLocalTrack(t: RowSource): boolean {
  */
 export function RowPlayButton({ track, cache, onPlay, size = 16 }: { track: Track; cache: CardCache | null | undefined; onPlay: () => void; size?: number }) {
   const control = useQueueControl(track.key, onPlay);
-  const local = isLocalTrack(track);
-  const ready = local || (cache?.state === 'ready' && cache.prepared !== false);
+  const ready = cache?.state === 'ready' && cache.prepared !== false;
+  const local = ready && isLocalTrack(track);
   // PLAY-LIVE-001: a song still to download wears a blue ring filled to its real download progress.
   const ring = songRing(cache, local);
   const title = local ? 'Play — local file' : cache?.fromServer
@@ -111,15 +111,13 @@ export function PlayDisc({ ready, local, playing, onPlay, label, title, size = 1
  */
 /** Share the queue meter's readiness rules, but only redraw navigation on whole-song changes. */
 export function usePreloadedCount(tracks: readonly Track[], cacheOf: (key: string) => CardCache | null) {
-  const local = new Set(tracks.filter(isLocalTrack).map(t => t.key));
   const keys = tracks.map(t => t.key);
-  return Number(useListSnapshot(() => readySources.withSnapshot(() => String(listPlayState(keys, cacheOf, k => local.has(k)).done))));
+  return Number(useListSnapshot(() => readySources.withSnapshot(() => String(listPlayState(keys, cacheOf).done))));
 }
 
 export function useListProgress(tracks: readonly Track[], cacheOf: ((key: string) => CardCache | null) | null) {
-  const local = new Set(tracks.filter(isLocalTrack).map((t) => t.key));
   const keys = tracks.map(t => t.key);
-  return JSON.parse(useListSnapshot(() => readySources.withSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf, k => local.has(k)))))) as ReturnType<typeof listPlayState>;
+  return JSON.parse(useListSnapshot(() => readySources.withSnapshot(() => JSON.stringify(listPlayState(keys, cacheOf))))) as ReturnType<typeof listPlayState>;
 }
 
 export function ListPlayButton({ tracks, className, label, title, disabled, onClick, children, cacheOf: given, list }: { list?:string|null; tracks: readonly Track[]; className: string; label: string; title?: string; disabled?: boolean; onClick: () => void; children: ReactNode; cacheOf?: ((key: string) => CardCache | null) | undefined }) {

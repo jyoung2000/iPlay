@@ -6,7 +6,7 @@ const { exportMp3, safeName, writeZip } = require('./zip-archive.cjs');
 // Only the main process can resolve a cache identifier or choose the output
 // path. The renderer supplies display names and original 1-based positions.
 let busy = false;
-async function saveAudio({ zip, songs, total }, { resolve, choose, ffmpeg }) {
+async function saveAudio({ zip, songs, total, source }, { resolve, choose, ffmpeg }) {
   if (busy) return { error: 'Another audio export is in progress.' };
   if (typeof zip !== 'boolean' || !Number.isInteger(total) || total < 1 || total > 10000 ||
       !Array.isArray(songs) || !songs.length || songs.length > total || (!zip && total !== 1)) {
@@ -57,7 +57,8 @@ async function saveAudio({ zip, songs, total }, { resolve, choose, ffmpeg }) {
         await closed;
       }
     } else {
-      await exportMp3(tracks[0].source, work, mp3 => fs.promises.copyFile(mp3, output, fs.constants.COPYFILE_EXCL), { ffmpeg });
+      await exportMp3(tracks[0].source, work, mp3 => fs.promises.copyFile(mp3, output, fs.constants.COPYFILE_EXCL),
+        { ffmpeg, downbeat: source === 'downbeat' });
     }
     if (!saved || !(await fs.promises.stat(output)).size) return { error: 'No songs could be exported.' };
     await fs.promises.rename(output, file);

@@ -13,7 +13,6 @@ const { saveAudio } = require('./audio-export.cjs');
 const { createFolderImport } = require('./folder-import.cjs');
 const brandFolders = require('./brand-folders.cjs');
 const { createStreams, createYoutubeBackoff } = require('./streams.cjs');
-const youtubeBackoff=createYoutubeBackoff();
 const { createHls } = require('./hls.cjs');
 const { createScResolver } = require('./sc-hls.cjs');
 const { createCookieAccounts } = require('./yt-cookies.cjs');
@@ -24,7 +23,7 @@ const { APP_HOST, appProtocol, openPage } = require('./app-page.cjs');
 const ROOT = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'web', 'dist');
 const MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '.data', 'models');
 
-const AUDIO_MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', opus: 'audio/ogg', ogg: 'audio/ogg', oga: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm', mka: 'audio/x-matroska' };
+const { localAudioResponse } = require('./local-audio.cjs');
 const MIME = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', wasm: 'application/wasm', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', woff2: 'font/woff2', md: 'text/plain' };
 
 // A custom https handler needs the scheme registered as standard + secure before ready.
@@ -111,8 +110,15 @@ app.whenReady().then(() => {
 });
 // SC-STREAM-001: SoundCloud's public client id, kept between runs.
 const jsonStore = (file) => ({ load: () => JSON.parse(fs.readFileSync(file, 'utf8')), save: (v) => fs.writeFileSync(file, JSON.stringify(v)) });
+const youtubeBackoff=createYoutubeBackoff(Date.now,path.join(app.getPath('userData'),'youtube-pause.json'));
 const hlsAudio = () => (hls ||= createHls({ toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS, soundcloud: createScResolver({ store: jsonStore(path.join(app.getPath('userData'), 'soundcloud-client.json')) }) }));
 const stream = () => (streams ||= createStreams({ youtubeBackoff, toolsDir: TOOLS, cookies: cookieStore, ytdlp, js: JS }));
+function downloadEvent(event) {
+  if (event.state === 'ready') desktopLink.fileReady(event.url);
+  if (win && !win.isDestroyed() && win.webContents.getURL().startsWith('https://' + APP_HOST + '/')) {
+    win.webContents.send('aw:dl-event', event);
+  }
+}
 const dl = () =>
   (downloads ||= createDownloads({
     youtubeBackoff,
@@ -122,11 +128,9 @@ const dl = () =>
     js: JS,
     streams: true,
     downloading: url => stream().downloading(url),
-    onJobEvent: event => {
-      if (win && !win.isDestroyed() && win.webContents.getURL().startsWith('https://' + APP_HOST + '/')) {
-        win.webContents.send('aw:dl-event', event);
-      }
-    },
+    reuseLocal: true,
+    onJobEvent: downloadEvent,
+    onAvailabilityChange: url => downloadEvent({ url, state: 'changed' }),
     saveDir: savedMusicFolder(),
     libraryDir: musicHome(),
     cacheDir: path.join(app.getPath('userData'), 'queue-audio'),
@@ -354,48 +358,8 @@ function createTray() {
   tray.on('double-click', showWindow);
 }
 
-async function serveLocalAudio(req, sourceUrl) {
-  // FOLDER-IMPORT-001: an imported song's own file serves exactly like a downloaded one.
-  let file, size;
-  try {
-    file = dl().localFile(sourceUrl) || folderImport.importedFile(sourceUrl);
-    if (!file && /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[\w-]{11}$/.test(sourceUrl)) {
-      for (const host of ['music.youtube.com','www.youtube.com','youtube.com']) {
-        const alias = 'https://' + host + '/watch?v=' + sourceUrl.slice(-11);
-        if (alias !== sourceUrl && (file = dl().localFile(alias))) break;
-      }
-    }
-    if (file) size = (await fs.promises.stat(file)).size;
-  } catch { /* file removed between lookup and stat */ }
-  if (!size) return new Response('Not Found', { status: 404 });
-  const type = AUDIO_MIME[path.extname(file).slice(1).toLowerCase()] || 'application/octet-stream';
-  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
-  let start = 0;
-  let end = size - 1;
-  if (range) {
-    if (!range[1]) {
-      const suffix = Number(range[2]);
-      if (!Number.isSafeInteger(suffix) || suffix <= 0) return new Response('', { status: 416, headers: { 'content-range': `bytes */${size}` } });
-      start = Math.max(0, size - suffix);
-    } else {
-      start = Number(range[1]);
-      if (range[2]) end = Math.min(Number(range[2]), size - 1);
-    }
-    if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end && start < size)) return new Response('', { status: 416, headers: { 'content-range': `bytes */${size}` } });
-  }
-  let handle;
-  try { handle = await fs.promises.open(file, 'r'); }
-  catch { return new Response('Not Found', { status: 404 }); }
-  const body = require('node:stream').Readable.toWeb(handle.createReadStream({ start, end }));
-  return new Response(body, {
-    status: range ? 206 : 200,
-    headers: {
-      'content-type': type,
-      'accept-ranges': 'bytes',
-      'content-length': String(end - start + 1),
-      ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
-    },
-  });
+function serveLocalAudio(req, sourceUrl) {
+  return localAudioResponse(req, sourceUrl, dl(), folderImport);
 }
 
 app.whenReady().then(() => {

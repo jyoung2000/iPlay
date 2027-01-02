@@ -86,6 +86,9 @@ test('dlAnswer serves imported links like local files and never downloads them',
   const song = songs.find((s) => s.name.endsWith('.mp3'));
   const local = imp.dlAnswer({ op: 'local', url: song.url });
   assert.deepEqual(local, { file: { name: song.name, bytes: 4 }, kept: true, cached: false, running: false, error: null });
+  fs.truncateSync(song.path, 0);
+  assert.equal(imp.dlAnswer({ op: 'local', url: song.url }).file, null);
+  assert.equal(imp.importedFile(song.url), null);
   fs.rmSync(song.path);
   const gone = imp.dlAnswer({ op: 'local', url: song.url });
   assert.equal(gone.file, null);

@@ -1,4 +1,4 @@
-# Building jPlay 0.20.173 for Android, Windows and Docker
+# Building jPlay 0.20.178 for Android, Windows and Docker
 
 The app lives in `discovery-demo/`. Both shells package the same web build. Start from the workspace root. Keep model weights, native tools, local SDK configuration and all signing material outside Git.
 
@@ -80,13 +80,13 @@ Configure the Android SDK through untracked `local.properties` or `ANDROID_HOME`
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 if ($LASTEXITCODE) { throw 'Universal build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.175-vc233-universal.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.178-vc239-universal.apk
 .\gradlew.bat -PjplayArm64Only=true :app:assembleRelease
 if ($LASTEXITCODE) { throw 'ARM64 build failed' }
-Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.175-vc233-arm64.apk
+Copy-Item app/build/outputs/apk/release/app-release.apk jplay-0.20.178-vc239-arm64.apk
 ```
 
-The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 233. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
+The second build reuses the output path. The universal package includes ARM64 and x86_64 for emulators. Both use `com.nowplaying.discovery`, version code 239. Use `apksigner verify --print-certs` and `aapt dump badging` to check each APK before distribution. Minification is unchanged.
 
 ## Docker and release checks
 

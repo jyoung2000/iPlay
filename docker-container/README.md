@@ -1,12 +1,18 @@
-# jPlay 0.20.175 for Docker
+# jPlay 0.20.178 for Docker
 
 ## Sign in and continue listening
 
-Discover aims to keep 50 distinct unheard songs available across linked players and starts refilling at 70. It uses synced listening history to exclude tracks already played. The next 10 songs get playback priority. Download readiness is local to each device. Discovery settings, network access and available sources can limit refills.
+Linked players share a queue and a preload target. Discover starts refilling at 70 songs and prioritizes the current recording plus the next 50 distinct unheard songs. A larger shared target or **All songs** extends that window, subject to the server limit and the number of eligible rows. Saved playlists follow their chosen order. The shared count includes only files Docker can serve for those exact rows. A missing song keeps its place even if later files are ready.
+
+Each device separately checks its local audio before offering immediate playback. Network access, provider availability, storage and each device’s preload settings can limit how much audio is ready locally.
 
 Create an account on the web server. In Android or Windows Settings, enter the same server address, name or email and password. Use HTTPS across devices. Windows can also connect to its own Compose server at `http://127.0.0.1:4546`. Automatic sync carries the queue, resume point, history, listening settings, radio filters, algorithms and EQ. Each device keeps its own volume. Password sign-ins open a separate library from the local guest profile.
 
 YouTube and YouTube Music can search without a key. In **YouTube search backup**, optionally save a personal YouTube Data API key on the server or enable a Google account connected there. A personal key takes priority. The server uses these credentials for public catalog fallback and keeps keys out of synced settings. This does not transfer browser cookies or grant access to restricted playback.
+
+Android, Windows, the web app and queue workers share verified Music results when they use the same server's public catalog. The server combines simultaneous requests, ignores differences in case and spacing, and stores up to 1,024 public pages for seven days in its SQLite database. A warm lookup can succeed while new searches are paused. Changing the shared catalog credentials clears those pages. Personal search results stay in memory under the listener's credentials. Direct keyless searches still use each client's own cache.
+
+Search results only identify possible recordings. Playback readiness still requires an existing local file or enough prepared audio. The server checks a linked phone's queue before a scheduled metadata retry and leaves the playhead, downloads and queue order alone. See [one-time catalog retry](LOOKUP-RETRY.md) for the optional operator procedure.
 
 On iPad, shared guest queues play directly from the cached files. After a native playlist failure, the player keeps using direct files until the page reloads. Keep Safari open for automatic transitions because iPadOS can suspend background tabs.
 
@@ -14,7 +20,7 @@ On iPad, shared guest queues play directly from the cached files. After a native
 
 Open your jPlay HTTPS address in Safari. In **Settings**, tap **Add to Home Screen** for instructions. In Safari's Share menu, choose **Add to Home Screen**, enable **Open as Web App** if shown, then tap **Add**. Launch jPlay from the new icon. If it opens as a guest, sign in or link your library inside the new window.
 
-The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/v0.20.175/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
+The web app requires a connection to Docker. It uses system playback controls where available. An installed website cannot register a CarPlay app. The separate [native client](https://github.com/jyoung2000/iPlay/tree/v0.20.178/discovery-demo/ios) is an Xcode source project. Its CarPlay scene needs an iPhone, Apple's [CarPlay audio approval](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development) and a signed build. This archive contains the server only.
 
 A synced browser reloads its queue and playback position from the linked library. If you switch automatic sync off, a short resume point stays local to that library. The preload counter counts songs playable from Docker. A phone can have additional downloads while transfers are pending or ineligible. A mobile cache probe can miss while playback continues locally. The log records those probes separately from failed browser playback requests.
 
@@ -112,21 +118,21 @@ Tower restricts the Host header to its local address, tunnel domain and Tower na
 On the Windows PC open PowerShell and run the command below. Keep the tar, both install scripts, my-jPlay.xml and sha256.txt together. The installer checks the files and uses OpenSSH. Enter the Unraid password only at your local SSH prompt. It may ask more than once.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.175\Install-JPlay.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HOME\Downloads\jPlay-0.20.178\Install-JPlay.ps1"
 ```
 
-The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-175, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.174 with the existing data directory. It keeps the previous container stopped as jplay-before-175 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
+The installer targets the Unraid host at 192.168.8.119. It stages the archive in /mnt/user/appdata/jplay-install-178, checks it on the host, loads the Linux amd64 image and starts the jplay container on TCP port 4546. The installer upgrades 0.20.116 through 0.20.177 with the existing data directory. It keeps the previous container stopped as jplay-before-178 and restores it if startup or the traffic check fails. The old container shares the data directory. Keep a separate backup.
 
 Use http://192.168.8.119:4546 for the Cloudflare Tunnel origin. Keep the public address https://jplay.jymedia.cc and use the same hostname for all requests. Preserve the Host header, disable caching of the app, and check /healthz for jPlay and ready=true. Use the HTTPS address for sign-in. No router port forward is required.
 
 ### Alternative with no SSH
 
-Copy jplay-0.20.175.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-175 on Unraid. From the Unraid terminal run
+Copy jplay-0.20.178.tar, sha256.txt, my-jPlay.xml and install-jplay.sh to /mnt/user/appdata/jplay-install-178 on Unraid. From the Unraid terminal run
 
 ```sh
-cd /mnt/user/appdata/jplay-install-175 &&
+cd /mnt/user/appdata/jplay-install-178 &&
 sha256sum -c --ignore-missing sha256.txt &&
-sh install-jplay.sh "$(awk '$2=="jplay-0.20.175.tar"{print $1}' sha256.txt)"
+sh install-jplay.sh "$(awk '$2=="jplay-0.20.178.tar"{print $1}' sha256.txt)"
 ```
 
 The Unraid installer mounts /mnt/user/appdata/jplay/data as /data for the database, downloads and Music/Playlists and Music/Albums. A fresh directory is private to UID 1000. Stop the container before taking a file-level backup of the entire directory. Keep the directory when replacing the container. Check free space before copying a large library. The separate local development Compose configuration uses the jplay_jplay-data volume.
@@ -254,7 +260,11 @@ Google does not expose watch history through the YouTube Data API. In [Google Ta
 
 **Search and playback recovery (0.20.164).** When direct YouTube search fails, jPlay can search the public catalog. Force refresh checks it once if direct search fails. A catalog hit confirms metadata only. Android, Windows and the included local Compose setup can send public search terms and YouTube watch links to https://jplay.jymedia.cc for recovery. The guest session is separate from your library. Set JPLAY_HOSTED_FALLBACK=0 to disable forwarding on this Docker server. Standalone images default to off. Never enable it on the hosted service itself.
 
-In **Admin → Source status**, **Check catalog** runs an explicit search (possibly cached). Ordinary health checks do not spend public search quota. In **YouTube sign-in**, use **Test connection** or **Retry** for a specific account. The counters reflect requests, not quota remaining; local device checks count sign-in tests only. Account-specific errors can switch accounts when enabled. A shared quota or a general service denial does not rotate accounts. Identical requests share a result. Background discovery stops short of the shared limits to reserve capacity for listeners.
+In **Admin → Source status**, **Check catalog** runs an explicit search that may use a cached result. Under **YouTube sign-in**, **Test connection** and **Retry** check one account. A connection check, a search and a request for song details each count as one account request. Reconnecting resets that account’s counter. Only searches sent to YouTube count toward the server’s 90 daily searches, shared across accounts. A provider quota can also pause searches before jPlay reaches 90.
+
+Catalog limits and playback limits are separate. Docker spaces speculative YouTube cache starts by two seconds across libraries. After a media 429, new ranges and lookups wait for the provider's retry deadline. The server remembers the pause across restarts and can still serve local files. See [YouTube request control](../discovery-demo/docs/youtube-request-control.md) for the current behavior, trade-offs and remaining linked-device work.
+
+With **Automatic account switching** on, jPlay prefers an eligible idle account with zero requests today before sending a new public search. A new sign-in can become active without replaying past searches. An account-specific failure allows one alternate attempt. Shared limits pause searches across the pool. With **Split searches across accounts** on, jPlay favors the least busy account and rotates ties. Turn both options off to use only the selected account. Identical requests share a result. Background discovery reserves capacity for listeners.
 
 Listeners can enable remixes, mashups and other versions under **Settings → Discovery**. The server returns only public results and caps shared searches at eight per minute and 90 per day. To pause sharing, clear **Allow public YouTube searches for everyone, including guests** and choose **Save access**. **Disconnect YouTube** removes the server's stored token. A restricted API key is still available as an alternative under **Advanced**.
 
@@ -289,11 +299,11 @@ Automatic shared queue preparation defaults to on and waits for an Android libra
 
 From the repository root build discovery-demo/web with its existing npm build script. Ensure the six local model assets listed in BUILD.md are present. Run `node docker-container/build-geo.cjs` to prepare the checksum-verified DB-IP database and local reader, then `node docker-container/build-engine.cjs` before running `docker compose -f docker-container/compose.yaml up -d --build` and open http://127.0.0.1:4546. Compose binds only to loopback. Use the optional tunnel profile only if a separately managed tunnel is unavailable. Set JPLAY_TUNNEL_FILE to a private token file and use http://jplay:4546 as the origin inside that network.
 
-Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-175 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library. The disposable container uses loopback DNS to keep external catalog requests from populating guest caches during the allocation checks.
+Run `node --test docker-container/network.test.cjs docker-container/state.test.cjs docker-container/accounts.test.cjs docker-container/identity.test.cjs docker-container/linked-audio.test.cjs` with a Node version supporting node:sqlite. The browser test requires Playwright and a disposable container named jplay-check-178 with tmpfs /data on 127.0.0.1:14546. It refuses to use the regular library. The disposable container uses loopback DNS to keep external catalog requests from populating guest caches during the allocation checks.
 
 ```powershell
-docker run -d --rm --name jplay-check-175 --dns 127.0.0.1 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.175
+docker run -d --rm --name jplay-check-178 --dns 127.0.0.1 -p 127.0.0.1:14546:4546 -e JPLAY_ADMIN_PASSWORD_FILE=/data/.admin-password --tmpfs /data:uid=1000,gid=1000,mode=0700 jplay:0.20.178
 $env:JPLAY_SMOKE='1'
 node --test docker-container/smoke.test.cjs
-docker stop jplay-check-175
+docker stop jplay-check-178
 ```

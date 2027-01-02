@@ -86,6 +86,20 @@ async function fixture(t,webDir,lifecycle={}){
   // Delay only the synthetic fixture body. HEAD, access checks and
   // Range handling still run through the production server.
   let source=original;
+  // Simulate an eviction and immediate refill at the exact point that
+  // the response starts reading. The old and new files have equal lengths.
+  if(lifecycle.swapOnRead)source=`
+    {
+      const io=require('node:fs'),stream=io.createReadStream;
+      io.createReadStream=function(file,options){
+        if(typeof file==='string'&&file.endsWith('.bin')&&!io.existsSync(file+'.old')){
+          io.renameSync(file,file+'.old');
+          io.writeFileSync(file,'fixture:9876543210');
+        }
+        return stream.call(this,file,options);
+      };
+    }
+  `+source;
   if(lifecycle.silence){
     fs.writeFileSync(path.join(dir,'silence.wav'),lifecycle.silence);
     source=source.replaceAll('return await send(req,res,media);',
@@ -270,6 +284,20 @@ if(require.main===module)test('progressive audio forwards the song URL and byte 
   // A second guest cannot read the prepared file.
   const unlinked={...await browser(base),Range:'bytes=0-3'};
   assert.equal(await (await fetch(base+'/stream-audio?u='+encodeURIComponent(url),{headers:unlinked})).text(),'MUSI');
+});
+
+if(require.main===module)test('a cache replacement cannot switch a promised range to another file before the first read',async t=>{
+  const base=await fixture(t,null,{swapOnRead:true});
+  const headers=await browser(base);
+  const prepared=await fetch(base+'/hub/downloads',{method:'POST',headers,body:JSON.stringify({op:'start',url,tool:'yt-dlp',cache:true})});
+  assert.equal(prepared.status,200);
+  const range=()=>fetch(base+'/local-audio?u='+encodeURIComponent(url),{headers:{...headers,Range:'bytes=8-11'}});
+  const first=await range();
+  assert.equal(first.status,206);
+  assert.equal(await first.text(),'0123');
+  const next=await range();
+  assert.equal(next.status,206);
+  assert.equal(await next.text(),'9876');
 });
 
 if(require.main===module)test('background cooldown reaches the browser without reloading the current session',async t=>{

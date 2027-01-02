@@ -26,6 +26,18 @@ internal data class HubPoint(
       null,null,durationMs,false,source)
   }
 
+  /** The account keeps paused progress for explicit resume. Match the server's
+   * Discover cursor when deciding whether a passive client should take it over. */
+  fun staleForDiscover(serverTime: Long): Boolean = !playing && (
+    NativeStateCodec.isNewSession(updatedAt, serverTime) ||
+      (repeat == PlayQueue.Repeat.OFF && durationMs > 0 && positionMs >= durationMs)
+    )
+
+  /** A previous client may have persisted a passive handoff as a selection.
+   * Never replace newer local progress or a different manual choice. */
+  fun matchesPausedRestore(key: String?, position: Long, stoppedAt: Long): Boolean =
+    !playing && this.key == key && positionMs == position && stoppedAt in 1..updatedAt
+
   fun controls(previous: PlayQueue.Control, keys: List<String>, sameSession: Boolean = true): PlayQueue.Control? {
     val index = keys.indexOf(key)
     if (index < 0) return null

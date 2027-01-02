@@ -14,7 +14,7 @@ import java.util.zip.ZipOutputStream
 
 /** Only the foreground document picker can create a destination. Source strings are
  * lookup keys into the app's library, never arguments to a downloader or encoder. */
-internal class AudioExport private constructor(val zip: Boolean, val total: Int, private val rows: List<Row>) {
+internal class AudioExport private constructor(val zip: Boolean, val total: Int, private val rows: List<Row>, private val downbeat: Boolean) {
   data class Row(val position: Int, val key: String, val name: String)
   val name = if (zip) "jPlay queue.zip" else rows.single().name
   val type = if (zip) "application/zip" else "audio/mpeg"
@@ -45,7 +45,7 @@ internal class AudioExport private constructor(val zip: Boolean, val total: Int,
         val prefix = if (zip) n.toString().padStart(width, '0') + " - " else ""
         Row(n, key, prefix + stem + ".mp3")
       }
-      return AudioExport(zip, total, rows.sortedBy { it.position })
+      return AudioExport(zip, total, rows.sortedBy { it.position }, !zip && request.optString("source") == "downbeat")
     }
   }
 
@@ -130,7 +130,7 @@ internal class AudioExport private constructor(val zip: Boolean, val total: Int,
       File(nativeDir, "libffmpeg.so").path, "-nostdin", "-loglevel", "error",
       "-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,wav,aac,flac",
       "-i", temp.path, "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
-      "-ac", "2", "-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3", mp3.path,
+      "-ac", "2", "-c:a", "libmp3lame", "-q:a", if (downbeat) "0" else "2", "-f", "mp3", mp3.path,
     ).apply {
       environment()["LD_LIBRARY_PATH"] = listOf(File(packages, "ffmpeg/usr/lib"), File(packages, "python/usr/lib"))
         .joinToString(":") { it.path } + ":" + nativeDir

@@ -1,6 +1,6 @@
 import { api, type Track } from '../api';
 import { dl } from './downloads';
-import { localLibrary, sourceUrlFor } from './local-audio';
+import { browserAudio, localLibrary, sourceUrlFor } from './local-audio';
 import { rescueSource } from './rescue';
 import { phoneQueueAudio } from './phone-queue-audio';
 import { QueuePreloader } from './queue-preload';
@@ -16,9 +16,10 @@ import { recordingUrls } from '../../../../docker-container/recording-id.js';
 export { youtubeAgeRefusal } from './source-failure';
 
 const docker = () => typeof window !== 'undefined' && !!window.AirwaveNative?.docker;
+const ranges = () => docker() || (typeof window !== 'undefined' && !!window.AirwaveNative?.localRanges);
 const aliases = new WeakMap<Track, readonly string[]>();
 function recordingAliases(track: Track): readonly string[] {
-  if (!docker()) return [];
+  if (!ranges()) return [];
   let urls = aliases.get(track);
   if (!urls) {
     urls = recordingUrls(track);
@@ -29,7 +30,13 @@ function recordingAliases(track: Track): readonly string[] {
 
 /** A library hit is playable locally. Never return an unverified URL as a hint. */
 export function cachedRecordingUrl(track: Track): string | null {
-  return recordingAliases(track).find(url => localLibrary.verified(url)) ?? null;
+  const urls = recordingAliases(track);
+  // A second watch-host alias arriving via sync cannot replace a prepared start.
+  if (docker()) {
+    const prepared = urls.find(url => localLibrary.verified(url) && browserAudio.get(url));
+    if (prepared) return prepared;
+  }
+  return urls.find(url => localLibrary.verified(url)) ?? null;
 }
 
 const pendingChecks = new Map<string,Promise<string | null>>();
@@ -95,7 +102,7 @@ export async function resolveQueueSource(track: Track, retry = false, exclude: r
 }
 
 function localQueue(): QueuePreloader {
-  // READY-FIRST-001: the same memory the rows read, so a link learned here colours the row next launch.
+  // Keep source hints across launches, then check current file ownership.
   const sources = readySources;
   const linkedSession = docker() && !!window.AirwaveNative?.linked;
   const unavailable = DiscoveryExpiryMap.forQueue(docker());
@@ -103,7 +110,8 @@ function localQueue(): QueuePreloader {
     library: localLibrary,
     linkedSession,
     forget: (track,url) => { if (linkedSession) sources.forget(track.key,url); },
-    ...(docker() ? {repairOnRejection:true, heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
+    repairOnRejection: docker(),
+    ...(ranges() ? {heldCopy:cachedRecordingUrl, aliases:recordingAliases, probeCopy:probeCachedRecording} : {}),
     // YT-SIGNIN-FAST-001: signed in, a public copy learned while YouTube refused the song is not preferred over YouTube.
     known: track => {
       if (String(track.provider) === 'imported' && track.url?.startsWith('imported:')) return track.url;
@@ -164,24 +172,28 @@ export class SwitchingQueue implements QueueAudioPort {
 
   /** The last list the page showed through this view: what the memory below covers. */
   private shown: readonly Track[] = [];
+  private readonly confirmed = new Map<string,string>();
 
-  /**
-   * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first". On Android
-   * the service's loader is the component that already knows which queue songs are on the device. Its view
-   * writes those links, and that readiness, into the page's memories, so the next launch paints those rows
-   * blue at once instead of waiting for the service to index the whole queue again.
-   */
+  /** A service's verified file may be different from its original source hint. */
   private memorize(): void {
     if (!this.shown.length) return;
     const pairs: { key: string; url: string }[] = [];
     const ready: string[] = [];
     readySources.withSnapshot(() => {
       for (const t of this.shown) {
-        const url = this.target.sourceHint(t) ?? readySources.get(t.key);
-        if (!url || (url === hubSource(t.key) && !this.target.readyUrl(t))) continue;
+        const file = this.target.readyUrl(t);
+        const last = this.confirmed.get(t.key);
+        if (last && !file) {
+          this.confirmed.delete(t.key);
+          localLibrary.invalidate(last);
+        }
+        if (file) this.confirmed.set(t.key,file);
+        const url = file ?? this.target.sourceHint(t) ?? readySources.get(t.key);
+        if (!url || (url === hubSource(t.key) && !file)) continue;
         pairs.push({ key: t.key, url });
-        if (this.target.cardOf(t.key, { kept: false, percent: null }).state === 'ready') ready.push(url);
+        if (file) ready.push(file);
       }
+      while (this.confirmed.size > 5000) this.confirmed.delete(this.confirmed.keys().next().value!);
       readySources.rememberMany(pairs);
     });
     localLibrary.markReadyMany(ready);

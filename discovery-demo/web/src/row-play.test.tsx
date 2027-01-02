@@ -79,8 +79,11 @@ describe('the play button shows a song is ready (ROW-PLAY-001)', () => {
   });
   it('a local (imported) song is ready and filled', () => {
     expect(isLocalTrack(t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' }))).toBe(true);
-    render(<RowPlayButton track={t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' })} cache={null} onPlay={() => {}} />);
+    const track = t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' });
+    const {rerender} = render(<RowPlayButton track={track} cache={null} onPlay={() => {}} />);
     const b = screen.getByRole('button', { name: 'Play Song l' });
+    expect(b.dataset['ready']).toBeUndefined();
+    rerender(<RowPlayButton track={track} cache={{state:'ready',prepared:true} as never} onPlay={() => {}} />);
     expect(b.dataset['ready']).toBe('true');
     expect(b.dataset['local']).toBe('true');
     expect(b.title).toMatch(/local file/i);
@@ -97,7 +100,7 @@ describe('the play button shows a song is ready (ROW-PLAY-001)', () => {
     expect(screen.getByRole('button', { name: 'Play Song y' }).dataset['ready']).toBeUndefined();
   });
   it('saved rows mark a local song ready', () => {
-    render(<SavedView saved={[{ track: t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' }), ts: 1 }] as never} lists={[]} onLists={() => {}} onPreview={() => {}} onRemoveSaved={() => {}} />);
+    render(<SavedView cacheOf={()=>({state:'ready',prepared:true} as never)} saved={[{ track: t('l', { provider: 'imported', url: 'imported:C:/m/a.opus' }), ts: 1 }] as never} lists={[]} onLists={() => {}} onPreview={() => {}} onRemoveSaved={() => {}} />);
     expect(screen.getByRole('button', { name: 'Play Song l' }).dataset['ready']).toBe('true');
   });
   // PLAY-LIVE-001 (owner, 2026-11-21): "the play button when blue should have a white arrow" — a solid blue disc

@@ -3,8 +3,7 @@
  * READY-FIRST-001 (owner, 2026-12-07): "preloaded songs should have blue playbuttons at first and play buttons
  * should be able to live ajax update from white to blue when download is fully done".
  *
- * The row is the real Play button and the real card cache: at first paint it must already be blue for a song the
- * page remembers as preloaded, and when a download finishes under it the button must go blue by itself.
+ * The real Play button must wait for a fresh file confirmation and then update without another tap.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
@@ -73,15 +72,18 @@ afterEach(() => {
 });
 
 describe('READY-FIRST-001 on a row', () => {
-  it('paints a preloaded song blue at first, from what the page remembers, and still checks with the shell', async () => {
+  it('rechecks a remembered song before lighting its button and removes blue on eviction', async () => {
     window.localStorage.setItem(READY_MEMO_KEY, JSON.stringify([URL]));
     window.localStorage.setItem(SOURCES_KEY, JSON.stringify([[KEY, URL]]));
     render(<Row />);
-    // First paint, before any answer: the file was here last time, so the button is blue now.
     expect({ ready: play().dataset.ready, title: play().title, link: readySources.get(KEY), status: localLibrary.status(URL) })
-      .toEqual({ ready: 'true', title: 'Play — ready locally', link: URL, status: 'ready' });
-    // And the shell is asked about it all the same, so a file that has gone loses the colour.
+      .toEqual({ ready: undefined, title: 'Play', link: URL, status: 'unknown' });
     await waitFor(() => expect(ops.some((o) => o.op === 'local-batch' || o.op === 'local')).toBe(true));
+    files[URL] = { path: 'fixture', url: URL, bytes: 4096 };
+    await localLibrary.refresh(URL);
+    await waitFor(() => expect(play().dataset.ready).toBe('true'));
+    localLibrary.invalidate(URL);
+    await waitFor(() => expect(play().dataset.ready).toBeUndefined());
   });
 
   it('goes blue by itself when the download finishes under it, and is remembered for the next launch', async () => {
@@ -111,7 +113,8 @@ describe("READY-FIRST-001 through the service's view (Android)", () => {
     const port = {
       subscribe: (fn: () => void) => { report = fn; return () => {}; },
       sourceHint: (t: Track) => fallback ? null : link(t),
-      cardOf: (key: string) => ({ state: key === 'batch4' ? 'preparing' : 'ready' }),
+      readyUrl: (t: Track) => t.key === 'batch4' ? null : link(t),
+      cardOf: () => ({ state: 'ready' }),
       snapshotFor: () => ({}), dispose: () => {},
     } as unknown as QueueAudioPort;
     const view = new SwitchingQueue(port);
@@ -139,6 +142,7 @@ describe("READY-FIRST-001 through the service's view (Android)", () => {
     const port = {
       subscribe: (fn: () => void) => { report = fn; return () => undefined; },
       sourceHint: () => URL3,
+      readyUrl: () => URL3,
       cardOf: () => ({ state: 'ready', glyph: '✓', text: 'Ready in queue cache', keptText: null, kept: false, progress: 100, indeterminate: false }),
       snapshotFor: () => ({ total: 1, ready: 1, active: 0, failed: 0, blocked: false, queued: 0, parallel: 1, bulkActive: false, retrying: 0 }),
       update: () => undefined,

@@ -74,6 +74,8 @@ object Downloads {
     /** Explicit Download while a cache fetch is active: keep the same original-format source permanently. */
     @Volatile var keepRequested = false
     @Volatile var offline = false
+    var publicOnly = false
+    @Volatile var downbeat = false
     internal var linkedInstead = false
     val created = android.os.SystemClock.elapsedRealtime()
     val files = CopyOnWriteArrayList<Triple<String, Long, Uri?>>() // name, bytes, uri
@@ -582,7 +584,9 @@ object Downloads {
     }
     "listening-history" -> ListeningHistory.list(context, req.optBoolean("clear"))
     "health" -> health(context)
-    "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"), req.optString("format"), req.optString("label"), req.optBoolean("cache", false), req.optBoolean("background", false), req.optBoolean("offline", false))))
+    "start" -> JSONObject().put("job", view(start(context, req.optString("url"), req.optString("tool"),
+      req.optString("format"), req.optString("label"), req.optBoolean("cache"), req.optBoolean("background"),
+      req.optBoolean("offline"), req.optString("source") == "downbeat")))
     "cache-config" -> configureCache(context, req)
     "cache-clear" -> clearCache(context)
     "evict" -> evict(context, req.optString("url"))
@@ -620,7 +624,11 @@ object Downloads {
       // The selected-song controller polls this endpoint too, not just the background job list.
       val latest = order.asReversed().firstNotNullOfOrNull { jobs[it]?.takeIf { job -> job.url == url } }
       JSONObject()
-        .put("file", held?.let { (uri, size, _) -> JSONObject().put("name", uri.lastPathSegment ?: "song").put("bytes", size) } ?: JSONObject.NULL)
+        .put("file", held?.let { (uri, size, _) ->
+          val name = uri.lastPathSegment ?: "song"
+          JSONObject().put("name", if (req.optString("source") == "downbeat") cacheDisplayName(context, url, name) else name)
+            .put("bytes", size)
+        } ?: JSONObject.NULL)
         .put("cached", cachedGet(context, url) != null)
         .put("kept", libraryGet(context, url) != null)
         .put("running", running)
@@ -629,9 +637,11 @@ object Downloads {
     else -> throw IllegalArgumentException("Unknown request: $op")
   }
 
-  private fun start(context: Context, url: String, tool: String, format: String, label: String, cache: Boolean, background: Boolean = false, offline: Boolean = false): Job = synchronized(libraryLock) {
+  private fun start(context: Context, url: String, tool: String, format: String, label: String, cache: Boolean,
+                    background: Boolean = false, offline: Boolean = false, downbeat: Boolean = false): Job = synchronized(libraryLock) {
     // The page maps a Spotify link to a YouTube Music link first, so only yt-dlp is ever run here.
     require(tool == "yt-dlp") { "Only yt-dlp runs on this device." }
+    require(!downbeat || Downbeat.accepts(url)) { "Downbeat requires a single YouTube or YouTube Music recording." }
     require(format in FORMATS) { "Unsupported format." }
     require(urlAllowed(url)) { "yt-dlp downloads from YouTube, YouTube Music and SoundCloud links." }
     val active = jobs.values.filter { it.url == url && (it.state == "queued" || it.state == "running") }
@@ -646,7 +656,11 @@ object Downloads {
     require(jobs.values.count { it.state == "queued" || it.state == "running" } < 20) { "Too many downloads are waiting. Let some finish first." }
     val id = UUID.randomUUID().toString()
     val dir = File(File(context.cacheDir, "dl-jobs"), id).also { it.mkdirs() }
-    val job = Job(id, url, format, label.take(200), dir, cache).also { it.offline = offline }
+    val job = Job(id, url, format, label.take(200), dir, cache).also {
+      it.offline = offline
+      it.publicOnly = downbeat
+      it.downbeat = downbeat
+    }
     jobs[id] = job
     MusicWork.transfer(context, job.id, true)
     order.add(id)
@@ -699,10 +713,13 @@ object Downloads {
     var problem: String? = null
     // YT-COOKIES-001: the listener's YouTube sign-in for this job's runs (null when none or not a YouTube link).
     if (youtubeBackoff.active(job.url)) return fail(job, "YouTube requests temporarily paused. Try again in a few minutes.")
-    val signIn = YtCookies.openFor(job.url)
+    val explicitDownbeat = job.publicOnly
+    val signIn = if (explicitDownbeat) null else YtCookies.openFor(job.url)
+    job.downbeat = Downbeat.use(job.url, signedIn = signIn != null)
     // YT-SIGNIN-FAST-001: a video known to be age-gated goes straight to the signed-in attempt.
     val offer = if (signIn == null) Streams.downloading(job.url) else null
-    val attempts = YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
+    val attempts = if (explicitDownbeat) listOf(null) else
+      YtdlpClients.attempts(job.url, gatedAndSignedIn = signIn != null && AgeGated.has(job.url))
     try { clientsLoop@ for ((i, clients) in attempts.withIndex()) {
       if (i > 0) {
         // A failed attempt can leave a partial file behind; the next one starts from an empty folder.
@@ -734,7 +751,7 @@ object Downloads {
             // Start the idle clock *after* the extractor read lock is acquired. An updater may hold the write lock
             // for up to 45s; its wait is not stalled network traffic and must not abandon this song.
             lastProgress.set(android.os.SystemClock.elapsedRealtime())
-            if (metered && signIn == null && attempts.size == 2) watch = Timer("jPlay:yt-dlp-stall", true).apply {
+            if (metered && signIn == null && (attempts.size == 2 || explicitDownbeat)) watch = Timer("jPlay:yt-dlp-stall", true).apply {
               scheduleAtFixedRate(object : TimerTask() {
                 override fun run() {
                   if (job.cancelled || !YtdlpClients.stalled(metered, true, lastProgress.get(),
@@ -874,13 +891,17 @@ object Downloads {
     r.addOption("--paths", job.dir.absolutePath)
     r.addOption("--output", "%(title).180B.%(ext)s")
     r.addOption("--extract-audio")
+    if (job.downbeat) {
+      if (job.publicOnly) r.addOption("--restrict-filenames")
+      for ((option, value) in Downbeat.options(job.format)) r.addOption(option, value)
+    }
     r.addOption("--embed-metadata")
     if (job.format != "original") r.addOption("--audio-format", job.format)
     if (clients != null) r.addOption("--extractor-args", clients)
     // YT-COOKIES-001: a private per-run copy of the listener's YouTube sign-in (age-restricted songs).
     if (cookies != null) r.addOption("--cookies", cookies)
     // YT-COOKIES-RUNTIME-001: signed in, YouTube's stream links need a JavaScript challenge solved.
-    if (cookies != null) YtCookies.js?.let { r.addOption("--js-runtimes", it) }
+    if (cookies != null || job.downbeat) YtCookies.js?.let { r.addOption("--js-runtimes", it) }
     // Debug builds only: extra yt-dlp options from files/ytdlp-extra-args (one per line), for timing
     // experiments on a device without a rebuild. Release builds never read it.
     if (BuildConfig.DEBUG) File(context.filesDir, "ytdlp-extra-args").takeIf { it.isFile }?.readLines()
@@ -976,6 +997,7 @@ object Downloads {
     val files = JSONArray()
     j.files.forEach { (n, b, _) -> files.put(JSONObject().put("name", n).put("bytes", b)) }
     return JSONObject().put("id", j.id).put("url", j.url).put("tool", "yt-dlp").put("format", j.format).put("label", j.label)
+      .apply { if (j.downbeat) put("source", "downbeat") }
       .put("state", j.state).put("stage", j.stage).put("percent", j.percent ?: JSONObject.NULL).put("message", j.message ?: JSONObject.NULL)
       .put("error", j.error ?: JSONObject.NULL).put("files", files).put("saved_to", j.savedTo ?: JSONObject.NULL)
       .put("cached", j.cache)

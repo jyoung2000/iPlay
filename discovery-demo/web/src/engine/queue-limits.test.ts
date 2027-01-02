@@ -63,16 +63,16 @@ it('a preload count fetches only the first N ahead, and the rest say why they wa
   r.loader.dispose();
 });
 
-it('uses the actual native deal ahead of the background list and refills the tenth slot', async () => {
+it('uses the actual native deal ahead of the background list and refills the fiftieth slot', async () => {
   const r = rig();
   const list = tracks(774);
   await r.loader.limits({parallel:1,preload:{target:'count',count:2}});
   r.loader.backgroundQueue(list);
-  const deal = ['t703','t120','t700','t1','t77','t222','t701','t702','t12','t300','t441','t200'];
+  const deal = ['t703','t120','t700','t1','t77','t222','t701','t702','t12','t300','t441',...list.slice(500,540).map(t=>t.key),'t200'];
   r.loader.playbackWindow(deal);
   await tick();
-  for (const key of deal.slice(0,11)) { r.finish('url:'+key); await tick(); }
-  expect(r.started).toEqual(deal.slice(0,11).map(k=>'url:'+k));
+  for (const key of deal.slice(0,51)) { r.finish('url:'+key); await tick(); }
+  expect(r.started).toEqual(deal.slice(0,51).map(k=>'url:'+k));
   r.loader.playbackWindow(deal.slice(1));
   await tick();
   expect(r.started.at(-1)).toBe('url:t200');
@@ -89,13 +89,13 @@ it('drops superseded play requests after rapid skips while keeping running jobs 
   await r.loader.limits({ parallel: 1, preload: { target: 'count', count: 2 } });
   r.loader.backgroundQueue(list);
   const select = (i: number) => {
-    r.loader.playbackWindow(list.slice(i, i + 11).map(t => t.key));
+    r.loader.playbackWindow(list.slice(i, i + 51).map(t => t.key));
     r.loader.downloadAll([list[i]!], true);
   };
   select(0);
   await tick();
   expect(r.started).toEqual(['url:t0']);
-  r.loader.downloadAll([list[35]!]);
+  r.loader.downloadAll([list[135]!]);
   for (let i = 1; i <= 16; i++) select(i);
   await tick();
   expect(r.started).toEqual(['url:t0']);
@@ -105,15 +105,15 @@ it('drops superseded play requests after rapid skips while keeping running jobs 
   expect(r.started.at(-1)).toBe('url:t16');
   r.finish('url:t16');
   await tick();
-  expect(r.started.at(-1)).toBe('url:t35');
-  r.finish('url:t35');
+  expect(r.started.at(-1)).toBe('url:t135');
+  r.finish('url:t135');
   await tick();
-  for (let i = 17; i <= 26; i++) {
+  for (let i = 17; i <= 66; i++) {
     expect(r.started.at(-1)).toBe('url:t' + i);
     r.finish('url:t' + i);
     await tick();
   }
-  expect(r.started).toHaveLength(13);
+  expect(r.started).toHaveLength(53);
   r.loader.dispose();
 });
 

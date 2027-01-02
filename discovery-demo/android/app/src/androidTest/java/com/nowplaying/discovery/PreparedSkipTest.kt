@@ -212,6 +212,62 @@ class PreparedSkipTest {
     return blocks
   }
 
+  @Test fun retainedOpusSurvivesCancelledPreparationAndRepeatedPlayOffline() {
+    val release = CountDownLatch(1)
+    val blocks = preparedOpus(release)
+    val context = instr.targetContext
+    val uri = "https://example.test/fixture.opus"
+    val cache = HubPrefixes()
+    val link = HubLink.Session("test","phone","session",true)
+    try {
+      val playable = HubLink.verifyStart(context, uri, blocks)
+      assertTrue("actual decoder could not validate its disconnected start", playable)
+      cache.put(uri,link,1,blocks,playable)
+      // A spare decode is cancelled by a rapid skip, then the user returns.
+      cache.take(uri, link, 2)!!.close()
+      repeat(2) {
+        assertTrue(uri in cache.prepared(link, 3))
+        val start = SystemClock.elapsedRealtime()
+        val data = ProgressiveAudio(cache.take(uri,link,3)!!)
+        DecodedSource(context,android.net.Uri.parse(uri),data=data).use { decoded ->
+          assertTrue("start depended on a new range",decoded.awaitStart(1500))
+          val audio = Array(2) { FloatArray(4096) }
+          assertEquals(4096, decoded.read(audio,0,4096))
+          assertTrue(audio[0].any { sample -> kotlin.math.abs(sample)>0.0001f })
+          Log.i("BlueStart","retained open $it to non-silent PCM: ${SystemClock.elapsedRealtime()-start} ms")
+        }
+      }
+      cache.clear()
+      assertTrue(cache.prepared(link,4).isEmpty())
+    } finally { release.countDown(); cache.clear(); blocks.close() }
+  }
+
+  @Test fun sameUrlConfirmationInterruptsStalledProviderOnlyOnce() {
+    val link = "https://music.youtube.com/watch?v=fixture0218"
+    val song = MediaHub.Song("same-url","Fixture","Test",null,null,90000,false,link)
+    val confirmed = java.util.concurrent.atomic.AtomicBoolean()
+    val lookup = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val starts = CopyOnWriteArrayList<Source>()
+    lateinit var player: EnginePlayer
+    instr.runOnMainSync {
+      player = EnginePlayer(instr.targetContext,Looper.getMainLooper(),manageFocus=false,output=Output(),
+        resolve = { null }, measure = null, hubSource = { link.takeIf { confirmed.get() } },
+        hubWarm = { confirmed.get() }, stream = { lookup.countDown(); release.await(8, TimeUnit.SECONDS); null },
+        hubStream = { _,_ -> if (confirmed.get()) Source().also(starts::add) else null })
+      player.pageLoad(song,null,0,true,Int.MAX_VALUE)
+    }
+    try {
+      assertTrue("cold lookup never started",lookup.await(3,TimeUnit.SECONDS))
+      confirmed.set(true)
+      instr.runOnMainSync { repeat(3) { player.reconsiderLinked() } }
+      until("the newly confirmed copy never sounded") { starts.any { it.positionFrames > 0 } }
+      assertEquals(1,starts.size)
+      release.countDown()
+      instr.runOnMainSync { assertTrue(player.snapshotForPage().getBoolean("fromHub")) }
+    } finally { release.countDown(); instr.runOnMainSync { player.release() } }
+  }
+
   @Test fun keyOnlyPlayRendersPreparedDockerRangesBeforeAnotherRead() {
     val release = CountDownLatch(1)
     val blocks = preparedOpus(release)
@@ -337,23 +393,47 @@ class PreparedSkipTest {
     }
   }
 
-  @Test fun pausedLibraryKeepsTheNextTenAvailableToWarmWithoutStartingPlayback() {
-    val rows=(0..15).map { MediaHub.Song("row$it","Fixture","Fixture",null,null,90000,false,null) }
+  @Test fun pausedLibraryKeepsTheNextFiftyAvailableToWarmWithoutStartingPlayback() {
+    val rows=(0..65).map { MediaHub.Song("row$it","Fixture","Fixture",null,null,90000,false,null) }
     instr.runOnMainSync {
       val player=EnginePlayer(instr.targetContext,Looper.getMainLooper(),manageFocus=false,output=Output(),measure=null)
       try {
         player.linkedQueue(rows,shuffle=false,discover=false)
         val (current, ahead) = player.linkedSources()
         assertEquals("row0",current?.id)
-        assertEquals(rows.slice(1..10).map { it.id },ahead.map { it.id })
+        assertEquals(rows.slice(1..50).map { it.id },ahead.map { it.id })
         assertTrue(!player.playWhenReady)
         assertEquals(0,player.snapshotForPage().getJSONArray("preloadKeys").length())
       } finally { player.release() }
     }
   }
 
-  @Test fun backgroundDeckAdvancesThroughTenDockerMatchesByKeyWithoutReopeningThem() {
-    val rows = (0..10).map {
+  @Test fun linkedDiscoverRepairsThreeGapsWithoutAdvancingOrCountingLaterCopies() {
+    val rows=(0..80).map { MediaHub.Song("key$it","Song $it","Fixture",null,null,90000,false,null) }
+    val cached=rows.filterIndexed { i,_ -> i !in setOf(0,21,26,50) }
+      .associate { it.id to "https://example.test/fixture-${it.id}" }
+    instr.runOnMainSync {
+      val player=EnginePlayer(instr.targetContext,Looper.getMainLooper(),manageFocus=false,output=Output(),
+        hubSource=cached::get,measure=null)
+      try {
+        player.linkedQueue(rows,shuffle=false,discover=true)
+        val (now,ahead)=player.linkedSources()
+        val plan=LinkedPreloadPlan()
+        val work=(1L..25L).mapNotNull { time ->
+          plan.window(time,now,ahead,cached::get,idle=true)
+        }
+        assertEquals(rows.slice(1..50).map { it.id },ahead.map { it.id })
+        assertTrue(work.all { it.urls.isEmpty() })
+        assertEquals(listOf("key0","key21","key26","key50"),work.flatMap { it.keys })
+        assertEquals(cached.values.take(47),work.flatMap { it.prefixes })
+        assertEquals("key0",now?.id)
+        assertTrue(!player.playWhenReady)
+      } finally { player.release() }
+    }
+  }
+
+  @Test fun backgroundDeckAdvancesThroughFiftyDockerMatchesByKeyWithoutReopeningThem() {
+    val rows = (0..50).map {
       MediaHub.Song("row$it", "Song $it", "Test", null, null, 600, false,
         if (it % 2 == 0) null else "https://soundcloud.com/stale/song$it")
     }
@@ -389,12 +469,12 @@ class PreparedSkipTest {
 
   @Test fun aBurstReachesAWarmSelectionWhileBothOldOpensAreStillBlocked() = burst(target = 8, warm = true)
 
-  @Test fun aBurstPastTenCanStartAConfirmedDockerFileOutsideTheWarmWindow() = burst(target = 16, warm = false)
+  @Test fun aBurstPastFiftyCanStartAConfirmedDockerFileOutsideTheWarmWindow() = burst(target = 61, warm = false)
 
   @Test fun aWarmBurstCanBypassAStalledWarmDecoder() = burst(target = 17, warm = true, allWarm = true)
 
   private fun burst(target: Int, warm: Boolean, allWarm: Boolean = false) {
-    val rows = (0 until 40).map {
+    val rows = (0 until 125).map {
       MediaHub.Song("burst$it", "Song $it", "Test", null, null, 60000, false, null)
     }
     val held = rows.associate { it.id to "https://soundcloud.com/held/${it.id}" }
@@ -444,7 +524,7 @@ class PreparedSkipTest {
         assertTrue(state.getBoolean("fromHub"))
         assertEquals(rows[target].id, state.getString("sounding"))
         val keys = state.getJSONArray("preloadKeys")
-        assertEquals(rows.drop(target).take(11).map { it.id }, (0 until keys.length()).map { keys.getString(it) })
+        assertEquals(rows.drop(target).take(51).map { it.id }, (0 until keys.length()).map { keys.getString(it) })
         player.seekToNext()
       }
       until("following press plays the spare deck") { opens.any { it.first == next && it.second.positionFrames > 0 } }

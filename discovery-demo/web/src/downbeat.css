@@ -1,0 +1,9 @@
+.downbeat form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+  margin-top: 0.75rem;
+}
+.downbeat .field { min-width: 0; flex: 1 1 17rem; }
+.downbeat .push { flex: 1 0 auto; }

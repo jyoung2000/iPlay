@@ -12,6 +12,35 @@ export function recording(t) {
   return artist && title ? artist + '\0' + title : '';
 }
 
+// Keep the active selection first. A second source for the same recording
+// can help with recovery, but must not occupy another unheard slot. Keep
+// every row for explicit replay and archive work after the fresh selections.
+export function preloadDiscover(rows, current, heard) {
+  return discoverOrder(rows, current, heard).ordered;
+}
+
+// The trailing replay/archive rows never count toward a shared preload
+// goal. Return the boundary from the same pass that decided playback order.
+export function discoverOrder(rows, current, heard) {
+  const seen = new Set(), first = [], fresh = [], later = [];
+  for (const track of rows) {
+    if (track.key === current || heard(track)) {
+      const name = recording(track);
+      if (name) seen.add(name);
+    }
+  }
+  for (const track of rows) {
+    if (track.key === current) { first.push(track); continue; }
+    const name = recording(track);
+    if (heard(track) || (name && seen.has(name))) later.push(track);
+    else {
+      fresh.push(track);
+      if (name) seen.add(name);
+    }
+  }
+  return { ordered: [...first, ...fresh, ...later], eligible: first.length + fresh.length };
+}
+
 // A start may only have a key (e.g. a rapid Next). Match its other copies
 // even when the played row comes AFTER them in the latest synced order.
 export function countUnheard(rows, heard, eligible, trackOf = row => row) {

@@ -3,6 +3,56 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {randomBytes,createHash}=require('node:crypto');
 const {fixture}=require('./linked-audio.test.cjs');
+test('a rejoining phone and browser share one ordered preload window, including gaps and clears across restart',async t=>{
+  const env={};
+  let base=await fixture(t,undefined,env);
+  const post=async(who,route,body)=>{
+    const res=await fetch(base+'/hub/'+route,{method:'POST',headers:{'X-jPlay':'1',...who,
+      ...(who.cookie?{origin:base}:{})},body:JSON.stringify(body)});
+    assert.equal(res.status,200,route);
+    return res.json();
+  };
+  const syncKey=randomBytes(32).toString('base64url');
+  const {secret,library}=await post({},'pair',{code:'new-private-library',syncKey});
+  const phone={authorization:'Bearer '+secret};
+  const pair=await fetch(base+'/hub/pair',{method:'POST',headers:{origin:base,'X-jPlay':'guest'},body:JSON.stringify({code:syncKey})});
+  const web={cookie:pair.headers.get('set-cookie').split(';')[0],'X-jPlay':'web'};
+  const sync=(who,patch={})=>post(who,'sync',{since:0,queueBaseRev:0,library,events:[],changes:{},
+    queueOrder:{version:0},wantSources:true,wantAllSources:true,...patch});
+  const make=n=>({key:'k'+n,artist:'Fixture',title:'Song '+n,provider:'soundcloud',url:'https://soundcloud.com/fixture/song-'+n});
+  const items=Array.from({length:80},(_,i)=>({track:make(i)}));
+  items[7].track.title=items[6].track.title;
+  items.splice(22,0,{queuedAfter:'k4',track:make(100)});
+  const queue={seeds:[],result:{items,count:items.length}};
+  const preferences={preload_target:'count',preload_count:55,discover_while_listening:false};
+  const keys=['k4','k5','k6','k7','k8',...Array.from({length:71},(_,i)=>'k'+(9+i))];
+  const initial=await sync(phone,{changes:{queue,preferences},preferencesVersion:3,queueOrder:{version:0,keys},
+    events:[{key:'peer',kind:'complete',event_id:'x',ts:1000,track:{...make(8),key:'peer'}}]});
+  assert.equal(initial.preloadWindow.current,null);
+  assert.equal(initial.preloadWindow.target,55);
+  await post(phone,'playhead',{action:'claim',library,client:'first-device',point:{playing:false,
+    session:'session',key:'k4',positionMs:12,durationMs:120000,order:[],heard:[]}});
+  // This session never granted automatic fills. Only these files exist.
+  for(const n of [4,5,76])await post(web,'downloads',{op:'start',url:make(n).url,tool:'yt-dlp',cache:true});
+  const owner=await sync(phone),viewer=await sync(web);
+  const expected={current:'k4',keys:['k100','k5','k6',...Array.from({length:51},(_,i)=>'k'+(9+i))],
+    target:55,ready:2,queueRev:initial.queueRev,orderVersion:1};
+  assert.deepEqual(owner.preloadWindow,expected);
+  assert.deepEqual(viewer.preloadWindow,expected);
+  assert.deepEqual(viewer.queueOrder,owner.queueOrder);
+  assert.deepEqual(viewer.records.queue,owner.records.queue);
+  base=await env.restart();
+  const resumed=await sync(web,{since:viewer.rev,queueBaseRev:viewer.queueRev,
+    queueOrder:{version:1},wantSources:viewer.sourceVersion});
+  assert.equal(resumed.cachedSources,undefined);
+  assert.deepEqual(resumed.preloadWindow,expected);
+  const after=await sync(phone,{since:owner.rev,queueBaseRev:owner.queueRev,queueCleared:true,changes:{queue:null}});
+  const rejoin=await sync(web,{since:viewer.rev,queueBaseRev:viewer.queueRev,changes:{queue},queueOrder:{version:1,keys}});
+  assert.deepEqual(rejoin.preloadWindow,{current:null,keys:[],target:0,ready:0,queueRev:after.queueRev,orderVersion:2});
+  assert.equal(rejoin.records.queue,null);
+  assert.deepEqual(rejoin.preloadWindow,after.preloadWindow);
+});
+
 test('sync code shares a private queue, edits and clears in both directions with a separate diagnostics reader',async t=>{
   const env={},base=await fixture(t,undefined,env);
   async function post(endpoint,headers,body,status=200){

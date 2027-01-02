@@ -296,6 +296,66 @@ test('YouTube verification and 429 pause new extractor work without evicting war
   assert.ok(guard.until(other)>ms);
 });
 
+test('a media 429 blocks repeated ranges and new YouTube work across restarts until Retry-After',async t=>{
+  const {createYoutubeBackoff}=require('./streams.cjs');
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'jplay-media-pause-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'pause.json'), calls=[];
+  let clock=1000000,fetches=0;
+  const now=()=>clock;
+  const open=()=>{
+    const guard=createYoutubeBackoff(now,file);
+    const streams=createStreams({toolsDir:'.',now,log:()=>{},youtubeBackoff:guard,
+      spawnImpl:fakeSpawn(PRINTED,0,calls),lookupImpl:publicLookup,
+      fetchImpl:async()=>++fetches===1
+        ? new Response('private',{status:429,headers:{'retry-after':'731'}})
+        : new Response('ok',{status:206})});
+    return {guard,streams};
+  };
+  const first=open();
+  const denied=await first.streams.serve(req('bytes=0-'),YT);
+  assert.equal(denied.status,429);
+  assert.equal(denied.headers.get('retry-after'),'731');
+  assert.doesNotMatch(await denied.text(),/private/);
+  assert.equal(first.guard.until(YT),clock+731000);
+  assert.equal(first.guard.until('https://soundcloud.com/artist/song'),0);
+  const alias=YT.replace('music.','www.');
+  const burst=await Promise.all(Array.from({length:15},()=>first.streams.serve(req('bytes=10-'),alias)));
+  assert.ok(burst.every(r=>r.status===429));
+  assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(file,'utf8'))).sort(),[0,1731000]);
+  clock+=730500;
+  const restarted=open();
+  assert.equal((await restarted.streams.serve(req(),alias)).headers.get('retry-after'),'1');
+  assert.equal(calls.length,1);
+  assert.equal(fetches,1);
+  clock+=500;
+  assert.equal((await restarted.streams.serve(req(),alias)).status,206);
+  assert.equal(fetches,2);
+});
+
+test('pinned HTTPS retains date-form Retry-After and keeps upstream cookies private',async()=>{
+  const {createYoutubeBackoff}=require('./streams.cjs');
+  const now=()=>1000000;
+  const guard=createYoutubeBackoff(now);
+  const requestImpl=(_url,_opts,onResponse)=>{
+    const request=new EventEmitter();
+    request.end=()=>{
+      const response=require('node:stream').Readable.from([]);
+      response.statusCode=429;
+      response.headers={'retry-after':new Date(now()+510000).toUTCString(),'set-cookie':'private'};
+      onResponse(response);
+    };
+    return request;
+  };
+  const s=createStreams({toolsDir:'.',now,youtubeBackoff:guard,log:()=>{},
+    spawnImpl:fakeSpawn(PRINTED),lookupImpl:publicLookup,requestImpl});
+  const response=await s.serve(req(),YT);
+  assert.equal(response.status,429);
+  assert.equal(response.headers.get('retry-after'),'510');
+  assert.equal(response.headers.get('set-cookie'),null);
+});
+
 test('a queued Music download and a YouTube tap share one answer across public watch hosts', async () => {
   const calls=[];
   const streams=createStreams({toolsDir:'.',spawnImpl:fakeSpawn(PRINTED,0,calls),now:()=>1000});

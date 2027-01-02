@@ -81,6 +81,16 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
   // Only account-linked sessions can use their server's private queue cache.
   const playing = new Map();
   const watch = /^https:\/\/(?:(?:www|music)\.)?youtube\.com\/watch\?v=[\w-]{11}$/;
+  // A download may land while the linked server is still opening a stream.
+  // Only interrupt a first request. A seek must continue the same byte stream.
+  const opening = new Set();
+  function fileReady(url) {
+    if (!watch.test(url)) return;
+    for (const pending of opening) if (pending.id === url.slice(-11)) {
+      pending.landed = true;
+      pending.controller.abort();
+    }
+  }
   let unavailableUntil = 0;
   function linked(source) {
     if (!watch.test(source)) return null;
@@ -124,6 +134,8 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
     const headers={Cookie:'jp='+session.secret,'Accept-Encoding':'identity'};
     if (range) headers.Range=range;
     const controller=new AbortController();
+    const pending={id:source.slice(-11), controller, landed:false};
+    if (!continuing && lookup) opening.add(pending);
     const timer=setTimeout(()=>controller.abort(),continuing?10000:3000);
     let response;
     try {
@@ -135,6 +147,7 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
         response.body?.cancel().catch(()=>{});
         return new Response(null,{status:401});
       }
+      if (pending.landed) throw Error('Local playback became available');
       if (response.headers.get('x-stream-error')==='age-verification') {
         response.body?.cancel().catch(()=>{});
         return new Response(null,{status:404,headers:{'x-stream-error':'age-verification'}});
@@ -155,15 +168,21 @@ function createDesktopHub({file,fs,safeStorage,request=fetch,openExternal,fallba
     } catch {
       response?.body?.cancel().catch(()=>{});
       if (req.signal?.aborted) return new Response(null,{status:499});
-      if (!response) unavailableUntil=Date.now()+15000;
+      if (!response && !pending.landed) unavailableUntil=Date.now()+15000;
       if (response?.status===429) {
         const wait=response.headers.get('retry-after') || '';
         const ms=/^\d+$/.test(wait) ? Number(wait)*1000 : Date.parse(wait)-Date.now();
         unavailableUntil=Date.now()+Math.max(1000,Math.min(ms || 60000,86400000));
       }
-      return continuing ? new Response(null,{status:502}) : local();
-    } finally { clearTimeout(timer); }
+      if (continuing) return new Response(null,{status:502});
+      if (lookup) {
+        if (linked(source)?.secret !== session.secret) return new Response(null,{status:401});
+        const cached = await lookup();
+        if (cached.status !== 404) return cached;
+      }
+      return local();
+    } finally { opening.delete(pending); clearTimeout(timer); }
   }
-  return {send,scope,serverFirst,prepareAudio,serveAudio};
+  return {send,scope,serverFirst,prepareAudio,serveAudio,fileReady};
 }
 module.exports={createDesktopHub};

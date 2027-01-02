@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServiceSync } from './service-sync';
 import { readQueueOnLaunch, SyncRetry } from './sync-retry';
 import { hubSource, requestSources } from './hub-sources';
+import { publishWindow } from './shared-preload';
 const { request } = vi.hoisted(()=>({ request: vi.fn() }));
 vi.mock('./downloads',()=>({hubRequest: request}));
 const info={library:'fixture',connected:true,preload:true,automatic:true};
@@ -19,6 +20,19 @@ describe('service playback sync',()=>{
     service=new ServiceSync(sync,refresh);
   });
   afterEach(()=>{requestSources('');vi.unstubAllGlobals();vi.useRealTimers()});
+  it('redelivers a moved cursor at equal queue revisions and ignores readiness-only changes',async()=>{
+    requestSources(info.library);
+    sync.mockResolvedValue({changed:false,conflicts:[],queueRev:5} as never);
+    const plan={queueRev:5,current:null,keys:['a','b'],ready:0,target:2,orderVersion:0};
+    publishWindow(info.library,plan);
+    await service.tick();
+    publishWindow(info.library,{...plan,ready:1});
+    await service.tick();
+    expect(refresh).toHaveBeenCalledOnce();
+    publishWindow(info.library,{...plan,current:'b',keys:['c']});
+    await service.tick();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
   it('recovers a busy service at launch but treats an empty queue as final',async()=>{
     vi.useFakeTimers();
     const read=vi.fn().mockRejectedValueOnce(Object.assign(new Error('busy'),{status:503})).mockResolvedValueOnce(['a','b']);

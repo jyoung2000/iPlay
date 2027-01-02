@@ -72,6 +72,7 @@ export interface DlJob {
   id: string;
   url: string;
   tool: DlTool;
+  source?: 'downbeat';
   format: DlFormat;
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -209,8 +210,12 @@ export const dl = {
   musicListens: (library:string, action:'enable'|'disable'|'read'|'ack'|'status', ack?:string, source?:string) =>
     call<{enabled:boolean;granted:boolean;sources?:string[];rows:{source?:string;id:string;artist:string;title:string;ts:number}[]}>(
       {op:'yt-listens',library,action,ack,source}),
-  exportAudio: (zip: boolean, songs: {url:string; title:string; artist:string; n:number}[], total: number) =>
-    call<{saved:number; total:number; cancelled?:boolean; name?:string}>({op:'export-audio',zip,songs,total}, 3600000),
+  exportAudio: (zip: boolean, songs: {url:string; title:string; artist:string; n:number}[], total: number, source?: 'downbeat') =>
+    call<{saved:number; total:number; cancelled?:boolean; name?:string}>({op:'export-audio',zip,songs,total,source}, 3600000),
+  downbeat: (url: string, label: string) => call<{job: DlJob | null}>({
+    op: 'start', tool: 'yt-dlp', source: 'downbeat', url, label, format: 'original',
+    cache: true, offline: true, background: false,
+  }),
   listeningHistory: (clear: boolean) => call<{ plays: import('./listening-history').HistoryRow[] }>({ op: 'listening-history', clear }),
   /** `tools: true` waits for the tool check (the Downloads screen); otherwise the shell answers at once. */
   health: (opts: { tools?: boolean } = {}) => call<DlHealth>(opts.tools ? { op: 'health', tools: true } : { op: 'health' }),
@@ -256,7 +261,7 @@ export const dl = {
   openSaved: (kind: 'album' | 'list', name: string) => call<{ ok: boolean; folder: string }>({ op: 'open-saved', kind, name }),
   /** Whether the shell holds a finished download for a link (indexed by link, kept across restarts), or is fetching it. */
   /** `kept` is a permanent Music-folder copy; `cached` is the evictable queue cache. `file` is either. */
-  local: (url: string) => call<{ file: DlFile | null; kept?: boolean; cached?: boolean; running: boolean; error?: string | null }>({ op: 'local', url }),
+  local: (url: string, source?: 'downbeat') => call<{ file: DlFile | null; kept?: boolean; cached?: boolean; running: boolean; error?: string | null }>({ op: 'local', url, source }),
   /** Android's read-only, bounded badge lookup (older shells use local() per URL). */
   localBatch: (urls: string[]) => call<{ items: Record<string, { kept: boolean; cached: boolean }> }>({ op: 'local-batch', urls }),
 };
@@ -293,6 +298,7 @@ export interface TrackLike {
 export function targetFor(t: TrackLike): Target | null {
   if (t.provider === 'spotify' && t.url && urlAllowedFor('spotdl', t.url)) return { tool: 'spotdl', url: t.url };
   if (t.provider === 'ytmusic' && t.platform_id && /^[A-Za-z0-9_-]{11}$/.test(t.platform_id)) return { tool: 'yt-dlp', url: `https://music.youtube.com/watch?v=${t.platform_id}` };
+  if (t.provider === 'youtube' && t.platform_id && /^[A-Za-z0-9_-]{11}$/.test(t.platform_id)) return { tool: 'yt-dlp', url: `https://www.youtube.com/watch?v=${t.platform_id}` };
   if (t.url && ['ytmusic', 'soundcloud', 'bandcamp', 'audius', 'hearthis', 'archive'].includes(t.provider) && urlAllowedFor('yt-dlp', t.url)) return { tool: 'yt-dlp', url: t.url };
   return null;
 }
